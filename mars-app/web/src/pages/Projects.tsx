@@ -15,7 +15,7 @@ const FOLDERS: [string, string][] = [
   ['.mars/project.yaml', '项目声明：名称、目标、代码仓、数据集、评测和执行环境'],
   ['.mars/pack/', '本项目的评测、检查脚本和领域说明（新建时生成骨架）'],
   ['code/', '研究代码仓（复制进来，含 Git 历史）'],
-  ['data/', '研究数据'],
+  ['data/', '研究数据（可选：大数据默认引用原位置，不复制）'],
   ['.mars/project_id', '项目编号，由内核生成；移动文件夹后靠它认出同一个项目'],
   ['context/', '背景资料：论文、笔记等，研究时引用'],
   ['tasks/', '研究约定：每次运行的目标、门槛和预算'],
@@ -132,7 +132,16 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         {step === 2 && <>
           {!editing && <Placement value={config.copy_repo !== false} onChange={(copy_repo) => patch({ copy_repo })} t={t}
             copy="复制进项目 code/（含 Git 历史，推荐）" link="引用原位置（不复制；原仓库移动后需要重新设置）" />}
-          <label>{t(editing || config.copy_repo === false ? '研究代码仓（只读引用）' : '研究代码仓（创建时复制进 code/）')}<div className="path-bar"><input value={repo.path} onChange={(e) => patch({ repo: { ...repo, path: e.target.value } })} />
+          {editing && current && !current.builtin && /^(\/|[A-Za-z]:[\\/]|~)/.test(repo.path) && !repo.path.startsWith(`${current.path}/`) && <div className="placement">
+            <span className="small">{t('代码仓在项目外。复制进 code/ 后项目自包含：原仓库不变，之前的运行仍引用原仓库；新运行会重新评测一次基线。')}</span>
+            <span><button type="button" disabled={busy} onClick={async () => {
+              if (!(await confirm(t('把 {a} 的全部分支和标签复制进 {b}/code/？只复制已提交的内容。', { a: repo.path, b: current.path })))) return;
+              setBusy(true); setError('');
+              try { const found = await api.codeIn(current.id); await reload(found.id); patch({ repo: { ...repo, ...found.config.repo } }); }
+              catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+            }}>{busy ? t('正在复制…') : t('复制进项目 code/')}</button></span>
+          </div>}
+          <label>{t(editing ? (repo.path.startsWith('code/') ? '研究代码仓（项目内 code/）' : '研究代码仓（只读引用）') : config.copy_repo === false ? '研究代码仓（只读引用）' : '研究代码仓（创建时复制进 code/）')}<div className="path-bar"><input value={repo.path} onChange={(e) => patch({ repo: { ...repo, path: e.target.value } })} />
             <button type="button" onClick={() => choosePath((value) => patch({ repo: { ...repo, path: value } }))}>{t('浏览…')}</button></div></label>
           <div className="form-row"><label>{t('分支或引用')}<input value={repo.ref} onChange={(e) => patch({ repo: { ...repo, ref: e.target.value } })} /></label>
             <label>{t('固定提交')}<input className="mono" value={repo.commit} onChange={(e) => patch({ repo: { ...repo, commit: e.target.value } })} /></label></div>
@@ -145,8 +154,8 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
             <button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }))}>{t('添加文件夹')}</button></div>
         </>}
         {step === 3 && <>
-          {!editing && <Placement value={config.copy_data !== false} onChange={(copy_data) => patch({ copy_data })} t={t}
-            copy="复制进项目 data/（推荐）" link="引用原位置（数据很大或多人共用时）" />}
+          {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}
+            copy="复制进项目 data/（数据较小时）" link="引用原位置（推荐：数据大，不移动不复制）" />}
           {datasets.map((row, i) => <fieldset className="form" key={i}><legend>{row.name || t('数据集')}</legend>
             <label>{t('数据集名称')}<input value={row.name} onChange={(e) => updateDataset(i, 'name', e.target.value)} /></label>
             {(['config', 'data'] as const).map((field) => <label key={field}>{t(field === 'config' ? '训练配置' : '数据文件')}<div className="path-bar">

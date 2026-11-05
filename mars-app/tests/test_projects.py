@@ -199,7 +199,7 @@ def test_new_project_brings_code_and_data_in_and_writes_a_skeleton(tmp_path: Pat
     (tmp_path / "raw").mkdir()
     (tmp_path / "raw/a.csv").write_text("1,2\n")
     store = ProjectStore(tmp_path / "app", tmp_path / "core")
-    config = {"name": "研究", "repo": {"path": str(repo), "ref": "exp", "editable_files": ["model.py"]},
+    config = {"name": "研究", "copy_data": True, "repo": {"path": str(repo), "ref": "exp", "editable_files": ["model.py"]},
               "datasets": [{"name": "a", "data": str(tmp_path / "raw/a.csv"), "config": str(repo / "configs/a.yaml")}]}
     lines = {c["key"]: c for c in store.preflight(str(tmp_path / "proj"), config)}
     assert lines["copy-repo"]["status"] == "pass" and "copy-data-a" in lines and lines["evaluation"]["status"] == "warn"
@@ -224,3 +224,15 @@ def test_skeleton_evaluate_reports_what_to_do(tmp_path: Path) -> None:
     out = subprocess.run([sys.executable, str(tmp_path / ".mars/pack/evaluate.py"), "--data", "x", "--output", str(tmp_path / "o"),
                           "--config", "", "--overrides", ""], capture_output=True, text=True)
     assert json.loads(out.stdout.strip().splitlines()[-1]) == {"ok": False, "error": "还没有实现评测：请编辑 .mars/pack/evaluate.py"}
+
+
+def test_existing_project_can_bring_its_code_in(tmp_path: Path) -> None:
+    repo = _source_repo(tmp_path / "pimc")
+    store = ProjectStore(tmp_path / "app", tmp_path / "core")
+    project = store.create(str(tmp_path / "proj"), {"name": "p", "copy_repo": False, "repo": {"path": str(repo), "ref": "main", "editable_files": ["model.py"]},
+                                                    "datasets": [{"name": "a", "data": str(repo / "model.py"), "config": str(repo / "configs/a.yaml")}]})
+    moved = store.code_in(project["id"])
+    assert moved["config"]["repo"]["path"] == "code/pimc" and (Path(moved["path"]) / "code/pimc/model.py").is_file()
+    assert moved["config"]["datasets"][0] == {"name": "a", "data": str(repo / "model.py"), "config": "configs/a.yaml"}  # data stays put
+    with pytest.raises(ValueError):
+        store.code_in(project["id"])  # already inside

@@ -227,7 +227,7 @@ export interface ProjectConfig {
   context_sources?: string[];
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
   copy_repo?: boolean;  // new project only: clone the repository into code/ (default) instead of referencing it
-  copy_data?: boolean;  // new project only: copy the data into data/ (default)
+  copy_data?: boolean;  // new project only: copy the data into data/ (default: reference in place)
   model_mode?: string;
 }
 
@@ -593,6 +593,7 @@ export const api = {
   hpoControl: (id: string, action: 'stop' | 'resume') => post<{ id: string }>(`/api/hpo/${encodeURIComponent(id)}/${action}`),
   projects: () => request<{ projects: Project[]; default_parent: string }>('/api/projects'),
   createProject: (path: string, config: ProjectConfig) => post<Project>('/api/projects', { path, config }),
+  codeIn: (id: string) => post<Project>(`/api/projects/${encodeURIComponent(id)}/code-in`),
   openProject: (path: string) => post<Project>('/api/projects/open', { path }),
   saveProject: (id: string, config: ProjectConfig) => put<Project>(`/api/projects/${encodeURIComponent(id)}`, config),
   stepsPerEpoch: (candidate_dir: string | null, overrides: Record<string, unknown> | null) =>

@@ -212,7 +212,7 @@ class ProjectStore:
             if manifest.exists() and not opening:
                 raise ValueError("这里已有一个项目，请使用打开已有文件夹")
             if not manifest.exists():
-                copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", True))
+                copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", False))
                 cleaned = self.clean_config({"name": root.name, **config})
                 if not opening and any(line["status"] == "error" for line in scaffold.plan(root, cleaned, copy_repo, copy_data)):
                     raise ValueError("磁盘空间不足以复制代码和数据，请改成引用原位置")
@@ -261,6 +261,28 @@ class ProjectStore:
 
     FOLDERS = scaffold.FOLDERS
 
+    def code_in(self, pid: str) -> dict[str, Any]:
+        """Copy an existing project's referenced repository into code/ and point the manifest at it (relative path).
+        The original repository is left as it is; earlier runs keep their own binding to it."""
+        project = self.get(pid)
+        if project["builtin"]:
+            raise ValueError("请先新建或打开一个项目文件夹")
+        root = Path(project["path"]).resolve()
+        manifest = root / ".mars/project.yaml"
+        with self.lock:
+            config = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+            source = scaffold._source(str((config.get("repo") or {}).get("path") or ""), root)
+            if not source or not source.is_dir():
+                raise ValueError("项目没有可用的代码仓路径")
+            if not scaffold._outside(source, root):
+                raise ValueError("代码仓已经在项目文件夹里")
+            (root / "code").mkdir(exist_ok=True)
+            config = scaffold.bring_in(root, config, copy_repo=True, copy_data=False)
+            tmp = manifest.with_suffix(".yaml.tmp")
+            tmp.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            tmp.replace(manifest)
+        return self.get(pid)
+
     def move(self, pid: str, target: str) -> dict[str, Any]:
         """Change a project's location: the whole folder moves (.mars/project_id included), so its runs, caches and
         bindings follow; the core repairs worktree links on next use. The caller makes sure nothing is running."""
@@ -288,7 +310,7 @@ class ProjectStore:
         return self.get(new_pid)
 
     def preflight(self, path: str, config: dict[str, Any]) -> list[dict[str, str]]:
-        copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", True))
+        copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", False))
         config = self.clean_config(config)
         checks = []
         def check(key: str, title: str, status: str, detail: str):

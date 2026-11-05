@@ -82,6 +82,17 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     def update(pid: str, body: dict[str, Any]):
         return store.update(pid, body)
 
+    @router.post("/projects/{pid}/code-in")
+    def code_in(pid: str):
+        """Refused while a run is live: its next step would bind to the copied repository mid-run."""
+        project = store.get(pid)
+        if not project["builtin"] and project["connected"]:
+            scoped = api()
+            running = [r["run_id"] for r in scoped.list_runs() if scoped.status(r["run_id"]).get("running")]
+            if running:
+                raise ValueError(f"这些运行还在进行，先停止再复制代码仓：{'、'.join(running)}")
+        return store.code_in(pid)
+
     @router.put("/projects/{pid}/location")
     def move(pid: str, body: ProjectBody):
         """Moving is refused while any of the project's runs has a live process (its paths would vanish under it)."""
