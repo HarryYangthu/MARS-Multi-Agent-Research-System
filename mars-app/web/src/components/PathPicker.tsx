@@ -13,11 +13,16 @@ export function PathPicker({ initial = '', files = false, onPick, onClose }: {
   const [path, setPath] = useState(initial);
   const [chosen, setChosen] = useState('');
   const [error, setError] = useState('');
+  const [naming, setNaming] = useState<string | null>(null);  // the new folder's name while it is being typed
   const go = (next: string) => {
-    setError(''); setChosen('');
+    setError(''); setChosen(''); setNaming(null);
     api.folders(next, files).then((data) => { setFolder(data); setPath(data.path); }, (e: Error) => setError(e.message));
   };
   useEffect(() => { dialog.current?.showModal(); go(initial); }, []);
+  const create = () => {
+    if (!folder || !naming?.trim()) return;
+    api.makeFolder(folder.path, naming).then((made) => go(made.path), (e: Error) => setError(e.message));
+  };
   return (
     <dialog ref={dialog} className="path-dialog" onCancel={onClose} onClose={onClose} aria-label={t(files ? '选择文件' : '选择文件夹')}>
       <div className="section-head"><h2>{t(files ? '选择文件' : '选择文件夹')}</h2><button type="button" onClick={onClose} aria-label={t('关闭')}>×</button></div>
@@ -33,7 +38,14 @@ export function PathPicker({ initial = '', files = false, onPick, onClose }: {
         </button>)}
         {folder?.entries.length === 0 && <p className="muted">{t('这个文件夹是空的')}</p>}
       </div>
+      {naming !== null && <form className="path-bar path-new" onSubmit={(e) => { e.preventDefault(); create(); }}>
+        <input autoFocus aria-label={t('新文件夹名称')} placeholder={t('新文件夹名称')} value={naming} onChange={(e) => setNaming(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setNaming(null); } }} />
+        <button type="button" onClick={() => setNaming(null)}>{t('取消')}</button>
+        <button className="primary" disabled={!naming.trim()}>{t('创建')}</button>
+      </form>}
       <div className="section-head"><span className="small muted ellipsis">{chosen || folder?.path}</span><div className="actions">
+        {!files && <button type="button" disabled={!folder || naming !== null} onClick={() => { setError(''); setNaming(''); }}>{t('新建文件夹')}</button>}
         <button type="button" onClick={onClose}>{t('取消')}</button>
         <button type="button" className="primary" disabled={files ? !chosen : !folder} onClick={() => { onPick(files ? chosen : folder!.path); onClose(); }}>{t('选择')}</button>
       </div></div>

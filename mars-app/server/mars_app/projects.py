@@ -330,6 +330,21 @@ class ProjectStore:
         return checks
 
 
+def make_folder(parent: str, name: str) -> dict[str, Any]:
+    """Create one new folder inside an existing one (the folder picker's "新建文件夹"); never overwrites."""
+    name = name.strip()
+    if not name or name in (".", "..") or name.startswith(".") or any(c in name for c in '/\\:*?"<>|') or len(name) > 255:
+        raise ValueError("文件夹名不能为空，不能以 . 开头，也不能包含 / \\ : * ? \" < > |")
+    root = Path(parent).expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError("上级文件夹不存在")
+    target = root / name
+    if target.exists():
+        raise ValueError(f"已存在同名的文件或文件夹：{name}")
+    target.mkdir()
+    return {"path": str(target)}
+
+
 def browse(path: str = "", files: bool = False) -> dict[str, Any]:
     root = Path(path).expanduser().resolve() if path else Path.home()
     if not root.is_dir():

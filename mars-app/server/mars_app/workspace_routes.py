@@ -30,6 +30,11 @@ class ContractBody(BaseModel):
     environment: Literal["local", "remote"] | None = None
 
 
+class FolderBody(BaseModel):
+    parent: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=255)
+
+
 class DraftBody(BaseModel):
     run_id: str
     contract_yaml: str
@@ -116,6 +121,10 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     @router.get("/filesystem")
     def filesystem(path: str = "", files: bool = False):
         return projects.browse(path, files)
+
+    @router.post("/filesystem/folder")
+    def make_folder(body: FolderBody):
+        return projects.make_folder(body.parent, body.name)
 
     @router.get("/project/overview")
     def overview():

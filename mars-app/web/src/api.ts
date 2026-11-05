@@ -597,6 +597,7 @@ export const api = {
     post<EpochInfo>('/api/steps-per-epoch', { candidate_dir, overrides }),
   moveProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/location`, { path, config: {} }),
   projectPreflight: (path: string, config: ProjectConfig) => post<{ checks: PreflightCheck[] }>('/api/projects/preflight', { path, config }),
+  makeFolder: (parent: string, name: string) => post<{ path: string }>('/api/filesystem/folder', { parent, name }),
   folders: (path = '', files = false) => request<FolderEntries>(`/api/filesystem?path=${encodeURIComponent(path)}&files=${files}`),
   overview: () => request<ProjectOverview>('/api/project/overview'),
   artifacts: () => request<Artifact[]>('/api/artifacts'),

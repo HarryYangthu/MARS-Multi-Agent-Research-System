@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mars_app import library
+from mars_app import library, projects
 from mars_app.launcher import validate_contract
 from mars_app.projects import ProjectStore, saved_events
 
@@ -171,3 +171,13 @@ def test_moving_a_project_keeps_everything_and_reregisters(tmp_path: Path):
         store.move(moved["id"], str(tmp_path / "occupied"))
     with pytest.raises(ValueError):
         store.move("none", str(tmp_path / "b"))  # no project selected: nothing to move
+
+
+def test_make_folder_creates_one_new_folder_and_refuses_bad_names(tmp_path: Path) -> None:
+    made = projects.make_folder(str(tmp_path), " 新项目 ")
+    assert Path(made["path"]) == (tmp_path / "新项目").resolve() and Path(made["path"]).is_dir()
+    for bad in ("新项目", "", "..", ".hidden", "a/b", "a\\b"):
+        with pytest.raises(ValueError):
+            projects.make_folder(str(tmp_path), bad)
+    with pytest.raises(ValueError):
+        projects.make_folder(str(tmp_path / "missing"), "x")

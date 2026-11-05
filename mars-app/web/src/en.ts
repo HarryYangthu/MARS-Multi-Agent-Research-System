@@ -737,4 +737,6 @@ export const EN: Record<string, string> = {
   "改动的基线部分": "Changed baseline parts",
   "新增能力": "Added capability",
   "约束论证": "Constraint argument",
+  "新建文件夹": "New folder",
+  "新文件夹名称": "New folder name",
 };
