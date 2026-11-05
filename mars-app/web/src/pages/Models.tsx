@@ -5,9 +5,9 @@ import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 
 const ROLE_INFO: Record<string, string> = {
-  strong: '分析、提方案、辩论、诊断决策：低频高价值（内网 GLM-5.x）',
-  fast: '检索规划、阅读摘要、证据卡：SH model1 / model2',
-  coder: 'codingagent 编码用：必须支持原生工具调用',
+  strong: '分析、提方案、辩论、诊断决策：调用少、要求高，用最强的模型',
+  fast: '检索规划、阅读摘要、证据卡：调用多，用快而便宜的模型',
+  coder: '编码 Agent 用：必须支持原生工具调用',
 };
 const THINKING_LABEL: Record<string, string> = {
   none: '不传开关', zhipu_enabled: 'thinking.type=enabled', zhipu_disabled: 'thinking.type=disabled', template_enable_false: 'enable_thinking=false', template_enable_true: 'enable_thinking=true',

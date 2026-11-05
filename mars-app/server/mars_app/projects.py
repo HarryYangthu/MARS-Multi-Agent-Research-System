@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 import yaml
 
-from mars_app import artifacts
+from mars_app import artifacts, scaffold
 
 selected: ContextVar[dict[str, Any] | None] = ContextVar("mars_project", default=None)
 SOURCE_EXTENSIONS = {".md", ".txt", ".pdf"}
@@ -156,7 +156,7 @@ class ProjectStore:
 
     @staticmethod
     def materialize(root: Path, sources: list[str]) -> list[str]:
-        """Archive references by original name. Code/data repositories are only referenced, never copied."""
+        """Archive background material into context/ by original name (code and data are brought in by scaffold)."""
         jobs: list[tuple[Path, Path]] = []
         context = root / "context"
         if not context.resolve().is_relative_to(root.resolve()):
@@ -212,13 +212,25 @@ class ProjectStore:
             if manifest.exists() and not opening:
                 raise ValueError("这里已有一个项目，请使用打开已有文件夹")
             if not manifest.exists():
+                copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", True))
                 cleaned = self.clean_config({"name": root.name, **config})
-                root.mkdir(parents=True, exist_ok=True)
-                (root / ".mars").mkdir(exist_ok=True)
-                for folder in self.FOLDERS:
-                    (root / folder).mkdir(exist_ok=True)
-                cleaned["context_sources"] = self.materialize(root, cleaned.get("context_sources", []))
-                manifest.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                if not opening and any(line["status"] == "error" for line in scaffold.plan(root, cleaned, copy_repo, copy_data)):
+                    raise ValueError("磁盘空间不足以复制代码和数据，请改成引用原位置")
+                fresh = not root.exists()
+                try:
+                    root.mkdir(parents=True, exist_ok=True)
+                    (root / ".mars").mkdir(exist_ok=True)
+                    for folder in self.FOLDERS:
+                        (root / folder).mkdir(exist_ok=True)
+                    if not opening:
+                        cleaned = scaffold.bring_in(root, cleaned, copy_repo, copy_data)
+                    cleaned = scaffold.skeleton(root, cleaned)
+                    cleaned["context_sources"] = self.materialize(root, cleaned.get("context_sources", []))
+                    manifest.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                except Exception:
+                    if fresh:  # a half-made folder of our own is removed; an existing folder keeps its files
+                        shutil.rmtree(root, ignore_errors=True)
+                    raise
             pid = hashlib.sha256(str(root).encode()).hexdigest()[:16]
             rows = [r for r in self._records() if r.get("id") != pid]
             self._write_records([{"id": pid, "path": str(root)}, *rows])
@@ -247,7 +259,7 @@ class ProjectStore:
                 tmp.replace(path)
         return self.get(pid)
 
-    FOLDERS = ("context", "tasks", "runs", "reports", "workspace")
+    FOLDERS = scaffold.FOLDERS
 
     def move(self, pid: str, target: str) -> dict[str, Any]:
         """Change a project's location: the whole folder moves (.mars/project_id included), so its runs, caches and
@@ -276,6 +288,7 @@ class ProjectStore:
         return self.get(new_pid)
 
     def preflight(self, path: str, config: dict[str, Any]) -> list[dict[str, str]]:
+        copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", True))
         config = self.clean_config(config)
         checks = []
         def check(key: str, title: str, status: str, detail: str):
@@ -324,8 +337,12 @@ class ProjectStore:
             check(f"source-{i}", "背景资料", "pass" if target.exists() else "error", str(target))
         check("engine", "研究执行连接", "pass" if self.executable() else "warn",
               "内核支持独立项目执行；启动前仍会核验实际绑定。" if self.executable() else "当前内核不支持独立项目执行。")
-        check("evaluation", "评测声明", "warn", "创建后在 .mars/project.yaml 中声明 evaluate、metrics（及可选的 checks），"
-              "并把评测脚本放进 .mars/pack/；声明完整后项目才能执行。格式见 mars-core/docs/项目接口.md。")
+        checks.extend(scaffold.plan(project_root, config, copy_repo, copy_data))
+        if (project_root / ".mars/pack").is_dir():
+            check("evaluation", "评测脚本", "pass", "使用项目已有的 .mars/pack/")
+        else:
+            check("evaluation", "评测脚本", "warn", "创建时生成 .mars/pack/evaluate.py 骨架和 tasks/research.yaml 模板；"
+                  "把骨架里的 TODO 换成你的训练和评测后，项目才能执行。格式见 mars-core/docs/项目接口.md。")
         check("models", "模型与远程连接", "warn", "此次只做本地文件预检；连接测试请在模型连接页中手动执行，不会自动调用模型或训练。")
         return checks
 

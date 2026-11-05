@@ -226,6 +226,8 @@ export interface ProjectConfig {
   datasets?: { name: string; config: string; data: string }[];
   context_sources?: string[];
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
+  copy_repo?: boolean;  // new project only: clone the repository into code/ (default) instead of referencing it
+  copy_data?: boolean;  // new project only: copy the data into data/ (default)
   model_mode?: string;
 }
 

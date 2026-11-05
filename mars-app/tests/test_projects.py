@@ -181,3 +181,46 @@ def test_make_folder_creates_one_new_folder_and_refuses_bad_names(tmp_path: Path
             projects.make_folder(str(tmp_path), bad)
     with pytest.raises(ValueError):
         projects.make_folder(str(tmp_path / "missing"), "x")
+
+
+def _source_repo(path: Path) -> Path:
+    import subprocess
+    (path / "configs").mkdir(parents=True)
+    (path / "model.py").write_text("x = 1\n")
+    (path / "configs/a.yaml").write_text("width: 8\n")
+    for args in (["init", "-q", "-b", "main"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"],
+                 ["branch", "exp"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True)
+    return path
+
+
+def test_new_project_brings_code_and_data_in_and_writes_a_skeleton(tmp_path: Path) -> None:
+    repo = _source_repo(tmp_path / "src repo")
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw/a.csv").write_text("1,2\n")
+    store = ProjectStore(tmp_path / "app", tmp_path / "core")
+    config = {"name": "研究", "repo": {"path": str(repo), "ref": "exp", "editable_files": ["model.py"]},
+              "datasets": [{"name": "a", "data": str(tmp_path / "raw/a.csv"), "config": str(repo / "configs/a.yaml")}]}
+    lines = {c["key"]: c for c in store.preflight(str(tmp_path / "proj"), config)}
+    assert lines["copy-repo"]["status"] == "pass" and "copy-data-a" in lines and lines["evaluation"]["status"] == "warn"
+    project = store.create(str(tmp_path / "proj"), config)
+    root, cfg = Path(project["path"]), project["config"]
+    assert cfg["repo"]["path"] == "code/src repo" and (root / "code/src repo/model.py").is_file()
+    assert cfg["datasets"] == [{"name": "a", "config": "configs/a.yaml", "data": "data/a.csv"}] and (root / "data/a.csv").is_file()
+    import subprocess
+    assert subprocess.run(["git", "-C", str(root / "code/src repo"), "rev-parse", "--verify", "exp"], capture_output=True).returncode == 0
+    assert (root / ".mars/pack/evaluate.py").is_file() and cfg["metrics"]["primary"] == "score" and "{pack}" in cfg["evaluate"]["command"]
+    assert (root / "tasks/research.yaml").is_file() and all((root / f).is_dir() for f in ("code", "data", "runs", "workspace"))
+    assert project["config"]["datasets"][0]["data"] == "data/a.csv"
+    # referencing in place copies nothing
+    kept = store.create(str(tmp_path / "proj2"), {**config, "name": "b", "copy_repo": False, "copy_data": False})
+    assert kept["config"]["repo"]["path"] == str(repo) and not any((Path(kept["path"]) / "code").iterdir())
+
+
+def test_skeleton_evaluate_reports_what_to_do(tmp_path: Path) -> None:
+    import subprocess, sys
+    from mars_app import scaffold
+    scaffold.skeleton(tmp_path, {})
+    out = subprocess.run([sys.executable, str(tmp_path / ".mars/pack/evaluate.py"), "--data", "x", "--output", str(tmp_path / "o"),
+                          "--config", "", "--overrides", ""], capture_output=True, text=True)
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {"ok": False, "error": "还没有实现评测：请编辑 .mars/pack/evaluate.py"}
