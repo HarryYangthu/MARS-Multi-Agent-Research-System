@@ -194,6 +194,8 @@ class LLM:
     def _sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + max(0, seconds)
         while True:
+            if getattr(self, "cancel_check", None):
+                self.cancel_check()
             request_stop = getattr(self._local, "cancel_event", None)
             if self.stop_event.is_set() or (request_stop and request_stop.is_set()):
                 raise ModelStopped("model call stopped")
@@ -360,6 +362,8 @@ class LLM:
     def chat(self, role: str, messages: list[dict[str, Any]], *, tag: str = "",
              cancel_event: threading.Event | None = None, **params: Any) -> dict[str, Any]:
         """Shared entry for research, standalone tasks and the coding-agent gateway (including native tools)."""
+        if getattr(self, "before_call", None):
+            self.before_call()
         chain = [role] + ([self.fallbacks[role]] if role in self.fallbacks else [])
         self.deployment(role)  # primary configuration/credentials fail before entering recovery
         self._local.cancel_event = cancel_event

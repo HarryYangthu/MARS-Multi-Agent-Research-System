@@ -231,7 +231,8 @@ class StartRequest(BaseModel):
 
 
 class ApprovalRequest(BaseModel):
-    approve: list[str]
+    approve: list[str] | bool
+    approval_id: str | None = None
 
 
 @app.get("/api/health")
@@ -510,6 +511,11 @@ def _pending(run_id: str) -> dict[str, Any] | None:
     """The approval the run is parked at, per api.status() (phase awaiting_approval + pending_approval)."""
     run_dir = _run_dir(run_id)
     status = _status(_api() if _connected() else None, run_id)
+    node = status.get("pending_node")
+    if node:
+        if node["kind"] != "proposals":
+            return {"node": node, "kind": node["kind"]}
+        return {**artifacts.approval(run_dir, status["step1_round"], node["payload"]["choices"], artifacts.contract(run_dir)), "node": node, "kind": "proposals"}
     if status.get("phase") != "awaiting_approval" or not status.get("step1_round"):
         return None
     return artifacts.approval(run_dir, status["step1_round"], status.get("pending_approval") or [],
@@ -550,6 +556,11 @@ def approve(run_id: str, body: ApprovalRequest) -> dict[str, Any]:
     pending = _pending(run_id)
     if pending is None:
         raise HTTPException(409, "这个运行当前没有等待确认的方案")
+    if pending.get("node"):
+        answer = {"approve": body.approve} if isinstance(body.approve, bool) else body.approve
+        return _control(lambda: _api().approve_research(run_id, answer, approval_id=body.approval_id) or {"run_id": run_id})
+    if isinstance(body.approve, bool):
+        raise HTTPException(400, "此节点需要选择方案")
     selection = [s.strip() for s in body.approve if s.strip()]
     problems = artifacts.validate_selection(selection, pending)  # the core's handoff fails on unknown ids
     if problems:
@@ -561,6 +572,35 @@ def approve(run_id: str, body: ApprovalRequest) -> dict[str, Any]:
         return {"run_id": run_id, "approve": selection, "round": pending["round"]}
 
     return _control(answer)
+
+
+class ResearchControlRequest(BaseModel):
+    action: str
+    text: str = ""
+    family: str = ""
+    paused: bool = True
+    candidate: str = ""
+    budget: dict[str, float | int | None] = Field(default_factory=dict)
+    mode: str = "key"
+    timeout_hours: float | None = None
+
+
+@app.post("/api/runs/{run_id}/control")
+def research_control(run_id: str, body: ResearchControlRequest) -> dict[str, Any]:
+    _run_dir(run_id)
+    api = _api()
+    actions = {
+        "note": lambda: api.research_note(run_id, body.text, body.family),
+        "pause": lambda: api.pause_family(run_id, body.family, body.paused),
+        "continue": lambda: api.continue_candidate(run_id, body.candidate),
+        "proposal": lambda: api.add_proposal(run_id, body.text),
+        "budget": lambda: api.set_budget(run_id, body.budget),
+        "mode": lambda: api.set_approval(run_id, body.mode, body.timeout_hours),
+        "stop": lambda: api.stop_research(run_id),
+    }
+    if body.action not in actions:
+        raise HTTPException(400, "未知研究操作")
+    return _control(lambda: actions[body.action]() or {"run_id": run_id, "saved": True})
 
 
 # ----- hyperparameter search (Optuna over api.evaluate overrides) -----

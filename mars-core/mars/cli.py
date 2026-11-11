@@ -97,9 +97,7 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
         pending = graph.get_state(config).tasks
         interrupts = [i.value for t in pending for i in (t.interrupts or [])]
         if interrupts:
-            typer.echo("\n等待人工确认：\n" + interrupts[0]["ranking"])
-            ids = [row.split()[0] for row in interrupts[0]["ranking"].splitlines() if row.strip()]
-            typer.echo(f"\n确认后运行：mars resume {run_dir.name} --approve {','.join(ids[:2])}")
+            typer.echo(json.dumps(interrupts[0], ensure_ascii=False, indent=1))
         else:
             typer.echo(f"\n结束：{result.get('outcome')}；报告：{run_dir / 'report.md'}")
         return result
@@ -269,6 +267,83 @@ def jobs_stop(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False,
     from mars import api
     api.stop(job_id, project_root=ctx.obj["project_root"])
     _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
+
+
+research_app = typer.Typer(help="自主研究", add_completion=False)
+app.add_typer(research_app, name="research")
+
+
+@research_app.command("start")
+def research_start(ctx: typer.Context, task: Path, run_id: str = "", json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    result = api.start_run(_given(ctx, task), run_id, environment=ctx.obj["environment"], project_root=ctx.obj["project_root"])
+    _job_output({"run_id": result}, json_)
+
+
+@research_app.command("status")
+def research_status(ctx: typer.Context, run_id: str, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    _job_output(api.status(run_id, project_root=ctx.obj["project_root"]), json_)
+
+
+@research_app.command("approve")
+def research_approve(ctx: typer.Context, run_id: str, ids: str = typer.Option("", "--ids"),
+                     reject: bool = False, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    answer = [p.strip() for p in ids.split(",") if p.strip()] if ids else {"approve": not reject}
+    api.approve_research(run_id, answer, project_root=ctx.obj["project_root"])
+    _job_output({"run_id": run_id, "answer": answer}, json_)
+
+
+@research_app.command("note")
+def research_note(ctx: typer.Context, run_id: str, text: str, family: str = "", json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    api.research_note(run_id, text, family, project_root=ctx.obj["project_root"])
+    _job_output({"run_id": run_id, "saved": True}, json_)
+
+
+@research_app.command("pause")
+def research_pause(ctx: typer.Context, run_id: str, family: str, resume: bool = False, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    api.pause_family(run_id, family, not resume, project_root=ctx.obj["project_root"])
+    _job_output({"family": family, "paused": not resume}, json_)
+
+
+@research_app.command("continue")
+def research_continue(ctx: typer.Context, run_id: str, candidate: str, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    api.continue_candidate(run_id, candidate, project_root=ctx.obj["project_root"])
+    _job_output({"candidate": candidate}, json_)
+
+
+@research_app.command("proposal")
+def research_proposal(ctx: typer.Context, run_id: str, text: str, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    api.add_proposal(run_id, text, project_root=ctx.obj["project_root"])
+    _job_output({"saved": True}, json_)
+
+
+@research_app.command("budget")
+def research_budget(ctx: typer.Context, run_id: str, set_: list[str] = typer.Option(..., "--set"), json_: bool = typer.Option(False, "--json")):
+    import yaml
+    from mars import api
+    values = {k: yaml.safe_load(v) for k, v in (item.split("=", 1) for item in set_)}
+    api.set_budget(run_id, values, project_root=ctx.obj["project_root"])
+    _job_output({"budget": values}, json_)
+
+
+@research_app.command("mode")
+def research_mode(ctx: typer.Context, run_id: str, mode: str, timeout_hours: float = None, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    api.set_approval(run_id, mode, timeout_hours, project_root=ctx.obj["project_root"])
+    _job_output({"approval_mode": mode}, json_)
+
+
+@research_app.command("stop")
+def research_stop(ctx: typer.Context, run_id: str, json_: bool = typer.Option(False, "--json")):
+    from mars import api
+    api.stop_research(run_id, project_root=ctx.obj["project_root"])
+    _job_output({"run_id": run_id, "stop": True}, json_)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import {
   AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
   datasetsLabel, Hint, eventText } from '../components/ui';
 import { useT } from '../prefs';
+import { ResearchPanel } from '../components/ResearchPanel';
 import { TaskBadge } from '../components/TaskBadge';
 import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
@@ -96,12 +97,12 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
 
   const act = async (action: 'resume' | 'stop') => {
     const prompt = action === 'stop'
-      ? t('停止运行 {id}？内核会结束它的训练、网关和编码进程，检查点保留，之后可以续跑。GPU 上已提交的那次训练会自己跑完。', { id })
+      ? t('停止研究 {id}？', { id })
       : t('从检查点续跑 {id}？', { id });
     if (!(await confirm(prompt))) return;
     setBusy(true);
     try {
-      await (action === 'stop' ? api.stop(id) : api.resume(id));
+      await (action === 'stop' ? (run?.kind === 'implement' ? api.stop(id) : api.researchControl(id, { action: 'stop' })) : api.resume(id));
       window.setTimeout(refresh, 1500);
     } catch (e) {
       setError((e as Error).message);
@@ -111,7 +112,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   };
 
   if (!run) return <div className="page">{error ? <ErrorNote error={error} /> : <p className="muted">{t('正在读取 {id}…', { id })}</p>}</div>;
-  if (run.state === 'waiting_approval' || proposalRound) return <ApprovalWorkbench key={`${run.id}:${proposalRound ?? 'pending'}`} run={run} sidebarWidth={sidebarWidth} round={proposalRound ?? undefined} onDone={() => { setProposalRound(null); refresh(); }} />;
+  if ((run.state === 'waiting_approval' && (!run.pending_node || run.pending_node.kind === 'proposals')) || proposalRound) return <ApprovalWorkbench key={`${run.id}:${proposalRound ?? 'pending'}`} run={run} sidebarWidth={sidebarWidth} round={proposalRound ?? undefined} onDone={() => { setProposalRound(null); refresh(); }} />;
 
   const route = run.routes.find((r) => r.id === focus?.route) ?? null;
   const it = route?.iterations.find((x) => x.iteration === focus?.iteration) ?? null;
@@ -147,6 +148,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       </div>
       {error && <ErrorNote error={error} />}
       <AlertList alerts={run.alerts} />
+      {run.kind !== 'implement' && <ResearchPanel run={run} refresh={refresh} />}
       <div className="tabs" role="tablist">
         {TABS.filter(([key]) => key !== 'followups' || Boolean(run.followups?.length)).map(([key, label]) => (
           <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'tab active' : 'tab'} onClick={() => setTab(key)}>
@@ -223,10 +225,10 @@ function Progress(props: {
   return (
     <div className="stack">
       <RunFlow run={run} />
-      {run.routes.length > 0 && <Narrative run={run} goal={goal} />}
+      {run.routes.length > 0 && !run.result_level && <Narrative run={run} goal={goal} />}
       {run.routes.length > 0 && (
         <section className="stack" style={{ gap: 8 }}>
-          <div className="section-head"><h2>{t('进化路线')}</h2></div>
+          <div className="section-head"><h2>{t('家族')}</h2></div>
           <div className="route-chips">
             {run.routes.map((r) => (
               <button key={r.id} type="button" className={r.id === focus?.route ? 'route-chip on' : 'route-chip'}
@@ -248,7 +250,7 @@ function Progress(props: {
                   <button key={x.iteration} type="button" onClick={() => setFocus({ route: route.id, iteration: x.iteration })}
                     className={`iter-btn${x.iteration === it?.iteration ? ' on' : ''}${reachedVerify(x) ? ' verify' : ''}`}
                     title={x.summary}>
-                    {x.iteration}{x.verify_passed === false ? ' ✕' : x.screen_passed ? ' ✓' : ''}
+                    {x.iteration}{x.result_level === 'acceptable' ? ' ≈' : x.result_level === 'expected' ? ' ✓' : x.verify_passed === false ? ' ✕' : x.screen_passed ? ' ✓' : ''}
                   </button>
                 ))}
               </div>
@@ -351,8 +353,8 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>): 
     detail: verified
       ? t('门槛指标最多差于基线 {a}', { a: pair(verifyGap(it), 4, true) })
       : it.screen_passed && running ? t('进行中') : t('未进行'),
-    meta: verified ? (it.verify_passed ? t('通过') : t('未通过')) : '',
-    mark: verified ? (it.verify_passed ? 'good' : 'bad') : it.screen_passed && running ? 'info' : 'none',
+    meta: verified ? (it.result_level ? t(({ expected: '达到期望', acceptable: '落在可接受范围', not_reached: '未达到' })[it.result_level]) : it.verify_passed ? t('通过') : t('未通过')) : '',
+    mark: verified ? (it.result_level === 'acceptable' ? 'info' : it.verify_passed ? 'good' : 'bad') : it.screen_passed && running ? 'info' : 'none',
   });
   const verdict = it.verdict ? t(VERDICT[it.verdict] ?? it.verdict) : null;
   list.push({

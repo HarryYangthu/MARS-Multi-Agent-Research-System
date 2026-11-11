@@ -20,7 +20,7 @@ const SCENARIOS: { id: Scenario; when: string; name: string; what: string; time:
   { id: 'hpo', when: '结构不变，只调训练配置', name: '超参寻优', what: '在可修改的训练配置范围内搜索超参数。', time: '每次试验一次训练', href: '#/hpo/new' },
   { id: 'rsi', when: '只有目标和约束', name: '自主研究', what: '调研、提方案、辩论评审，再逐轮进化。', time: '1 小时以上', href: '#/research' },
 ];
-type MetricGate = { metric: string; max_worse?: number };
+type MetricGate = { metric: string; max_worse?: number; acceptable?: number };
 type CheckGate = { check: string; field: string; max?: number; min?: number; stop?: boolean };
 type Targets = { gates?: MetricGate[]; checks?: CheckGate[] };
 type Spec = Record<string, unknown> & { id?: string; title?: string; objective?: string; targets?: Targets; budget?: Record<string, unknown>; constraints?: string[] };
@@ -37,7 +37,12 @@ function MarginInput({ label, unit, value, onChange }: { label: string; unit?: s
     <input type="number" min={0} step="any" value={Math.abs(value)} onChange={(e) => onChange((improve ? -1 : 1) * Math.abs(Number(e.target.value)))} />
     {unit && <span className="muted">{unit}</span>}</span></label>;
 }
-const BUDGETS = [['proposers', '独立提案数'], ['routes', '进化路线数'], ['max_iterations_per_route', '每条路线最多轮数'], ['max_step1_rounds', '提方案轮数上限'], ['research_sources', '精读文献数上限'], ['codingagent_minutes', '每轮编码时间（分钟）']];
+const BUDGETS = [['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['codingagent_minutes', '每轮编码时间（分钟）']];
+
+export function researchBudgetValue(budget: Record<string, unknown> | undefined, key: string): number {
+  const defaults: Record<string, unknown> = { max_rounds: budget?.max_iterations_per_route ?? 1000000, max_families: 8 };
+  return num(budget?.[key] ?? defaults[key], 1);
+}
 
 export function NewRun({ scenario = 'refine' }: { scenario?: Scenario }) {
   const t = useT();
@@ -110,7 +115,9 @@ function ResearchForm() {
       const missing = await missingModels();
       if (missing.length) throw new Error(t('模型还没配置好，启动后会立刻失败：{p}。请先到“设置 → 模型连接”补全。', { p: missing.map((m) => t(m.text, m.params)).join('；') }));
       if (!(await confirm(t('启动运行 {id}？这会真实调用模型并在所选环境中训练，按研究约定的预算消耗资源。', { id: runId })))) return;
-      const result = await api.start(runId.trim(), checked.yaml, humanApproval);
+      const approvalMode = String(checked.contract.approval_mode ?? (humanApproval ? 'key' : 'ai'));
+      const launch = await api.checkContract({ contract: { ...checked.contract, approval_mode: approvalMode }, environment: execution.environment });
+      const result = await api.start(runId.trim(), launch.yaml, approvalMode !== 'ai');
       writeLocal(draftKey, null); await openStartedRun(result.run_id);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
@@ -128,7 +135,8 @@ function ResearchForm() {
     setPreset(value);
     if (value === 'custom') return;
     const templateBudget = templates.find((x) => x.name === chosen)?.contract.budget as Record<string, unknown> | undefined;
-    patch({ budget: { ...spec?.budget, ...templateBudget, ...(value === 'quick' ? { routes: 1, max_iterations_per_route: 3 } : {}) } });
+    patch({ budget: { ...spec?.budget, ...templateBudget, max_rounds: researchBudgetValue(templateBudget, 'max_rounds'),
+      max_families: researchBudgetValue(templateBudget, 'max_families'), ...(value === 'quick' ? { routes: 1, max_rounds: 3 } : {}) } });
   };
   if (!spec) return error ? <ErrorNote error={error} /> : <p className="muted">{t('正在读取…')}</p>;
   return <div className="research-layout">
@@ -147,9 +155,9 @@ function ResearchForm() {
         {(spec.constraints ?? []).map((value, i) => <div className="path-bar" key={i}><textarea rows={2} value={value} aria-label={t('约束 {n}', { n: i + 1 })} onChange={(e) => patch({ constraints: spec.constraints?.map((s, n) => n === i ? e.target.value : s) })} /><button type="button" aria-label={t('移除约束')} onClick={() => patch({ constraints: spec.constraints?.filter((_, n) => n !== i) })}>×</button></div>)}
         <button type="button" onClick={() => patch({ constraints: [...(spec.constraints ?? []), ''] })}>+ {t('添加约束')}</button>
         <h3>{t('预算')}</h3><div className="pills" role="group" aria-label={t('预算')}>{[['quick', '快速试探'], ['standard', '标准'], ['custom', '自定义']].map(([key, label]) => <button type="button" key={key} aria-pressed={preset === key} className={preset === key ? 'on' : ''} onClick={() => applyPreset(key)}>{t(label)}</button>)}</div>
-        <div className="target-grid">{BUDGETS.map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={1} step={1} value={Number(spec.budget?.[key] ?? 1)} onChange={(e) => { patch({ budget: { ...spec.budget, [key]: Number(e.target.value) } }); setPreset('custom'); }} /></label>)}</div>
+        <div className="target-grid">{BUDGETS.map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={1} step={1} value={researchBudgetValue(spec.budget, key)} onChange={(e) => { patch({ budget: { ...spec.budget, [key]: Number(e.target.value) } }); setPreset('custom'); }} /></label>)}</div>
       </>}
-      <label className="inline"><input type="checkbox" checked={humanApproval} onChange={(e) => setHumanApproval(e.target.checked)} />{t('Step1 结束后由我确认进入 Step2 的方案')}<Hint text="每次回到 Step1 都会再停一次；关闭后按评审排序自动选择。" /></label>
+      <label>{t('审批方式')}<select value={String(spec.approval_mode ?? (humanApproval ? 'key' : 'ai'))} onChange={(e) => { patch({ approval_mode: e.target.value }); setHumanApproval(e.target.value !== 'ai'); if (mode === 'yaml') setYaml((value) => /^approval_mode:/m.test(value) ? value.replace(/^approval_mode:[^\n]*/m, `approval_mode: ${e.target.value}`) : `${value}\napproval_mode: ${e.target.value}\n`); }}><option value="key">{t('关键节点审批')}</option><option value="step">{t('逐步审批')}</option><option value="ai">{t('AI 接管')}</option></select></label>
       <div className="wizard-footer"><a className="button" href="#/">{t('取消')}</a><div className="actions"><button type="button" disabled={busy || !runId.trim()} onClick={saveDraft}>{t('保存研究约定')}</button><button type="button" className="primary" disabled={busy || !execution.ready || !runId.trim() || !current?.connected} onClick={submit}>{busy ? t('正在检查…') : t('检查并启动')}</button></div></div>
     </div>
     <aside className="card launch-explainer"><h2>Model RSI</h2>

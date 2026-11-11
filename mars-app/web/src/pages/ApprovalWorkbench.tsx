@@ -6,6 +6,7 @@ import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
+import { ResearchPanel } from '../components/ResearchPanel';
 import { Step1StoryView, type Step1Story } from '../components/EvolutionStory';
 
 export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { run: RunDetail; onDone: () => void; round?: string; sidebarWidth?: number }) {
@@ -56,6 +57,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
       <a className="back-link" href="#/">← {t('返回首页')}</a>
       <div className="wb-meta"><strong className="mono">{run.id}</strong><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}</div>
       <h1 className="wb-title">{run.title}</h1>
+      {!round && <ResearchPanel run={run} refresh={onDone} />}
       {error && <ErrorNote error={error} />}
       {pending && <div className="note note-warn"><strong>{t('研究暂停，等你确认进入进化的方案。')}</strong><Hint text="确认之前不会开始编码和 GPU 训练。" /></div>}
       <RunFlow run={run} />

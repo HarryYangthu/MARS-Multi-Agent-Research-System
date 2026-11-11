@@ -1,4 +1,4 @@
-"""Step 2 — analysis-driven evolution of each handed-off proposal (one route per proposal).
+"""Step 2 — measured candidate evolution with project-wide parent selection.
 
 Per iteration: CodingAgent implements one change in an isolated candidate branch → scope and project checks with repair
 turns → commit → measure-time checks and their gates → optional prequick → screen on every dataset against the seed
@@ -12,34 +12,31 @@ import asyncio
 from contextlib import suppress
 import json
 import os
+import copy
+import random
 import shlex
 import shutil
 import statistics
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import ConfigDict, create_model
+from pydantic import ConfigDict, Field, create_model
 
 from mars.gateway import LocalGateway
 from mars.workspace import EvalJob, git, running_job, worse_by
 from mars.run import Run, render
-from mars.schemas import Decision, NextChange
+from mars.schemas import Decision, NextChange, Proposal, Suggestion
+from mars.archive import Archive, layers, merge_pair, select
+from mars.control import Budget, ResearchStopped, notes, read
+from mars.objectives import assess, field, gates as contract_gates, numeric
 from mars.codingagent import PermissionPolicy, CodingAgentSession
 
 ALLOWED_COMMANDS = ["python ", "python3 ", "git status", "git diff", "git log", "ls",
                     "cat ", "head ", "tail ", "grep ", "rg ", "sed -n", "wc ", "find ", "pytest"]
-
-
-def field(value: Any, path: str) -> list[Any]:
-    """Values at a dotted path; "*" matches every key of a mapping (e.g. layers.*.size)."""
-    items = [value]
-    for part in path.split("."):
-        items = [v for item in items if isinstance(item, dict)
-                 for v in (item.values() if part == "*" else [item[part]] if part in item else [])]
-    return items
 
 
 def check_gates(gates: list[dict[str, Any]], results: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -61,6 +58,8 @@ class Evolver:
         self.metrics = self.kernel.metrics
         self.primary = self.metrics["primary"]
         self._baseline_lock = threading.Lock()
+        self.ledger = Budget(run)
+        self.archive = Archive(run)
 
     def _worse(self, name: str, candidate: float, baseline: float) -> float:
         return round(worse_by(self.metrics["fields"][name], candidate, baseline), 4)
@@ -78,7 +77,7 @@ class Evolver:
         summary = {}
         if stage == "screen":
             s = self.budget["screen"]
-            results = self.kernel.evaluate_many([EvalJob(base, d, s["steps"], seed, baseline=True, label=self._label("baseline", None, stage))
+            results = self.ledger.evaluate_many([EvalJob(base, d, s["steps"], seed, baseline=True, label=self._label("baseline", None, stage))
                                                  for d in self.datasets for seed in s["seeds"]])
             for d in self.datasets:
                 runs = [r for r in results if r["dataset"] == d and r["ok"]]
@@ -90,13 +89,14 @@ class Evolver:
                 spread = 1.4826 * statistics.median(abs(v - median) for v in values)
                 summary[d] = {"metrics": {name: statistics.median(r["metrics"][name] for r in runs if isinstance(r["metrics"].get(name), (int, float)))
                                           for name in self.metrics["fields"] if any(isinstance(r["metrics"].get(name), (int, float)) for r in runs)},
+                              "metric_margins": {name: max(float(s.get("margin_floor", 0)), 2 * 1.4826 * statistics.median(abs(r["metrics"][name] - statistics.median(x["metrics"][name] for x in runs)) for r in runs)) for name in self.metrics["fields"] if all(numeric(r["metrics"].get(name)) for r in runs)},
                               "primary_seeds": values, "spread": round(spread, 4), "statistic": "median/MAD",
                               "outlier_seeds": [v for v in values if abs(v - median) > max(3 * spread, 1e-12) and spread > 0],
                               "margin": round(max(float(s.get("margin_floor", 0.0)), 2 * spread), 4), "run_dir": runs[0]["run_dir"],
                               "plots": runs[0].get("plots", [])}
         else:
             v = self.budget["verify"]
-            for r in self.kernel.evaluate_many([EvalJob(base, d, v["steps"], v["seed"], baseline=True, label=self._label("baseline", None, stage))
+            for r in self.ledger.evaluate_many([EvalJob(base, d, v["steps"], v["seed"], baseline=True, label=self._label("baseline", None, stage))
                                                 for d in self.datasets]):
                 if not r["ok"]:
                     raise RuntimeError(f"完整基线在数据集 {r['dataset']} 上评测失败：{r.get('error')}")
@@ -236,12 +236,14 @@ class Evolver:
         return {name: self._worse(name, result["metrics"][name], reference[name])
                 for name in self.metrics["fields"] if isinstance(result["metrics"].get(name), (int, float)) and name in reference}
 
-    def _measure(self, route: dict[str, Any], workdir: Path, tag: str, task: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _measure(self, route: dict[str, Any], workdir: Path, tag: str, task: dict[str, Any] | None = None, *, defer_verify: bool = False) -> dict[str, Any]:
         task = task or {}
         evidence: dict[str, Any] = {}
         checks = self.kernel.checks(workdir, "measure")
-        gates = check_gates(self.targets.get("checks") or [], checks)
+        gates = check_gates([g for g in contract_gates(self.targets, self.primary) if "check" in g and "acceptable" not in g], checks)
         evidence["checks"], evidence["check_gates"] = checks, gates
+        checkpoint = f"step2/{route['id']}/{tag}/measurement.json"
+        self.run.save(checkpoint, evidence)
         if gates["stop"]:
             evidence["stopped_at"] = "checks"
             return evidence
@@ -249,19 +251,20 @@ class Evolver:
             evidence["diagnostics"] = [self._diagnose(workdir, d) for d in task["diagnostics"]]
         pq = self.budget.get("prequick")
         if pq:
-            pre = self.kernel.evaluate(EvalJob(workdir, pq["dataset"], pq["steps"], 2026, label=self._label(route["id"], tag, "prequick"), checks=checks))
+            pre = self.ledger.evaluate(EvalJob(workdir, pq["dataset"], pq["steps"], 2026, label=self._label(route["id"], tag, "prequick"), checks=checks))
             rows = [{**g, "value": (pre.get("metrics") or {}).get(g["metric"])} for g in pq.get("gates") or []]
             for row in rows:
                 row["ok"] = isinstance(row["value"], (int, float)) and ("max" not in row or row["value"] <= row["max"]) and ("min" not in row or row["value"] >= row["min"])
             evidence["prequick"] = {"ok": pre["ok"], "error": pre.get("error"), "metrics": pre.get("metrics"),
                                     "curve": pre.get("curve", []), "gates": rows, "passed": bool(pre["ok"] and all(r["ok"] for r in rows)),
                                     "run_dir": pre["run_dir"], "plots": pre.get("plots", [])}
+            self.run.save(checkpoint, evidence)
             if not evidence["prequick"]["passed"]:
                 evidence["stopped_at"] = "prequick"
                 return evidence
         s = self.budget["screen"]
         screen_base = self.baseline("screen")
-        results = self.kernel.evaluate_many([EvalJob(workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"), checks=checks)
+        results = self.ledger.evaluate_many([EvalJob(workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"), checks=checks)
                                              for d in self.datasets])
         screen, passed = {}, True
         for r in results:
@@ -277,37 +280,66 @@ class Evolver:
                                     "curve_tail": r.get("curve", [])[-5:], "info": r.get("info"), "run_dir": r["run_dir"], "plots": r.get("plots", [])}
             passed &= ok
         evidence["screen"], evidence["screen_passed"] = screen, passed
+        self.run.save(checkpoint, evidence)
         first = next((x for x in screen.values() if x.get("run_dir")), None)
         auto = [{"name": name, "question": spec.get("description", "")} for name, spec in self.kernel.cfg["diagnostics"].items() if spec.get("auto")]
         if first and auto:
             evidence["auto_diagnostics"] = [self._diagnose(workdir, spec, first["run_dir"]) for spec in auto]
         # The screen is a short-budget proxy whose ranking can flip at full budget, so near-misses also get the full verify.
-        window = float(self.budget["verify"].get("window", 0.0))
-        near = bool(screen) and all("worse_by" in x and x["worse_by"][self.primary] <= max(x["margin"], window) for x in screen.values())
+        near = bool(screen) and all("worse_by" in x and x["worse_by"][self.primary] <= self._verify_window(x) for x in screen.values())
         if (passed or near) and gates["all"]:
-            evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), checks)
+            evidence["needs_verify"] = True
+            if not defer_verify:
+                evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), checks)
         evidence["plots"] = self._keep_plots(route["id"], tag, evidence)
         return evidence
+
+    def _verify_window(self, screen: dict) -> float:
+        bounds = [float(screen["margin"]), float(self.budget["verify"].get("window", 0.0))]
+        for gate in self.targets.get("gates", []):
+            if gate.get("metric") != self.primary:
+                continue
+            if "max_worse" in gate or not any(name in gate for name in ("min", "max")):
+                bounds.append(float(gate.get("acceptable", gate.get("max_worse", 0.0))))
+            else:
+                for name in ("min", "max"):
+                    if name in gate:
+                        bounds.append(self._worse(self.primary, gate.get("acceptable", gate[name]), screen["baseline_metrics"][self.primary]))
+        return max(bounds)
 
     def _verify(self, workdir: Path, label: dict[str, Any] | None = None, checks: dict | None = None) -> dict[str, Any]:
         v = self.budget["verify"]
         base = self.baseline("verify")
-        gates = self.targets.get("gates") or [{"metric": self.primary, "max_worse": 0.0}]
-        results = self.kernel.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks) for d in self.datasets])
-        report, passed = {}, True
-        for r in results:
-            b = base[r["dataset"]]
-            if not r["ok"]:
-                report[r["dataset"]] = {"ok": False, "error": r.get("error")}
-                passed = False
-                continue
-            worse = self._metric_rows(r, b["metrics"])
-            checks = {g["metric"]: g["metric"] in worse and worse[g["metric"]] <= float(g.get("max_worse", 0.0)) for g in gates}
-            report[r["dataset"]] = {"metrics": r["metrics"], "baseline_metrics": b["metrics"], "worse_by": worse, "gates": checks,
-                                    "passed": all(checks.values()), "run_dir": r["run_dir"], "plots": r.get("plots", [])}
-            passed &= all(checks.values())
-        report["passed"] = passed
-        return report
+        results = self.ledger.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks) for d in self.datasets])
+        report = {r["dataset"]: r for r in results}
+        assessment = assess(self.targets, self.metrics, report, checks or {}, base)
+        for d, item in report.items():
+            if item["ok"]:
+                item.update(baseline_metrics=base[d]["metrics"], worse_by=self._metric_rows(item, base[d]["metrics"]),
+                            gates={g["metric"]: g["expected"] for g in assessment["gates"] if "metric" in g},
+                            passed=assessment["level"] == "expected")
+        return {**report, "passed": all(r["ok"] for r in results) and assessment["level"] == "expected"}
+
+    def _confirm(self, workdir: Path, route: dict, record: dict) -> dict:
+        config = self.budget["verify"]
+        seed = int(config["seed"])
+        seeds = [seed, seed + 1, seed + 2]
+        base_results = self.ledger.evaluate_many([EvalJob(self.kernel.base, d, config["steps"], s, baseline=True,
+                    label=self._label("baseline", None, "confirm")) for d in self.datasets for s in seeds])
+        results = self.ledger.evaluate_many([EvalJob(workdir, d, config["steps"], s,
+                    label=self._label(route["id"], f"i{record['iteration']}", "confirm"), checks=record["evidence"].get("checks"))
+                    for d in self.datasets for s in seeds])
+
+        def median(items):
+            return {d: {"metrics": {m: statistics.median(r["metrics"][m] for r in items if r["dataset"] == d)
+                        for m in self.metrics["fields"] if all(numeric(r.get("metrics", {}).get(m)) for r in items if r["dataset"] == d)}}
+                    for d in self.datasets}
+
+        if not all(r["ok"] for r in [*base_results, *results]):
+            return {"passed": False, "seeds": seeds, "results": results, "baseline": base_results}
+        assessment = assess(self.targets, self.metrics, median(results), record["evidence"].get("checks", {}), median(base_results))
+        return {"passed": assessment["level"] == "expected", "seeds": seeds, "results": results,
+                "median": median(results), "baseline": median(base_results), "assessment": assessment}
 
     def _keep_plots(self, route_id: str, tag: str, evidence: dict[str, Any]) -> dict[str, str]:
         """Keep image paths, including nested directories, without interpreting file names."""
@@ -333,144 +365,205 @@ class Evolver:
                         shutil.copyfile(source, target)
         return kept
 
-    # ---------- the route loop ----------
+    # ---------- candidate slots; families carry history and sampling weight ----------
     def _history_brief(self, route: dict[str, Any]) -> list[dict[str, Any]]:
-        brief = []
-        for item in route["history"]:
-            e = item.get("evidence", {})
-            brief.append({"iteration": item["iteration"], "change": item["task"].get("summary", "")[:300],
-                          "implemented": item["implementation"]["ok"], "stopped_at": e.get("stopped_at"),
-                          "failed_check_gates": [{k: g[k] for k in ("check", "field", "values")} for g in (e.get("check_gates") or {}).get("gates", []) if not g["ok"]],
-                          "screen_worse_by": {d: x.get("worse_by") for d, x in e.get("screen", {}).items()},
-                          "verify_worse_by": {d: x.get("worse_by") for d, x in e.get("verify", {}).items() if isinstance(x, dict)},
-                          "diagnostics": [{k: v for k, v in x.items() if k in ("name", "args", "result", "error")}
-                                          for x in e.get("diagnostics", [])],
-                          "decision": item.get("decision", {}).get("verdict"),
-                          "assessment": item.get("decision", {}).get("mechanism_assessment", "")[:300]})
-        return brief
+        return [{"iteration": item["iteration"], "card": item.get("decision", {}).get("card", ""),
+                 "record": f"step2/{route['id']}/i{item['iteration']}/record.json"} for item in route["history"][-5:]]
+
+    def _remaining(self, iteration: int) -> int:
+        limits = self.ledger.snapshot()["limits"]
+        completed = len(list((self.run.run_dir / "step2/rounds").glob("r*.json"))) or iteration
+        return int(limits.get("max_rounds", limits.get("max_iterations_per_route", 1000000))) - completed
 
     def new_route(self, package: dict[str, Any]) -> dict[str, Any]:
-        return {"id": package["id"], "proposal": package["proposal"], "iteration": 0, "parent": "mars/base",
-                "best": None, "history": [], "status": "active", "refuted_streak": 0}
+        return {"id": package["id"], "proposal": package["proposal"], "score": package.get("score"), "iteration": 0,
+                "parent": "mars/base", "best": None, "history": [], "status": "active", "refuted_streak": 0}
 
-    def step(self, route: dict[str, Any]) -> dict[str, Any]:
-        """Advance one route by exactly one iteration (idempotent per iteration via saved artifacts)."""
+    def _context(self, route: dict, parent: dict | None = None) -> dict:
+        directory = self.run.path(f"step2/{route['id']}/notes.jsonl").parent
+        notes_file, seen_file = directory / "notes.jsonl", directory / "notes.seen"
+        route_notes = [json.loads(line) for line in notes_file.read_text(encoding="utf-8").splitlines()] if notes_file.exists() else []
+        seen = int(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else 0
+        knowledge = [{"id": c["id"], "title": c["title"], "text": c["text"][:600]} for c in
+                     self.run.kb.search_many([route["proposal"].get("mechanism_hypothesis", ""), "失败 原因 归因"], k=3, limit=6)]
+        return {"reference": self.run.reference(), "parent": parent, "family": self._history_brief(route),
+                "frontier": read(self.run.run_dir, "step2/frontier.json").get("frontier", []),
+                "notes": notes(self.run.run_dir, route["id"]), "kb": knowledge,
+                "route_notes": route_notes[seen:], "route_note_count": len(route_notes)}
+
+    def _task(self, route: dict) -> dict:
+        if route.get("merge"):
+            pair = route["merge"]
+            return {"summary": "Merge " + " + ".join(c["id"] for c in pair), "kind": "merge",
+                    "operator_notes": notes(self.run.run_dir, route["id"]),
+                    "implementation_spec": "在当前父版本上重做另一个候选的改动。保持全部约束。\n" + json.dumps([
+                        {"id": c["id"], "card": c["card"], "diff": git(self.kernel.base, "diff", c["details"]["parent_commit"], c["commit_hash"])}
+                        for c in pair], ensure_ascii=False)}
+        p = route["proposal"]
+        if not route["history"] and route.get("selected_parent", {}).get("id", "baseline:").startswith("baseline:"):
+            return {"summary": p["one_sentence"], "implementation_spec": p["implementation_spec"],
+                    "operator_notes": notes(self.run.run_dir, route["id"]),
+                    "training_overrides": p.get("training_overrides", {}), "diagnostics": p.get("diagnostics", []), "kind": "initial"}
+        last = route["history"][-1] if route["history"] else {}
+        context = self._context(route, route.get("selected_parent"))
+        fresh_notes = context["route_notes"] or any(n["created"] > last.get("decision", {}).get("notes_through", 0) for n in context["notes"])
+        if not fresh_notes and last.get("branch") == "cand/" + route.get("selected_parent", {}).get("id", "") and last.get("decision", {}).get("next_change"):
+            return {**last["decision"]["next_change"], "kind": "evolve"}
+        prompt = "根据选定父版本和本家族方案提出一项改动。只输出给定 schema，不得改评测、数据、硬约束或追加预算。\n" + json.dumps(
+            {"proposal": p, "context": context, "targets": self.targets}, ensure_ascii=False)
+        return {**self.run.llm.structured("strong", [{"role": "user", "content": prompt}], NextChange, tag="step2.change").model_dump(), "kind": "evolve"}
+
+    def step(self, route: dict[str, Any], *, defer_verify: bool = False) -> dict[str, Any]:
         if route["status"] != "active":
             return route
         k = route["iteration"] + 1
-        tag = f"i{k}"
+        tag, name = f"i{k}", f"{self.run.run_dir.name}-{route['id']}-i{k}"
         record_path = f"step2/{route['id']}/{tag}/record.json"
         if self.run.has(record_path):
             record = self.run.load(record_path)
-        elif self.run.has(f"step2/{route['id']}/STOP"):  # operator request (api.stop_route): end before a new iteration
-            route["status"] = "stopped"
-            self.run.event("step2", f"{route['id']} 按操作者要求停止（已完成 {route['iteration']} 轮）",
-                           reason=(self.run.run_dir / f"step2/{route['id']}/STOP").read_text(encoding="utf-8").strip())
-            return route
         else:
-            if k > 1 and route["history"][-1].get("decision", {}).get("failed"):
-                previous = route["history"][-1]   # a transient model failure: redo that decision before moving on
-                previous["decision"] = self._decide(route, previous)
-                self.run.save(f"step2/{route['id']}/i{k - 1}/record.json", previous)
-                if previous["decision"].get("failed"):
-                    raise RuntimeError(f"{route['id']}: 决策仍然失败，暂停（可用 resume 继续）")
-                self._apply_decision(route, previous["decision"])
-                if route["status"] != "active":  # the redone verdict ends the route: no empty next iteration
-                    self.run.event("step2", f"{route['id']} 第 {k - 1} 轮决策重做后：{route['status']}", route=route["id"],
-                                   iteration=k - 1, status=route["status"], decision=previous["decision"].get("verdict"))
-                    return route
-            if k == 1:
-                p = route["proposal"]
-                task = {"summary": p["one_sentence"], "implementation_spec": p["implementation_spec"],
-                        "training_overrides": p.get("training_overrides", {}), "diagnostics": p.get("diagnostics", []),
-                        "kind": "initial"}
-            else:
-                last = route["history"][-1]["decision"].get("next_change") or {}
-                task = {**last, "kind": "evolve"}
-            name = f"{self.run.run_dir.name}-{route['id']}-{tag}"
+            task_path = f"step2/{route['id']}/{tag}/task.json"
+            task = self.run.load(task_path) if self.run.has(task_path) else self._task(route)
+            self.run.save(task_path, task)
             base_commit = git(self.kernel.base, "rev-parse", route["parent"])
-            done = f"step2/{route['id']}/{tag}/implementation.json"   # written once the code of this iteration is committed
+            done = f"step2/{route['id']}/{tag}/implementation.json"
             saved = self.run.load(done) if self.run.has(done) else None
             workdir = self.kernel.candidates / name
             if saved and workdir.exists() and git(workdir, "rev-parse", "HEAD") == saved["commit"]:
-                implementation, commit = saved["implementation"], saved["commit"]  # crashed while measuring: keep the code
-                self.run.event("step2", f"{route['id']} 第 {k} 轮：沿用已提交的实现继续评测", route=route["id"], iteration=k,
-                               status="measuring", commit=commit[:10])
+                implementation, commit = saved["implementation"], saved["commit"]
             else:
-                self.kernel.remove_candidate(name)  # an attempt interrupted mid-edit restarts from the parent version
+                self.ledger.check()
+                self.kernel.remove_candidate(name)
                 workdir = self.kernel.create_candidate(name, route["parent"])
-                self.run.event("step2", f"{route['id']} 第 {k} 轮：开始实现", task=task.get("summary", "")[:200], parent=route["parent"],
-                               route=route["id"], iteration=k, status="implementing")
+                self.run.event("step2", f"{route['id']} 第 {k} 轮开始实现", route=route["id"], iteration=k, parent=route["parent"], status="implementing")
                 implementation = self._implement(route, workdir, task, tag)
                 commit = self.kernel.commit(workdir, f"MARS {route['id']} {tag}: {task.get('summary', '')[:60]}")
                 self.run.save(done, {"commit": commit, "implementation": implementation})
-            self._archive_candidate(name, route['parent'], commit, task.get('summary', ''), route['id'])
-            evidence = self._measure(route, workdir, tag, task) if implementation["ok"] else {"stopped_at": "implementation"}
-            if evidence.get('verify'):
-                self._archive_candidate(name, route['parent'], commit, task.get('summary', ''), route['id'], 'verify')
+            self._archive_candidate(name, route["parent"], commit, task.get("summary", ""), route["id"])
+            try:
+                evidence = self._measure(route, workdir, tag, task, defer_verify=defer_verify) if implementation["ok"] else {"stopped_at": "implementation"}
+            except ResearchStopped as error:
+                partial = f"step2/{route['id']}/{tag}/measurement.json"
+                evidence = {**(self.run.load(partial) if self.run.has(partial) else {}), "stopped_at": "budget", "stop_reason": str(error)}
+            parents = [c["id"] for c in route.get("merge", [])] or [route.get("selected_parent", {}).get("id") or
+                (route["parent"].removeprefix("cand/") if route["parent"].startswith("cand/") else "baseline:" + base_commit)]
             record = {"iteration": k, "task": task, "branch": f"cand/{name}", "commit": commit,
-                      "parent_branch": route["parent"], "base_commit": base_commit,
+                      "parents": parents, "parent_branch": route["parent"], "base_commit": base_commit,
                       "diff_files": self.kernel.changed_files(workdir), "implementation": implementation, "evidence": evidence}
-            record["decision"] = self._decide(route, record)
             self.run.save(record_path, record)
-            self.run.remember({"title": f"{route['id']} {tag} {task.get('summary', '')[:80]}", "route": route["id"],
-                               "iteration": k, "change": task.get("summary"), "stopped_at": evidence.get("stopped_at"),
-                               "screen": {d: (x.get("worse_by") or {}).get(self.primary) for d, x in evidence.get("screen", {}).items()},
-                               "verify": evidence.get("verify", {}).get("passed"),
-                               "decision": record["decision"].get("verdict"),
-                               "assessment": record["decision"].get("mechanism_assessment", "")[:400]})
         route["history"].append(record)
         route["iteration"] = k
-        from mars import api  # the run's own copies of diff and coding summary (viewable without repository or raw logs)
-        for snapshot in (api.iteration_diff, api.codingagent_summary):
-            with suppress(Exception):
-                snapshot(self.run.run_dir.name, route["id"], k, project_root=self.kernel.scope.root)
-        self._update_route(route, record)
-        self.run.event("step2", f"{route['id']} 第 {k} 轮完成：{route['status']}", route=route["id"], iteration=k,
-                       status=route["status"], decision=record["decision"].get("verdict"), stopped_at=record["evidence"].get("stopped_at"),
-                       screen={d: (x.get("worse_by") or {}).get(self.primary) for d, x in record["evidence"].get("screen", {}).items()},
-                       verify=record["evidence"].get("verify", {}).get("passed"))
+        if not defer_verify:
+            self.finish_candidate(route, record)
+        elif record.get("finalized"):
+            self._update_route(route, record)
+        self.archive_record(route, record)
         return route
 
+    def finish_candidate(self, route: dict, record: dict) -> None:
+        tag = f"i{record['iteration']}"
+        evidence, workdir = record["evidence"], self.kernel.candidates / record["branch"].removeprefix("cand/")
+        try:
+            if evidence.get("needs_verify") and "verify" not in evidence:
+                evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), evidence.get("checks"))
+                self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
+            if evidence.get("verify", {}).get("passed") and "confirm" not in evidence:
+                evidence["confirm"] = self._confirm(workdir, route, record)
+                self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
+            if "decision" not in record:
+                self.ledger.check()
+                record["decision"] = self._decide(route, record)
+        except ResearchStopped as error:
+            evidence["stop_reason"] = str(error)
+        if "decision" not in record:
+            record["decision"] = {"verdict": "stop", "card": json.dumps({"change": record["task"].get("summary"),
+                                    "metrics": {d: x.get("metrics") for d, x in evidence.get("screen", {}).items()},
+                                    "reason": evidence.get("stop_reason")}, ensure_ascii=False)[:300]}
+        evidence["plots"] = self._keep_plots(route["id"], tag, evidence)
+        record["finalized"] = True
+        self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
+        self.archive_record(route, record)
+        self._update_route(route, record)
+        from mars import api
+        for snapshot in (api.iteration_diff, api.codingagent_summary):
+            with suppress(Exception):
+                snapshot(self.run.run_dir.name, route["id"], record["iteration"], project_root=self.kernel.scope.root)
+        self.run.event("step2", f"{route['id']} 第 {record['iteration']} 轮完成", route=route["id"], iteration=record["iteration"],
+                       status=route["status"], decision=record["decision"].get("verdict"), verify=evidence.get("verify", {}).get("passed"))
+
+    def archive_record(self, route: dict, record: dict) -> None:
+        e = record["evidence"]
+        stage = "confirm" if "confirm" in e else "verify" if "verify" in e else "screen"
+        data = e.get(stage, {})
+        baseline = self.run.load("step2/baseline_screen.json") if self.run.has("step2/baseline_screen.json") else {}
+        measured = e.get("screen", {})
+        if e.get("verify"):
+            baseline = self.run.load("step2/baseline_verify.json")
+            measured = {d: e["verify"][d] for d in self.datasets if d in e["verify"]}
+        confirmed = data.get("assessment") if stage == "confirm" else None
+        assessment = confirmed or assess(self.targets, self.metrics, measured, e.get("checks", {}), baseline)
+        if not e.get("screen") or not record["implementation"]["ok"]:
+            assessment = {**assessment, "feasible": False, "vector": []}
+        if assessment.get("level") == "expected" and not e.get("confirm", {}).get("passed"):
+            assessment = {**assessment, "level": "acceptable" if any("acceptable" in g for g in contract_gates(self.targets, self.primary)) else "not_reached"}
+        record["result_level"] = assessment["level"]
+        screen = e.get("verify") or e.get("screen", {})
+        improvements = [-x["worse_by"][self.primary] for x in screen.values() if isinstance(x, dict) and numeric(x.get("worse_by", {}).get(self.primary))]
+        self.archive.store.record_candidate(record["branch"].removeprefix("cand/"), parents=record.get("parents", []), family=route["id"],
+            summary=record["task"].get("summary", ""), commit_hash=record["commit"], stage=stage,
+            card=record.get("decision", {}).get("card", ""), details={"run": self.run.run_dir.name, **assessment,
+                "primary_improvement": statistics.mean(improvements) if improvements else None, "parent_commit": record["base_commit"],
+                "record": f"step2/{route['id']}/i{record['iteration']}/record.json"})
+        self.run.save(f"step2/{route['id']}/i{record['iteration']}/record.json", record)
+
     def _decide(self, route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-        notes_file, seen_file = (self.run.path(f"step2/{route['id']}/{n}") for n in ("notes.jsonl", "notes.seen"))  # api.add_route_note
-        notes = [json.loads(line) for line in notes_file.read_text(encoding="utf-8").splitlines()] if notes_file.exists() else []
-        seen = int(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else 0
+        context = self._context(route, route.get("selected_parent"))
+        pending_notes = context["route_notes"]
+        remaining = self._remaining(record["iteration"])
         cfg = self.kernel.cfg
-        prompt = render("decide", notes=[n["text"] for n in notes[seen:]] or "（无）", proposal=route["proposal"], targets=self.targets,
+        prompt = render("decide", notes=[n["text"] for n in pending_notes] or "（无）", proposal=route["proposal"], targets=self.targets,
                         constraints=self.run.contract.get("constraints", []), metrics=self.metrics,
                         diagnostics={name: spec.get("description", "") for name, spec in cfg["diagnostics"].items()} or "（项目未声明诊断）",
                         domain=cfg["prompts"].get("domain") or "（项目未提供领域说明）",
                         domain_decide=cfg["prompts"].get("decide") or "（项目未提供证据说明）",
-                        history=self._history_brief(route), record={k: v for k, v in record.items() if k != "implementation"},
+                        history=context["family"], record={k: v for k, v in record.items() if k != "implementation"},
                         implementation=[{k: v for k, v in t.items() if k != "final_text"} for t in record["implementation"]["turns"]],
-                        lessons=self.run.reference(),
-                        kb=[{"id": c["id"], "title": c["title"], "text": c["text"][:600]} for c in
-                            self.run.kb.search_many([route["proposal"]["mechanism_hypothesis"], "失败 原因 归因"], k=3, limit=6)],
-                        remaining=int(self.budget["max_iterations_per_route"]) - record["iteration"])
+                        lessons=context, kb=context["kb"],
+                        remaining=remaining)
         messages = [{"role": "user", "content": prompt}]
         weak = "strong" in self.run.llm.roles and self.run.llm.profile("strong")["tier"] == "weak"
         for attempt in range(3):
             if weak:
-                decision = self._weak_decision(messages, route, record)
+                decision = self._weak_decision(messages, route, record, remaining=remaining > 0)
             else:
                 decision = self.run.llm.structured("strong", messages, Decision, tag="step2.decide").model_dump()
-            # A route ends only after two consecutive refutations; the first one must still name a discriminating change.
+            # Families remain available through three refutations and must retain a testable next change.
             first_refutation = (decision.get("verdict") == "refuted" and not decision.get("next_change")
-                                and route["refuted_streak"] == 0 and record["iteration"] < int(self.budget["max_iterations_per_route"]))
+                                and route["refuted_streak"] < 3 and remaining > 0)
             if not first_refutation or attempt == 2:
-                for answer, note in zip(decision.get("operator_notes") or [], notes[seen:]):  # replies follow note order
+                from mars.control import suggest
+                if not decision.get("card", "").strip():
+                    measured = record["evidence"].get("verify") or record["evidence"].get("screen", {})
+                    numbers = {d: item.get("metrics") for d, item in measured.items() if isinstance(item, dict) and "metrics" in item}
+                    change = str(record.get("task", {}).get("summary") or "")[:60]
+                    assessment = decision.get("mechanism_assessment", "")[:70]
+                    next_step = (decision.get("next_change") or {}).get("summary", decision.get("verdict", ""))[:40]
+                    decision["card"] = f"改动 {change}。实测 {json.dumps(numbers, ensure_ascii=False)[:100]}。判断 {assessment}。建议 {next_step}"[:300]
+                for suggestion in decision.get("suggestions", []):
+                    suggest(self.run.run_dir, suggestion["kind"], suggestion["text"])
+                for answer, note in zip(decision.get("operator_notes") or [], pending_notes):
                     answer["note"] = note["text"]  # verbatim, so callers can match replies to notes
-                seen_file.write_text(str(len(notes)), encoding="utf-8")  # answered in decision["operator_notes"]
+                self.run.path(f"step2/{route['id']}/notes.seen").write_text(str(context["route_note_count"]), encoding="utf-8")
+                decision["notes_through"] = max((n["created"] for n in context["notes"]), default=0)
                 return decision
-            correction = ("本路线首次判 refuted：规则是连续两次否定才终止，请保留 refuted 判断，并给出一个最能确认或推翻"
+            correction = ("该家族连续四次否定才停用，两次否定后权重减半。请保留 refuted 判断，并给出一个最能确认或推翻"
                           "核心机制的判别性改动（next_change），写清哪种实测结果会最终否定它。")
             messages = messages[:1] + [{"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)},
                                        {"role": "user", "content": correction + "请重新给出完整决策。"}]
         raise AssertionError("unreachable")
 
-    def _weak_decision(self, messages: list[dict[str, str]], route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-        remaining = record["iteration"] < int(self.budget["max_iterations_per_route"])
+    def _weak_decision(self, messages: list[dict[str, str]], route: dict[str, Any], record: dict[str, Any], *, remaining: bool | None = None) -> dict[str, Any]:
+        remaining = self._remaining(record["iteration"]) > 0 if remaining is None else remaining
         options = {"refuted": "机制被实测否定", "stop": "结束本路线"}
         if remaining:
             options["continue"] = "提出一项判别性改动"
@@ -478,57 +571,121 @@ class Evolver:
             options["promote"] = "建议完整复验"
         choice_schema = create_model("DecisionChoice", __config__=ConfigDict(extra="forbid"),
                                      option=(Literal[tuple(options)], ...), reason=(str, ...),
-                                     operator_notes=(list[dict[str, Any]], []))
+                                     operator_notes=(list[dict[str, Any]], []), card=(str, Field(default="", max_length=300)),
+                                     suggestions=(list[Suggestion], []))
         selection = self.run.llm.structured("strong", [*messages, {"role": "user", "content":
             "从程序提供的选项中选择一个并写理由。不得自主发起寻优。\n" + json.dumps(options, ensure_ascii=False)}],
             choice_schema, tag="step2.decide.choice")
         change = None
         if remaining and (selection.option in ("continue", "promote") or
-                          (selection.option == "refuted" and route["refuted_streak"] == 0)):
+                          (selection.option == "refuted" and route["refuted_streak"] < 3)):
             change = self.run.llm.structured("strong", [*messages, {"role": "user", "content":
                 f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性代码改动，禁止自主发起寻优。"}],
                 NextChange, tag="step2.decide.change")
         return Decision(verdict=selection.option, mechanism_assessment=selection.reason, rationale=selection.reason,
                         evidence_for=[], evidence_against=[], alternative_explanations=[], next_change=change,
-                        operator_notes=selection.operator_notes).model_dump()
+                        operator_notes=selection.operator_notes, card=selection.card, suggestions=selection.suggestions).model_dump()
 
     def _update_route(self, route: dict[str, Any], record: dict[str, Any]) -> None:
-        evidence, decision = record["evidence"], record["decision"]
-        if evidence.get("verify", {}).get("passed"):
+        if record["evidence"].get("confirm", {}).get("passed"):
             route["status"], route["success"] = "success", record
-            return
-        screen = evidence.get("screen", {})
-        if screen and all("worse_by" in x for x in screen.values()):
-            score = statistics.mean(x["worse_by"][self.primary] for x in screen.values())
-            if route["best"] is None or score < route["best"]["score"]:
-                route["best"] = {"iteration": record["iteration"], "branch": record["branch"], "score": round(score, 4)}
-        if route["best"]:
-            route["parent"] = route["best"]["branch"]
-        elif record["implementation"]["ok"]:  # no screened winner yet: keep building on the latest working code
-            route["parent"] = record["branch"]
-        self._apply_decision(route, decision)
+        self._apply_decision(route, record.get("decision", {}))
 
     def _apply_decision(self, route: dict[str, Any], decision: dict[str, Any]) -> None:
-        """Route status from a verdict. A failed decision (transient model error) carries no verdict: it leaves the
-        refutation streak untouched and is applied again, once, after it has been redone."""
-        failed = decision.get("failed")
-        if not failed:
-            route["refuted_streak"] = route["refuted_streak"] + 1 if decision.get("verdict") == "refuted" else 0
-        if not failed and (decision.get("verdict") == "stop" or route["refuted_streak"] >= 2):
-            route["status"] = "refuted" if route["refuted_streak"] >= 2 else "stopped"
-        elif route["iteration"] >= int(self.budget["max_iterations_per_route"]):
-            route["status"] = "budget_exhausted"
-        elif not failed and not decision.get("next_change"):
-            route["status"] = "stopped"
+        if decision.get("failed"):
+            return
+        route["refuted_streak"] = route["refuted_streak"] + 1 if decision.get("verdict") == "refuted" else 0
+        if route["refuted_streak"] >= 4:
+            route["status"] = "refuted"
 
-    def round(self, routes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Each route evolves independently until it ends (no lock-step waiting between routes).
-        Saved per-iteration records act as checkpoints: a resumed round replays them instead of recomputing."""
-        def run(route: dict[str, Any]) -> None:
-            while route["status"] == "active":
-                self.step(route)
+    def margins(self) -> list[float]:
+        baseline = self.baseline("screen")
+        objectives = [g for g in contract_gates(self.targets, self.primary) if "acceptable" in g] or [{"metric": self.primary}]
+        return [max((x.get("metric_margins", {}).get(g.get("metric"), 0) for x in baseline.values()), default=0) for g in objectives]
 
+    def round(self, routes: list[dict[str, Any]], number: int = 1) -> list[dict[str, Any]]:
+        routes = copy.deepcopy(routes)
+        controls = read(self.run.run_dir)
+        requests = controls.get("proposals", [])
+        for request in requests:
+            identity = "U" + request["request"]
+            if identity in {f["id"] for f in routes} or len(routes) >= int(self.budget.get("max_families", 8)):
+                continue
+            target = f"step2/user-proposals/{identity}.json"
+            if self.run.has(target):
+                proposal = self.run.load(target)
+            else:
+                context = self.run.reference()
+                proposal = self.run.llm.structured("strong", [{"role": "user", "content":
+                    json.dumps({"user_proposal": request["text"], "targets": self.targets, "reference": context,
+                                "instruction": "将用户方案结构化，保持研究约定。"}, ensure_ascii=False)}], Proposal, tag="step2.user_proposal").model_dump()
+                self.run.save(target, proposal)
+            routes.append(self.new_route({"id": identity, "proposal": proposal}))
+        for route in routes:
+            paused = controls.get("families", {}).get(route["id"], self.run.has(f"step2/{route['id']}/STOP"))
+            if route["status"] == "refuted" and controls.get("families", {}).get(route["id"]) is False:
+                route.update(status="active", refuted_streak=0)
+            if route["status"] in ("active", "paused"):
+                route["status"] = "paused" if paused else "active"
         active = [r for r in routes if r["status"] == "active"]
-        with ThreadPoolExecutor(max_workers=max(1, len(active))) as pool:
-            list(pool.map(run, active))
+        if not active:
+            return routes
+        schedule_path = f"step2/rounds/r{number}.json"
+        if self.run.has(schedule_path):
+            schedule = self.run.load(schedule_path)
+        else:
+            self.ledger.check()
+            candidates = self.archive.candidates()
+            baseline_id = "baseline:" + git(self.kernel.base, "rev-parse", "mars/base")
+            base_metrics = self.baseline("screen")
+            base_assessment = assess(self.targets, self.metrics, base_metrics, self.kernel.checks(self.kernel.base, "measure"), base_metrics)
+            baseline = {"id": baseline_id, "family": "", "card": "baseline", "commit_hash": "mars/base", "details": {**base_assessment, "feasible": True}}
+            count = int(self.budget["routes"])
+            parents = select(candidates, baseline, active, count, random.Random(f"{self.run.run_dir.name}:{number}"))
+            pair = merge_pair([{**baseline, "details": base_assessment}, *candidates], self.margins())
+            forced = controls.get("continue", [])
+            consumed = set(controls.get("continued", []))
+            forced = [c for c in forced if c["request"] not in consumed]
+            if forced:
+                chosen = next(c for c in candidates if c["id"] == forced[0]["candidate"])
+                parents = [chosen, *select([c for c in candidates if c["id"] != chosen["id"]], baseline, active,
+                                           count - 1, random.Random(f"{self.run.run_dir.name}:{number}:forced"))]
+            elif pair:
+                merge_ids = {c["id"] for c in pair}
+                parents = [pair[0], *select([c for c in candidates if c["id"] not in merge_ids], baseline,
+                                            active, count - 1, random.Random(f"{self.run.run_dir.name}:{number}:merge"))]
+            schedule = []
+            counts = Counter(c["family"] for c in candidates)
+            family_rng = random.Random(f"{self.run.run_dir.name}:{number}:family")
+            for i, parent in enumerate(parents):
+                family = next((f for f in active if f["id"] == parent["family"]), None)
+                if family is None:
+                    unstarted = [f for f in active if not counts[f["id"]]]
+                    choices = unstarted or active
+                    weights = [(0.5 if f["refuted_streak"] >= 2 else 1) / (1 + counts[f["id"]]) for f in choices]
+                    family = family_rng.choices(choices, weights=weights, k=1)[0]
+                counts[family["id"]] += 1
+                schedule.append({"family": family["id"], "parent": parent, "merge": pair if i == 0 and pair and not forced else []})
+                if i == 0 and forced:
+                    schedule[-1]["continue_request"] = forced[0]["request"]
+            self.run.save(schedule_path, schedule)
+        # A family may occupy several slots. Distinct rounds within that family stay sequential.
+        def advance(family):
+            for slot in [s for s in schedule if s["family"] == family["id"]]:
+                if read(self.run.run_dir).get("families", {}).get(family["id"], False):
+                    family["status"] = "paused"
+                    return
+                parent = slot["merge"][0] if slot["merge"] else slot["parent"]
+                family.update(parent="mars/base" if parent["id"].startswith("baseline:") else "cand/" + parent["id"], selected_parent=parent, merge=slot["merge"])
+                try:
+                    self.step(family, defer_verify=True)
+                except ResearchStopped:
+                    return
+                if slot.get("continue_request"):
+                    from mars.control import edit
+                    with edit(self.run.run_dir) as updated:
+                        if slot["continue_request"] not in updated.setdefault("continued", []):
+                            updated["continued"].append(slot["continue_request"])
+        with ThreadPoolExecutor(max_workers=len(active)) as pool:
+            list(pool.map(advance, active))
         return routes

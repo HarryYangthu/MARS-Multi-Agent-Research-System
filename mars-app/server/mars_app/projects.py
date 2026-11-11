@@ -43,7 +43,10 @@ def saved_status(run: Path) -> dict[str, Any]:
     if latest and (latest / "ranking.json").is_file() and not (latest / "handoff.json").exists():
         phase = "awaiting_approval"
     events = saved_events(run)
-    return {"phase": phase, "running": False, "pid": None, "step1_round": latest.name if latest else None,
+    pending = artifacts._json(run / "pending.json", {})
+    research = artifacts._json(run / "result.json", {}) or artifacts._json(run / "step2/frontier.json", {})
+    return {**research, "pending_node": pending or None, "controls": artifacts._json(run / "control.json", {}),
+            "phase": "awaiting_approval" if pending else phase, "running": False, "pid": None, "step1_round": latest.name if latest else None,
             "kind": "implement" if (run / "implement").is_dir() else "refine" if (run / "step1/r0/user_proposal.md").exists() else "rsi",
             "health": {"last_event_ts": events[-1].get("ts") if events else None},
             "pending_approval": artifacts._json(latest / "ranking.json", []) if latest else []}

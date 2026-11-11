@@ -52,7 +52,8 @@ def test_weak_decision_selects_program_option_and_reason(configured_run):
     decision = evolver._decide(route, record)
     assert decision["verdict"] == "stop" and decision["rationale"]
     schema = json.loads(peer.requests[-1]["messages"][-1]["content"].split("JSON Schema：\n")[1])
-    assert set(schema["properties"]) == {"option", "reason", "operator_notes"}
+    assert set(schema["properties"]) == {"option", "reason", "operator_notes", "card", "suggestions"}
+    assert schema["properties"]["card"]["maxLength"] == 300
     assert set(schema["properties"]["option"]["enum"]) == {"continue", "promote", "refuted", "stop"}
 
 

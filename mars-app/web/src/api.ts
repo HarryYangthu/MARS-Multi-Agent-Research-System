@@ -69,6 +69,7 @@ export interface StageEntry {
 }
 
 export interface IterationRow {
+  result_level?: 'expected' | 'acceptable' | 'not_reached';
   iteration: number;
   summary: string;
   branch: string | null;
@@ -164,6 +165,13 @@ export interface Step1Round {
 }
 
 export interface RunDetail extends Omit<RunSummary, 'routes'> {
+  pending_node?: { id: string; kind: string; payload: Record<string, unknown> } | null;
+  approval_mode?: 'key' | 'step' | 'ai';
+  result_level?: 'expected' | 'acceptable' | 'not_reached';
+  frontier?: Candidate[];
+  closest?: Candidate[];
+  review_correlation?: { spearman: number | null; samples: number } | null;
+  controls?: { approval_timeout_hours?: number | null; families?: Record<string, boolean>; suggestions?: { kind: string; text: string }[] };
   contract: Record<string, unknown>;
   metrics: MetricsDecl;
   step1: Step1Round[];
@@ -173,6 +181,11 @@ export interface RunDetail extends Omit<RunSummary, 'routes'> {
   followups?: Followup[];
   user_proposal: string | null;
   implementation: (Omit<Implementation, 'turns'> & { turns?: unknown[] }) | null;
+}
+
+export interface Candidate {
+  id: string; family: string; stage: string; card: string;
+  details: { vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[] }[] };
 }
 
 export interface Followup {
@@ -589,6 +602,8 @@ export const api = {
   templates: () => request<Template[]>('/api/templates'),
   declaration: () => request<Declaration>('/api/declaration'),
   approve: (id: string, approve: string[]) => post<{ run_id: string }>(`/api/runs/${encodeURIComponent(id)}/approval`, { approve }),
+  approveNode: (id: string, approval_id: string, approve = true) => post(`/api/runs/${encodeURIComponent(id)}/approval`, { approve, approval_id }),
+  researchControl: (id: string, control: Record<string, unknown>) => post(`/api/runs/${encodeURIComponent(id)}/control`, control),
   start: (run_id: string, contract_yaml: string, human_approval: boolean) =>
     post<{ run_id: string }>('/api/runs', { run_id, contract_yaml, human_approval }),
   resume: (id: string) => post<{ run_id: string }>(`/api/runs/${encodeURIComponent(id)}/resume`),

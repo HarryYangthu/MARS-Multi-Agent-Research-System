@@ -41,6 +41,10 @@ class Run:
         self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
         self.kernel.ensure_base()
         self.refresh_kb()
+        from mars.control import Budget
+        self.budget = Budget(self)
+        self.llm.before_call = self.budget.check
+        self.llm.cancel_check = self.budget.check
 
     @classmethod
     def open(cls, run_dir: Path, task_path: Path | None = None, *, project_root: str | Path | None = None,
@@ -92,7 +96,9 @@ class Run:
         if relative.endswith(".md"):
             target.write_text(str(value), encoding="utf-8")
         else:
-            target.write_text(json.dumps(value, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+            from mars.jobs import atomic_json
+            serialized = json.loads(json.dumps(value, ensure_ascii=False, default=str))
+            atomic_json(target, serialized)
         return target
 
     def load(self, relative: str) -> Any:

@@ -35,14 +35,34 @@ def validate_contract(spec: Any) -> list[str]:
     if execution is not None and (not isinstance(execution, dict) or execution.get("environment") not in ("local", "remote")):
         problems.append("execution.environment 必须是 local 或 remote")
     targets = spec.get("targets") if isinstance(spec.get("targets"), dict) else {}
-    for i, gate in enumerate(targets.get("gates") or []):
-        limit = gate.get("max_worse", 0.0) if isinstance(gate, dict) else None
-        if not isinstance(gate, dict) or not isinstance(gate.get("metric"), str) or not _finite(limit):
-            problems.append(f"targets.gates[{i}] 需要 metric 和有限的 max_worse（负数表示要求改善）")
-    for i, gate in enumerate(targets.get("checks") or []):
-        bounds = [gate.get(k) for k in ("max", "min") if isinstance(gate, dict) and k in gate]
-        if not isinstance(gate, dict) or not gate.get("check") or not gate.get("field") or not bounds or not all(map(_finite, bounds)):
-            problems.append(f"targets.checks[{i}] 需要 check、field 和有限的 max 或 min")
+    entries = [(f"targets.{key}[{i}]", gate) for key in ("gates", "checks") for i, gate in enumerate(targets.get(key) or [])]
+    for location, gate in entries:
+        if not isinstance(gate, dict):
+            problems.append(f"{location} 必须是映射")
+            continue
+        bounds = [k for k in ("min", "max", "max_worse") if k in gate] or (["max_worse"] if "metric" in gate else [])
+        if not bounds or not all(_finite(gate.get(k, 0)) for k in bounds):
+            problems.append(f"{location} 需要有限的 min、max 或 max_worse")
+        if "check" in gate:
+            if not gate.get("check") or not gate.get("field"):
+                problems.append(f"{location} 需要 check 和 field")
+        elif not isinstance(gate.get("metric"), str):
+            problems.append(f"{location} 需要 metric")
+        if "acceptable" in gate:
+            value = gate["acceptable"]
+            if len(bounds) != 1 or not _finite(value):
+                problems.append(f"{location} 需要单个期望边界和有限的 acceptable")
+            elif _finite(gate.get(bounds[0], 0)) and (value > gate.get(bounds[0], 0) if bounds[0] == "min" else value < gate.get(bounds[0], 0)):
+                problems.append(f"{location} 的 acceptable 必须比期望值宽松")
+    if spec.get("approval_mode", "key") not in {"key", "step", "ai"}:
+        problems.append("approval_mode 必须是 key、step 或 ai")
+    timeout = spec.get("approval_timeout_hours")
+    if timeout is not None and (not _finite(timeout) or timeout <= 0):
+        problems.append("approval_timeout_hours 必须为正数")
+    for key in ("hours", "evaluations", "tokens", "max_families", "max_rounds"):
+        value = (spec.get("budget") or {}).get(key)
+        if value is not None and (not _finite(value) or value <= 0 or key != "hours" and int(value) != value):
+            problems.append(f"budget.{key} 必须为正数，次数必须为整数")
     for key in ("proposers", "routes", "max_iterations_per_route", "max_step1_rounds", "research_sources", "codingagent_minutes"):
         value = spec.get("budget", {}).get(key) if isinstance(spec.get("budget"), dict) else None
         if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):

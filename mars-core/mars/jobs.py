@@ -277,7 +277,7 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
         return active
 
 
-def resume(job_id: str, *, project_root: str | Path | None = None, approve: builtins.list[str] | None = None) -> None:
+def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
     path = directory(job_id, project_root)
     with control(path), edit(path) as data:
         if data["state"] == "completed":

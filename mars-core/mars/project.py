@@ -448,12 +448,13 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
     if pq.get("dataset") is not None and pq["dataset"] not in cfg["datasets"]:
         raise ValueError(f"budget.prequick.dataset={pq['dataset']} 未在本项目的数据集中声明")
     targets = contract.get("targets") or {}
-    for gate in targets.get("gates") or []:
-        if gate.get("metric") not in cfg["metrics"]["fields"]:
-            raise ValueError(f"targets.gates 的指标 {gate.get('metric')} 未在项目 metrics.fields 中声明")
     for gate in targets.get("checks") or []:
         if gate.get("check") not in cfg["checks"]:
             raise ValueError(f"targets.checks 的检查 {gate.get('check')} 未在项目 checks 中声明")
+    from mars.objectives import validate as validate_targets
+    from mars.control import validate as validate_controls
+    validate_targets(targets, cfg)
+    validate_controls(contract)
     if execution.get("project_root") and resolve_path(execution["project_root"], scope.root) != scope.root:
         raise ValueError("研究约定的 execution.project_root 属于另一个项目")
     if execution.get("binding_id") and execution["binding_id"] != context.binding["id"]:

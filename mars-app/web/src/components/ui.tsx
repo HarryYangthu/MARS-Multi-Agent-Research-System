@@ -50,7 +50,7 @@ export const STATE_LABEL: Record<RunState, string> = {
   new: '未开始',
 };
 
-const ROUTE_LABEL: Record<string, string> = {
+const ROUTE_LABEL: Record<string, string> = { paused: '已暂停',
   active: '进化中',
   success: '达标',
   refuted: '机制被否定',
