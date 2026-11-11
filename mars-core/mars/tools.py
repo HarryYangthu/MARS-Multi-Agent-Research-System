@@ -1,0 +1,305 @@
+"""One registry for built-in, project and task-scoped MCP tools; execution never uses a shell."""
+from __future__ import annotations
+
+from contextvars import ContextVar
+from dataclasses import dataclass
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import uuid
+from typing import Any, Callable
+
+import yaml
+from jsonschema import validators, ValidationError, SchemaError
+
+from mars.project import Scope, command_tokens, fill
+
+ACTIVE: ContextVar['Registry | None'] = ContextVar('mars_tools', default=None)
+NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,63}\Z')
+
+
+def schema(properties: dict[str, Any], required: tuple[str, ...] = ()) -> dict[str, Any]:
+    return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
+
+
+def arguments(parameters: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """Validate the full declared JSON schema, then apply only top-level defaults."""
+    from copy import deepcopy
+    result = deepcopy(args)
+    if isinstance(result, dict):
+        for name, spec in parameters.get('properties', {}).items():
+            if name not in result and isinstance(spec, dict) and 'default' in spec:
+                result[name] = deepcopy(spec['default'])
+    try:
+        validators.validator_for(parameters)(parameters).validate(result)
+    except ValidationError as error:
+        raise ValueError(f'工具参数无效：{error.message}') from None
+    return result
+
+
+def project_tools(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise ValueError('tools 必须是列表')
+    names, found = set(), []
+    for spec in value:
+        if not isinstance(spec, dict) or not NAME.fullmatch(str(spec.get('name', ''))):
+            raise ValueError('工具需要合法的 name')
+        name = spec['name']
+        if name in names or not isinstance(spec.get('description'), str) or not spec['description'].strip():
+            raise ValueError(f'工具名字重复或缺少描述：{name}')
+        parameters = spec.get('parameters', schema({}))
+        if not isinstance(parameters, dict):
+            raise ValueError('工具参数 schema 必须为 object')
+        try:
+            validators.validator_for(parameters).check_schema(parameters)
+        except (SchemaError, TypeError, AttributeError) as error:
+            raise ValueError(f'工具 {name} 参数 schema 无效') from error
+        if parameters.get('type') != 'object':
+            raise ValueError('工具参数 schema 必须为 object')
+        reserved = {'python', 'project', 'pack', 'workdir', 'output', 'args'}
+        if set(parameters.get('properties', {})) & reserved:
+            raise ValueError(f'工具参数名不能覆盖占位符：{sorted(reserved)}')
+        tokens = command_tokens(spec.get('command'), placeholders=reserved | set(parameters.get('properties', {})))
+        if type(spec.get('consumes_compute', False)) is not bool or type(spec.get('estimate', False)) is not bool:
+            raise ValueError('consumes_compute 和 estimate 必须是布尔值')
+        timeout = spec.get('timeout_seconds', 3600)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float('inf'):
+            raise ValueError('工具 timeout_seconds 必须为正数')
+        output = spec.get('output_dir', 'runs/tools/{name}/{invocation}')
+        if not isinstance(output, str) or Path(output).is_absolute() or '..' in Path(output).parts:
+            raise ValueError('工具 output_dir 必须位于项目内')
+        unknown = set(re.findall(r'\{(\w+)\}', output)) - {'name', 'invocation'}
+        if unknown:
+            raise ValueError(f'output_dir 未知占位符：{sorted(unknown)}')
+        found.append({**spec, 'command': tokens, 'parameters': parameters, 'output_dir': output})
+        names.add(name)
+    return found
+
+
+def validate_estimate(result: Any) -> None:
+    """Never accept an estimate whose number has lost its basis, assumptions or bounds."""
+    if not isinstance(result, dict) or not isinstance(result.get('basis'), str) or not result['basis'].strip():
+        raise ValueError('估算结果需要 basis')
+    if not isinstance(result.get('assumptions'), list) or not all(isinstance(s, str) for s in result['assumptions']):
+        raise ValueError('估算结果需要 assumptions 列表')
+    def bounds(value: Any) -> bool:
+        pair = [value.get('lower'), value.get('upper')] if isinstance(value, dict) and set(value) == {'lower', 'upper'} else value
+        if isinstance(pair, list):
+            return (len(pair) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and -float('inf') < v < float('inf') for v in pair) and pair[0] <= pair[1])
+        return isinstance(value, dict) and bool(value) and all(bounds(v) for v in value.values())
+    if not bounds(result.get('range')):
+        raise ValueError('估算结果需要有效的 range 上下限')
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    consumes_compute: bool
+    execute: Callable[[dict[str, Any]], Any]
+    entrypoint: str
+    origin: str = 'builtin'
+
+    def describe(self) -> dict[str, Any]:
+        return {key: getattr(self, key) for key in ('name', 'description', 'parameters', 'consumes_compute', 'entrypoint', 'origin')}
+
+
+class Registry:
+    def __init__(self, project_root: str | Path | None = None) -> None:
+        self.scope = Scope(project_root)
+        manifest = self.scope.path('.mars/project.yaml')
+        self.config = (yaml.safe_load(manifest.read_text(encoding='utf-8')) or {}) if manifest.is_file() else {}
+        self.tools: dict[str, Tool] = {}
+        self.connections: list[Any] = []
+        self.token: Any = None
+        self._builtins()
+        for spec in project_tools(self.config.get('tools', [])):
+            self.add(Tool(spec['name'], spec['description'], spec['parameters'], spec.get('consumes_compute', False),
+                          lambda args, spec=spec: self._command(spec, args), 'project.command', 'project'))
+
+    def add(self, tool: Tool) -> None:
+        if tool.name in self.tools:
+            raise ValueError(f'工具名字重复：{tool.name}')
+        self.tools[tool.name] = tool
+
+    def catalog(self) -> list[dict[str, Any]]:
+        return [tool.describe() for tool in self.tools.values()]
+
+    def run(self, name: str, args: dict[str, Any]) -> Any:
+        if name not in self.tools:
+            raise ValueError(f'工具未登记：{name}')
+        tool = self.tools[name]
+        return tool.execute(arguments(tool.parameters, args))
+
+    def __enter__(self) -> 'Registry':
+        from mars.mcp_tools import Connection, event, server_specs
+        try:
+            for name, spec in server_specs(self.config.get('mcp_servers', {})).items():
+                if not spec.get('enabled', True):
+                    continue
+                connection = Connection(self.scope, name, spec, python=self.config.get('python'))
+                self.connections.append(connection)
+                connection.start()
+                for item in connection.tools:
+                    try:
+                        self.add(Tool(f'{name}.{item.name}', item.description or item.name, item.input_schema,
+                            not bool(item.annotations and item.annotations.read_only_hint),
+                            lambda args, c=connection, n=item.name: c.call(n, args), f'mcp:{name}.{item.name}', 'mcp'))
+                    except ValueError as error:
+                        event(self.scope, name, error, connection.secrets)
+            self.token = ACTIVE.set(self)
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.token is not None:
+            ACTIVE.reset(self.token)
+            self.token = None
+        for connection in reversed(self.connections):
+            connection.close()
+        self.connections.clear()
+
+    def _command(self, spec: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+        from mars import jobs
+        invocation = jobs.current_directory().name if jobs.current_directory() else uuid.uuid4().hex
+        output = self.scope.path(fill([spec['output_dir']], {'name': spec['name'], 'invocation': invocation})[0])
+        output.mkdir(parents=True, exist_ok=True)
+        jobs.atomic_json(output / 'args.json', args)
+        python = Path(str(self.config.get('python') or sys.executable)).expanduser()
+        python = python if python.is_absolute() else self.scope.root / python
+        values = {'python': str(python), 'project': str(self.scope.root), 'pack': str(self.scope.path('.mars/pack')),
+                  'workdir': str(self.scope.root), 'output': str(output), 'args': str(output / 'args.json'),
+                  **{key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) for key, value in args.items()}}
+        command = fill(spec['command'], values)
+        log = output / 'log.txt'
+        # stdout is both the local audit log and the command's final JSON result; no shell quoting is involved.
+        with log.open('w', encoding='utf-8') as stream:
+            process = subprocess.Popen(command, cwd=self.scope.root, env={**os.environ,
+                'PATH': str(python.parent) + os.pathsep + os.environ.get('PATH', ''), 'PYTHONIOENCODING': 'utf-8'}, stdout=stream, stderr=subprocess.STDOUT)
+            try:
+                process.wait(timeout=float(spec.get('timeout_seconds', 3600)))
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
+        if process.returncode:
+            raise RuntimeError(f'工具 {spec["name"]} 退出码 {process.returncode}：{log}')
+        saved = output / 'result.json'
+        self.scope.path(saved.relative_to(self.scope.root).as_posix())
+        raw = saved.read_text(encoding='utf-8') if saved.is_file() else next(
+            (line for line in reversed(log.read_text(encoding='utf-8').splitlines()) if line.strip()), '')
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            raise ValueError(f'工具 {spec["name"]} 没有输出结果 JSON：{log}') from None
+        if spec.get('estimate') or isinstance(result, dict) and {'basis', 'assumptions', 'range'} & result.keys():
+            validate_estimate(result)
+        jobs.atomic_json(saved, result)
+        return {'result': result, 'artifact_dir': output.relative_to(self.scope.root).as_posix(), 'log_path': str(log)}
+
+    def _builtins(self) -> None:
+        string, obj = {'type': 'string'}, {'type': 'object'}
+        strings = {'type': 'array', 'items': string}
+        integer = lambda default, minimum=0: {'type': 'integer', 'minimum': minimum, 'default': default}
+        def add(name: str, description: str, params: dict[str, Any], compute: bool, entry: str, fn: Any = None) -> None:
+            self.add(Tool(name, description, params, compute, fn or (lambda args: self._lazy(entry, args)), entry))
+        add('search_papers', '检索论文与网页来源。', schema({'paper_queries': {**strings, 'default': []},
+            'web_queries': {**strings, 'default': []}, 'cache_dir': string}), False, 'mars.research.Library.search', self._papers)
+        add('read_pdf', '读取项目 PDF 或已检索来源的正文。', {**schema({'path': string, 'source': obj,
+            'max_chars': integer(30000, 1), 'cache_dir': string}), 'oneOf': [{'required': ['path']}, {'required': ['source']}]},
+            False, 'mars.research.Library.fetch', self._read)
+        add('evaluate', '按项目声明评测一个已提交的候选。', schema({'candidate_dir': string, 'dataset': string,
+            'steps': integer(0), 'seed': integer(2026), 'baseline': {'type': 'boolean', 'default': False},
+            'overrides': obj, 'details': {'type': 'boolean'}, 'environment': {'enum': ['local', 'remote']}},
+            ('candidate_dir', 'dataset')), True, 'mars.api.evaluate', self._evaluate)
+        batch = schema({'cells': {'type': 'array', 'items': obj, 'minItems': 1}, 'configs': {'type': 'array', 'items': obj, 'minItems': 1},
+            'datasets': {**strings, 'minItems': 1}, 'seeds': {'type': 'array', 'items': {'type': 'integer'}, 'minItems': 1},
+            'steps': integer(0)})
+        batch['oneOf'] = [{'required': ['cells']}, {'required': ['configs', 'datasets']}]
+        add('batch', '运行配置、数据集和种子组成的批量评测。', batch, True, 'mars.worker.batch')
+        add('hpo', '按项目搜索空间运行超参数寻优。', schema({'target': schema({'kind': {'enum': ['baseline', 'candidate']},
+            'dir': string}, ('kind', 'dir')), 'datasets': {**strings, 'minItems': 1}, 'steps': integer(0), 'seed': integer(2026),
+            'n_trials': integer(1, 1), 'parallel': integer(1, 1), 'metric': string, 'direction': {'enum': ['minimize', 'maximize']},
+            'title': string, 'params': {'type': 'array', 'items': obj, 'minItems': 1}}, ('target', 'datasets', 'metric', 'params')), True, 'mars.job_hpo.run')
+        filters = schema({key: string for key in ('id', 'source', 'task_id', 'candidate_id', 'dataset', 'status', 'conditions')})
+        add('experiments', '按实验档案字段查询本项目的实测和外部记录。', schema({'filters': {**filters, 'default': {}},
+            'limit': {**integer(500, 1), 'maximum': 10000}, 'offset': integer(0)}), False, 'mars.store.Store.rows', self._experiments)
+        add('search_knowledge', '检索项目资料与已有研究经验。', schema({'query': string, 'k': integer(6, 1)}, ('query',)),
+            False, 'mars.knowledge.KnowledgeBase.search', self._knowledge)
+        add('plot', '按图表描述渲染项目图像。', schema({'spec': obj, 'out_path': string}, ('spec', 'out_path')),
+            False, 'mars.figures.render')
+        add('correlate', '按描述分析实验列或原始序列的相关性。', schema({'spec': obj}, ('spec',)), False, 'mars.figures.correlate')
+        add('report', '按来源块生成项目报告。', schema({'spec': obj, 'out_path': string}, ('spec', 'out_path')),
+            False, 'mars.report.generate')
+
+    def _lazy(self, entry: str, args: dict[str, Any]) -> Any:
+        module, name = entry.rsplit('.', 1)
+        if 'out_path' in args:
+            args = {**args, 'out_path': self.scope.path(args['out_path'])}
+        try:
+            fn = getattr(importlib.import_module(module), name)
+        except (ImportError, AttributeError):
+            raise RuntimeError(f'工具执行入口尚不可用：{entry}') from None
+        if module in {'mars.worker', 'mars.job_hpo'}:
+            return fn(args, str(self.scope.root))
+        if 'out_path' in args:
+            args['out_path'].parent.mkdir(parents=True, exist_ok=True)
+        result = fn(**args, project_root=self.scope.root)
+        return {'path': str(result)} if isinstance(result, Path) else result
+
+    def _papers(self, args: dict[str, Any]) -> dict[str, Any]:
+        from mars.research import Library
+        library = Library(self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')))
+        return {'sources': library.search(**args), 'log': library.log}
+
+    def _read(self, args: dict[str, Any]) -> dict[str, Any]:
+        if 'path' in args:
+            import pymupdf
+            with pymupdf.open(self.scope.path(args['path'])) as doc:
+                text = '\n'.join(page.get_text() for page in doc)[:args['max_chars']]
+            return {'text': text, 'source': args['path'], 'full_text': True}
+        from mars.research import Library
+        library = Library(self.scope.path(args.get('cache_dir', 'workspace/cache/literature')))
+        source = dict(args['source'])
+        return {'text': library.fetch(source, args['max_chars']), 'source': source, 'log': library.log}
+
+    def _evaluate(self, args: dict[str, Any]) -> dict[str, Any]:
+        from mars import api, jobs
+        labels = {'source': 'verify', 'task_id': jobs.current_directory().name} if jobs.current_directory() else {}
+        return api.evaluate(**args, **labels, project_root=self.scope.root)
+
+    def _experiments(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        from mars.store import Store
+        return Store(self.scope.root).rows(limit=args['limit'], offset=args['offset'], **args['filters'])
+
+    def _knowledge(self, args: dict[str, Any]) -> list[dict[str, Any]]:
+        from mars.api import _kernel
+        from mars.knowledge import KnowledgeBase
+        from mars.store import Store
+        kernel = _kernel(self.scope.root)
+        kernel.ensure_base()
+        return KnowledgeBase(kernel.knowledge_files(), Store(self.scope.root).history()).search(**args)
+
+
+def catalog(*, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+    current = ACTIVE.get()
+    if current and (project_root is None or current.scope.root == Scope(project_root).root):
+        return current.catalog()
+    with Registry(project_root) as registry:
+        return registry.catalog()
+
+
+def run(name: str, args: dict[str, Any], *, project_root: str | Path | None = None) -> Any:
+    current = ACTIVE.get()
+    if current and (project_root is None or current.scope.root == Scope(project_root).root):
+        return current.run(name, args)
+    with Registry(project_root) as registry:
+        return registry.run(name, args)

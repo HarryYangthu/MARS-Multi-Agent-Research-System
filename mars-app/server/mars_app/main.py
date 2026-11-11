@@ -329,6 +329,36 @@ class NoteRequest(BaseModel):
     text: str
 
 
+class SkillRequest(BaseModel):
+    name: str
+    enabled: bool = Field(strict=True)
+
+
+class ToolRequest(BaseModel):
+    name: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.get('/api/tools')
+def tools_list() -> list[dict[str, Any]]:
+    return _core_call(lambda: _api_for(_project_root()).tool_catalog(), '无法读取工具')
+
+
+@app.post('/api/tools/run')
+def tool_run(body: ToolRequest) -> dict[str, str]:
+    return {'job_id': _core_call(lambda: _api().run_tool(body.name, body.args), '无法提交工具任务')}
+
+
+@app.get('/api/skills')
+def skills_list() -> list[dict[str, Any]]:
+    return _core_call(lambda: _api_for(_project_root()).skills(), '无法读取 Skill')
+
+
+@app.put('/api/skills')
+def skill_toggle(body: SkillRequest) -> list[dict[str, Any]]:
+    return _core_call(lambda: _api_for(_project_root()).set_skill_enabled(body.name, body.enabled), 'Skill 不存在')
+
+
 @app.get("/api/runs/{run_id}/routes/{route_id}/notes")
 def notes_list(run_id: str, route_id: str) -> list[dict[str, Any]]:
     return artifacts.route_notes(_run_dir(run_id), route_id)

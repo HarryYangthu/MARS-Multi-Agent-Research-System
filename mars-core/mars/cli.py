@@ -232,6 +232,52 @@ def update(path: Path = typer.Argument(None), rollback: bool = False, json_: boo
 jobs_app = typer.Typer(help="后台任务", add_completion=False)
 app.add_typer(jobs_app, name="jobs")
 
+tool_app = typer.Typer(help='项目工具', add_completion=False)
+app.add_typer(tool_app, name='tool')
+
+
+@tool_app.command('list')
+def tool_list(ctx: typer.Context, json_: bool = typer.Option(False, '--json')) -> None:
+    from mars import api
+    tools = api.tool_catalog(project_root=ctx.obj['project_root'])
+    if json_:
+        typer.echo(json.dumps(tools, ensure_ascii=False))
+    else:
+        for tool in tools:
+            typer.echo(f"{tool['name']}  {'* ' if tool['consumes_compute'] else ''}{tool['description']}")
+
+
+@tool_app.command('run')
+def tool_run(ctx: typer.Context, name: str, arg: list[str] = typer.Option([], '--arg', help='参数名=JSON值，可重复'),
+             yes: bool = typer.Option(False, '--yes'), json_: bool = typer.Option(False, '--json')) -> None:
+    from mars import api
+    from mars.tools import arguments
+    import yaml
+    args = {}
+    for item in arg:
+        key, separator, value = item.partition('=')
+        if not separator or not key or key in args:
+            raise typer.BadParameter('--arg 需要不重复的 参数名=值')
+        try:
+            args[key] = yaml.safe_load(value)
+        except yaml.YAMLError as error:
+            raise typer.BadParameter(f'参数值无效：{key}') from error
+    tool = next((tool for tool in api.tool_catalog(project_root=ctx.obj['project_root']) if tool['name'] == name), None)
+    if tool is None:
+        raise typer.BadParameter(f'工具未登记：{name}')
+    try:
+        args = arguments(tool['parameters'], args)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    if tool['consumes_compute'] and not yes:
+        from contextlib import redirect_stdout
+        import sys
+        typer.echo(json.dumps({'name': name, 'args': args, 'consumes_compute': True}, ensure_ascii=False), err=True)
+        with redirect_stdout(sys.stderr):
+            typer.confirm('确认执行？', abort=True, err=True)
+    job_id = api.run_tool(name, args, project_root=ctx.obj['project_root'])
+    typer.echo(json.dumps({'job_id': job_id}, ensure_ascii=False) if json_ else job_id)
+
 
 def _job_output(value: object, as_json: bool) -> None:
     if as_json or not isinstance(value, list):

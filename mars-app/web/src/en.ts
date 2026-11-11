@@ -1,5 +1,8 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  'Skill': 'Skills',
+  '启用 Skill': 'Enable skill',
+  '启用': 'Enabled',
   '等待模型': 'Waiting for model',
   '等你确认': 'Awaiting your confirmation',
   '已中断可继续': 'Interrupted, resumable',

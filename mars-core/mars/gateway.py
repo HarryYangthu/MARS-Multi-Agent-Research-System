@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from mars.llm import LLM, ModelStopped, safe_error
+from mars.llm import LLM, ModelStopped, safe_error, token_usage
 
 
 class LocalGateway:
@@ -21,6 +21,7 @@ class LocalGateway:
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
         self.stopped = threading.Event()
+        self.usage_records: list[dict[str, int | None]] = []
 
     @property
     def endpoint(self) -> str:
@@ -89,7 +90,9 @@ class LocalGateway:
 
                 def call() -> None:
                     try:
-                        results.put(gateway.llm.chat(gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body))
+                        result = gateway.llm.chat(gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body)
+                        gateway.usage_records.append(token_usage(result.get('usage')))
+                        results.put(result)
                     except Exception as error:
                         results.put(error)
 

@@ -98,14 +98,15 @@ def resolve_path(value: str | Path, root: Path) -> Path:
     return (path if path.is_absolute() else root / path).resolve()
 
 
-def command_tokens(command: Any) -> list[str]:
+def command_tokens(command: Any, *, placeholders: set[str] | None = None) -> list[str]:
     """A declared command as an argument list; a string is split like a POSIX shell (placeholders stay inside tokens)."""
     tokens = shlex.split(command) if isinstance(command, str) else command
     if not isinstance(tokens, list) or not tokens or not all(isinstance(t, str) for t in tokens):
         raise ValueError("命令必须是非空字符串或字符串列表")
-    unknown = {name for t in tokens for name in re.findall(r"\{(\w+)\}", t)} - PLACEHOLDERS
+    allowed = PLACEHOLDERS if placeholders is None else placeholders
+    unknown = {name for t in tokens for name in re.findall(r"\{(\w+)\}", t)} - allowed
     if unknown:
-        raise ValueError(f"命令含未知占位符 {sorted(unknown)}；可用 {sorted(PLACEHOLDERS)}")
+        raise ValueError(f"命令含未知占位符 {sorted(unknown)}；可用 {sorted(allowed)}")
     return tokens
 
 
@@ -329,6 +330,10 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
         require("metrics.primary", metrics.get("primary") in fields, "metrics.primary 必须是 metrics.fields 中的指标")
         checks_cfg = _commands("checks", spec.get("checks"), require)
         diagnostics = _commands("diagnostics", spec.get("diagnostics"), require)
+        from mars.tools import project_tools
+        from mars.mcp_tools import server_specs
+        project_tools(spec.get('tools', []))
+        server_specs(spec.get('mcp_servers', {}))
         keys = spec.get("editable_config_keys") or []
         require("editable_config_keys", isinstance(keys, list) and all(isinstance(k, str) for k in keys), "editable_config_keys 必须是字符串列表")
         search_space = spec.get("search_space") or {}

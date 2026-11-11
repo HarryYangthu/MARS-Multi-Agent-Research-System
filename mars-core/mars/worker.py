@@ -125,6 +125,13 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
 
 
 def execute(data: dict[str, Any]) -> dict[str, Any]:
+    from mars.tools import Registry
+    with Registry(data['project_root']):
+        result = _execute(data)
+        return result if isinstance(result, dict) else {'result': result}
+
+
+def _execute(data: dict[str, Any]) -> dict[str, Any]:
     params, project, kind = data["params"], data["project_root"], data["kind"]
     if kind in ("research", "refine", "survey"):
         return research(params, project, kind)

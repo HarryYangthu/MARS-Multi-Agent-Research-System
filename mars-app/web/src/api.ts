@@ -572,7 +572,19 @@ export async function openStartedRun(id: string): Promise<void> {
   window.location.hash = `#/runs/${encodeURIComponent(id)}`;
 }
 
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  text: string;
+  source: string;
+  kind: 'skill';
+  enabled: boolean;
+}
+
 export const api = {
+  skills: () => request<Skill[]>('/api/skills'),
+  setSkillEnabled: (name: string, enabled: boolean) => put<Skill[]>('/api/skills', { name, enabled }),
   jobSettings: () => request<{ auto_resume: boolean }>('/api/job-settings'),
   saveJobSettings: (auto_resume: boolean) => put<{ auto_resume: boolean }>('/api/job-settings', { auto_resume }),
   resumeJob: (id: string) => post<Task>(`/api/jobs/${encodeURIComponent(id)}/resume`),

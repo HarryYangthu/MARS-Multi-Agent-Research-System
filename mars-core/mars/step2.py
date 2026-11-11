@@ -27,7 +27,8 @@ from mars.gateway import LocalGateway
 from mars.workspace import EvalJob, git, running_job, worse_by
 from mars.run import Run, render
 from mars.schemas import Decision, NextChange
-from mars.codingagent import PermissionPolicy, CodingAgentSession
+from mars.codingagent import PermissionPolicy
+from mars.coder import open_agent
 
 ALLOWED_COMMANDS = ["python ", "python3 ", "git status", "git diff", "git log", "ls",
                     "cat ", "head ", "tail ", "grep ", "rg ", "sed -n", "wc ", "find ", "pytest"]
@@ -133,19 +134,21 @@ class Evolver:
 
         async def session_loop() -> None:
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
-                session = CodingAgentSession(workdir, runtime, gateway.endpoint, gateway.token, gateway.model, policy,
-                                       runtime / "codingagent.jsonl", context_window=self.run.llm.profile("coder")["context_length"],
-                                       paused_seconds=lambda: self.run.llm.waiting_seconds)
+                session = open_agent(self.run.llm.roles['coder'].get('agent', 'zcode'), worktree=workdir, runtime=runtime,
+                                     gateway=gateway, policy=policy, context_window=self.run.llm.profile("coder")["context_length"],
+                                     paused_seconds=lambda: self.run.llm.waiting_seconds)
                 try:
                     await session.start()
                     message = prompt
                     for turn in range(int(self.budget["repair_turns"]) + 1):
-                        result = await session.send(message, timeout=60 * float(self.budget["codingagent_minutes"]))
+                        result = await session.run_turn(workdir, message, cfg['editable_files'],
+                                                        timeout=60 * float(self.budget["codingagent_minutes"]))
                         reverted = self._revert_out_of_scope(workdir)
                         violations = self.kernel.check_scope(workdir)
                         checks = self.kernel.checks(workdir, "implement")
                         turns.append({"turn": turn, "status": result.status, "seconds": round(result.seconds, 1),
-                                      "final_text": result.final_text[-1500:], "reverted": reverted,
+                                      "final_text": result.summary[-1500:], "reverted": reverted,
+                                      'changed_files': result.changed_files, 'usage': result.usage, 'log_path': result.log_path,
                                       "violations": violations, "checks": checks, "denials": list(session.denials)})
                         if result.status in ("completed", "timeout") and not violations and all(c.get("ok") for c in checks.values()):
                             return

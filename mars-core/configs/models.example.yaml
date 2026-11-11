@@ -25,6 +25,7 @@ roles:
     stream: auto
     concurrency: 4
   coder:
+    agent: zcode
     provider: external
     model: <coding-model-id>
     max_tokens: 16000

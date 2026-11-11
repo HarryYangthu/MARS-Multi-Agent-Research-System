@@ -51,6 +51,31 @@ def inspect_project(project_root: str | Path) -> dict[str, Any]:
     return inspect(project_root)[0]
 
 
+def tool_catalog(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    from mars.tools import catalog
+    return catalog(project_root=project_root)
+
+
+def run_tool(name: str, args: dict[str, Any], *, project_root: str | Path | None = None) -> str:
+    """Validate and submit a tool task; CLI and web observe the same durable job."""
+    from mars.tools import Registry, arguments
+    with Registry(project_root) as registry:
+        if name not in registry.tools:
+            raise ValueError(f'工具未登记：{name}')
+        args = arguments(registry.tools[name].parameters, args)
+    return submit('tool', {'name': name, 'args': args}, project_root=project_root)
+
+
+def skills(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    from mars.skills import discover
+    return discover(project_root=project_root)
+
+
+def set_skill_enabled(name: str, enabled: bool, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    from mars.skills import Skills
+    return Skills(project_root).set_enabled(name, enabled)
+
+
 def _scope(project_root: str | Path | None) -> Scope:
     """The project folder; None means MARS_DEFAULT_PROJECT (there is no workspace outside projects)."""
     return Scope(Path(project_root) if project_root is not None else None)
