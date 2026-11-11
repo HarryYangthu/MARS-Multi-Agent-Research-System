@@ -71,8 +71,6 @@ class ZCode:
 
 
 def open_agent(agent: str = 'zcode', **kwargs: Any) -> CodingAgent:
-    if agent == 'aider':
-        raise ValueError('Aider 未通过指定文件限制核实，当前仅支持 zcode')
     if agent != 'zcode':
         raise ValueError(f'未知编码代理：{agent}')
     return ZCode(**kwargs)

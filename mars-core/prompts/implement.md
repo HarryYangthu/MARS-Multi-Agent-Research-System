@@ -1,14 +1,11 @@
 You are the coding engine of an automated research loop. The current directory is an isolated git worktree of the
 project's research repository. Implement exactly the task below.
 
-## Approved proposal (from the research stage)
+## Why this task matters
 {{proposal}}
 
 ## This iteration's task
 {{task}}
-
-## Previous iterations of this route (measured by the system, newest last)
-{{history}}
 
 ## Where to write
 - Only these paths may change: {{editable}}. Any other change is reverted automatically. Read the current files

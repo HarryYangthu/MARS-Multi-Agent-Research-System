@@ -144,8 +144,8 @@ def validate(cfg: dict[str, Any]) -> list[str]:
         if role not in roles:
             problems.append(f"缺少角色 {role}")
     for name, r in roles.items():
-        if 'agent' in r and (name != 'coder' or r['agent'] not in {'zcode', 'aider'}):
-            problems.append(f'{name}：agent 只支持 coder 的 zcode / aider')
+        if 'agent' in r and (name != 'coder' or r['agent'] != 'zcode'):
+            problems.append(f'{name}：agent 只支持 coder 的 zcode')
         if r.get("provider") not in providers:
             problems.append(f"{name}：服务 {r.get('provider')} 不存在")
         if not str(r.get("model") or "").strip():

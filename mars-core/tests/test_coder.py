@@ -78,7 +78,7 @@ def test_step2_keeps_common_rollback_checks_and_candidate_evaluation(coding_run)
     assert measurement['ok'] and measurement['metrics']
 
 
-@pytest.mark.parametrize('agent,message', [('aider', '未通过'), ('unknown', '未知')])
+@pytest.mark.parametrize('agent,message', [('aider', '未知'), ('unknown', '未知')])
 def test_unverified_or_unknown_agent_is_never_silently_selected(agent, message):
     with pytest.raises(ValueError, match=message):
         open_agent(agent)

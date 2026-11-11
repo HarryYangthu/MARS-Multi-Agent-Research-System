@@ -59,7 +59,7 @@ def test_coder_agent_field_survives_model_form_and_validates_values(tmp_path):
     assert models_config.merge(cfg, cfg)['roles']['coder']['agent'] == 'zcode'
     assert not models_config.validate(cfg)
     cfg['roles']['coder']['agent'] = 'aider'
-    assert not models_config.validate(cfg)
+    assert any('agent' in message for message in models_config.validate(cfg))
     cfg['roles']['coder']['agent'] = 'unverified'
     assert any('agent' in message for message in models_config.validate(cfg))
 

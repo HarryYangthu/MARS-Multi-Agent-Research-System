@@ -155,12 +155,17 @@ def test_route_notes_reach_the_next_decision_once(toy: Path, monkeypatch) -> Non
     assert json.loads((run.run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()[-1])["route"] == "U00"
     prompts = []
 
-    def answer(role, messages, schema, tag=""):
-        prompts.append(messages[0]["content"])
-        return Decision(verdict="continue", mechanism_assessment="m", evidence_for=[], evidence_against=[],
+    run.llm.providers["unit"] = {"api_base": "http://127.0.0.1:1/v1", "api_key_env": "MARS_NOTE_TEST_KEY"}
+    run.llm.roles["strong"] = {"provider": "unit", "model": "unit", "tier": "strong", "context_length": 128000}
+    monkeypatch.setenv("MARS_NOTE_TEST_KEY", "local-test-token")
+
+    def answer(role, messages, tag="", **params):
+        prompts.append("\n".join(m["content"] for m in messages))
+        decision = Decision(verdict="continue", mechanism_assessment="m", evidence_for=[], evidence_against=[],
                         alternative_explanations=[], rationale="r",
                         operator_notes=[{"note": "复述", "adopted": True, "reason": "与证据一致"}])
-    monkeypatch.setattr(run.llm, "structured", answer)
+        return {"choices": [{"message": {"content": decision.model_dump_json()}}], "usage": {}}, None, 0
+    monkeypatch.setattr(run.llm, "_retry", answer)
     evolver = Evolver(run)
     route = {"id": "U00", "proposal": {"mechanism_hypothesis": "h"}, "history": [], "refuted_streak": 0, "iteration": 0}
     record = {"iteration": 1, "implementation": {"turns": []}, "evidence": {}}

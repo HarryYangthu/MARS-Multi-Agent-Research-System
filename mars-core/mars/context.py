@@ -1,0 +1,238 @@
+"""Typed, deterministic context packing. Token accounting uses a conservative UTF-8 byte bound."""
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, field_validator
+
+from mars.knowledge import KnowledgeBase
+from mars.store import Store, records
+from mars.project import digest
+
+FIXED = ("contract", "frontier", "parent_card", "user_note")
+KINDS = (*FIXED, "family_history", "failed_attempt", "insight", "pending_insight", "skill", "project_material", "literature", "current_evidence")
+LABELS = {"pending_insight": "待复核经验（旧条件下得到）", "insight": "有效经验"}
+
+
+def dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def tokens(text: str) -> int:
+    # A byte upper bound avoids downloading tokenizers and undercounting mixed-language prompts.
+    return len(text.encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class Entry:
+    id: str
+    kind: str
+    full: str
+    card: str = ""
+    index: str = ""
+    source: str = ""
+    strength: float = 1.0
+    recency: float = 1.0
+    family: str = ""
+    failed: bool = False
+    required: bool = False
+
+    def forms(self):
+        if self.kind == "skill" and self.required:
+            return (("full", self.full),)
+        return (("full", self.full), ("card", self.card or self.index), ("index", " ".join((self.index or self.id).splitlines())))
+
+    def render(self, value: str) -> str:
+        return f"[{LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
+
+
+def assemble(entries: list[Entry], budget: int, *, query: str = "", family: str = "", reserve: int = 0) -> dict:
+    """Reserve all fixed entries first; rank optional entries, then downgrade full → card → index."""
+    if budget < 1 or reserve < 0 or reserve > budget:
+        raise ValueError("当前调用超过模型上下文预算")
+    if len({e.id for e in entries}) != len(entries) or any(e.kind not in KINDS for e in entries):
+        raise ValueError("上下文条目类型或 ID 无效")
+    kb = KnowledgeBase([], [{"source": e.id, "title": e.id, "text": e.full} for e in entries])
+    scores = {x["source"]: x["score"] for x in kb.search(query, k=len(entries))}
+    fixed = sorted((e for e in entries if e.required or e.kind in FIXED), key=lambda e: (FIXED.index(e.kind) if e.kind in FIXED else len(FIXED), e.id))
+    optional = sorted((e for e in entries if e not in fixed), key=lambda e: (
+        0 if e.kind == "failed_attempt" and e.family == family and family else 1,
+        -scores.get(e.id, 0) * e.strength * e.recency, e.id))
+    minimum = sum(tokens(e.render(e.forms()[-1][1])) for e in fixed)
+    if reserve + minimum > budget:
+        raise ValueError("固定上下文超过模型预算；请缩短约定、批注或必带 Skill")
+    used, selected, dropped, text = reserve, [], [], []
+    for e in [*fixed, *optional]:
+        is_fixed = e in fixed
+        if is_fixed:
+            minimum -= tokens(e.render(e.forms()[-1][1]))
+        available = budget - used - minimum
+        for precision, value in e.forms():
+            rendered = e.render(value)
+            cost = tokens(rendered)
+            if cost <= available:
+                selected.append({"id": e.id, "kind": e.kind, "precision": precision, "tokens": cost,
+                                 "source": e.source, "score": round(scores.get(e.id, 0) * e.strength * e.recency, 6)})
+                text.append(rendered)
+                used += cost
+                break
+        else:
+            dropped.append({"id": e.id, "kind": e.kind, "reason": "budget", "source": e.source})
+    return {"text": "".join(text), "budget": budget, "tokens": used, "reserved_tokens": reserve,
+            "accounting": "utf8_byte_upper_bound", "entries": selected, "dropped": dropped}
+
+
+def collect(project_root: Path, *, run=None, family: str = "", parent: str | list[str] = "", fixed_only: bool = False,
+            query: str = "") -> list[Entry]:
+    if run and getattr(getattr(run, "kernel", None), "context", None):
+        from mars.insights import refresh_conditions
+        refresh_conditions(run.kernel.context)
+    store = Store(project_root)
+    contract = run.contract if run else {}
+    entries = [Entry("contract", "contract", dump(contract), index="研究约定: " + str(contract.get("objective", "")), required=True)]
+    candidates = store.rows("candidates", limit=10000)
+    frontier = [c for c in candidates if c["frontier"]]
+    experiments = store.rows(limit=10000)
+    by_candidate: dict[str, list[dict]] = {}
+    for experiment in experiments:
+        by_candidate.setdefault(experiment["candidate_id"], []).append(experiment)
+        if not fixed_only and not experiment["candidate_id"]:
+            entries.append(Entry("experiment:" + experiment["id"], "family_history",
+                                 dump({k: experiment[k] for k in ("id", "metrics", "checks", "dataset", "status")}),
+                                 card=dump(experiment["metrics"]), index=experiment["id"],
+                                 source=experiment["artifact_dir"], strength=1 if experiment["external_import"] else 2))
+    entries.append(Entry("frontier", "frontier", dump([
+        {"id": c["id"], "family": c["family"], "card": c["card"] or c["summary"],
+         "metrics": [{"id": e["id"], "metrics": e["metrics"]} for e in by_candidate.get(c["id"], [])]} for c in frontier]),
+        card=dump([{k: c[k] for k in ("id", "family", "summary")} for c in frontier]),
+        index="前沿: " + ", ".join(c["id"] for c in frontier), source="runs/mars.db#candidates"))
+    recent = sorted(candidates, key=lambda c: (max((e["created"] for e in by_candidate.get(c["id"], [])), default=0), c["id"]))
+    recency = {c["id"]: 1 + pos / max(1, len(recent)) for pos, c in enumerate(recent)}
+    parents = {p.removeprefix("cand/") for p in ([parent] if isinstance(parent, str) and parent else parent or [])}
+    for c in candidates:
+        details = c["details"]
+        current_family = c["family"] or details.get("route", "")
+        failed = details.get("decision") in ("refuted", "stop") or bool(details.get("stopped_at"))
+        evidence = by_candidate.get(c["id"], [])
+        failed |= any(e["status"] == "failed" for e in evidence)
+        kind = "parent_card" if c["id"] in parents else "failed_attempt" if failed else "family_history"
+        path = (Path("runs") / str(details.get("run", run.run_dir.name if run else "")) / "step2" /
+                current_family / f"i{details.get('iteration', '')}" / "record.json").as_posix() if details.get("iteration") else "runs/mars.db#candidates/" + c["id"]
+        card = c["card"] or c["summary"]
+        # Never replay raw diagnostics, diffs, coding transcripts or tool output from details.
+        full = dump({"card": card, "metrics": [{"id": e["id"], "metrics": e["metrics"], "checks": e["checks"]} for e in evidence],
+                     "commit": c["commit_hash"], "stage": c["stage"], "family": current_family})
+        entries.append(Entry("candidate:" + c["id"], kind, full, card=card, index=f"{c['id']} {current_family} {c['stage']}",
+                             source=path, strength={"screen": 2, "verify": 3, "confirm": 4}[c["stage"]],
+                             recency=recency[c["id"]], family=current_family, failed=failed))
+    for missing in sorted(parents - {c["id"] for c in candidates}):
+        entries.append(Entry("parent:" + missing, "parent_card", missing, index=missing, source="runs/mars.db#candidates"))
+    if run:
+        note_paths = [run.run_dir / "notes.jsonl"]
+        if family:
+            note_paths.append(run.run_dir / "step2" / family / "notes.jsonl")
+        for path in note_paths:
+            seen_path = path.with_name("notes.seen")
+            seen = int(seen_path.read_text()) if seen_path.is_file() else 0
+            for n, note in records(path):
+                if n >= seen:
+                    entries.append(Entry(f"note:{path.parent.name}:{n:08d}", "user_note", note["text"], index=note["text"],
+                                         source=str(path.relative_to(project_root))))
+    from mars.skills import context_items
+    for item in context_items(query, required=contract.get("skills", []), project_root=project_root):
+        entries.append(Entry(item["id"], "skill", item["description"] + "\n" + item["text"], card=item["description"],
+                             index=item["name"], source=item["source"], required=item["required"]))
+    if fixed_only:
+        return [e for e in entries if e.kind in FIXED or e.required]
+    for insight in store.rows("insights", limit=10000):
+        if insight["disabled"] or insight["status"] == "refuted" or (family and insight["scope"] not in ("*", family)):
+            continue
+        kind = "pending_insight" if insight["status"] == "pending_review" else "insight"
+        entries.append(Entry("insight:" + insight["id"], kind, dump(insight), card=insight["body"],
+                             index=insight["body"], source="runs/mars.db#insights/" + insight["id"], strength=3))
+    if run:
+        for c in run.kb.chunks:
+            if c["kind"] == "mars_history":
+                continue
+            entries.append(Entry(c["id"], "project_material", c["text"], card=c["title"], index=c["title"] or c["id"], source=c["source"]))
+        for path in sorted((run.run_dir / "step1").glob("r*/cards.json")):
+            for card in json.loads(path.read_text(encoding="utf-8")):
+                if card.get("verified"):
+                    entries.append(Entry(f"literature:{path.parent.name}:{card['id']}", "literature", dump(card),
+                                         card=card.get("mechanism", ""), index=f"{card['id']} {card.get('title', '')}",
+                                         source=str(path.relative_to(project_root))))
+    return entries
+
+
+def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *,
+                 requested_role: str | None = None) -> tuple[list[dict], str]:
+    """Final packing happens after schema instructions are attached, on every actual model call."""
+    if llm.project_root is None:
+        return messages, ""
+    root = Path(llm.project_root)
+    run = getattr(llm, "context_run", None)
+    directory = run.run_dir if run else root / "runs/director"
+    messages = list(messages)
+    for index, message in enumerate(messages[:-1]):
+        if message.get("role") == "tool" and message.get("content"):
+            path = directory / "context/raw" / (digest(message) + ".json")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(dump(message), encoding="utf-8")
+            messages[index] = {**message, "content": "旧工具输出（按路径取回）: " + str(path.relative_to(root))}
+    request = getattr(llm._local, "context_request", {})
+    query = request.get("query") or " ".join(str(m.get("content", "")) for m in messages)
+    family, parent = request.get("family", ""), request.get("parent", "")
+    if not parent and run and family:
+        rows = Store(root).rows("candidates", family=family, limit=10000)
+        parent = rows[-1]["id"] if rows else "mars/base"
+    coding = (requested_role or role) == "coder"
+    entries = [] if coding else collect(root, run=run, family=family, parent=parent,
+                                        fixed_only=request.get("fixed_only", False), query=query)
+    if not coding and not request.get("fixed_only"):
+        entries.extend(request.get("entries", []))
+    budget = llm.context_budget(role)
+    reserve = sum(tokens(dump(m)) + 16 for m in messages) + tokens(dump(params)) + 32
+    result = assemble(entries, budget, query=query, family=family, reserve=reserve)
+    # Keep JSON schema last (and native tool protocol messages in their original order).
+    packed = list(messages)
+    if result["text"]:
+        packed.insert(0, {"role": "user", "content": result["text"]})
+    result["entries"].insert(0, {"id": "current_call", "kind": "current_evidence", "precision": "full", "tokens": reserve, "source": tag})
+    result.update(role=role, tag=tag, family=family, parent=parent, iteration=request.get("iteration"))
+    path = directory / "context" / (uuid.uuid4().hex + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dump({k: v for k, v in result.items() if k != "text"}), encoding="utf-8")
+    return packed, str(path.relative_to(root))
+
+
+class Outline(BaseModel):
+    plan: str
+
+    @field_validator("plan")
+    @classmethod
+    def five_lines(cls, value):
+        if not value.strip() or len(value.splitlines()) > 5:
+            raise ValueError("草稿最多 5 行")
+        return value
+
+
+def structured(run, role, messages, schema, *, tag, query="", family="", parent="", iteration=None, draft=False, entries=()):
+    """Attach task-local retrieval options; weak proposal/change calls expand a fixed-context draft first."""
+    llm = run.llm
+    previous = getattr(llm._local, "context_request", {})
+    request = {"query": query, "family": family, "parent": parent, "iteration": iteration, "entries": list(entries)}
+    try:
+        llm._local.context_request = request
+        if draft and run.contract.get("context", {}).get("draft_then_expand", llm.profile(role)["tier"] == "weak"):
+            llm._local.context_request = {**request, "fixed_only": True}
+            outline = llm.structured(role, [{"role": "user", "content": "仅依据固定上下文，为下面的任务写不超过 5 行的草稿：\n" + query}],
+                                     Outline, tag=tag + ".draft")
+            llm._local.context_request = {**request, "query": outline.plan}
+            messages = [*messages, {"role": "user", "content": "展开草稿：\n" + outline.plan}]
+        return llm.structured(role, messages, schema, tag=tag)
+    finally:
+        llm._local.context_request = previous

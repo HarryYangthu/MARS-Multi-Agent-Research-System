@@ -167,7 +167,7 @@ class Library:
             item["id"] = f"S{index:03d}"
         return items
 
-    def fetch(self, item: dict[str, Any], max_chars: int = 30000) -> str:
+    def fetch(self, item: dict[str, Any]) -> str:
         """Full text when reachable (arXiv/OA PDF or web page); otherwise the abstract only."""
         url = item.get("pdf_url") or item.get("url") or ""
         key = hashlib.sha256(url.encode()).hexdigest()[:16]
@@ -183,10 +183,10 @@ class Library:
                 import fitz  # PyMuPDF
                 data = _get(item["pdf_url"], timeout=60)
                 with fitz.open(stream=data, filetype="pdf") as doc:
-                    text = "\n".join(page.get_text() for page in doc)[:max_chars]
+                    text = "\n".join(page.get_text() for page in doc)
             elif item.get("source") == "web" and url:
                 import trafilatura
-                text = (trafilatura.extract(_get(url, timeout=30).decode("utf-8", "replace")) or "")[:max_chars]
+                text = trafilatura.extract(_get(url, timeout=30).decode("utf-8", "replace")) or ""
         except Exception as error:  # noqa: BLE001 - unreachable full text falls back to the abstract
             self.log.append({"fetch": url, "error": f"{type(error).__name__}: {error}"[:300]})
         if len(text) < 500:

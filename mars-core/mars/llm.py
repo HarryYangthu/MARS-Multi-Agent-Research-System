@@ -138,6 +138,8 @@ class LLM:
         self.env_paths = [(config_path.parent / p).resolve() for p in cfg.get("env_files", [])]
         self.providers: dict[str, dict[str, Any]] = cfg["providers"]
         self.roles: dict[str, dict[str, Any]] = cfg["roles"]
+        if self.roles.get("coder", {}).get("agent", "zcode") != "zcode":
+            raise ValueError("coder.agent 只支持 zcode")
         self.fallbacks: dict[str, str] = cfg.get("fallbacks", {})
         self.retry_window_minutes = float(cfg.get("retry_window_minutes", 30))
         if not math.isfinite(self.retry_window_minutes) or self.retry_window_minutes < 0:
@@ -209,6 +211,9 @@ class LLM:
         if is_call:
             record.setdefault("call_id", uuid.uuid4().hex)
             record.setdefault("task_id", self.task_id)
+            record.setdefault("context_manifest", getattr(self._local, "context_manifest", ""))
+            request = getattr(self._local, "context_request", {})
+            record.update({k: request[k] for k in ("family", "iteration") if k in request})
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         for provider in self.providers.values():
             record = redact(record, self._key(provider))
@@ -368,8 +373,11 @@ class LLM:
         waiting_at_start = self.waiting_seconds
         while True:
             for current in chain:
+                from mars.context import prepare_call
+                packed, manifest = prepare_call(self, current, messages, tag, params, requested_role=role)
+                self._local.context_manifest = manifest
                 try:
-                    data, first, _ = self._retry(current, messages, tag,
+                    data, first, _ = self._retry(current, packed, tag,
                         window_minutes=self.retry_window_minutes if current == role else 0, **params)
                 except ModelStopped:
                     raise
@@ -387,7 +395,7 @@ class LLM:
                            "model": self.roles[current]["model"], "seconds": round(elapsed, 3),
                            "waiting_seconds": round(waited, 3), "active_seconds": round(max(0, elapsed - waited), 3),
                            "first_token_s": first, "ok": True, "status": status, "reasoning_chars": len(message.get("reasoning_content") or ""),
-                           **token_usage(data.get("usage")), "prompt": messages, "output": message.get("content") or ""})
+                           **token_usage(data.get("usage")), "prompt": packed, "output": message.get("content") or ""})
                 return data
             recovered = self._wait_available(chain, tag)
             chain = [recovered, *[current for current in chain if current != recovered]]

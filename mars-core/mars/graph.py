@@ -102,7 +102,7 @@ def node_restart(state: State, config: RunnableConfig) -> State:
         last = route["history"][-1] if route["history"] else {}
         summary.append({"route": route["id"], "title": route["proposal"]["title"], "status": route["status"],
                         "iterations": route["iteration"], "best": route.get("best"),
-                        "last_assessment": last.get("decision", {}).get("mechanism_assessment", "")[:600]})
+                        "record": f"step2/{route['id']}/i{last.get('iteration', route['iteration'])}/record.json"})
     feedback = "上一轮 Step2 各路线均未达标，结果如下；请据此调整方向，避免重复被否定的机制：\n" + json.dumps(summary, ensure_ascii=False, indent=1)
     run.event("graph", "所有路线未达标，回到 Step1 重新提方案")
     return {"round": state.get("round", 0) + 1, "feedback": feedback, "routes": []}
@@ -113,6 +113,7 @@ def node_finish(state: State, config: RunnableConfig) -> State:
     success = next((r for r in state.get("routes", []) if r["status"] == "success"), None)
     outcome = "success" if success else "not_reached"
     run.save("step2/routes_final.json", state.get("routes", []))
+    run.distill("run_end")
     write_report(run, state.get("routes", []), outcome)
     run.event("graph", f"结束：{outcome}")
     return {"outcome": outcome}

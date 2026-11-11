@@ -214,7 +214,7 @@ class Registry:
         add('search_papers', '检索论文与网页来源。', schema({'paper_queries': {**strings, 'default': []},
             'web_queries': {**strings, 'default': []}, 'cache_dir': string}), False, 'mars.research.Library.search', self._papers)
         add('read_pdf', '读取项目 PDF 或已检索来源的正文。', {**schema({'path': string, 'source': obj,
-            'max_chars': integer(30000, 1), 'cache_dir': string}), 'oneOf': [{'required': ['path']}, {'required': ['source']}]},
+            'max_chars': {'type': 'integer', 'minimum': 1}, 'cache_dir': string}), 'oneOf': [{'required': ['path']}, {'required': ['source']}]},
             False, 'mars.research.Library.fetch', self._read)
         add('evaluate', '按项目声明评测一个已提交的候选。', schema({'candidate_dir': string, 'dataset': string,
             'steps': integer(0), 'seed': integer(2026), 'baseline': {'type': 'boolean', 'default': False},
@@ -258,18 +258,22 @@ class Registry:
     def _papers(self, args: dict[str, Any]) -> dict[str, Any]:
         from mars.research import Library
         library = Library(self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')))
-        return {'sources': library.search(**args), 'log': library.log}
+        return {'sources': library.search(args['paper_queries'], args['web_queries']), 'log': library.log}
 
     def _read(self, args: dict[str, Any]) -> dict[str, Any]:
         if 'path' in args:
             import pymupdf
             with pymupdf.open(self.scope.path(args['path'])) as doc:
-                text = '\n'.join(page.get_text() for page in doc)[:args['max_chars']]
-            return {'text': text, 'source': args['path'], 'full_text': True}
-        from mars.research import Library
-        library = Library(self.scope.path(args.get('cache_dir', 'workspace/cache/literature')))
-        source = dict(args['source'])
-        return {'text': library.fetch(source, args['max_chars']), 'source': source, 'log': library.log}
+                text = '\n'.join(page.get_text() for page in doc)
+            result = {'text': text, 'source': args['path'], 'full_text': True}
+        else:
+            from mars.research import Library
+            library = Library(self.scope.path(args.get('cache_dir', 'workspace/cache/literature')))
+            source = dict(args['source'])
+            result = {'text': library.fetch(source), 'source': source, 'log': library.log}
+        if 'max_chars' in args:
+            result['text'] = result['text'][:args['max_chars']]
+        return result
 
     def _evaluate(self, args: dict[str, Any]) -> dict[str, Any]:
         from mars import api, jobs

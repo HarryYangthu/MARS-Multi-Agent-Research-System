@@ -39,6 +39,7 @@ class Run:
     def __post_init__(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
+        self.llm.context_run = self
         self.kernel.ensure_base()
         self.refresh_kb()
 
@@ -68,11 +69,17 @@ class Run:
                    Workspace(context))
 
     def refresh_kb(self) -> None:
-        self.kb = KnowledgeBase(self.kernel.knowledge_files(), Store(self.kernel.scope.root).history())
+        from mars.insights import refresh_conditions
+        refresh_conditions(self.kernel.context)
+        self.kb = KnowledgeBase(self.kernel.knowledge_files())
 
-    def reference(self) -> str:
-        """Project background and MARS experiment history, for the models' analysis and decisions."""
-        return "\n".join(c["text"] for c in self.kb.chunks if c["kind"] in ("project_context", "mars_history"))[:24000] or "本项目暂无背景资料与实验历史；不要套用其他项目的结果。"
+    def distill(self, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
+        from mars.insights import distill
+        try:
+            return distill(self, trigger, family=family, round_=round_)
+        except (RuntimeError, ValueError, KeyError) as error:
+            self.event("insights", "经验提炼未完成", trigger=trigger, error=str(error))
+            return {"error": str(error)}
 
     # ----- artifacts -----
     def path(self, relative: str) -> Path:

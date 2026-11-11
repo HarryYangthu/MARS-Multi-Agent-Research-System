@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from pydantic import ConfigDict, create_model
 
+from mars.context import structured
 from mars.gateway import LocalGateway
 from mars.workspace import EvalJob, git, running_job, worse_by
 from mars.run import Run, render
@@ -121,8 +122,8 @@ class Evolver:
         python, quote = cfg["python"], subprocess.list2cmdline if os.name == "nt" else shlex.join
         from mars.project import fill
         commands = {name: quote(fill(spec["command"], self.kernel.values(workdir))) for name, spec in cfg["checks"].items()}
-        prompt = render("implement", proposal=route["proposal"], task=task, constraints=self.run.contract.get("constraints", []),
-                        targets=self.targets, history=self._history_brief(route), checks=commands or "（项目未声明检查）",
+        prompt = render("implement", proposal={"why": route["proposal"].get("mechanism_hypothesis", "")}, task=task, constraints=self.run.contract.get("constraints", []),
+                        targets=self.targets, checks=commands or "（项目未声明检查）",
                         editable=cfg["editable_files"], config_keys=cfg["editable_config_keys"],
                         domain_rules=cfg["prompts"].get("implement") or "（项目未提供编码规则）")
         if self.run.llm.profile("strong")["tier"] == "weak":
@@ -337,21 +338,6 @@ class Evolver:
         return kept
 
     # ---------- the route loop ----------
-    def _history_brief(self, route: dict[str, Any]) -> list[dict[str, Any]]:
-        brief = []
-        for item in route["history"]:
-            e = item.get("evidence", {})
-            brief.append({"iteration": item["iteration"], "change": item["task"].get("summary", "")[:300],
-                          "implemented": item["implementation"]["ok"], "stopped_at": e.get("stopped_at"),
-                          "failed_check_gates": [{k: g[k] for k in ("check", "field", "values")} for g in (e.get("check_gates") or {}).get("gates", []) if not g["ok"]],
-                          "screen_worse_by": {d: x.get("worse_by") for d, x in e.get("screen", {}).items()},
-                          "verify_worse_by": {d: x.get("worse_by") for d, x in e.get("verify", {}).items() if isinstance(x, dict)},
-                          "diagnostics": [{k: v for k, v in x.items() if k in ("name", "args", "result", "error")}
-                                          for x in e.get("diagnostics", [])],
-                          "decision": item.get("decision", {}).get("verdict"),
-                          "assessment": item.get("decision", {}).get("mechanism_assessment", "")[:300]})
-        return brief
-
     def new_route(self, package: dict[str, Any]) -> dict[str, Any]:
         return {"id": package["id"], "proposal": package["proposal"], "iteration": 0, "parent": "mars/base",
                 "best": None, "history": [], "status": "active", "refuted_streak": 0}
@@ -369,6 +355,7 @@ class Evolver:
             route["status"] = "stopped"
             self.run.event("step2", f"{route['id']} 按操作者要求停止（已完成 {route['iteration']} 轮）",
                            reason=(self.run.run_dir / f"step2/{route['id']}/STOP").read_text(encoding="utf-8").strip())
+            self.run.distill("family_disabled", family=route["id"])
             return route
         else:
             if k > 1 and route["history"][-1].get("decision", {}).get("failed"):
@@ -381,6 +368,7 @@ class Evolver:
                 if route["status"] != "active":  # the redone verdict ends the route: no empty next iteration
                     self.run.event("step2", f"{route['id']} 第 {k - 1} 轮决策重做后：{route['status']}", route=route["id"],
                                    iteration=k - 1, status=route["status"], decision=previous["decision"].get("verdict"))
+                    self.run.distill("family_disabled", family=route["id"])
                     return route
             if k == 1:
                 p = route["proposal"]
@@ -433,6 +421,8 @@ class Evolver:
                        status=route["status"], decision=record["decision"].get("verdict"), stopped_at=record["evidence"].get("stopped_at"),
                        screen={d: (x.get("worse_by") or {}).get(self.primary) for d, x in record["evidence"].get("screen", {}).items()},
                        verify=record["evidence"].get("verify", {}).get("passed"))
+        if route["status"] != "active":
+            self.run.distill("family_disabled", family=route["id"])
         return route
 
     def _decide(self, route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
@@ -440,16 +430,14 @@ class Evolver:
         notes = [json.loads(line) for line in notes_file.read_text(encoding="utf-8").splitlines()] if notes_file.exists() else []
         seen = int(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else 0
         cfg = self.kernel.cfg
-        prompt = render("decide", notes=[n["text"] for n in notes[seen:]] or "（无）", proposal=route["proposal"], targets=self.targets,
+        prompt = render("decide", notes="", proposal=route["proposal"], targets=self.targets,
                         constraints=self.run.contract.get("constraints", []), metrics=self.metrics,
                         diagnostics={name: spec.get("description", "") for name, spec in cfg["diagnostics"].items()} or "（项目未声明诊断）",
                         domain=cfg["prompts"].get("domain") or "（项目未提供领域说明）",
                         domain_decide=cfg["prompts"].get("decide") or "（项目未提供证据说明）",
-                        history=self._history_brief(route), record={k: v for k, v in record.items() if k != "implementation"},
+                        history="", record={k: v for k, v in record.items() if k != "implementation"},
                         implementation=[{k: v for k, v in t.items() if k != "final_text"} for t in record["implementation"]["turns"]],
-                        lessons=self.run.reference(),
-                        kb=[{"id": c["id"], "title": c["title"], "text": c["text"][:600]} for c in
-                            self.run.kb.search_many([route["proposal"]["mechanism_hypothesis"], "失败 原因 归因"], k=3, limit=6)],
+                        lessons="", kb="",
                         remaining=int(self.budget["max_iterations_per_route"]) - record["iteration"])
         messages = [{"role": "user", "content": prompt}]
         weak = "strong" in self.run.llm.roles and self.run.llm.profile("strong")["tier"] == "weak"
@@ -457,7 +445,7 @@ class Evolver:
             if weak:
                 decision = self._weak_decision(messages, route, record)
             else:
-                decision = self.run.llm.structured("strong", messages, Decision, tag="step2.decide").model_dump()
+                decision = structured(self.run, "strong", messages, Decision, tag="step2.decide", iteration=record["iteration"], family=route["id"], parent=route.get("parent", ""), query=route["proposal"].get("mechanism_hypothesis", ""), draft=True).model_dump()
             # A route ends only after two consecutive refutations; the first one must still name a discriminating change.
             first_refutation = (decision.get("verdict") == "refuted" and not decision.get("next_change")
                                 and route["refuted_streak"] == 0 and record["iteration"] < int(self.budget["max_iterations_per_route"]))
@@ -482,15 +470,15 @@ class Evolver:
         choice_schema = create_model("DecisionChoice", __config__=ConfigDict(extra="forbid"),
                                      option=(Literal[tuple(options)], ...), reason=(str, ...),
                                      operator_notes=(list[dict[str, Any]], []))
-        selection = self.run.llm.structured("strong", [*messages, {"role": "user", "content":
+        selection = structured(self.run, "strong", [*messages, {"role": "user", "content":
             "从程序提供的选项中选择一个并写理由。不得自主发起寻优。\n" + json.dumps(options, ensure_ascii=False)}],
-            choice_schema, tag="step2.decide.choice")
+            choice_schema, tag="step2.decide.choice", iteration=record["iteration"], family=route.get("id", ""), parent=route.get("parent", ""))
         change = None
         if remaining and (selection.option in ("continue", "promote") or
                           (selection.option == "refuted" and route["refuted_streak"] == 0)):
-            change = self.run.llm.structured("strong", [*messages, {"role": "user", "content":
+            change = structured(self.run, "strong", [*messages, {"role": "user", "content":
                 f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性代码改动，禁止自主发起寻优。"}],
-                NextChange, tag="step2.decide.change")
+                NextChange, tag="step2.decide.change", iteration=record["iteration"], family=route.get("id", ""), parent=route.get("parent", ""), draft=True, query=selection.reason)
         return Decision(verdict=selection.option, mechanism_assessment=selection.reason, rationale=selection.reason,
                         evidence_for=[], evidence_against=[], alternative_explanations=[], next_change=change,
                         operator_notes=selection.operator_notes).model_dump()

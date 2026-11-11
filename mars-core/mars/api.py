@@ -23,6 +23,54 @@ ROOT = Path(__file__).resolve().parents[1]
 API_VERSION = 4  # 4: durable tasks and the project experiment archive
 
 
+def ask(project_root: str | Path | None = None, text: str = "", context: dict | None = None, *, registry=None) -> dict[str, Any]:
+    from mars.director import ask as direct
+    return direct(_scope(project_root).root, text, context, registry=registry)
+
+
+def confirm_contract(name: str, contract: dict, *, project_root: str | Path | None = None) -> dict[str, Any]:
+    from mars.director import confirm
+    return confirm(_scope(project_root).root, name, contract)
+
+
+def insights(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    from mars.insights import refresh_conditions
+    from mars.project import inspect
+    from mars.store import Store
+    scope = _scope(project_root)
+    # Saved-only old projects remain readable without an executable binding.
+    _, context = inspect(scope.root)
+    if context is not None:
+        refresh_conditions(context)
+    return Store(scope.root).rows("insights", limit=10000)
+
+
+def edit_insight(id: str, changes: dict, *, project_root: str | Path | None = None) -> dict[str, Any]:
+    from mars.insights import edit
+    return edit(_scope(project_root).root, id, changes)
+
+
+def insight_evidence(id: str, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    from mars.store import Store
+    store = Store(_scope(project_root).root)
+    found = store.rows("insights", id=id)
+    if not found:
+        raise ValueError("经验不存在")
+    return [row for eid in found[0]["evidence"] for row in store.rows(id=eid)]
+
+
+def call_context(id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
+    from mars.store import Store
+    scope = _scope(project_root)
+    found = Store(scope.root).rows("calls", id=id)
+    if not found or not found[0]["context_manifest"]:
+        raise ValueError("调用没有上下文清单")
+    path = scope.path(found[0]["context_manifest"])
+    if not path.resolve().is_relative_to(scope.runs.resolve()) or not path.is_file():
+        raise ValueError("上下文清单不在项目运行目录内")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = False) -> dict[str, Any]:
     """Read model observations through the app's core facade without making upstream calls."""
     from mars.llm import LLM

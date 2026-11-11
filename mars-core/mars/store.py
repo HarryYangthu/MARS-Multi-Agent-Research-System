@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 
 from mars import osutil
-from mars.project import Scope, digest
+from mars.project import Scope, digest, fingerprint
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS experiments (
@@ -68,7 +68,7 @@ def conditions(context) -> str:
         signature = item['version'] if 'version' in item else [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in files]
         data.append([name, str(path), signature])
     return digest([cfg['repo']['commit'], context.binding.get('setup_patch_hash'), cfg['evaluate']['command'],
-                   context.binding.get('pack_hash'), data])
+                   fingerprint(Path(cfg['pack'])) if cfg.get('pack') and Path(cfg['pack']).is_dir() else context.binding.get('pack_hash'), data])
 
 
 def experiment_id(result: dict, source: str, task_id: str, candidate_id: str, stage: str = '') -> str:
@@ -140,10 +140,13 @@ class Store:
             self._insert(db, 'candidates', {'id': id, **fields}, update=bool(fields))
 
     def record_insight(self, id: str, **fields) -> None:
-        if len(fields.get('body', '')) > 200 or not fields.get('evidence'):
+        if not isinstance(fields.get('body'), str) or not fields['body'].strip() or len(fields['body']) > 200 or not fields.get('evidence'):
             raise ValueError('经验需要至少一条实验依据，正文不超过 200 字')
         allowed = {'body', 'scope', 'evidence', 'status', 'conditions', 'source', 'user_edited', 'disabled'}
-        if set(fields) - allowed or fields.get('status', 'valid') not in {'valid', 'pending_review', 'refuted'}:
+        if (set(fields) - allowed or fields.get('status', 'valid') not in {'valid', 'pending_review', 'refuted'}
+                or not isinstance(fields.get('scope', '*'), str) or not fields.get('scope', '*').strip()
+                or not isinstance(fields['evidence'], list) or not all(isinstance(e, str) and e for e in fields['evidence'])
+                or any(fields.get(k, 0) not in (0, 1) for k in ('disabled', 'user_edited'))):
             raise ValueError('无效的经验字段或状态')
         with self.connection() as db:
             for eid in fields['evidence']:
@@ -158,7 +161,7 @@ class Store:
         with self.connection() as db:
             self._insert(db, 'calls', dict(id=id, task_id=task_id, role=record['role'], model=record['model'], usage=usage,
                          context_manifest=record.get('context_manifest') or '', created=record.get('ts') or time.time(),
-                         details={k: record[k] for k in ('tag', 'ok', 'seconds') if k in record}))
+                         details={k: record[k] for k in ('tag', 'ok', 'seconds', 'family', 'iteration') if k in record}))
         return id
 
     def rows(self, table: str = 'experiments', *, limit: int = 500, offset: int = 0, **filters) -> list[dict]:

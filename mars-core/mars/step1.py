@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from mars.knowledge import tokenize
+from mars.context import Entry, structured
+from mars.knowledge import KnowledgeBase, tokenize
 from mars.research import load_sources, quote_found
 from mars.run import Run, render
 from mars.schemas import Critique, EvidenceCard, Judgement, ProblemAnalysis, Proposal, Revision, Screening
@@ -36,15 +37,14 @@ def baseline_facts(run: Run) -> dict[str, Any]:
 
 
 def _kb_excerpts(run: Run, queries: list[str], limit: int = 14) -> list[dict[str, str]]:
-    return [{"id": c["id"], "source": Path(c["source"]).name, "kind": c["kind"], "title": c["title"],
-             "text": c["text"][:900]} for c in run.kb.search_many(queries, k=4, limit=limit)]
+    return [{"id": c["id"], "source": Path(c["source"]).name, "kind": c["kind"], "title": c["title"]} for c in run.kb.search_many(queries, k=4, limit=limit)]
 
 
 def _common_context(run: Run) -> dict[str, Any]:
     cfg = run.kernel.cfg
-    return {"contract": run.contract, "baseline_code": run.kernel.baseline_code(),
+    return {"contract": "", "baseline_code": "",
             "domain": cfg["prompts"].get("domain") or "（项目未提供领域说明，请依据基线代码、背景资料与研究约定理解问题）",
-            "metrics": run.kernel.metrics, "lessons": run.reference(),
+            "metrics": run.kernel.metrics, "lessons": "",
             "baseline_facts": baseline_facts(run), "goal": goal(run)}
 
 
@@ -73,7 +73,7 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
     run.save(f"{_dir(round_)}/analysis_kb_context.json", excerpts)
     prompt = render("analyze", **_common_context(run), kb_excerpts=excerpts,
                     feedback=feedback or "（第一轮，无）")
-    analysis = run.llm.structured("strong", [{"role": "user", "content": prompt}], ProblemAnalysis, tag="step1.analyze")
+    analysis = structured(run, "strong", [{"role": "user", "content": prompt}], ProblemAnalysis, tag="step1.analyze", query=goal(run))
     valid = {c["id"] for c in excerpts}
     for lesson in analysis.history_lessons:
         lesson.kb_ids = [i for i in lesson.kb_ids if i in valid]
@@ -129,11 +129,11 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         run.event("step1", f"检索完成：{len(paper_queries)} 条论文查询、{len(web_queries)} 条网页查询，去重后 {len(sources)} 个来源"
                            f"（有结果的引擎 {engines}，失败请求 {failed}）")
     listing = [{"id": s["id"], "source": s["source"], "year": s["year"], "title": s["title"],
-                "abstract": s.get("abstract", "")[:450]} for s in sources]
+                "abstract": ""} for s in sources]
     limit = int(run.contract["budget"]["research_sources"])
-    screening = run.llm.structured("fast", [{"role": "user", "content": render(
+    screening = structured(run, "fast", [{"role": "user", "content": render(
         "screen", problem=goal(run), questions=[q.model_dump() for q in questions], sources=listing, limit=str(limit))}],
-        Screening, tag="step1.screen")
+        Screening, tag="step1.screen", query=goal(run), entries=[Entry("source:" + s["id"], "literature", json.dumps(s, ensure_ascii=False), card=s.get("abstract", ""), index=s["title"], source=s.get("url", "")) for s in sources])
     by_id = {s["id"]: s for s in sources}
     chosen = pick_sources(screening.selected, set(by_id), limit)
     run.save(f"{_dir(round_)}/screening.json", {**screening.model_dump(), "limit": limit,
@@ -151,10 +151,14 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         library_log.extend(fetched['log'])
         if len(text) < 400:
             return {"source_id": source["id"], "title": source["title"], "error": "无可阅读的正文或摘要", "verified": False}
+        source_path = run.save(f"{_dir(round_)}/sources/{source['id']}.md", text)
+        chunks = KnowledgeBase([(source_path, "literature")]).chunks
         try:
-            card = run.llm.structured("fast", [{"role": "user", "content": render(
+            card = structured(run, "fast", [{"role": "user", "content": render(
                 "card", problem=goal(run), question=question_text.get(selection.question_id, ""), title=source["title"],
-                url=source.get("url", ""), text=text[:14000])}], EvidenceCard, tag="step1.card")
+                url=source.get("url", ""), text="")}], EvidenceCard, tag="step1.card", query=question_text.get(selection.question_id, ""),
+                entries=[Entry("reading:" + c["id"], "literature", c["text"], card=c["title"], index=c["title"] or c["id"],
+                               source=str(source_path.relative_to(run.kernel.scope.root))) for c in chunks])
         except RuntimeError as error:
             return {"source_id": source["id"], "error": str(error)[:300], "verified": False}
         return {**card.model_dump(), "source_id": source["id"], "title": source["title"], "url": source.get("url", ""),
@@ -206,8 +210,8 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         index, direction = index_direction
         excerpts = _kb_excerpts(run, [direction.name, direction.hypothesis_seed, direction.risks], limit=10)
         prompt = render("propose", **context, analysis=analysis.model_dump(), direction=direction.model_dump(),
-                        cards=verified_cards, kb_excerpts=excerpts, proposal_id=f"P{round_}{index}")
-        proposal = run.llm.structured("strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.propose")
+                        cards=[], kb_excerpts=excerpts, proposal_id=f"P{round_}{index}")
+        proposal = structured(run, "strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.propose", draft=True, query=direction.name + " " + direction.hypothesis_seed)
         proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
         normalize_overrides(proposal, run)
         valid = {c["id"] for c in verified_cards} | {c["id"] for c in excerpts} | {c["id"] for c in run.kb.chunks}
@@ -258,15 +262,15 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         peer=peer or {}, others=[{"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                                                  for o in current.values() if o["id"] != proposal["id"]])
         reviewer = "judge" if role == "reviewer" and "judge" in run.llm.roles else "strong"
-        result = run.llm.structured(reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
+        result = structured(run, reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
 
     def revise(item: tuple[dict[str, Any], list[dict[str, Any]]]) -> dict[str, Any]:
         proposal, mine = item
-        prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=verified_cards,
+        prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=[],
                         previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
-        revision = run.llm.structured("strong", [{"role": "user", "content": prompt}], Revision, tag="step1.revise")
+        revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision, tag="step1.revise")
         revised = revision.proposal
         revised.id, revised.direction_id = proposal["id"], proposal["direction_id"]
         normalize_overrides(revised, run)
@@ -332,7 +336,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
     scores: dict[str, list[float]] = {p["id"]: [] for p in proposals}
     judgements = {}
     for role in (("judge",) if "judge" in run.llm.roles else ("strong", "fast")):
-        result = run.llm.structured(role, [{"role": "user", "content": render(
+        result = structured(run, role, [{"role": "user", "content": render(
             "judge", **context, proposals=proposals, debates=debates)}], Judgement, tag=f"step1.judge.{role}")
         judgements[role] = result.model_dump()
         for score in result.scores:
@@ -397,9 +401,9 @@ def structure_user_proposal(run: Run, text: str, proposal_id: str = "U00") -> li
     target = f"{_dir(0)}/debate.json"
     if run.has(target):
         return run.load(target)
-    excerpts = _kb_excerpts(run, [text[:400], "实验 结论 失败 原因 归因", "初始化 收敛"], limit=10)
+    excerpts = _kb_excerpts(run, [text, "实验 结论 失败 原因 归因", "初始化 收敛"], limit=10)
     prompt = render("refine", **_common_context(run), kb_excerpts=excerpts, user_proposal=text, proposal_id=proposal_id)
-    proposal = run.llm.structured("strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.refine")
+    proposal = structured(run, "strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.refine", draft=True, query=text)
     proposal.id, proposal.direction_id = proposal_id, "user"
     normalize_overrides(proposal, run)
     valid = {c["id"] for c in run.kb.chunks}

@@ -39,8 +39,11 @@ def test_weak_proposals_are_sequential_one_at_a_time_until_count_is_met(configur
     proposals = step1.propose(run, 0, analysis(), [])
     assert len(proposals) == 4 and peer.peak == 1
     assert [p["proposal"]["id"] for p in proposals] == ["P00", "P01", "P02", "P03"]
-    assert len(peer.requests) == 8
-    assert all('"title": "ProposalPart' in r["messages"][-1]["content"] for r in peer.requests)
+    assert len(peer.requests) == 12
+    schemas = [r["messages"][-1]["content"] for r in peer.requests]
+    assert sum('"title": "Outline"' in s for s in schemas) == 4
+    assert sum('"title": "ProposalPart' in s for s in schemas) == 8
+    assert all('"title": "Outline"' in schemas[i] for i in (0, 3, 6, 9))
 
 
 def test_weak_decision_selects_program_option_and_reason(configured_run):
@@ -74,7 +77,8 @@ def test_weak_continue_expands_only_one_small_change_schema(configured_run):
     decision = Evolver(run)._weak_decision([{"role": "user", "content": "choose next action"}],
                                          {"refuted_streak": 0}, {"iteration": 1, "evidence": {}})
     assert decision["verdict"] == "continue" and decision["next_change"]["implementation_spec"]
-    assert len(peer.requests) == 2
+    assert len(peer.requests) == 3
+    assert '"title": "Outline"' in peer.requests[1]["messages"][-1]["content"]
     schema = json.loads(peer.requests[-1]["messages"][-1]["content"].split("JSON Schema：\n")[1])
     assert len(schema["properties"]) == 6
 
