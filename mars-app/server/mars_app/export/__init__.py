@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 from types import ModuleType
 
-from mars_app.export import context, deck, word, workbook
+from mars_app.export import context, deck, word, workbook, markdown
 
-WRITERS = {"docx": word.write, "pptx": deck.write, "xlsx": workbook.write}
-MEDIA_TYPES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+WRITERS = {"md": markdown.write, "docx": word.write, "pptx": deck.write, "xlsx": workbook.write}
+MEDIA_TYPES = {"md": "text/markdown; charset=utf-8", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 

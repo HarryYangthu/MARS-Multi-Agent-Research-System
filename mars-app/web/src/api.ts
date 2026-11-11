@@ -267,7 +267,7 @@ export interface Artifact {
   route: string | null; iteration: number | null; step1_round?: string | null; source: string; path: string; relative_path: string;
   size: number | null; modified: number; extension: string; virtual: boolean; commit?: string;
 }
-export interface ArtifactPreview { format: 'image' | 'text' | 'markdown' | 'download' | 'diff'; text?: string; truncated?: boolean; diff?: IterationDiff }
+export interface ArtifactPreview { format: 'image' | 'text' | 'markdown' | 'download' | 'diff' | 'mermaid' | 'structure' | 'pdf'; text?: string; truncated?: boolean; diff?: IterationDiff; preview_id?: string | null; preview_format?: 'pdf' | 'image' }
 export interface ProjectOverview {
   stats: { runs: number; routes: number; iterations: number; sources: number; passed: number };
   contract: Record<string, unknown>; datasets: string[];
@@ -543,7 +543,7 @@ export interface ModelsView {
 const put = <T,>(path: string, body: unknown) =>
   request<T>(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!path.startsWith('/api/projects') && !path.startsWith('/api/filesystem')) headers.set('X-Mars-Project', activeProject);
   const response = await fetch(path, { ...init, headers });
@@ -644,7 +644,7 @@ export const api = {
     post<RouteNote[]>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/notes`, { text }),
   jobs: (remote = false) => request<Jobs>(`/api/jobs${remote ? '?remote_progress=true' : ''}`),
   plotUrl: (path: string) => projectUrl(`/api/plot?path=${encodeURIComponent(path)}`),
-  exportUrl: (id: string, format: 'docx' | 'pptx' | 'xlsx') => projectUrl(`/api/runs/${encodeURIComponent(id)}/export/${format}`),
+  exportUrl: (id: string, format: 'md' | 'docx' | 'pptx' | 'xlsx') => projectUrl(`/api/runs/${encodeURIComponent(id)}/export/${format}`),
   verifyMeta: () => request<VerifyMeta>('/api/verify/meta'),
   verifyList: () => request<VerifySummary[]>('/api/verify'),
   verify: (id: string) => request<VerifyDetail>(`/api/verify/${encodeURIComponent(id)}`),

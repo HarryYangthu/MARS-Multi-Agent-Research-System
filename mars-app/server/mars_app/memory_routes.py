@@ -17,12 +17,40 @@ class ConfirmRequest(BaseModel):
     environment: str | None = None
 
 
+class CommandConfirm(BaseModel):
+    contract: dict[str, Any] | None = None
+    name: str | None = None
+    environment: str | None = None
+
+
 def routes(api: Callable) -> APIRouter:
     router = APIRouter()
 
     @router.post("/api/ask")
     def ask(body: AskRequest):
         return api().ask(text=body.text, context=body.context)
+
+    @router.post('/api/commands')
+    def command(body: AskRequest):
+        return api().command(body.text, body.context)
+
+    @router.post('/api/commands/{id}/confirm')
+    def confirm_command(id: str, body: CommandConfirm):
+        return api().confirm_command(id, **body.model_dump())
+
+    @router.post('/api/commands/{id}/resolve')
+    def resolve_command(id: str, selections: list[dict[str, Any]]):
+        return api().resolve_command(id, selections)
+
+    @router.get('/api/commands')
+    def commands():
+        records = [job for job in api().list() if job.get('command')]
+        for job in records:
+            response = job['command'].get('response')
+            result = job.get('result')
+            if response and not (isinstance(result, dict) and result.get('action')):
+                job['result'] = {**response, 'output': result}
+        return records
 
     @router.post("/api/director/confirm")
     def confirm(body: ConfirmRequest):

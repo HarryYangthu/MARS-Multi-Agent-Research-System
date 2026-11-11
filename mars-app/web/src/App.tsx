@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api, type RunSummary } from './api';
-import { RunList } from './pages/RunList';
+import { RunList, ResearchList } from './pages/RunList';
 import { RunView } from './pages/RunView';
 import { NewRun } from './pages/NewRun';
 import { HpoList, HpoView } from './pages/Hpo';
@@ -14,12 +14,24 @@ import { needsAttention, useInbox } from './activity';
 import { ErrorNote, Splitter, useSplit, eventText } from './components/ui';
 import { useAlertNotifications } from './notify';
 import { usePrefs, useT, type Theme } from './prefs';
+import { Experiments } from './pages/Experiments';
+import { Figures } from './pages/Figures';
+import { Batch } from './pages/Batch';
+import { TaskFrame } from './components/TaskFrame';
+import { CommandBar, CommandProvider } from './components/CommandBar';
+import { Reports } from './pages/Reports';
 
 type Route =
   | { page: 'list' }
   | { page: 'run'; id: string }
   | { page: 'new' }
   | { page: 'research' }
+  | { page: 'research-new' }
+  | { page: 'experiments' }
+  | { page: 'batch-new' }
+  | { page: 'job'; id: string }
+  | { page: 'figures'; id?: string }
+  | { page: 'reports'; id?: string }
   | { page: 'refine' }
   | { page: 'models' }
   | { page: 'compute' }
@@ -46,6 +58,12 @@ function parse(hash: string): Route {
   if (parts[0] === 'files') return { page: 'files' };
   if (parts[0] === 'runs' && parts[1]) return { page: 'run', id: parts[1] };
   if (parts[0] === 'new') return { page: 'new' };
+  if (parts[0] === 'experiments') return { page: 'experiments' };
+  if (parts[0] === 'batch') return { page: 'batch-new' };
+  if (parts[0] === 'jobs' && parts[1]) return { page: 'job', id: parts[1] };
+  if (parts[0] === 'reports') return { page: 'reports', id: parts[1] };
+  if (parts[0] === 'figures') return { page: 'figures', id: parts[1] };
+  if (parts[0] === 'research' && parts[1] === 'new') return { page: 'research-new' };
   if (parts[0] === 'research') return { page: 'research' };
   if (parts[0] === 'refine') return { page: 'refine' };
   if (parts[0] === 'models') return { page: 'models' };
@@ -63,7 +81,7 @@ export function App() {
   const { current, error } = useProjects();
   const t = useT();
   if (!current) return <div className="page">{error ? <ErrorNote error={error} /> : t('正在打开项目…')}</div>;
-  return <Workspace key={current.id} />;
+  return <CommandProvider key={current.id}><Workspace /></CommandProvider>;
 }
 
 function Workspace() {
@@ -93,14 +111,20 @@ function Workspace() {
       <Sidebar route={route} runs={runs} />
       <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="拖动调整侧边栏宽度，双击恢复" />
       <main className="content" style={{ '--sidebar-width': `${sidebar.width}px` } as CSSProperties}>
-        {route.page === 'run' ? (
+        <div className="workspace-body">{route.page === 'run' ? (
           <RunView id={route.id} sidebarWidth={sidebar.width} />
         ) : (
           <div className="page">
             <BackLink route={route} />
             {route.page === 'list' && <RunList runs={runs} error={runsError} />}
             {route.page === 'new' && <NewRun />}
-            {route.page === 'research' && <NewRun scenario="rsi" />}
+            {route.page === 'research' && <ResearchList runs={runs} error={runsError} />}
+            {route.page === 'research-new' && <NewRun scenario="rsi" />}
+            {route.page === 'experiments' && <Experiments />}
+            {route.page === 'batch-new' && <Batch />}
+            {route.page === 'job' && <TaskFrame id={route.id} />}
+            {route.page === 'reports' && <Reports key={route.id ?? 'new'} id={route.id} />}
+            {route.page === 'figures' && <Figures key={route.id ?? 'new'} id={route.id} runs={runs} />}
             {route.page === 'refine' && <NewRun scenario="refine" />}
             {route.page === 'files' && <Files />}
             {route.page === 'projects' && <ProjectSwitch />}
@@ -111,12 +135,13 @@ function Workspace() {
             {route.page === 'compute' && <Compute />}
             {route.page === 'verify' && <VerifyList />}
             {route.page === 'verify-new' && <NewRun scenario="verify" />}
-            {route.page === 'verify-view' && <VerifyView id={route.id} />}
+            {route.page === 'verify-view' && <TaskFrame id={route.id}><VerifyView id={route.id} /></TaskFrame>}
             {route.page === 'hpo' && <HpoList />}
             {route.page === 'hpo-new' && <NewRun scenario="hpo" />}
-            {route.page === 'hpo-view' && <HpoView id={route.id} />}
+            {route.page === 'hpo-view' && <TaskFrame id={route.id}><HpoView id={route.id} /></TaskFrame>}
           </div>
         )}
+      </div><CommandBar page={route.page} objectId={'id' in route ? route.id : undefined} />
       </main>
     </div>
   );
@@ -135,11 +160,12 @@ function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
   const ended = runs?.filter((r) => !flagged.has(r.id) && r.state !== 'running') ?? [];
   const currentRun = route.page === 'run' ? route.id : null;
   const nav: [string, string, boolean][] = [
-    ['#/', '首页', route.page === 'list'],
-    ['#/new', '新建', ['new', 'research', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
-    ['#/files', '产物库', route.page === 'files'],
-    ['#/compute', '算力', route.page === 'compute'],
-    ['#/settings', '设置', ['settings', 'models', 'project-settings'].includes(route.page)],
+    ['#/', '概览', route.page === 'list'],
+    ['#/experiments', '实验', ['experiments', 'verify', 'verify-new', 'verify-view', 'hpo', 'hpo-new', 'hpo-view', 'batch-new', 'job', 'refine'].includes(route.page)],
+    ['#/research', '研究', ['research', 'research-new', 'run', 'new'].includes(route.page)],
+    ['#/files', '资料', route.page === 'files'],
+    ['#/figures', '图表与报告', ['figures', 'reports'].includes(route.page)],
+    ['#/settings', '设置', ['settings', 'models', 'project-settings', 'compute'].includes(route.page)],
   ];
   const themes: [Theme, string][] = [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']];
 
@@ -168,10 +194,10 @@ function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
         </div>
       </details>}
       <nav className="side-nav" aria-label={t('功能')}>
-        {nav.filter(([href]) => !(current?.demo && href === '#/new')).map(([href, label, active]) => (
+        {nav.map(([href, label, active]) => (
           <a key={href} href={href} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined}
             aria-disabled={creating || undefined} tabIndex={creating ? -1 : undefined} onClick={(event) => { if (creating) event.preventDefault(); }}>
-            <span className="nav-label"><span className="nav-glyph" aria-hidden="true">{href === '#/' ? '⌂' : href === '#/new' ? '+' : href === '#/files' ? '▧' : href === '#/compute' ? '▣' : '⚙'}</span>{t(label)}</span>
+            <span className="nav-label"><span className="nav-glyph" aria-hidden="true">{href === '#/' ? '⌂' : href === '#/experiments' ? '▤' : href === '#/research' ? '◇' : href === '#/files' ? '▧' : href === '#/figures' ? '▥' : '⚙'}</span>{t(label)}</span>
             {href === '#/' && inbox.items.length > 0 && <span className="count">{inbox.items.length}</span>}
           </a>
         ))}
@@ -215,7 +241,7 @@ function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
 
 /** One level up from every page except home; detail pages of searches and checks have their own list link. */
 const PARENT: Partial<Record<Route['page'], [string, string]>> = {
-  new: ['#/', '返回首页'], research: ['#/new', '返回新建'], refine: ['#/new', '返回新建'], 'verify-new': ['#/new', '返回新建'], 'hpo-new': ['#/new', '返回新建'],
+  new: ['#/research', '研究'], 'research-new': ['#/research', '研究'], refine: ['#/experiments', '实验'], 'verify-new': ['#/experiments', '实验'], 'hpo-new': ['#/experiments', '实验'], 'batch-new': ['#/experiments', '实验'],
   files: ['#/', '返回首页'], compute: ['#/', '返回首页'], settings: ['#/', '返回首页'], projects: ['#/', '返回首页'],
   'project-new': ['#/', '返回首页'], 'project-settings': ['#/settings', '返回设置'], models: ['#/settings', '返回设置'],
   verify: ['#/', '返回首页'], hpo: ['#/', '返回首页'],
@@ -237,6 +263,7 @@ function SettingsHome() {
   return <section className="stack"><h1>{t('设置')}</h1><div className="project-tiles">
     <a className="card run-card" href="#/project/settings"><h2>{t('项目设置')}</h2><span className="muted">{current?.name}</span></a>
     <a className="card run-card" href="#/models"><h2>{t('模型连接')}</h2></a>
+    <a className="card run-card" href="#/compute"><h2>{t('算力')}</h2></a>
   </div>
     {!current?.demo && <label className="card inline"><input type="checkbox" checked={autoResume === true} disabled={autoResume === null || saving}
       onChange={async (event) => {

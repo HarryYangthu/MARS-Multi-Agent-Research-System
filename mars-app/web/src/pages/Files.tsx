@@ -6,6 +6,7 @@ import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { useT } from '../prefs';
 import { Skills } from '../components/Skills';
 import { Insights } from '../components/Insights';
+import { MermaidView, StructureView } from '../components/StructureView';
 
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
@@ -110,6 +111,9 @@ function ArtifactView({ item }: { item: Artifact }) {
     {error && <ErrorNote error={error} />}
     {!preview && !error && <p className="muted">{t('正在读取…')}</p>}
     {preview?.format === 'image' && <a href={api.artifactUrl(item.id)} target="_blank" rel="noreferrer"><img className="artifact-image" src={api.artifactUrl(item.id)} alt={item.title} /></a>}
+    {preview?.format === 'pdf' && <iframe className="pdf-preview" title={item.title} src={api.artifactUrl(item.id)} />}
+    {preview?.format === 'mermaid' && <MermaidView text={preview.text ?? ''} />}
+    {preview?.format === 'structure' && <StructureView item={item} />}
     {preview?.format === 'markdown' && <div className="markdown artifact-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.text ?? ''}</ReactMarkdown></div>}
     {preview?.format === 'text' && <pre className="code-block artifact-text">{preview.text}</pre>}
     {preview?.format === 'diff' && <div className="stack">{preview.diff?.files.map((file) => <details key={file.path} open><summary className="mono">{file.path}</summary><pre className="diff">{file.patch.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line || ' '}</span>)}</pre>{file.truncated && <span className="small muted">{t('此文件差异较长，预览已截断。')}</span>}</details>)}</div>}

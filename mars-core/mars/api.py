@@ -23,6 +23,61 @@ ROOT = Path(__file__).resolve().parents[1]
 API_VERSION = 4  # 4: durable tasks and the project experiment archive
 
 
+def command(text: str, context: dict | None = None, *, project_root=None) -> dict:
+    from mars.commands import issue
+    return issue(_scope(project_root).root, text, context)
+
+
+def confirm_command(job_id: str, *, contract=None, name=None, environment=None, project_root=None) -> dict:
+    from mars.commands import confirm
+    return confirm(_scope(project_root).root, job_id, contract=contract, name=name, environment=environment)
+
+
+def resolve_command(job_id: str, selections: builtins.list[dict], *, project_root=None) -> dict:
+    from mars.commands import resolve
+    return resolve(_scope(project_root).root, job_id, selections)
+
+
+def task_plan(kind: str, params: dict, *, project_root=None) -> dict:
+    from mars.commands import plan
+    return plan(kind, params, _scope(project_root).root)
+
+
+def adjust_budget(run_id: str, limits: dict, *, project_root=None) -> dict:
+    from mars.commands import budget
+    return budget(_scope(project_root).root, run_id, limits)
+
+
+def reports(*, project_root=None) -> builtins.list[dict]:
+    from mars.report import listing
+    return listing(_scope(project_root).root)
+
+
+def report(id: str, *, project_root=None) -> dict:
+    from mars.report import load
+    return load(id, _scope(project_root).root)
+
+
+def report_data(spec: dict, *, project_root=None) -> dict:
+    from mars.report import prepare
+    return prepare(spec, _scope(project_root).root)
+
+
+def save_report(spec: dict, id: str | None = None, *, project_root=None) -> dict:
+    from mars.report import save
+    return save(spec, _scope(project_root).root, id)
+
+
+def report_templates(*, project_root=None) -> builtins.list[dict]:
+    from mars.report import templates
+    return templates(_scope(project_root).root)
+
+
+def generate_report(spec: dict, out_path: str, *, project_root=None) -> str:
+    from mars.report import generate
+    return str(generate(spec, _scope(project_root).root, out_path))
+
+
 def ask(project_root: str | Path | None = None, text: str = "", context: dict | None = None, *, registry=None) -> dict[str, Any]:
     from mars.director import ask as direct
     return direct(_scope(project_root).root, text, context, registry=registry)
@@ -541,6 +596,65 @@ def import_results(path: str | Path, mapping: dict[str, str] | None = None, *, p
 def version() -> str:
     from mars.update import current_version
     return current_version()
+
+
+def figures(*, project_root: str | Path | None = None) -> builtins.list[dict]:
+    from mars.figures import listing
+    return listing(_scope(project_root).root)
+
+
+def figure(id: str, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import load
+    return load(id, _scope(project_root).root)
+
+
+def save_figure(spec: dict, id: str | None = None, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import save
+    return save(spec, _scope(project_root).root, id)
+
+
+def figure_data(spec: dict, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import prepare
+    return prepare(spec, _scope(project_root).root)
+
+
+def figure_export(id: str, format: str, *, project_root: str | Path | None = None) -> str:
+    from mars import figures as charts
+    root = _scope(project_root).root
+    spec = charts.load(id, root)
+    if format == 'csv':
+        return charts.csv_data(spec, root)
+    output = charts._path(id, root, '.' + format)
+    import uuid
+    temporary = output.with_name(f'.{id}.{uuid.uuid4().hex}.{format}')
+    try:
+        charts.render(spec, root, temporary)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(output)
+
+
+def figure_preset(kind: str, experiments: builtins.list[str], x: str | None = None, y: str | None = None,
+                  *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import preset
+    return preset(kind, experiments, _scope(project_root).root, x, y)
+
+
+def correlate(columns: builtins.list[str] | None = None, sources: builtins.list[dict] | None = None,
+              filters: dict | None = None, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import correlate as analyze
+    return analyze(columns, sources, filters=filters, project_root=_scope(project_root).root)
+
+
+def resolve_figure(name: str, *, project_root: str | Path | None = None) -> builtins.list[dict]:
+    from mars.figures import resolve
+    return resolve(name, _scope(project_root).root)
+
+
+def save_derived(name: str, values: dict, provenance: dict, *, project_root: str | Path | None = None) -> None:
+    from mars.store import Store
+    Store(_scope(project_root).root).save_derived(name, values, provenance)
 
 
 def execution_environments(*, project_root: str | Path | None = None) -> dict[str, Any]:

@@ -75,3 +75,198 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
     path = run.path("report.md")
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
+
+
+# Block reports share one resolved view across the workbench, tools and CLI.
+def templates(project_root) -> list[dict]:
+    from mars.project import Scope
+    scope = Scope(project_root)
+    return [{'name': p.relative_to(scope.root).as_posix(), 'format': p.suffix[1:]} for p in sorted(scope.path('templates').rglob('*'))
+            if p.suffix.lower() in {'.docx', '.pptx'} and p.is_file() and p.resolve().is_relative_to(scope.root)]
+
+
+def prepare(spec: dict, project_root) -> dict:
+    import json
+    from mars import figures
+    from mars.store import Store
+    from mars.tools import validate_estimate
+    if not isinstance(spec.get('title'), str) or not spec['title'].strip() or not isinstance(spec.get('blocks'), list) or not spec['blocks']:
+        raise ValueError('报告需要标题和内容块')
+    if any(not isinstance(block, dict) for block in spec['blocks']): raise ValueError('报告块必须是对象')
+    rows = {r['id']: r for r in Store(project_root).rows(limit=10000)}
+    flat = {r['id']: r for r in figures.table(project_root)}
+    def sources(ids):
+        if any(eid not in rows for eid in ids):
+            raise ValueError('报告引用的实验不存在')
+        return [{'experiment': eid, 'config': f'runs/reports/sources/{eid}.json',
+                 'external_import': rows[eid]['external_import'], 'conditions': rows[eid]['conditions']} for eid in sorted(set(ids))]
+    def estimates(value):
+        if isinstance(value, dict):
+            if {'basis', 'assumptions', 'range'} & value.keys(): validate_estimate(value)
+            for v in value.values(): estimates(v)
+        elif isinstance(value, list):
+            for v in value: estimates(v)
+    def collect_estimates(value, eid, field=''):
+        found = []
+        if isinstance(value, dict):
+            if 'basis' in value or 'assumptions' in value:
+                validate_estimate(value)
+                found.append({'experiment': eid, 'field': field, **value})
+            else:
+                for key, v in value.items(): found.extend(collect_estimates(v, eid, f'{field}.{key}' if field else key))
+        return found
+    blocks = []
+    for block in spec['blocks']:
+        kind = block.get('type')
+        item = dict(block)
+        if kind == 'text':
+            if not isinstance(block.get('text'), str): raise ValueError('文字块需要 text')
+        elif kind == 'figure':
+            description = figures.load(block['figure'], project_root)
+            data = figures.prepare(description, project_root)
+            ids = [eid for series in data['series'] for eid in series.get('ids', [series['source'].get('experiment')]) if eid]
+            if not ids: raise ValueError('图表没有可追溯的实验')
+            item.update(spec=description, data=data, sources=sources(ids))
+        elif kind == 'table':
+            query = block.get('query', {})
+            filters = query.get('filters', {})
+            if set(query) - {'filters', 'limit'} or not isinstance(filters, dict): raise ValueError('无效的实验表查询')
+            if any(key not in {k for row in flat.values() for k in row} for key in filters): raise ValueError('未知查询列')
+            selected = [r for r in flat.values() if figures._matches(r, filters)]
+            limit = query.get('limit', 500)
+            if type(limit) is not int or not 1 <= limit <= 10000: raise ValueError('无效的查询行数')
+            selected = selected[:limit]
+            columns = block.get('columns') or ['id', *sorted({k for r in selected for k in r if k.startswith('metrics.')})]
+            if not isinstance(columns, list) or not all(isinstance(c, str) for c in columns): raise ValueError('表格需要列名')
+            item.update(columns=columns, rows=[[r.get(c) for c in columns] for r in selected],
+                        row_sources=[r['id'] for r in selected], sources=sources([r['id'] for r in selected]))
+        elif kind == 'number':
+            eid = block.get('experiment')
+            refs = sources([eid])
+            if 'metric' in block:
+                value = rows[eid]['metrics'].get(block['metric'])
+            else:
+                field = block.get('field', '')
+                value = flat[eid].get(field)
+                if value is None:
+                    value = rows[eid]
+                    for key in field.split('.'):
+                        value = value.get(key) if isinstance(value, dict) else None
+            if value is None: raise ValueError('引用的实验数字不存在')
+            if not isinstance(value, (int, float, dict)) or isinstance(value, bool): raise ValueError('数字块必须引用数字或估算结果')
+            if isinstance(value, dict): validate_estimate(value)
+            item.update(value=value, sources=refs)
+        else:
+            raise ValueError('未知报告块类型')
+        estimates(item.get('value'))
+        item['estimates'] = [estimate for source in item.get('sources', [])
+                             for key in ('metrics', 'checks', 'derived')
+                             for estimate in collect_estimates(rows[source['experiment']].get(key, {}), source['experiment'], key)]
+        blocks.append(item)
+    json.dumps(blocks, allow_nan=False)
+    return {'title': spec['title'], 'blocks': blocks}
+
+
+def _path(project_root, id: str):
+    from mars.project import Scope, RUN_ID
+    if not isinstance(id, str) or not RUN_ID.fullmatch(id): raise ValueError('无效的报告 id')
+    return Scope(project_root).path(f'runs/reports/{id}.json')
+
+
+def save(spec: dict, project_root, id: str | None = None) -> dict:
+    import uuid
+    from mars.jobs import atomic_json
+    prepared = prepare(spec, project_root)
+    id = id or uuid.uuid4().hex
+    path = _path(project_root, id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, spec)
+    _snapshots(prepared, project_root)
+    return {'id': id, 'spec': spec}
+
+
+def load(id: str, project_root) -> dict:
+    import json
+    return json.loads(_path(project_root, id).read_text(encoding='utf-8'))
+
+
+def listing(project_root) -> list[dict]:
+    from mars.project import Scope
+    import json
+    result = []
+    for p in sorted(Scope(project_root).path('runs/reports').glob('*.json')):
+        if not p.resolve().is_relative_to(Scope(project_root).root): continue
+        spec = json.loads(p.read_text(encoding='utf-8'))
+        result.append({'id': p.stem, 'title': spec['title']})
+    return result
+
+
+def _snapshots(prepared, project_root):
+    from mars.store import Store
+    from mars.project import Scope
+    from mars.jobs import atomic_json
+    scope, store = Scope(project_root), Store(project_root)
+    for source in {s['experiment']: s for block in prepared['blocks'] for s in block.get('sources', [])}.values():
+        row = store.rows(id=source['experiment'])[0]
+        path = scope.path(source['config'])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, row)  # exact recorded parameters and evidence; no current settings substituted
+
+
+def source_text(block) -> str:
+    refs = '; '.join(f"{s['experiment']} · {s['config']}" + (' · external_unverified' if s['external_import'] else '') for s in block.get('sources', []))
+    return refs + ''.join('\n' + number_text(e) for e in block.get('estimates', []))
+
+
+def number_text(value) -> str:
+    import json
+    if isinstance(value, dict):
+        return '\n'.join(f'{key}: {json.dumps(v, ensure_ascii=False)}' for key, v in value.items())
+    return str(value)
+
+
+def generate(spec: dict, project_root, out_path) -> Path:
+    import uuid
+    from mars import figures
+    from mars.project import Scope
+    prepared = prepare(spec, project_root)
+    scope = Scope(project_root)
+    path = scope.path(str(out_path))
+    fmt = path.suffix.lower()
+    if fmt not in {'.md', '.docx', '.pptx', '.xlsx'}: raise ValueError('报告格式为 md/docx/pptx/xlsx')
+    template = spec.get('template')
+    if template:
+        if template not in [t['name'] for t in templates(project_root)] or Path(template).suffix != fmt:
+            raise ValueError('请选择项目 templates 下同格式的模板')
+        template = scope.path(template)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _snapshots(prepared, project_root)
+    for block in prepared['blocks']:
+        if block['type'] == 'figure':
+            image = figures.render(block['spec'], project_root, scope.path(f"runs/figures/{block['figure']}.png"))
+            block['image'] = str(image)
+    temporary = path.with_name(f'.{path.stem}.{uuid.uuid4().hex}{fmt}')
+    try:
+        if fmt == '.md':
+            import os
+            def cell(v): return str(v if v is not None else '').replace('|', '\\|').replace('\n', '<br>')
+            lines = ['# ' + prepared['title'], '']
+            for i, block in enumerate(prepared['blocks'], 1):
+                kind = block['type']
+                if kind == 'text': lines.extend([block['text'], ''])
+                elif kind == 'figure': lines.extend([f"![{block['spec']['title']}]({os.path.relpath(block['image'], path.parent)})", ''])
+                elif kind == 'number': lines.extend([number_text(block['value']), ''])
+                else:
+                    lines += ['| ' + ' | '.join(map(cell, block['columns'])) + ' |', '| ' + ' | '.join(['---'] * len(block['columns'])) + ' |']
+                    lines += ['| ' + ' | '.join(map(cell, row)) + ' |' for row in block['rows']]
+                if block.get('sources'):
+                    lines += [f'[^b{i}]', '', f'[^b{i}]: ' + source_text(block) + ' ' + ' '.join(
+                        f"[{s['experiment']}](#/experiments?id={s['experiment']})" for s in block['sources']), '']
+            temporary.write_text('\n'.join(lines), encoding='utf-8')
+        else:
+            from mars.report_office import write
+            write(temporary, prepared, template)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path

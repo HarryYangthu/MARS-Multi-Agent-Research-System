@@ -1,0 +1,224 @@
+"""Shared command-bar/CLI plans, explicit compute approval and durable instruction receipts."""
+from __future__ import annotations
+
+import copy
+import statistics
+import time
+from pathlib import Path
+
+import yaml
+
+from mars import figures, jobs
+from mars.project import Scope
+from mars.tools import Registry, arguments
+
+
+def plan(kind: str, params: dict, project_root) -> dict:
+    """Estimate from measured project history only; missing durations remain unknown."""
+    if kind not in jobs.KINDS or not isinstance(params, dict):
+        raise ValueError('无效的任务计划')
+    params = copy.deepcopy(params)
+    compute, operation, counted = True, kind, params
+    if kind in {'tool', 'analyze'}:
+        with Registry(project_root) as registry:
+            tool = registry.tools.get(params.get('name'))
+            if tool is None:
+                raise ValueError('工具未登记')
+            params['args'] = arguments(tool.parameters, params.get('args', {}))
+            compute, operation, counted = tool.consumes_compute, tool.name, params['args']
+    count, datasets = None, counted.get('datasets', [])
+    if operation == 'verify' and not datasets and counted.get('task'):
+        declaration = Scope(project_root).path('.mars/project.yaml')
+        cfg = yaml.safe_load(declaration.read_text(encoding='utf-8')) or {}
+        datasets = [d['name'] for d in cfg.get('datasets', [])]
+    if operation == 'batch':
+        cells = counted.get('cells')
+        if cells is not None:
+            count, datasets = len(cells), list(dict.fromkeys(cell['dataset'] for cell in cells))
+        else:
+            if not counted.get('configs') or not datasets:
+                raise ValueError('批量任务需要配置和数据集')
+            count = len(counted['configs']) * len(datasets) * len(counted.get('seeds', [2026]))
+    elif operation in {'evaluate', 'verify'}:
+        datasets = datasets or ([counted['dataset']] if counted.get('dataset') else [])
+        count = len(datasets) * (2 if operation == 'verify' else 1) * len(counted.get('seeds', [counted.get('seed', 2026)])) if datasets else None
+    elif operation == 'hpo':
+        count = (int(counted.get('n_trials', 1)) + 1) * len(datasets)
+    if operation in {'research', 'refine', 'survey'} and counted.get('task'):
+        task = Scope(project_root).path(counted['task'])
+        contract = yaml.safe_load(task.read_text(encoding='utf-8')) or {}
+        count = contract.get('budget', {}).get('evaluations')
+        declaration = Scope(project_root).path('.mars/project.yaml')
+        cfg = yaml.safe_load(declaration.read_text(encoding='utf-8')) or {}
+        datasets = [d['name'] for d in cfg.get('datasets', [])]
+    rows = figures.table(project_root)
+    durations = [row.get('details.elapsed_seconds') for row in rows if not row['external_import'] and row['status'] == 'completed']
+    durations = [v for v in durations if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float('inf')]
+    median = statistics.median(durations) if durations else None
+    return {'kind': kind, 'params': params, 'operation': operation, 'consumes_compute': compute,
+            'evaluations': count, 'datasets': datasets, 'median_seconds': median,
+            'estimated_seconds': median * count if median is not None and count is not None else None}
+
+
+def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dict:
+    spec = copy.deepcopy(spec)
+    for selection in selections or []:
+        node = spec
+        for key in selection['path'][:-1]:
+            node = node[key]
+        node[selection['path'][-1]] = selection['value']
+    unresolved = []
+    def column(name, path):
+        choices = [c for c in figures.resolve(name, root) if 'table' in c['source']]
+        exact = [c for c in choices if c['exact']]
+        if len(exact) == 1:
+            return exact[0]['source']['table']
+        unresolved.append({'path': path, 'name': name, 'choices': [dict(c, value=c['source']['table']) for c in choices]})
+        return name
+    def visit(node, path):
+        if isinstance(node, list):
+            for i, value in enumerate(node): visit(value, [*path, i])
+        elif isinstance(node, dict):
+            if 'table' in node:
+                node['table'] = column(node['table'], [*path, 'table'])
+                if node.get('x'): node['x'] = column(node['x'], [*path, 'x'])
+                if node.get('columns'):
+                    node['columns'] = [column(v, [*path, 'columns', i]) for i, v in enumerate(node['columns'])]
+            if 'experiment' in node and 'series' in node:
+                choices = [c for c in figures.resolve(node['series'], root) if c['source'].get('experiment') == node['experiment']]
+                exact = [c for c in choices if c['exact']]
+                if len(exact) == 1:
+                    node['series'] = exact[0]['source']['series']
+                else:
+                    unresolved.append({'path': [*path, 'series'], 'name': node['series'],
+                                       'choices': [dict(c, value=c['source']['series']) for c in choices]})
+            for key, value in node.items():
+                if key not in {'filter', 'columns'}: visit(value, [*path, key])
+    visit(spec, [])
+    if spec.get('x', {}).get('field'):
+        spec['x']['field'] = column(spec['x']['field'], ['x', 'field'])
+    if unresolved:
+        return {'action': 'answer', 'args': {'text': '请选择字段', 'experiments': [], 'figure': spec, 'resolutions': unresolved}}
+    saved = figures.save(spec, root)
+    path = figures.render(spec, root, root / f"runs/figures/{saved['id']}.png")
+    return {'action': 'figure', 'args': spec, 'figure_id': saved['id'], 'path': str(path), 'data': figures.prepare(spec, root)}
+
+
+def _record(root, job_id, **fields):
+    with jobs.edit(jobs.directory(job_id, root)) as data:
+        data.update(fields)
+
+
+def issue(project_root, text: str, context: dict | None = None) -> dict:
+    from mars import api
+    root = Scope(project_root).root
+    if not text.strip():
+        raise ValueError('指令不能为空')
+    job_id = jobs.submit('tool', {'title': text}, project_root=root, launch=False)
+    command = {'text': text, 'context': context or {}, 'confirmed': False}
+    _record(root, job_id, command=command, current_step='interpret')
+    try:
+        response = api.ask(root, text, context)
+        if response['action'] == 'figure' or response['action'] == 'answer' and response['args'].get('figure'):
+            response = _figure(response['args'] if response['action'] == 'figure' else response['args']['figure'], root)
+        if response['action'] == 'task':
+            card = plan(response['args']['kind'], response['args']['params'], root)
+            response['confirmation'] = card
+            command['response'] = copy.deepcopy(response)
+            params = {**card['params'], 'title': card['params'].get('title', text)}
+            if card['kind'] in {'research', 'verify', 'survey', 'refine'}:
+                params.setdefault('run_id', f"{card['kind']}-{job_id[4:]}")
+            _record(root, job_id, kind=card['kind'], params=params, result=response, command=command,
+                    completed_steps=['interpret'], current_step='confirm')
+            if not card['consumes_compute']:
+                command.update(confirmed=True, response=copy.deepcopy(response))
+                _record(root, job_id, command=command)
+                jobs.resume(job_id, project_root=root)
+                while True:
+                    done = jobs.status(job_id, project_root=root)
+                    if done['state'] == 'completed':
+                        if done.get('error'): raise RuntimeError(done['error'])
+                        output = done.get('result')
+                        if isinstance(output, dict) and set(output) == {'result'} and isinstance(output['result'], list):
+                            output = output['result']
+                        response['output'] = output
+                        break
+                    if done['state'] == 'interrupted':
+                        return {**response, 'job_id': job_id, 'output': {'state': 'interrupted'}}
+                    time.sleep(.1)
+            else:
+                return {**response, 'job_id': job_id}
+        command['confirmed'] = response['action'] != 'research'
+        if response['action'] == 'research':
+            command['response'] = copy.deepcopy(response)
+        steps = jobs.status(job_id, project_root=root)['completed_steps'] if response['action'] == 'task' else (
+            ['interpret'] if response['action'] == 'research' else ['interpret', 'execute'])
+        _record(root, job_id, command=command, result=response, completed_steps=steps,
+                current_step='confirm' if response['action'] == 'research' else 'finish',
+                state='awaiting_approval' if response['action'] == 'research' else 'completed')
+        return {**response, 'job_id': job_id}
+    except Exception as error:
+        _record(root, job_id, state='completed', error=str(error), completed_steps=['interpret'], current_step='finish')
+        raise
+
+
+def confirm(project_root, job_id: str, *, contract: dict | None = None, name: str | None = None, environment: str | None = None) -> dict:
+    from mars import api
+    root = Scope(project_root).root
+    path = jobs.directory(job_id, root)
+    with jobs.control(path):
+        data = jobs.status(job_id, project_root=root)
+        if not data.get('command'):
+            raise ValueError('不是指令任务')
+        if data['command']['confirmed']:
+            return data
+        if data['state'] not in {'awaiting_approval', 'interrupted'}:
+            raise ValueError('指令未在等待确认')
+        response = data['result']
+        if response['action'] == 'research':
+            saved = api.confirm_contract(name or f'research-{job_id[4:]}', contract or response['args'], project_root=root)
+            # Reuse this instruction job; there is no second, duplicate research task.
+            data.update(kind='research', params={'task': saved['path'], 'run_id': name or f'research-{job_id[4:]}', 'environment': environment})
+        elif response['action'] != 'task':
+            raise ValueError('指令没有可确认的任务')
+        with jobs.edit(path) as current:
+            current.update(kind=data['kind'], params=data['params'])
+            current['command']['confirmed'] = True
+            current['completed_steps'].append('confirm')
+            jobs._launch(path, current)
+    return jobs.status(job_id, project_root=root)
+
+
+def resolve(project_root, job_id: str, selections: list[dict]) -> dict:
+    root = Scope(project_root).root
+    path = jobs.directory(job_id, root)
+    with jobs.control(path):
+        data = jobs.status(job_id, project_root=root)
+        spec = data.get('result', {}).get('args', {}).get('figure')
+        if spec is None:
+            raise ValueError('指令没有待选择的图表')
+        allowed = data['result']['args']['resolutions']
+        for selection in selections:
+            if not any(selection['path'] == item['path'] and selection['value'] in [c['value'] for c in item['choices']] for item in allowed):
+                raise ValueError('请选择列出的候选')
+        result = _figure(spec, root, selections)
+        _record(root, job_id, result=result, completed_steps=['interpret', 'resolve', 'execute'])
+        return {**result, 'job_id': job_id}
+
+
+def budget(project_root, run_id: str, limits: dict) -> dict:
+    """Update the existing run contract. Runtime budget enforcement belongs to the research kernel."""
+    scope = Scope(project_root)
+    if set(limits) - {'hours', 'evaluations', 'tokens'} or not limits or any(
+            not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 < v < float('inf') for v in limits.values()):
+        raise ValueError('预算需要正数 hours/evaluations/tokens')
+    path = scope.run(run_id) / 'contract.yaml'
+    with (path.parent / 'budget.lock').open('a+') as handle:
+        from mars.osutil import lock
+        lock(handle, blocking=True)
+        spec = yaml.safe_load(path.read_text())
+        spec['budget'] = {**spec.get('budget', {}), **limits}
+        temporary = path.with_suffix('.yaml.tmp')
+        temporary.write_text(yaml.safe_dump(spec, allow_unicode=True), encoding='utf-8')
+        temporary.replace(path)
+    return spec['budget']

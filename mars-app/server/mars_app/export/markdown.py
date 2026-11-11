@@ -28,3 +28,10 @@ def table_rows(token: dict[str, Any]) -> list[list[str]]:
         else:
             rows.extend([[plain(cell) for cell in row.get("children", [])] for row in section.get("children", [])])
     return rows
+
+
+def write(path, ctx):
+    from mars_app.export.context import overview_lines
+    text = ctx.get('report_markdown') or '# ' + ctx['title'] + '\n\n' + '\n\n'.join(overview_lines(ctx))
+    text += '\n\n## Sources\n\n' + '\n'.join('- ' + name for name in ctx['sources']) + '\n'
+    path.write_text(text, encoding='utf-8')

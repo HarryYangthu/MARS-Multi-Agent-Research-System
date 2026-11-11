@@ -1,54 +1,345 @@
-"""MARS core CLI: run / refine / implement / evaluate / resume / stop / status / kb."""
+"""MARS command line: the same project files, plans and approvals as the workbench."""
 from __future__ import annotations
 
 import json
 import os
+import sys
+import inspect
+from functools import wraps
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import typer
+import yaml
 
-from mars import osutil
+from mars import api, osutil
 from mars.run import Run
 from mars.project import Scope, resolve_path
 
-app = typer.Typer(add_completion=False, help="MARS 最小核心：Step1 提方案 + Step2 Evolve")
+
+app = typer.Typer(add_completion=False, help='MARS 研究工作台')
 
 
 @app.callback()
-def main(ctx: typer.Context,
-         environment: str = typer.Option(None, "--environment", "--env", help="训练执行位置：local（本地）/ remote（远程 GPU）；放在子命令前"),
-         project: Path = typer.Option(None, "--project", "--project-root", help="独立项目根目录；放在子命令前")) -> None:
-    if environment is not None:
-        if environment not in ("local", "remote"):
-            raise typer.BadParameter("请选择 local 或 remote", param_hint="--environment")
-    ctx.obj = {"project_root": project.expanduser().resolve() if project is not None else None,
-               "environment": environment}
+def main(ctx: typer.Context, environment: str = typer.Option(None, '--environment', '--env'),
+         project: Path = typer.Option(None, '--project', '--project-root'),
+         json_: bool = typer.Option(False, '--json'), yes: bool = typer.Option(False, '--yes')):
+    if environment is not None and environment not in ('local', 'remote'):
+        raise typer.BadParameter('请选择 local 或 remote')
+    root = project.expanduser().resolve() if project is not None else Path.cwd() if Path('.mars/project.yaml').is_file() else None
+    ctx.obj = {'project_root': root, 'environment': environment, 'json': json_, 'yes': yes}
 
 
-def _given(ctx: typer.Context, path: Path) -> Path:
-    """A path the user typed: relative to the project with --project, otherwise to the current directory."""
-    return resolve_path(path, _scope(ctx).root if ctx.obj["project_root"] else Path.cwd())
+def command(group, name=None, **options):
+    def register(fn):
+        @wraps(fn)
+        def invoke(**values):
+            ctx = values['ctx']
+            ctx.obj['json'] = values.pop('json_') or ctx.obj.get('json', False)
+            ctx.obj['yes'] = values.pop('yes') or ctx.obj.get('yes', False)
+            try:
+                return fn(**values)
+            except (ValueError, RuntimeError, OSError) as error:
+                if ctx.obj.get('json'):
+                    typer.echo(json.dumps({'error': str(error)}, ensure_ascii=False))
+                else:
+                    typer.echo(str(error), err=True)
+                raise typer.Exit(1) from None
+        signature = inspect.signature(fn, eval_str=True)
+        flags = [inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY, default=typer.Option(False, flag), annotation=bool)
+                 for key, flag in [('json_', '--json'), ('yes', '--yes')]]
+        invoke.__signature__ = signature.replace(parameters=[*signature.parameters.values(), *flags])
+        group.command(name, **options)(invoke)
+        return fn
+    return register
 
 
-def _scope(ctx: typer.Context) -> Scope:
-    return Scope(ctx.obj["project_root"])
+def group(name, help):
+    child = typer.Typer(add_completion=False, help=help)
+    @child.callback()
+    def flags(ctx: typer.Context, json_: bool = typer.Option(False, '--json'), yes: bool = typer.Option(False, '--yes')):
+        ctx.obj.update(json=json_ or ctx.obj.get('json', False), yes=yes or ctx.obj.get('yes', False))
+    app.add_typer(child, name=name)
+    return child
 
 
-@app.command("inspect-project")
-def inspect_project(ctx: typer.Context, project: Path = typer.Argument(None)) -> None:
-    """只读检查独立项目，不初始化基线或运行模型。"""
-    from mars import api
-    selected = project or ctx.obj["project_root"]
-    if selected is None:
-        raise typer.BadParameter("请提供项目目录或 --project")
-    typer.echo(json.dumps(api.inspect_project(selected), ensure_ascii=False, indent=1))
+project_app = group('project', '项目 new / list / inspect')
+research_app = group('research', '研究 start / status / approve / note / pause / budget')
+jobs_app = group('jobs', '后台任务 list / status / resume / stop')
+tool_app = group('tool', '工具 list / run')
+models_app = group('models', '模型检查')
 
 
-@app.command()
-def environments(ctx: typer.Context) -> None:
-    """列出本地与远程 GPU 两种执行环境（不连接服务器）。"""
-    from mars.api import execution_environments
-    typer.echo(json.dumps(execution_environments(project_root=ctx.obj["project_root"]), ensure_ascii=False, indent=1))
+def _scope(ctx): return Scope(ctx.obj['project_root'])
+
+
+def _given(ctx, path): return resolve_path(path, _scope(ctx).root if ctx.obj['project_root'] else Path.cwd())
+
+
+def _emit(ctx, value):
+    typer.echo(json.dumps(value, ensure_ascii=False, default=str) if ctx.obj.get('json') or not isinstance(value, str) else value)
+
+
+def _confirm(ctx, card):
+    if not card['consumes_compute'] or ctx.obj.get('yes'): return
+    typer.echo(json.dumps(card, ensure_ascii=False), err=True)
+    with redirect_stdout(sys.stderr):
+        typer.confirm('确认执行？', default=True, abort=True, err=True)
+
+
+def _submit(ctx, kind, params):
+    card = api.task_plan(kind, params, project_root=ctx.obj['project_root'])
+    _confirm(ctx, card)
+    return {'job_id': api.submit(kind, card['params'], project_root=ctx.obj['project_root'])}
+
+
+def _args(items):
+    result = {}
+    for item in items:
+        key, sep, value = item.partition('=')
+        if not sep or not key or key in result: raise typer.BadParameter('参数需要不重复的 name=value')
+        result[key] = yaml.safe_load(value)
+    return result
+
+
+@command(project_app, 'new')
+def project_new(ctx: typer.Context, path: Path, config: Path = typer.Option(None, '--config')):
+    """建立项目文件夹；--config 使用已有项目声明。"""
+    root = path.expanduser().resolve()
+    manifest = root / '.mars/project.yaml'
+    spec = yaml.safe_load(config.read_text()) if config else {'schema_version': 2, 'name': root.name}
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    with manifest.open('x', encoding='utf-8') as handle: yaml.safe_dump(spec, handle, allow_unicode=True)
+    for name in ('runs', 'tasks', 'templates', 'context'): (root / name).mkdir(exist_ok=True)
+    _emit(ctx, {'path': str(root), 'inspection': api.inspect_project(root)})
+
+
+@command(project_app, 'list')
+def project_list(ctx: typer.Context, directory: Path = typer.Argument(None)):
+    root = directory or (_scope(ctx).root.parent if ctx.obj['project_root'] else Path.cwd())
+    paths = sorted({p.parent.parent.resolve() for p in root.glob('*/.mars/project.yaml')})
+    if (root / '.mars/project.yaml').is_file(): paths.insert(0, root.resolve())
+    _emit(ctx, [{'path': str(p), 'name': (yaml.safe_load((p / '.mars/project.yaml').read_text()) or {}).get('name', p.name)} for p in paths])
+
+
+@command(project_app, 'inspect')
+def inspect_project(ctx: typer.Context, project: Path = typer.Argument(None)):
+    _emit(ctx, api.inspect_project(project or _scope(ctx).root))
+
+
+@command(research_app, 'start')
+def run(ctx: typer.Context, task: Path, run_id: str = '', auto_approve: bool = False):
+    """按研究约定启动后台研究。"""
+    path = _given(ctx, task)
+    _confirm(ctx, api.task_plan('research', {'task': str(path)}, project_root=ctx.obj['project_root']))
+    id = api.start_run(path, run_id, auto_approve, ctx.obj['environment'], project_root=ctx.obj['project_root'])
+    _emit(ctx, {'run_id': id} if ctx.obj.get('json') else id)
+
+
+@command(research_app, 'status')
+def status(ctx: typer.Context, run_id: str):
+    _emit(ctx, api.status(run_id, project_root=ctx.obj['project_root']))
+
+
+@command(research_app, 'approve')
+def resume(ctx: typer.Context, run_id: str, approve: str = typer.Option('', help='逗号分隔的方案 id')):
+    _confirm(ctx, api.task_plan('research', {'task': str(_scope(ctx).run(run_id) / 'contract.yaml')}, project_root=ctx.obj['project_root']))
+    api.resume(run_id, approve=[s.strip() for s in approve.split(',') if s.strip()] or None, project_root=ctx.obj['project_root'])
+    _emit(ctx, api.status(run_id, project_root=ctx.obj['project_root']))
+
+
+@command(research_app, 'pause')
+def stop(ctx: typer.Context, run_id: str, route: str = ''):
+    if route: api.stop_route(run_id, route, '命令行请求停止', project_root=ctx.obj['project_root'])
+    else: api.stop(run_id, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'run_id': run_id, 'paused': True})
+
+
+@command(research_app, 'note')
+def note(ctx: typer.Context, run_id: str, text: str, route: str = typer.Option(...)):
+    api.add_route_note(run_id, route, text, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'run_id': run_id, 'route': route, 'text': text})
+
+
+@command(research_app, 'budget')
+def budget(ctx: typer.Context, run_id: str, set_: list[str] = typer.Option(..., '--set')):
+    _emit(ctx, api.adjust_budget(run_id, _args(set_), project_root=ctx.obj['project_root']))
+
+
+@command(app, 'verify')
+def verify(ctx: typer.Context, params: Path):
+    """从 JSON 参数文件提交仿真验证。"""
+    _emit(ctx, _submit(ctx, 'verify', json.loads(_given(ctx, params).read_text())))
+
+
+@command(app, 'batch')
+def batch(ctx: typer.Context, params: Path):
+    """从 JSON 参数文件提交批量矩阵。"""
+    _emit(ctx, _submit(ctx, 'batch', json.loads(_given(ctx, params).read_text())))
+
+
+@command(app, 'hpo')
+def hpo(ctx: typer.Context, params: Path):
+    """从 JSON 参数文件提交超参数寻优。"""
+    _emit(ctx, _submit(ctx, 'hpo', json.loads(_given(ctx, params).read_text())))
+
+
+@command(app, 'survey')
+def survey(ctx: typer.Context, task: Path):
+    _emit(ctx, _submit(ctx, 'survey', {'task': str(_given(ctx, task))}))
+
+
+@command(app, 'ask')
+def ask(ctx: typer.Context, text: str = typer.Argument(None), page: str = 'cli', selected: list[str] = typer.Option([], '--selected'),
+        confirm: str = '', contract: Path = None, name: str = '', resolve: str = '', choices: Path = None):
+    if sum(bool(v) for v in (text, confirm, resolve)) != 1:
+        raise typer.BadParameter('提供指令、--confirm 或 --resolve 其中一项')
+    if resolve:
+        if not choices: raise typer.BadParameter('--resolve 需要 --choices JSON 文件')
+        return _emit(ctx, api.resolve_command(resolve, json.loads(_given(ctx, choices).read_text()), project_root=ctx.obj['project_root']))
+    if contract and not confirm: raise typer.BadParameter('--contract 需要 --confirm')
+    if confirm:
+        record = api.status(confirm, project_root=ctx.obj['project_root'])
+        result = {**record['result'], 'job_id': confirm}
+    else:
+        result = api.command(text, {'page': page, 'selected': selected}, project_root=ctx.obj['project_root'])
+    if result['action'] in {'task', 'research'} and (result.get('confirmation', {}).get('consumes_compute', True)):
+        card = result.get('confirmation') or {'operation': 'research', 'contract': result['args'], 'consumes_compute': True}
+        edited = yaml.safe_load(_given(ctx, contract).read_text()) if contract else None
+        if edited: card = {**card, 'contract': edited}
+        _confirm(ctx, {**card, 'job_id': result['job_id']})
+        result['task'] = api.confirm_command(result['job_id'], contract=edited, name=name or None,
+                                            project_root=ctx.obj['project_root'], environment=ctx.obj['environment'])
+    _emit(ctx, result)
+
+
+@command(app, 'plot')
+def plot(ctx: typer.Context, spec: Path, output: Path = typer.Option(None, '--output', '-o')):
+    description = json.loads(_given(ctx, spec).read_text(encoding='utf-8'))
+    args = {'spec': description}
+    if output: args['out_path'] = str(_given(ctx, output))
+    _emit(ctx, api_tool(ctx, 'plot', args, wait=True))
+
+
+@command(app, 'report')
+def report(ctx: typer.Context, spec: Path, output: Path = typer.Option(None, '--output', '-o'), template: str = ''):
+    description = json.loads(_given(ctx, spec).read_text(encoding='utf-8'))
+    if template: description['template'] = template
+    saved = api.save_report(description, project_root=ctx.obj['project_root'])
+    path = api.generate_report(description, str(_given(ctx, output)) if output else f"runs/reports/{saved['id']}.md", project_root=ctx.obj['project_root'])
+    _emit(ctx, {'id': saved['id'], 'path': path})
+
+
+@command(tool_app, 'list')
+def tool_list(ctx: typer.Context): _emit(ctx, api.tool_catalog(project_root=ctx.obj['project_root']))
+
+
+def api_tool(ctx, name, args, wait=False):
+    card = api.task_plan('tool', {'name': name, 'args': args}, project_root=ctx.obj['project_root'])
+    _confirm(ctx, card)
+    if wait and not card['consumes_compute']:
+        from mars.tools import run
+        return run(name, card['params']['args'], project_root=ctx.obj['project_root'])
+    return {'job_id': api.run_tool(name, card['params']['args'], project_root=ctx.obj['project_root'])}
+
+
+@command(tool_app, 'run')
+def tool_run(ctx: typer.Context, name: str, arg: list[str] = typer.Option([], '--arg')):
+    _emit(ctx, api_tool(ctx, name, _args(arg)))
+
+
+@command(jobs_app, 'list')
+def jobs_list(ctx: typer.Context): _emit(ctx, api.list(project_root=ctx.obj['project_root']))
+
+
+@command(jobs_app, 'status')
+def jobs_status(ctx: typer.Context, job_id: str): _emit(ctx, api.job_detail(job_id, project_root=ctx.obj['project_root']))
+
+
+@command(jobs_app, 'resume')
+def jobs_resume(ctx: typer.Context, job_id: str, approve: str = ''):
+    data = api.status(job_id, project_root=ctx.obj['project_root'])
+    if data.get('command') and not data['command'].get('confirmed'):
+        response = data['result']
+        card = response.get('confirmation') or {'operation': 'research', 'contract': response['args'], 'consumes_compute': True}
+        _confirm(ctx, card)
+        api.confirm_command(job_id, project_root=ctx.obj['project_root'])
+    else:
+        _confirm(ctx, api.task_plan(data['kind'], data['params'], project_root=ctx.obj['project_root']))
+        api.resume(job_id, approve=approve.split(',') if approve else None, project_root=ctx.obj['project_root'])
+    _emit(ctx, api.status(job_id, project_root=ctx.obj['project_root']))
+
+
+@command(jobs_app, 'stop')
+def jobs_stop(ctx: typer.Context, job_id: str):
+    api.stop(job_id, project_root=ctx.obj['project_root'])
+    _emit(ctx, api.status(job_id, project_root=ctx.obj['project_root']))
+
+
+@command(models_app, 'check')
+def models_check(ctx: typer.Context, role: str = 'strong', config: Path = None):
+    _confirm(ctx, {'operation': 'models check', 'role': role, 'evaluations': None, 'datasets': [], 'estimated_seconds': None, 'consumes_compute': True})
+    _emit(ctx, api.check_models(role, config))
+
+
+@command(app, 'import')
+def import_(ctx: typer.Context, path: Path, map_: list[str] = typer.Option([], '--map')):
+    mapping = dict(s.split('=', 1) for s in map_) if map_ else None
+    ids = api.import_results(_given(ctx, path), mapping, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'ids': ids, 'status': 'external_unverified'})
+
+
+@command(app, 'update')
+def update(ctx: typer.Context, path: Path = typer.Argument(None), rollback: bool = False):
+    from mars.update import apply_update, rollback as undo
+    if bool(path) == rollback: raise typer.BadParameter('请指定更新包，或使用 --rollback')
+    _emit(ctx, undo() if rollback else apply_update(path))
+
+
+@command(app, 'environments')
+def environments(ctx: typer.Context): _emit(ctx, api.execution_environments(project_root=ctx.obj['project_root']))
+
+
+@command(app, 'baseline-dir')
+def baseline_dir(ctx: typer.Context): _emit(ctx, api.baseline_dir(project_root=ctx.obj['project_root']))
+
+
+@command(app, 'evaluate')
+def evaluate(ctx: typer.Context, candidate_dir: Path, dataset: str = typer.Option(...), steps: int = 0, seed: int = 2026,
+             baseline: bool = False, set_: list[str] = typer.Option([], '--set'), details: bool = False):
+    """旧名别名（保留一个版本）；verify 的单次已有候选评测。"""
+    params = dict(candidate_dir=str(candidate_dir), dataset=dataset, steps=steps, seed=seed, baseline=baseline,
+                  overrides=_args(set_), details=details)
+    _confirm(ctx, api.task_plan('tool', {'name': 'evaluate', 'args': params}, project_root=ctx.obj['project_root']))
+    _emit(ctx, api.evaluate(**params, environment=ctx.obj['environment'], project_root=ctx.obj['project_root']))
+
+
+@command(app, 'refine')
+def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(...), run_id: str = '', auto_approve: bool = False):
+    """旧名别名（保留一个版本）；提交方案完善。"""
+    _confirm(ctx, api.task_plan('refine', {'task': str(_given(ctx, task))}, project_root=ctx.obj['project_root']))
+    _emit(ctx, api.start_refine(_given(ctx, task), _given(ctx, proposal), run_id, auto_approve,
+                              ctx.obj['environment'], project_root=ctx.obj['project_root']))
+
+
+@command(app, 'implement')
+def implement(ctx: typer.Context, task: Path, spec: Path = typer.Option(...), run_id: str = '', parent: str = 'mars/base'):
+    """旧名别名（保留一个版本）；verify 的实现步骤。"""
+    _confirm(ctx, api.task_plan('verify', {'task': str(_given(ctx, task))}, project_root=ctx.obj['project_root']))
+    _emit(ctx, api.implement(_given(ctx, task), _given(ctx, spec), run_id, parent,
+                           ctx.obj['environment'], project_root=ctx.obj['project_root']))
+
+
+@command(app, 'kb')
+def kb(ctx: typer.Context, query: str, k: int = 6):
+    """旧名别名（保留一个版本）；tool run search_knowledge。"""
+    _emit(ctx, api_tool(ctx, 'search_knowledge', {'query': query, 'k': k}, wait=True))
+
+
+for name, fn, canonical in [('run', run, 'research start'), ('status', status, 'research status'),
+                             ('resume', resume, 'research approve'), ('stop', stop, 'research pause'),
+                             ('inspect-project', inspect_project, 'project inspect')]:
+    command(app, name, help=f'旧名别名（保留一个版本）：{canonical}')(fn)
 
 
 def _lock(run_dir: Path):
@@ -109,213 +400,5 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
         lock.close()
 
 
-@app.command()
-def run(ctx: typer.Context, task: Path, run_id: str = typer.Option("", help="默认使用时间戳"),
-        auto_approve: bool = typer.Option(False, help="按评审排序自动进入 Step2（不等待人工确认）")) -> None:
-    """从研究约定启动一次完整研究。"""
-    from mars import api
-    typer.echo(api.start_run(_given(ctx, task), run_id, auto_approve, ctx.obj["environment"],
-                            project_root=ctx.obj["project_root"]))
-
-
-@app.command()
-def resume(ctx: typer.Context, run_id: str, approve: str = typer.Option("", help="逗号分隔的方案 id")) -> None:
-    """从检查点继续后台任务。"""
-    from mars import api
-    api.resume(run_id, approve=[a.strip() for a in approve.split(",") if a.strip()] if approve else None,
-               project_root=ctx.obj["project_root"])
-    typer.echo(run_id)
-
-
-@app.command()
-def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(...), run_id: str = "",
-           auto_approve: bool = False) -> None:
-    """提交方案完善任务。"""
-    from mars import api
-    typer.echo(api.start_refine(_given(ctx, task), _given(ctx, proposal), run_id, auto_approve,
-                               ctx.obj["environment"], project_root=ctx.obj["project_root"]))
-
-
-@app.command()
-def implement(ctx: typer.Context, task: Path, spec: Path = typer.Option(...), run_id: str = "",
-              parent: str = "mars/base") -> None:
-    """提交一次实现任务。"""
-    from mars import api
-    typer.echo(api.implement(_given(ctx, task), _given(ctx, spec), run_id, parent,
-                            ctx.obj["environment"], project_root=ctx.obj["project_root"]))
-
-
-@app.command()
-def status(ctx: typer.Context, run_id: str) -> None:
-    """显示运行事件与各路线进度。"""
-    from mars import api
-    state = api.status(run_id, project_root=ctx.obj["project_root"])
-    typer.echo(f"阶段：{state['phase']}  Step1：{state['step1_round']}")
-    for item in api.events(run_id, project_root=ctx.obj["project_root"])[-25:]:
-        extra = {k: v for k, v in item.items() if k not in ("ts", "stage", "message")}
-        typer.echo(f"{item['ts']} [{item['stage']}] {item['message']}" + (f"  {json.dumps(extra, ensure_ascii=False)}" if extra else ""))
-    for route in state["routes"]:
-        last = route["iterations"][-1] if route["iterations"] else {}
-        typer.echo(f"路线 {route['route']}：{len(route['iterations'])} 轮，最近 {last.get('stopped_at') or '筛选'} {last.get('screen')}")
-    if state.get("pending_approval"):
-        typer.echo("待确认：" + "；".join(f"{r['id']}({r['score']})" for r in state["pending_approval"]))
-
-
-@app.command()
-def evaluate(ctx: typer.Context, candidate_dir: Path, dataset: str = typer.Option(..., help="项目声明的数据集名称"),
-             steps: int = typer.Option(0, help="传给评测命令的预算；0 = 项目的完整预算"), seed: int = 2026,
-             baseline: bool = typer.Option(False, help="评测基线（目录用 mars baseline-dir 的输出）"),
-             set_: list[str] = typer.Option([], "--set", help="本次评测的配置覆盖，如 --set learning_rate=0.0005"),
-             details: bool = typer.Option(False, help="候选同时输出项目的评测前检查")) -> None:
-    """仿真验证 / 超参寻优：用项目的评测命令评测一个已提交的检出目录。"""
-    import yaml
-    from mars import api
-    overrides = {k: yaml.safe_load(v) for k, v in (item.split("=", 1) for item in set_)}
-    result = api.evaluate(candidate_dir, dataset, steps, seed, baseline=baseline, overrides=overrides or None, details=details,
-                          environment=ctx.obj["environment"], project_root=ctx.obj["project_root"])
-    keep = ("ok", "error", "dataset", "steps", "seed", "metrics", "missing_metrics", "plots", "checks",
-            "elapsed_seconds", "executed_on", "run_dir")
-    typer.echo(json.dumps({k: result[k] for k in keep if k in result}, ensure_ascii=False, indent=1))
-
-
-@app.command("baseline-dir")
-def baseline_dir(ctx: typer.Context) -> None:
-    """输出基线代码检出目录（evaluate --baseline 用）。"""
-    from mars import api
-    typer.echo(api.baseline_dir(project_root=ctx.obj["project_root"]))
-
-
-@app.command()
-def stop(ctx: typer.Context, run_id: str, route: str = typer.Option("", help="只停一条路线（下一轮开始前生效）")) -> None:
-    """停止运行（检查点保留，可 resume），或只停其中一条路线。"""
-    from mars import api
-    if route:
-        api.stop_route(run_id, route, "命令行请求停止", project_root=ctx.obj["project_root"])
-        typer.echo(f"已请求停止路线 {route}，将在下一轮开始前生效")
-    else:
-        typer.echo("已停止" if api.stop(run_id, project_root=ctx.obj["project_root"]) else "没有正在执行的进程")
-
-
-@app.command()
-def kb(ctx: typer.Context, query: str, k: int = 6) -> None:
-    """检索项目知识库。"""
-    from mars.knowledge import KnowledgeBase
-    from mars.store import Store
-    from mars.api import _kernel
-    kernel = _kernel(ctx.obj["project_root"], ctx.obj["environment"])
-    kernel.ensure_base()
-    base = KnowledgeBase(kernel.knowledge_files(), Store(kernel.scope.root).history())
-    for chunk in base.search(query, k):
-        typer.echo(f"{chunk['id']} [{chunk['kind']}] {Path(chunk['source']).name} · {chunk['title']}\n  {chunk['text'][:200]}\n")
-
-
-@app.command('import')
-def import_(ctx: typer.Context, path: Path, map_: list[str] = typer.Option([], '--map', help='来源列=指标名'),
-            json_: bool = typer.Option(False, '--json')) -> None:
-    """导入外部结果（外部，未经复验）。"""
-    from mars import api
-    mapping = dict(item.split('=', 1) for item in map_) if map_ else None
-    ids = api.import_results(_given(ctx, path), mapping, project_root=ctx.obj['project_root'])
-    typer.echo(json.dumps({'ids': ids, 'status': 'external_unverified'}, ensure_ascii=False) if json_ else f'已导入 {len(ids)} 条（外部，未经复验）')
-
-
-@app.command()
-def update(path: Path = typer.Argument(None), rollback: bool = False, json_: bool = typer.Option(False, '--json')) -> None:
-    """安装代码更新包，或回滚到上一版。"""
-    from mars.update import apply_update, rollback as undo
-    if bool(path) == rollback:
-        raise typer.BadParameter('请指定更新包，或使用 --rollback')
-    result = undo() if rollback else apply_update(path)
-    typer.echo(json.dumps(result, ensure_ascii=False) if json_ else result['version'])
-
-
-jobs_app = typer.Typer(help="后台任务", add_completion=False)
-app.add_typer(jobs_app, name="jobs")
-
-tool_app = typer.Typer(help='项目工具', add_completion=False)
-app.add_typer(tool_app, name='tool')
-
-
-@tool_app.command('list')
-def tool_list(ctx: typer.Context, json_: bool = typer.Option(False, '--json')) -> None:
-    from mars import api
-    tools = api.tool_catalog(project_root=ctx.obj['project_root'])
-    if json_:
-        typer.echo(json.dumps(tools, ensure_ascii=False))
-    else:
-        for tool in tools:
-            typer.echo(f"{tool['name']}  {'* ' if tool['consumes_compute'] else ''}{tool['description']}")
-
-
-@tool_app.command('run')
-def tool_run(ctx: typer.Context, name: str, arg: list[str] = typer.Option([], '--arg', help='参数名=JSON值，可重复'),
-             yes: bool = typer.Option(False, '--yes'), json_: bool = typer.Option(False, '--json')) -> None:
-    from mars import api
-    from mars.tools import arguments
-    import yaml
-    args = {}
-    for item in arg:
-        key, separator, value = item.partition('=')
-        if not separator or not key or key in args:
-            raise typer.BadParameter('--arg 需要不重复的 参数名=值')
-        try:
-            args[key] = yaml.safe_load(value)
-        except yaml.YAMLError as error:
-            raise typer.BadParameter(f'参数值无效：{key}') from error
-    tool = next((tool for tool in api.tool_catalog(project_root=ctx.obj['project_root']) if tool['name'] == name), None)
-    if tool is None:
-        raise typer.BadParameter(f'工具未登记：{name}')
-    try:
-        args = arguments(tool['parameters'], args)
-    except ValueError as error:
-        raise typer.BadParameter(str(error)) from error
-    if tool['consumes_compute'] and not yes:
-        from contextlib import redirect_stdout
-        import sys
-        typer.echo(json.dumps({'name': name, 'args': args, 'consumes_compute': True}, ensure_ascii=False), err=True)
-        with redirect_stdout(sys.stderr):
-            typer.confirm('确认执行？', abort=True, err=True)
-    job_id = api.run_tool(name, args, project_root=ctx.obj['project_root'])
-    typer.echo(json.dumps({'job_id': job_id}, ensure_ascii=False) if json_ else job_id)
-
-
-def _job_output(value: object, as_json: bool) -> None:
-    if as_json or not isinstance(value, list):
-        typer.echo(json.dumps(value, ensure_ascii=False, indent=1))
-    else:
-        labels = {"running": "运行中", "waiting_model": "等待模型", "awaiting_approval": "等你确认",
-                  "interrupted": "已中断可继续", "completed": "完成"}
-        for job in value:
-            typer.echo(f"{job['id']}  {job['kind']}  {labels[job['state']]}  {job.get('current_step') or ''}")
-
-
-@jobs_app.command("list")
-def jobs_list(ctx: typer.Context, json_: bool = typer.Option(False, "--json")) -> None:
-    from mars import api
-    _job_output(api.list(project_root=ctx.obj["project_root"]), json_)
-
-
-@jobs_app.command("status")
-def jobs_status(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False, "--json")) -> None:
-    from mars import api
-    _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
-
-
-@jobs_app.command("resume")
-def jobs_resume(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False, "--json"),
-                approve: str = typer.Option("", help="逗号分隔的方案 id")) -> None:
-    from mars import api
-    api.resume(job_id, approve=[a.strip() for a in approve.split(",") if a.strip()] if approve else None,
-               project_root=ctx.obj["project_root"])
-    _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
-
-
-@jobs_app.command("stop")
-def jobs_stop(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False, "--json")) -> None:
-    from mars import api
-    api.stop(job_id, project_root=ctx.obj["project_root"])
-    _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
-
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     app()

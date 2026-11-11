@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes, memory_routes
+from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes, memory_routes, figure_routes, report_routes
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
 
@@ -35,6 +35,7 @@ project_store = projects.ProjectStore(settings.data_dir, settings.core_root)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 DEV_PORTS = {"5180"}  # the Vite dev server proxies /api here
+READ_POSTS = {'/api/figures/prepare', '/api/figures/preset', '/api/figures/correlate', '/api/experiments/export', '/api/reports/prepare'}
 
 
 def same_origin(origin: str | None, host: str | None) -> bool:
@@ -81,7 +82,8 @@ async def project_scope(request: Request, call_next):
         return JSONResponse({"detail": str(error)}, status_code=400)
     token = projects.selected.set(project)
     try:
-        if project.get("demo") and request.method not in ("GET", "HEAD") and request.url.path.startswith("/api/"):
+        read_only = request.method in ('GET', 'HEAD') or (request.method == 'POST' and request.url.path in READ_POSTS)
+        if project.get("demo") and not read_only and request.url.path.startswith("/api/"):
             return JSONResponse({"detail": "演示项目只读：可以查看结果，不能启动或修改。"}, status_code=403)
         if not project["connected"] and request.url.path.startswith(("/api/runs", "/api/refine", "/api/hpo", "/api/verify", "/api/jobs/")) \
                 and (request.method not in ("GET", "HEAD") or request.url.path.startswith(("/api/hpo", "/api/verify"))):
@@ -153,6 +155,7 @@ def _core_supports_projects() -> bool:
 
 app.include_router(job_routes.routes(_api, settings.data_dir / "job-settings.json"))
 app.include_router(memory_routes.routes(_api))
+app.include_router(report_routes.routes(_api))
 
 
 project_store.supports_projects = _core_supports_projects
@@ -886,6 +889,7 @@ def stop_route(run_id: str, route_id: str, body: StopRouteRequest) -> dict[str, 
     return {"requested": True}
 
 
+app.include_router(figure_routes.routes(lambda: _api_for(_project_root())))
 app.include_router(workspace_routes.routes(project_store, _api))
 
 

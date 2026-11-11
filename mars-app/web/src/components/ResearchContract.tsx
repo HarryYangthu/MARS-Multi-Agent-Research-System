@@ -75,7 +75,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
     {gates.map((g, i) => {
       const bound = g.max !== undefined ? 'max' : g.min !== undefined ? 'min' : 'max_worse';
       return <div className="target-grid" key={i}>
-        <label>{t('指标或检查字段')}<input value={g.metric ?? `${g.check}.${g.field}`} onChange={(e) => updateGate(i, { metric: e.target.value })} /></label>
+        <label>{t('指标或检查字段')}<input value={g.metric ?? `${g.check}.${g.field}`} onChange={(e) => updateGate(i, g.check ? { metric: undefined, check: e.target.value.split('.')[0], field: e.target.value.split('.').slice(1).join('.') } : { metric: e.target.value })} /></label>
         <label>{t('方向')}<select value={g.direction ?? (bound === 'min' ? 'higher' : 'lower')} onChange={(e) => updateGate(i, { direction: e.target.value as 'lower' | 'higher' })}><option value="lower">{t('越低越好')}</option><option value="higher">{t('越高越好')}</option></select></label>
         <label>{t('期望值')}{bound === 'max_worse' ? <ChangeInput value={g.max_worse} onChange={(value) => updateGate(i, { max_worse: value })} /> : <input type="number" step="any" value={g[bound] ?? 0} onChange={(e) => updateGate(i, { [bound]: Number(e.target.value) })} />}</label>
         <label>{t('可接受值')}{bound === 'max_worse' ? <ChangeInput value={g.acceptable} onChange={(value) => updateGate(i, { acceptable: value })} /> : <input type="number" step="any" value={g.acceptable ?? ''} onChange={(e) => updateGate(i, { acceptable: e.target.value === '' ? undefined : Number(e.target.value) })} />}</label>

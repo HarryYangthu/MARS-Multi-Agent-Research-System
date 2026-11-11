@@ -41,7 +41,7 @@ def test_killed_worker_resumes_without_duplicate_evaluations(toy: Path, tmp_path
         listed = cli.invoke(app, ["--project", str(toy), "jobs", "list", "--json"])
         assert listed.exit_code == 0, listed.output
         assert json.loads(listed.output)[0]["id"] == job_id
-        resumed = cli.invoke(app, ["--project", str(toy), "jobs", "resume", job_id, "--json"])
+        resumed = cli.invoke(app, ["--project", str(toy), "jobs", "resume", job_id, "--json", "--yes"])
         assert resumed.exit_code == 0, resumed.output
         result = finish(toy, job_id)
         assert saved.issubset(set(result["completed_steps"]))

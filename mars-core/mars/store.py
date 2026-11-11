@@ -7,7 +7,7 @@ import math
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import yaml
@@ -42,6 +42,19 @@ CREATE TRIGGER IF NOT EXISTS immutable_experiment_delete BEFORE DELETE ON experi
 """
 JSON_FIELDS = {'parents', 'budget', 'metrics', 'checks', 'details', 'evidence', 'usage'}
 TABLES = {'experiments', 'candidates', 'insights', 'calls'}
+
+
+def _wal(db) -> None:
+    """SQLite's journal-mode transition can return BUSY without invoking its busy timeout."""
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            db.execute('PRAGMA journal_mode=WAL')
+            return
+        except sqlite3.OperationalError as error:
+            if (getattr(error, 'sqlite_errorcode', 0) & 255) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED} or time.monotonic() >= deadline:
+                raise
+            time.sleep(.01)
 
 
 def records(path: Path):
@@ -86,7 +99,7 @@ class Store:
         with self.scope.path('runs/mars.db.lock').open('a+') as handle:
             osutil.lock(handle, blocking=True)
             with self.connection() as db:
-                db.execute('PRAGMA journal_mode=WAL')
+                _wal(db)
                 db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA)
                 if db.execute('PRAGMA user_version').fetchone()[0] == 0:
                     self._import_history(db)
@@ -176,7 +189,38 @@ class Store:
             order = 'created,id' if table in {'experiments', 'calls'} else 'id'
             rows = db.execute(f'SELECT * FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?',
                               [*filters.values(), limit, offset]).fetchall()
-        return [{k: json.loads(v) if k in JSON_FIELDS else v for k, v in dict(row).items()} for row in rows]
+        decoded = [{k: json.loads(v) if k in JSON_FIELDS else v for k, v in dict(row).items()} for row in rows]
+        if table == 'experiments':
+            derived = self.scope.path('runs/derived.sqlite')
+            values = {}
+            if derived.is_file():
+                with closing(sqlite3.connect(f'{derived.as_uri()}?mode=ro', uri=True)) as db:
+                    try:
+                        for eid, name, value, provenance in db.execute('SELECT experiment_id,name,value,provenance FROM derived_columns'):
+                            values.setdefault(eid, {})[name] = {'value': json.loads(value), 'provenance': json.loads(provenance)}
+                    except sqlite3.OperationalError as error:
+                        if 'no such table: derived_columns' not in str(error):
+                            raise
+            for row in decoded:
+                row['derived'] = {name: item['value'] for name, item in values.get(row['id'], {}).items()}
+                row['derived_provenance'] = {name: item['provenance'] for name, item in values.get(row['id'], {}).items()}
+        return decoded
+
+    def save_derived(self, name: str, values: dict, provenance: dict) -> None:
+        """Computed columns live separately; immutable measurements and their triggers stay untouched."""
+        if not name.strip() or not values or not provenance:
+            raise ValueError('Derived columns require a name, values and provenance')
+        encoded = [(eid, name, json.dumps(value, allow_nan=False), json.dumps(provenance, ensure_ascii=False))
+                   for eid, value in values.items()]
+        with self.connection() as db:
+            if any(db.execute('SELECT 1 FROM experiments WHERE id=?', (eid,)).fetchone() is None for eid in values):
+                raise ValueError('Unknown experiment in derived column')
+        with closing(sqlite3.connect(self.scope.path('runs/derived.sqlite'), timeout=30)) as db, db:
+            _wal(db)
+            db.execute('CREATE TABLE IF NOT EXISTS derived_columns (experiment_id TEXT, name TEXT, value TEXT NOT NULL, '
+                       'provenance TEXT NOT NULL, PRIMARY KEY(experiment_id,name))')
+            db.executemany('INSERT INTO derived_columns VALUES (?,?,?,?) ON CONFLICT(experiment_id,name) '
+                           'DO UPDATE SET value=excluded.value,provenance=excluded.provenance', encoded)
 
     def history(self) -> list[dict]:
         with self.connection() as db:

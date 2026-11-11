@@ -1,0 +1,126 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api';
+import { workbench, type Candidate, type Experiment } from '../workbench';
+import { groupedRows, numericColumns, selectRows, tableColumns, tableRows, virtualWindow, type TableFilter } from '../experimentTable';
+import { readLocal, useProjects, writeLocal } from '../projects';
+import { useT } from '../prefs';
+import { ErrorNote, Splitter, useSplit } from '../components/ui';
+import { useCommandObjects } from '../components/CommandBar';
+import { ChartView } from '../components/ChartView';
+import { usePreparedChart } from '../usePreparedChart';
+
+export const PRESETS = [['spectrum', '频谱'], ['metrics', '多实验指标对比'], ['performance_resource', '性能对资源散点'], ['training', '训练曲线叠图'], ['lineage', '进化谱系']] as const;
+
+export function Experiments() {
+  const t = useT();
+  const { current } = useProjects();
+  const key = `mars.experiments.${current?.id}`;
+  const [experiments, setExperiments] = useState<Experiment[]>([]);
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  useCommandObjects(selected);
+  const [pinned, setPinned] = useState<string[]>(() => readLocal(`${key}.pinned`, []));
+  const [hidden, setHidden] = useState<string[] | null>(() => readLocal(`${key}.hidden`, null));
+  const [sort, setSort] = useState('created');
+  const [descending, setDescending] = useState(true);
+  const [filters, setFilters] = useState<TableFilter[]>([{ column: 'dataset', value: '', op: 'contains' }]);
+  const [group, setGroup] = useState('');
+  const [scroll, setScroll] = useState(0);
+  const [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('id') ?? '');
+  const [compare, setCompare] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [x, setX] = useState('');
+  const [y, setY] = useState('');
+  const viewport = useRef<HTMLDivElement>(null);
+  const detail = useSplit('mars.experiments.detail', 320, 240, () => Math.max(240, innerWidth - 800), 'after');
+  const reload = async () => {
+    const [rows, catalog] = await Promise.all([workbench.experiments(), workbench.candidates()]);
+    setExperiments(rows); setCandidates(catalog);
+  };
+  useEffect(() => {
+    let alive = true;
+    const load = () => Promise.all([workbench.experiments(), workbench.candidates()]).then(([rows, catalog]) => {
+      if (alive) { setExperiments(rows); setCandidates(catalog); setError(''); }
+    }, (e: Error) => alive && setError(e.message));
+    load(); const timer = setInterval(load, 5000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+  useEffect(() => { let alive = true; api.declaration().then((declaration) => { if (alive && declaration.metrics.primary) setY(`metrics.${declaration.metrics.primary}`); }, () => {}); return () => { alive = false; }; }, []);
+  useEffect(() => { writeLocal(`${key}.pinned`, pinned); }, [key, pinned]);
+  useEffect(() => { writeLocal(`${key}.hidden`, hidden); }, [key, hidden]);
+  useEffect(() => { setScroll(0); if (viewport.current) viewport.current.scrollTop = 0; }, [filters, group, sort, descending]);
+  const rows = useMemo(() => tableRows(experiments, candidates), [experiments, candidates]);
+  const columns = useMemo(() => tableColumns(rows), [rows]);
+  const numeric = useMemo(() => numericColumns(rows).filter((c) => c.startsWith('metrics.') || c.startsWith('checks.') || c.startsWith('derived.')), [rows]);
+  const hiddenColumns = hidden ?? columns.filter((c) => c.startsWith('details.') || c.startsWith('derived_provenance.') || ['artifact_dir', 'conditions', 'task_id', 'candidate_id'].includes(c));
+  const visible = columns.filter((c) => !hiddenColumns.includes(c));
+  const sorted = useMemo(() => selectRows(rows, filters, sort, descending, pinned), [rows, filters, sort, descending, pinned]);
+  const virtual = useMemo(() => groupedRows(sorted, group), [sorted, group]);
+  const windowed = virtualWindow(virtual.length, scroll, 532);
+  const selectedRows = rows.filter((row) => selected.includes(row.id));
+  const focused = experiments.find((row) => row.id === focus);
+  const toggle = (id: string) => setSelected((old) => old.includes(id) ? old.filter((item) => item !== id) : [...old, id]);
+  const generate = async (kind: string) => {
+    setBusy(true); setError('');
+    try {
+      const primary = y || numeric[0];
+      const spec = await workbench.preset(kind, selected, x || numeric.find((c) => c.startsWith('checks.')) || numeric.find((c) => c !== primary), primary);
+      spec.title = t(PRESETS.find(([value]) => value === kind)?.[1] ?? kind);
+      const saved = await workbench.save(spec);
+      location.hash = `#/figures/${saved.id}`;
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+  return <section className="stack experiments-page">
+    <div className="page-head"><h1>{t('实验')} <span className="small muted">{experiments.length}</span></h1><div className="actions">
+      <button onClick={() => reload().catch((e: Error) => setError(e.message))}>{t('刷新')}</button>
+      {!current?.demo && <details className="new-menu"><summary className="button primary">+ {t('新建')}</summary><div className="card stack">
+        {[['verify/new', '仿真验证'], ['batch/new', '批量仿真'], ['hpo/new', '超参寻优'], ['refine', '方案完善']].map(([path, label]) => <a key={path} href={`#/${path}`}>{t(label)}</a>)}
+      </div></details>}</div></div>
+    {error && <ErrorNote error={error} />}
+    <div className="table-tools actions"><details><summary className="button">{t('列')}</summary><div className="column-picker card">
+      {columns.map((column) => <label key={column}><input type="checkbox" checked={!hiddenColumns.includes(column)} onChange={() => setHidden(hiddenColumns.includes(column) ? hiddenColumns.filter((c) => c !== column) : [...hiddenColumns, column])} />{t(column)}</label>)}
+    </div></details>
+      <label>{t('分组')} <select aria-label={t('分组')} value={group} onChange={(e) => setGroup(e.target.value)}><option value="">—</option>{columns.map((column) => <option key={column}>{column}</option>)}</select></label>
+      <button disabled={selected.length < 2} onClick={() => setCompare(!compare)}>{t('对比')} · {selected.length}</button>
+      {(['csv', 'xlsx'] as const).map((format) => <button key={format} disabled={!sorted.length} onClick={() => workbench.exportTable(selected.length ? selected : sorted.map((row) => row.id), visible, format).catch((e: Error) => setError(e.message))}>{t('导出')} {format}</button>)}
+    </div>
+    <div className="filter-list">{filters.map((filter, index) => <div className="actions" key={index}>
+      <select aria-label={t('筛选列')} value={filter.column} onChange={(e) => setFilters((old) => old.map((f, i) => i === index ? { ...f, column: e.target.value } : f))}>{columns.map((c) => <option key={c}>{c}</option>)}</select>
+      <select aria-label={t('筛选方式')} value={filter.op} onChange={(e) => setFilters((old) => old.map((f, i) => i === index ? { ...f, op: e.target.value as TableFilter['op'] } : f))}>{[['contains', '包含'], ['eq', '等于'], ['min', '最小值'], ['max', '最大值']].map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}</select>
+      <input aria-label={t('筛选值')} value={filter.value} onChange={(e) => setFilters((old) => old.map((f, i) => i === index ? { ...f, value: e.target.value } : f))} />
+      <button aria-label={t('删除筛选')} onClick={() => setFilters((old) => old.filter((_, i) => i !== index))}>×</button>
+    </div>)}<button onClick={() => setFilters((old) => [...old, { column: columns[0] ?? 'id', op: 'contains', value: '' }])}>+ {t('添加筛选')}</button></div>
+    <div className="actions figure-shortcuts"><span>{t('一键画图')}</span>{PRESETS.map(([kind, label]) => <button key={kind} disabled={!selected.length || busy || current?.demo} onClick={() => generate(kind)}>{t(label)}</button>)}
+      <label>X <select aria-label="X" value={x} onChange={(e) => setX(e.target.value)}><option value="">—</option>{numeric.map((c) => <option key={c}>{c}</option>)}</select></label>
+      <label>Y <select aria-label="Y" value={y} onChange={(e) => setY(e.target.value)}><option value="">—</option>{numeric.map((c) => <option key={c}>{c}</option>)}</select></label>
+    </div>
+    <div className="library-layout experiment-layout" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${detail.width}px` }}>
+      <div><div className="virtual-table" ref={viewport} onScroll={(e) => setScroll(e.currentTarget.scrollTop)} tabIndex={0} aria-label={t('实验表')}>
+        <table><thead><tr><th><input type="checkbox" aria-label={t('全选')} checked={sorted.length > 0 && sorted.every((r) => selected.includes(r.id))} onChange={(e) => setSelected(e.target.checked ? sorted.map((r) => r.id) : [])} /></th><th>{t('置顶')}</th>
+          {visible.map((column) => <th key={column}><button className="table-sort" onClick={() => { setSort(column); setDescending(sort === column ? !descending : false); }}>{t(column)} {sort === column ? descending ? '↓' : '↑' : ''}</button></th>)}</tr></thead>
+          <tbody><tr className="virtual-spacer" aria-hidden="true"><td colSpan={visible.length + 2} style={{ height: windowed.before }} /></tr>
+            {virtual.slice(windowed.start, windowed.end).map((item, index) => 'group' in item ? <tr className="virtual-group" key={`group-${item.group}`}><td colSpan={visible.length + 2}>{item.group} · {item.count}</td></tr> : <tr key={item.row.id} data-row-id={item.row.id} className={item.row.id === focus ? 'selected' : ''} onClick={() => setFocus(item.row.id)}>
+              <td><input type="checkbox" aria-label={t('选择 {id}', { id: item.row.id })} checked={selected.includes(item.row.id)} onChange={() => toggle(item.row.id)} onClick={(e) => e.stopPropagation()} /></td>
+              <td><button aria-label={t('置顶 {id}', { id: item.row.id })} aria-pressed={pinned.includes(item.row.id)} onClick={(e) => { e.stopPropagation(); setPinned((old) => old.includes(item.row.id) ? old.filter((id) => id !== item.row.id) : [...old, item.row.id]); }}>{pinned.includes(item.row.id) ? '●' : '○'}</button>{item.row.external_import ? <span className="tag">{t('外部导入')}</span> : null}</td>
+              {visible.map((column) => <td key={`${index}-${column}`} title={String(item.row[column] ?? '')}>{column === 'external_import' && item.row[column] ? <span className="tag">{t('外部导入')}</span> : column === 'created' && typeof item.row[column] === 'number' ? new Date(Number(item.row[column]) * 1000).toLocaleString() : String(item.row[column] ?? '—')}</td>)}
+            </tr>)}<tr className="virtual-spacer" aria-hidden="true"><td colSpan={visible.length + 2} style={{ height: windowed.after }} /></tr></tbody>
+        </table></div><span className="small muted">{sorted.length} / {rows.length}</span></div>
+      <Splitter dragging={detail.dragging} handle={detail.handle} label="拖动调整查看器宽度，双击恢复" />
+      <aside className="artifact-viewer">{focused ? <div className="stack"><h2 className="mono">{focused.id}</h2>{focused.external_import ? <span className="tag">{t('外部导入')}</span> : null}<dl className="kv">{Object.entries(rows.find((r) => r.id === focused.id) ?? {}).map(([column, value]) => <div key={column}><dt>{t(column)}</dt><dd>{String(value ?? '—')}</dd></div>)}</dl>
+        <a className="button" href={`#/figures?experiments=${encodeURIComponent(focused.id)}`}>{t('新建图表')}</a>{focused.task_id && <a href={`#/jobs/${encodeURIComponent(focused.task_id)}`}>{t('任务详情')}</a>}
+      </div> : t('选择实验')}</aside>
+    </div>
+    {compare && <div className="card stack"><h2>{t('对比')}</h2><div className="table-wrap"><table><thead><tr><th>{t('指标')}</th>{selectedRows.map((row) => <th key={row.id}>{row.id}</th>)}</tr></thead><tbody>{numeric.map((column) => <tr key={column}><th>{column}</th>{selectedRows.map((row) => <td key={row.id}>{String(row[column] ?? '—')}</td>)}</tr>)}</tbody></table></div><ComparisonCharts ids={selected} /></div>}
+  </section>;
+}
+
+function ComparisonCharts({ ids }: { ids: string[] }) {
+  const t = useT();
+  const [kind, setKind] = useState('training');
+  const { data, error, setSpec } = usePreparedChart();
+  const [failure, setFailure] = useState('');
+  useEffect(() => { let alive = true; workbench.preset(kind, ids).then((spec) => { if (alive) { setSpec(spec); setFailure(''); } }, (e: Error) => alive && (setFailure(e.message), setSpec(null))); return () => { alive = false; }; }, [kind, ids, setSpec]);
+  return <div className="stack"><div className="pills">{[['training', '训练曲线叠图'], ['spectrum', '频谱']].map(([value, label]) => <button key={value} className={kind === value ? 'on' : ''} onClick={() => setKind(value)}>{t(label)}</button>)}</div>{(error || failure) && <ErrorNote error={error || failure} />}{data && <ChartView data={data} />}</div>;
+}

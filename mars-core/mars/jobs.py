@@ -200,7 +200,7 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
             data.update(state="interrupted", error=str(error))
 
 
-def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None) -> str:
+def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None, launch: bool = True) -> str:
     if kind not in KINDS:
         raise ValueError(f"未知任务种类 {kind}")
     # Reject unserializable input before creating a task.
@@ -216,7 +216,10 @@ def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None
                 "pid": None, "project_root": str(scope.root), "created_at": time.time(), "current_step": None,
                 "completed_steps": [], "error": None, "result_level": None})
     with edit(path) as data:
-        _launch(path, data)
+        if launch:
+            _launch(path, data)
+        else:
+            data['state'] = 'awaiting_approval'
     return job_id
 
 
@@ -280,6 +283,8 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
 def resume(job_id: str, *, project_root: str | Path | None = None, approve: builtins.list[str] | None = None) -> None:
     path = directory(job_id, project_root)
     with control(path), edit(path) as data:
+        if data.get('command') and not data['command'].get('confirmed'):
+            raise RuntimeError('指令任务需要先确认')
         if data["state"] == "completed":
             raise RuntimeError("任务已经完成")
         if _alive(path, data):
@@ -287,7 +292,12 @@ def resume(job_id: str, *, project_root: str | Path | None = None, approve: buil
         # A killed worker can leave an evaluation in its old process group.
         if data.get("pid") and os.name != "nt" and not process_alive(data["pid"]) \
                 and abs(data.get("boot_time", 0) - (time.time() - time.monotonic())) < 5:
-            _terminate(data["pid"], force=True)
+            try:
+                _terminate(data["pid"], force=True)
+            except PermissionError as error:
+                # The worker is dead. An orphan evaluation can finish under its request/cache lock;
+                # its replacement waits on that same lock and reuses the saved result.
+                data['resume_cleanup_error'] = str(error)
         data["approve"] = approve
         if approve is not None:
             from mars.api import _validate_approval

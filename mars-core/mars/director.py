@@ -121,17 +121,18 @@ def validate_result(root: Path, value: Result) -> dict:
                 raise ValueError("图表序列必须是映射")
             source = series.get("source", {})
             if not isinstance(source, dict) or not ((set(source) == {"experiment", "series"} and isinstance(source["series"], str)) or
-                    ("table" in source and set(source) <= {"table", "filter"} and isinstance(source["table"], str))):
+                    ("table" in source and set(source) <= {"table", "filter", "x", "columns"} and isinstance(source["table"], str))):
                 raise ValueError("图表数据来源无效")
             if "experiment" in source and not Store(root).rows(id=source["experiment"]):
                 raise ValueError("引用的实验不存在")
             if "table" in source:
                 fields = set(declaration(root).get("metrics", {}).get("fields", {})) | {"dataset", "seed", "budget", "created", "source"}
                 for row in Store(root).rows(limit=10000):
+                    from mars.figures import flatten
                     fields.update(row["metrics"])
-                    fields.update("checks." + k for k in row["checks"])
+                    fields.update(flatten(row))
                 if source["table"] not in fields:
-                    return {"action": "answer", "args": {"text": "请选择字段", "experiments": [], "choices": sorted(fields)}}
+                    return {"action": "answer", "args": {"text": "请选择字段", "experiments": [], "choices": sorted(fields), "figure": args}}
             transforms = series.get("transform", [])
             if not isinstance(transforms, list) or any(not isinstance(op, dict) or op.get("op") not in TRANSFORMS for op in transforms):
                 raise ValueError("图表变换不在白名单中")
@@ -151,6 +152,13 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     if not text.strip():
         raise ValueError("指令不能为空")
     context = context or {}
+    from mars import figures
+    selected = context.get('selected', [])
+    rows = figures.table(root)
+    context = {**context, 'columns': sorted({key for row in rows for key in row}),
+               'experiments': [row for row in rows if row['id'] in selected] or rows[-10:],
+               'raw_series': [{'experiment': row['id'], **entry} for row in rows if row['id'] in selected
+                              for entry in figures.manifest(row['id'], root)]}
     tools = registry() if callable(registry) else registry
     tools = tools if tools is not None else catalog(project_root=root)
     tools = [{k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item} for item in tools]

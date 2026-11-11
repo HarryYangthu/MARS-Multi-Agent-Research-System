@@ -234,11 +234,35 @@ class Registry:
             'limit': {**integer(500, 1), 'maximum': 10000}, 'offset': integer(0)}), False, 'mars.store.Store.rows', self._experiments)
         add('search_knowledge', '检索项目资料与已有研究经验。', schema({'query': string, 'k': integer(6, 1)}, ('query',)),
             False, 'mars.knowledge.KnowledgeBase.search', self._knowledge)
-        add('plot', '按图表描述渲染项目图像。', schema({'spec': obj, 'out_path': string}, ('spec', 'out_path')),
-            False, 'mars.figures.render')
-        add('correlate', '按描述分析实验列或原始序列的相关性。', schema({'spec': obj}, ('spec',)), False, 'mars.figures.correlate')
-        add('report', '按来源块生成项目报告。', schema({'spec': obj, 'out_path': string}, ('spec', 'out_path')),
-            False, 'mars.report.generate')
+        add('plot', '按图表描述渲染项目图像。', schema({'spec': obj, 'out_path': string}, ('spec',)),
+            False, 'mars.figures.render', self._plot)
+        add('correlate', '按描述分析实验列或原始序列的相关性。', schema({'spec': {**obj, 'description':
+            '{columns:[实验表列名], filters:{}} 或 {sources:[{experiment:id,series:name},...]}，至少两个量。'}}, ('spec',)), False, 'mars.figures.correlate', self._correlate)
+        add('report', '按来源块生成项目报告。', schema({'spec': {**obj, 'description':
+            '{title,blocks:[{type:text,text}|{type:figure,figure:已保存图表id}|{type:table,query:{filters:{}},columns:[]}|{type:number,experiment:id,metric:指标名}],template?:templates/文件名}。'}, 'out_path': string}, ('spec', 'out_path')),
+            False, 'mars.report.generate', self._report)
+
+    def _report(self, args: dict) -> dict:
+        from mars import report
+        path = self.scope.path(args['out_path'])
+        saved = report.save(args['spec'], self.scope.root)
+        path = report.generate(args['spec'], self.scope.root, path)
+        return {'report_id': saved['id'], 'format': path.suffix[1:], 'path': str(path)}
+
+    def _plot(self, args: dict) -> dict:
+        from mars import figures
+        if 'out_path' in args:
+            self.scope.path(args['out_path'])
+        saved = figures.save(args['spec'], self.scope.root)
+        path = self.scope.path(args.get('out_path', f"runs/figures/{saved['id']}.png"))
+        figures.render(args['spec'], self.scope.root, path)
+        return {**saved, 'path': str(path)}
+
+    def _correlate(self, args: dict) -> dict:
+        from mars import figures
+        result = figures.correlate(**args['spec'], project_root=self.scope.root)
+        result['saved_figures'] = [self._plot({'spec': spec}) for spec in result['figures']]
+        return result
 
     def _lazy(self, entry: str, args: dict[str, Any]) -> Any:
         module, name = entry.rsplit('.', 1)

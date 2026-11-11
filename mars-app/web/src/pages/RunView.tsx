@@ -140,6 +140,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
             <span className="muted small">{t('导出')}</span>
             <a className="button" href={api.exportUrl(id, 'docx')} download title={t('完整报告：约定、Step1 排序与交接方案、Step2 逐轮表格与判断、评测图、内核报告原文')}>Word</a>
             <a className="button" href={api.exportUrl(id, 'pptx')} download title={t('周报摘要：目标、概要、排序、路线一览、最好一轮的指标与评测图、最近判断')}>PPT</a>
+            <a className="button" href={api.exportUrl(id, 'md')} download>Markdown</a>
             <a className="button" href={api.exportUrl(id, 'xlsx')} download title={t('逐轮数据：Step1 排序、Step2 逐轮、筛选明细、验收、事件、主指标图表')}>Excel</a>
           </div>}
           {current?.connected && run.state === 'running' && <button disabled={busy} onClick={() => act('stop')}>{t('停止')}</button>}

@@ -25,6 +25,51 @@
   color-scheme: light;
 }
 
+/* Shared experiment and figure panels. */
+.overview-block { padding: 10px 0 22px; border-bottom: 1px solid var(--border); }
+.overview-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.overview-charts .card { padding: 8px; }
+.chart-panel, .figure-content, .task-center { min-width: 0; }
+.interactive-chart { width: 100%; min-width: 160px; }
+.figures-layout, .task-frame { display: grid; align-items: stretch; gap: 0; min-height: 560px; }
+.figure-list { overflow: auto; align-self: start; max-height: calc(100vh - 160px); }
+.figure-list a, .task-steps button { padding: 8px; border-radius: 6px; overflow-wrap: anywhere; }
+.figure-list .active, .task-steps .on { background: var(--surface-2); font-weight: 600; }
+.figure-content, .task-center { padding: 0 18px; }
+.task-steps, .task-artifacts { font-size: 12px; overflow-wrap: anywhere; }
+.task-frame { margin: 0 -12px; }
+.experiment-layout { min-height: 0; }
+.virtual-table { height: 532px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.virtual-table table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
+.virtual-table thead { position: sticky; top: 0; z-index: 2; background: var(--surface); }
+.virtual-table tbody tr:not(.virtual-spacer) { height: 38px; }
+.virtual-table td, .virtual-table th { box-sizing: border-box; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 10px; }
+.virtual-table td input { margin: 0; }
+.virtual-table td button { padding: 1px 7px; }
+.virtual-table .virtual-spacer td { padding: 0; border: 0; line-height: 0; }
+.virtual-table .virtual-group { font-weight: 600; background: var(--surface); }
+.virtual-table tr.selected { background: var(--surface-2); }
+.table-sort { border: 0; padding: 0; color: inherit; background: transparent; font-size: inherit; font-weight: 600; }
+.table-tools, .figure-shortcuts, .filter-list { position: relative; flex-wrap: wrap; gap: 8px; }
+.filter-list { display: flex; }
+.filter-list input { max-width: 180px; }
+.column-picker { position: absolute; z-index: 6; max-height: 380px; overflow: auto; min-width: 230px; box-shadow: 0 8px 30px #0002; }
+.column-picker label { display: flex; flex-direction: row; align-items: center; padding: 5px; gap: 8px; }
+.new-menu { position: relative; }
+.new-menu > div { position: absolute; right: 0; z-index: 6; min-width: 170px; }
+.new-menu summary { list-style: none; cursor: pointer; }
+.experiments-page .kv > div { display: contents; }
+.experiments-page .artifact-viewer { max-height: 570px; overflow: auto; }
+.stats-inline { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+.stats-inline dd { margin: 0 14px 0 0; font-variant-numeric: tabular-nums; }
+.name-matches { display: flex; gap: 8px; flex-wrap: wrap; }
+.config-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.figure-content select[multiple], .stack select[multiple] { min-height: 110px; }
+.structure-view { overflow: auto; max-height: 70vh; }
+.structure-view svg { max-width: 100%; height: auto; }
+.pdf-preview { width: 100%; min-height: 540px; border: 0; }
+@media (max-width: 1100px) { .overview-charts { grid-template-columns: minmax(0, 1fr); } .task-frame { overflow-x: auto; } }
+
 /* Dark: chosen explicitly, or following the system while no explicit light choice is stored. */
 :root[data-theme="dark"] {
   --bg: #0f1115;
@@ -594,3 +639,16 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
   .export-group { border-right: none; padding-right: 0; }
 }
 .route-chip .route-name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A persistent input row, with the page and its three panes above it. */
+.content { display: flex; flex-direction: column; overflow: hidden; }
+.workspace-body { flex: 1; min-height: 0; overflow: auto; }
+.command-bar { flex: none; min-width: 0; border-top: 1px solid var(--border); background: var(--surface); z-index: 4; }
+.command-input { display: flex; gap: 8px; padding: 12px 18px; }
+.command-input input { flex: 1; min-width: 60px; }
+.command-output { max-height: 55vh; overflow: auto; padding: 16px 24px; border-bottom: 1px solid var(--border); }
+.command-output pre { max-height: 200px; overflow: auto; }
+.command-output .chart-panel { min-width: 0; }
+.report-editor { min-width: 0; }
+.report-preview { padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.report-source { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
