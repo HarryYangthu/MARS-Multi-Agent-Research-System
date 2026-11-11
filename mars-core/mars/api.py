@@ -20,7 +20,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import ExecutionContext, Scope, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 4  # 4: durable tasks and the project experiment archive
+API_VERSION = 5  # Research controls, context, tools and the shared workbench.
 
 
 def command(text: str, context: dict | None = None, *, project_root=None) -> dict:
@@ -44,8 +44,12 @@ def task_plan(kind: str, params: dict, *, project_root=None) -> dict:
 
 
 def adjust_budget(run_id: str, limits: dict, *, project_root=None) -> dict:
-    from mars.commands import budget
-    return budget(_scope(project_root).root, run_id, limits)
+    from mars.control import read
+    import yaml
+    set_budget(run_id, limits, project_root=project_root)
+    path = _research_path(run_id, project_root)
+    contract = yaml.safe_load((path / 'contract.yaml').read_text(encoding='utf-8'))
+    return {**contract.get('budget', {}), **read(path).get('budget', {})}
 
 
 def reports(*, project_root=None) -> builtins.list[dict]:
@@ -151,7 +155,7 @@ def check_models(role: str, config_path: str | Path | None = None, *, skip_think
 def inspect_project(project_root: str | Path) -> dict[str, Any]:
     """Read-only inspection; never creates a checkout or starts a model/training process."""
     from mars.project import inspect
-    return inspect(project_root)[0]
+    return {**inspect(project_root)[0], "api_version": API_VERSION}
 
 
 def tool_catalog(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
@@ -235,10 +239,21 @@ def _prepare_task(task_path: str | Path, run_id: str, project_root: str | Path |
     return scope.run(run_id) / "contract.yaml"
 
 
-def _validate_approval(run_id: str, approve: builtins.list[str] | None, project_root: str | Path | None = None) -> None:
+def _validate_approval(run_id: str, approve: Any, project_root: str | Path | None = None) -> None:
     if approve is None:
         return
     run = _run_path(run_id, project_root)
+    from mars.control import read
+    pending = read(run, "pending.json")
+    if pending:
+        if pending["kind"] == "proposals":
+            selection = approve.get("approve") if isinstance(approve, dict) else approve
+            allowed = {r["id"] for r in pending["payload"]["choices"]}
+            if not isinstance(selection, builtins.list) or not selection or len(set(selection)) != len(selection) or any(x not in allowed for x in selection):
+                raise ValueError(f"只能批准当前方案 ID {sorted(allowed)}")
+        elif not isinstance(approve, dict) or not isinstance(approve.get("approve"), bool):
+            raise ValueError("此节点需要 {approve: true|false}")
+        return
     rounds = sorted((p for p in (run / "step1").glob("r*") if p.name[1:].isdigit()), key=lambda p: int(p.name[1:]))
     latest = rounds[-1] if rounds else None
     if not latest or not (latest / "ranking.json").is_file() or (latest / "handoff.json").exists():
@@ -285,11 +300,11 @@ def _task_for_run(kind: str, run_id: str, params: dict[str, Any], project_root: 
 
 
 def start_run(task_path: str | Path, run_id: str = "", auto_approve: bool = False, environment: str | None = None,
-              *, project_root: str | Path | None = None) -> str:
+              *, project_root: str | Path | None = None, contract_confirmed: bool = False) -> str:
     """Submit research backed by the existing run checkpoint, returning the run id."""
     run_id = _new_run_id(run_id, Path(task_path).stem, project_root)
     task = _prepare_task(task_path, run_id, project_root, environment)
-    _task_for_run("research", run_id, {"task": str(task), "auto_approve": auto_approve}, project_root)
+    _task_for_run("research", run_id, {"task": str(task), "auto_approve": auto_approve, "contract_confirmed": contract_confirmed}, project_root)
     return run_id
 
 
@@ -349,6 +364,11 @@ def implementation(run_id: str, *, project_root: str | Path | None = None) -> di
 
 
 def resume(run_id: str, approve: builtins.list[str] | None = None, *, project_root: str | Path | None = None) -> None:
+    """Resume a saved run, preserving the proposal-selection interface for existing callers."""
+    _resume_run(run_id, approve, project_root=project_root)
+
+
+def _resume_run(run_id: str, approve: Any = None, *, project_root: str | Path | None = None) -> None:
     """Resume a task or an existing run, including runs created before the task layer."""
     if _is_job(run_id, project_root):
         return jobs.resume(run_id, project_root=project_root, approve=approve)
@@ -411,7 +431,11 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     rounds = sorted((p for p in (run / "step1").glob("r*") if p.is_dir()), key=lambda p: int(p.name[1:]))
     latest = rounds[-1] if rounds else None
     running, pid = _process(run_id, project_root)
-    if (run / "implement").exists():
+    from mars.control import read
+    pending = read(run, "pending.json")
+    if pending:
+        phase = "awaiting_approval"
+    elif (run / "implement").exists():
         phase = "finished" if (run / "implement/result.json").exists() else "implementing"
     elif (run / "report.md").exists():
         phase = "finished"
@@ -434,12 +458,127 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     if link.is_file():
         job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
         result.update(job_id=job["id"], task_state=job["state"], task_error=job.get("error"))
+    result.update(research_state(run_id, project_root=project_root))
     if phase == "awaiting_approval" and latest:
         result["pending_approval"] = json.loads((latest / "ranking.json").read_text(encoding="utf-8"))
     result["project_root"] = str(_scope(project_root).root)
     snapshot = run / "execution.json"
     result["binding_id"] = json.loads(snapshot.read_text(encoding="utf-8"))["binding"]["id"] if snapshot.exists() else None
     return result
+
+
+def _research_path(run_id, project_root):
+    path = _run_path(run_id, project_root)
+    if not (path / "contract.yaml").is_file():
+        raise ValueError("此项目中不存在研究运行")
+    return path
+
+
+def research_state(run_id: str, *, project_root: str | Path | None = None) -> dict:
+    from mars.control import read, mode
+    import yaml
+    path = _research_path(run_id, project_root)
+    contract = yaml.safe_load((path / "contract.yaml").read_text(encoding="utf-8")) or {}
+    controls = read(path)
+    summary = read(path, "result.json") or read(path, "step2/frontier.json")
+    return {**summary, "pending_node": read(path, "pending.json") or None, "controls": controls,
+            "approval_mode": mode(contract, controls), "budget_status": read(path, "budget_status.json")}
+
+
+def approve_research(run_id: str, answer: Any = None, *, approval_id: str | None = None,
+                     project_root: str | Path | None = None) -> None:
+    from mars.control import read, edit
+    path = _research_path(run_id, project_root)
+    pending = read(path, "pending.json")
+    if not pending or approval_id is not None and pending["id"] != approval_id:
+        raise ValueError("确认节点已改变或不存在")
+    answer = {"approve": True} if answer is None else answer
+    _validate_approval(run_id, answer, project_root)
+    link = path / "job_id"
+    job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root) if link.is_file() else {}
+    if job.get("running") and job.get("state") == "awaiting_approval":
+        with edit(path) as controls:
+            controls.setdefault("answers", {})[pending["id"]] = answer
+    else:
+        _resume_run(run_id, approve=answer, project_root=project_root)
+
+
+def research_note(run_id: str, text: str, family: str = "", *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit
+    if not text.strip():
+        raise ValueError("批注不能为空")
+    path = _research_path(run_id, project_root)
+    if family:
+        _route_path(run_id, family, project_root)
+    with edit(path) as data:
+        data.setdefault("notes", []).append({"text": text.strip(), "family": family, "created": time.time()})
+
+
+def pause_family(run_id: str, family: str, paused: bool = True, *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit
+    path = _research_path(run_id, project_root)
+    _route_path(run_id, family, project_root)
+    with edit(path) as data:
+        data.setdefault("families", {})[family] = paused
+    if not paused:
+        _wake_research(run_id, project_root)
+
+
+def continue_candidate(run_id: str, candidate: str, *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit
+    from mars.store import Store
+    rows = Store(_scope(project_root).root).rows("candidates", id=candidate)
+    if not rows or rows[0]["details"].get("run") != run_id or not rows[0]["commit_hash"]:
+        raise ValueError("请选择本研究已实现的候选")
+    with edit(_research_path(run_id, project_root)) as data:
+        data.setdefault("continue", []).append({"candidate": candidate, "request": str(time.time_ns())})
+        data.setdefault("families", {})[rows[0]["family"]] = False
+    _wake_research(run_id, project_root)
+
+
+def add_proposal(run_id: str, proposal: str, *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit
+    if not proposal.strip():
+        raise ValueError("方案不能为空")
+    with edit(_research_path(run_id, project_root)) as data:
+        data.setdefault("proposals", []).append({"text": proposal.strip(), "request": str(time.time_ns())})
+    _wake_research(run_id, project_root)
+
+
+def set_budget(run_id: str, values: dict, *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit, validate
+    if not values or set(values) - {"hours", "evaluations", "tokens", "max_rounds"}:
+        raise ValueError("可改预算为 hours、evaluations、tokens、max_rounds")
+    validate({"budget": values})
+    if "max_rounds" in values and (not isinstance(values["max_rounds"], int) or values["max_rounds"] <= 0):
+        raise ValueError("max_rounds 必须是正整数")
+    with edit(_research_path(run_id, project_root)) as data:
+        data.setdefault("budget", {}).update(values)
+        data["suggestions"] = [s for s in data.get("suggestions", []) if s["kind"] != "budget"]
+
+
+def set_approval(run_id: str, mode: str, timeout_hours: float | None = None, *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit, validate
+    validate({"approval_mode": mode, "approval_timeout_hours": timeout_hours})
+    with edit(_research_path(run_id, project_root)) as data:
+        data.update(approval_mode=mode, approval_timeout_hours=timeout_hours)
+    _wake_research(run_id, project_root)
+
+
+def _wake_research(run_id, project_root):
+    path = _run_path(run_id, project_root)
+    link = path / "job_id"
+    if link.is_file():
+        data = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
+        if data["state"] == "awaiting_approval" and not data.get("running"):
+            resume(run_id, project_root=project_root)
+
+
+def stop_research(run_id: str, *, project_root: str | Path | None = None) -> None:
+    from mars.control import edit
+    with edit(_research_path(run_id, project_root)) as data:
+        data["stop"] = True
+    _wake_research(run_id, project_root)
 
 
 def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | None = None) -> bool:
@@ -483,12 +622,13 @@ def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | No
 
 
 def stop_route(run_id: str, route_id: str, reason: str = "", *, project_root: str | Path | None = None) -> None:
-    """Ask one Step2 route to end before its next iteration; the other routes continue. When every route has
-    ended the run returns to Step1 with feedback as usual. A running process checks this between iterations."""
+    """Legacy entry for pausing a family before its next candidate. Other families continue.
+    Keep the STOP marker readable for older runs; pause_family(..., False) resumes the family."""
     route_dir = _route_path(run_id, route_id, project_root)
     if not route_dir.is_dir():
         raise ValueError(f"route {route_id} not found in run {run_id}")
     (route_dir / "STOP").write_text(reason or "operator request", encoding="utf-8")
+    pause_family(run_id, route_id, True, project_root=project_root)
 
 
 def add_route_note(run_id: str, route: str, text: str, *, project_root: str | Path | None = None) -> None:
@@ -543,8 +683,15 @@ def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 20
         kernel.ensure_base()
     with jobs.evaluation_slot(kernel.scope.root, int(kernel.cfg["evaluate"]["max_parallel"])):
         checks = kernel.checks(workdir, 'measure') if details and not baseline else None
-        result = kernel.evaluate(EvalJob(workdir, dataset, steps, seed, baseline=baseline, overrides=overrides,
-                                       checks=checks, label={'source': source, 'task_id': task_id, 'stage': stage}))
+        request = EvalJob(workdir, dataset, steps, seed, baseline=baseline, overrides=overrides,
+                          checks=checks, label={'source': source, 'task_id': task_id, 'stage': stage})
+        directory = jobs.current_directory()
+        parent = jobs.status(directory.name, project_root=kernel.scope.root)['params'].get('research_run') if directory else None
+        if parent:
+            from mars.run import Run
+            result = Run.open(kernel.scope.run(parent), project_root=kernel.scope.root).budget.evaluate(request)
+        else:
+            result = kernel.evaluate(request)
     return result
 
 

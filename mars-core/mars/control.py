@@ -1,0 +1,198 @@
+"""Research controls shared by workers, CLI and the application facade."""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from contextlib import contextmanager
+
+from langgraph.types import interrupt
+
+from mars import jobs
+from mars.objectives import numeric
+from mars.project import digest
+from mars.llm import ModelStopped
+
+MODES = {"key": "key", "step": "step", "ai": "ai", "key_nodes": "key", "stepwise": "step", "ai_takeover": "ai"}
+
+
+class ResearchStopped(ModelStopped):
+    """A research stop or exhausted budget ends at a saved evaluation boundary."""
+
+
+def read(run_dir, name="control.json") -> dict:
+    path = run_dir / name
+    if not path.resolve().is_relative_to(run_dir.resolve()):
+        raise ValueError("研究控制文件越过运行目录")
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+@contextmanager
+def edit(run_dir, name="control.json"):
+    with jobs.control(run_dir):
+        data = read(run_dir, name)
+        yield data
+        jobs.atomic_json(run_dir / name, data)
+
+
+def mode(contract: dict, controls: dict | None = None, auto: bool = False) -> str:
+    selected = (controls or {}).get("approval_mode") or ("ai" if auto else contract.get("approval_mode")) or ("ai" if not contract.get("human_approval", True) else "key")
+    return MODES[selected]
+
+
+def validate(contract: dict) -> None:
+    if contract.get("approval_mode", "key") not in MODES:
+        raise ValueError("approval_mode 必须是 key、step 或 ai")
+    timeout = contract.get("approval_timeout_hours")
+    if timeout is not None and (not numeric(timeout) or timeout <= 0):
+        raise ValueError("approval_timeout_hours 必须为正数")
+    for key in ("hours", "evaluations", "tokens", "max_families", "max_rounds"):
+        value = contract.get("budget", {}).get(key)
+        if value is not None and (not numeric(value) or value <= 0 or key != "hours" and int(value) != value):
+            raise ValueError(f"budget.{key} 必须为正数，次数必须为整数")
+
+
+def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False, confirmed: bool = False):
+    previous = read(run.run_dir, "approvals.json").get(identity)
+    if previous and kind != "paused":
+        jobs.atomic_json(run.run_dir / "pending.json", {})
+        return previous["answer"]
+    if confirmed:
+        with edit(run.run_dir, "approvals.json") as data:
+            data[identity] = {"id": identity, "kind": kind, "payload": payload, "answer": {"approve": True}, "answered": time.time()}
+        jobs.atomic_json(run.run_dir / "pending.json", {})
+        return {"approve": True}
+    controls = read(run.run_dir)
+    selected = mode(run.contract, controls, auto)
+    required = kind in ("contract", "paused") or selected != "ai" and (kind != "verify" or selected == "step")
+    if kind == "paused" and not all(controls.get("families", {}).values()):
+        required = False
+    if kind == "paused" and controls.get("proposals"):
+        families = run.load("step2/families.json") if run.has("step2/families.json") else []
+        known = {family["id"] for family in families}
+        if len(families) < int(run.contract.get("budget", {}).get("max_families", 8)) and any(
+                "U" + proposal["request"] not in known for proposal in controls["proposals"]):
+            required = False
+    if controls.get("stop"):
+        required = False
+    timeout = controls.get("approval_timeout_hours", run.contract.get("approval_timeout_hours")) if selected == "key" else None
+    pending = read(run.run_dir, "pending.json")
+    if not pending or pending.get("id") != identity:
+        pending = {"id": identity, "kind": kind, "created": time.time(), "payload": payload}
+    timed_out = kind not in ("contract", "paused") and timeout is not None and time.time() >= pending["created"] + timeout * 3600
+    if not required or timed_out:
+        jobs.atomic_json(run.run_dir / "pending.json", {})
+        return None
+    jobs.atomic_json(run.run_dir / "pending.json", pending)
+    answer = interrupt({**pending, "question": kind, "ranking": payload.get("ranking", "")})
+    with edit(run.run_dir, "approvals.json") as data:
+        data[identity] = {**pending, "answer": answer, "answered": time.time()}
+    jobs.atomic_json(run.run_dir / "pending.json", {})
+    return answer
+
+
+def notes(run_dir, family: str = "") -> list[dict]:
+    controls = read(run_dir)
+    return [n for n in controls.get("notes", []) if n.get("family", "") in ("", family)]
+
+
+def suggest(run_dir, kind: str, text: str) -> None:
+    if kind not in {"evaluation", "constraints", "budget"} or not text.strip():
+        raise ValueError("无效的建议类型或正文")
+    with edit(run_dir) as data:
+        items = data.setdefault("suggestions", [])
+        item = {"kind": kind, "text": text.strip()}
+        if item not in items:
+            items.append(item)
+
+
+class Budget:
+    def __init__(self, run):
+        self.run = run
+        self.started = time.monotonic()
+        self.waited = run.llm.waiting_seconds
+
+    def snapshot(self) -> dict:
+        controls = read(self.run.run_dir)
+        limits = {"hours": 24, **self.run.contract.get("budget", {}), **controls.get("budget", {})}
+        limits = {key: value for key, value in limits.items() if value is not None}
+        ledger = read(self.run.run_dir, "budget.json")
+        used = dict(ledger.get("used", {}))
+        path = jobs.current_directory()
+        link = self.run.run_dir / "job_id"
+        if link.is_file():
+            path = jobs.directory(link.read_text(encoding="utf-8"), self.run.kernel.scope.root)
+        if path:
+            data = jobs.status(path.name, project_root=self.run.kernel.scope.root)
+            seconds = data.get("elapsed_seconds", 0)
+        else:
+            seconds = used.get("hours", 0) * 3600 + max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
+        used["hours"] = seconds / 3600
+        used["evaluations"] = len(ledger.get("evaluations", {}))
+        log = self.run.run_dir / "llm_calls.jsonl"
+        calls = []
+        if log.is_file():
+            for line in log.read_text(encoding="utf-8").splitlines():
+                try:
+                    calls.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        used["tokens"] = sum((c.get("input_tokens") or 0) + (c.get("output_tokens") or 0) for c in calls)
+        unknown = sum(c.get("ok") is True and bool(c.get("role")) and
+                      (c.get("input_tokens") is None or c.get("output_tokens") is None) for c in calls)
+        exhausted = [key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key]]
+        warning = [key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key] * 0.9]
+        if unknown:
+            used["tokens"] = None
+            if "tokens" in limits:
+                exhausted.append("tokens_unknown")
+        return {"limits": limits, "used": used, "unknown_token_calls": unknown,
+                "exhausted": exhausted, "warning": warning, "stop": controls.get("stop", False)}
+
+    def check(self, *, include_evaluations: bool = True) -> None:
+        status = self.snapshot()
+        self.run.save("budget_status.json", status)
+        with edit(self.run.run_dir, "budget.json") as ledger:
+            fresh = [k for k in status["warning"] if k not in ledger.get("notified", [])]
+            ledger["notified"] = sorted(set(ledger.get("notified", []) + fresh))
+        if fresh:
+            suggest(self.run.run_dir, "budget", "预算剩余不足 10%")
+            self.run.event("budget", "预算剩余不足 10%", items=fresh)
+            try:
+                subprocess.run(jobs.notification_command(self.run.contract.get("title", "MARS"), "预算剩余不足 10%"),
+                               capture_output=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        finalizing = not include_evaluations or getattr(self.run.llm._local, "research_finalizing", False)
+        exhausted = [key for key in status["exhausted"] if not finalizing or key != "evaluations"]
+        if status["stop"] or exhausted:
+            raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(exhausted))
+
+    def evaluate(self, job):
+        key = digest([str(job.workdir), job.dataset, job.steps, job.seed, job.baseline, job.label])
+        saved = read(self.run.run_dir, "budget.json").get("evaluations", {}).get(key)
+        if saved and saved.get("result") is not None:
+            return saved["result"]
+        # Reserve under the cross-process lock, before any evaluation starts.
+        with jobs.control(self.run.run_dir):
+            ledger = read(self.run.run_dir, "budget.json")
+            if key not in ledger.get("evaluations", {}):
+                status = self.snapshot()
+                if status["stop"] or status["exhausted"]:
+                    raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(status["exhausted"]))
+                ledger.setdefault("evaluations", {})[key] = {}
+                jobs.atomic_json(self.run.run_dir / "budget.json", ledger)
+        result = self.run.kernel.evaluate(job)
+        with edit(self.run.run_dir, "budget.json") as ledger:
+            ledger["evaluations"][key] = {"result": result}
+        return result
+
+    def evaluate_many(self, requests):
+        # Candidate slots run concurrently. Individual requests reserve their own budget.
+        return [self.evaluate(job) for job in requests]
+
+    def account(self) -> None:
+        elapsed = max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
+        with edit(self.run.run_dir, "budget.json") as ledger:
+            ledger.setdefault("used", {})["hours"] = ledger.get("used", {}).get("hours", 0) + elapsed / 3600
+        self.started, self.waited = time.monotonic(), self.run.llm.waiting_seconds

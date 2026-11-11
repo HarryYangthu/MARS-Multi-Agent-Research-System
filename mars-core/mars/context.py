@@ -58,7 +58,8 @@ def assemble(entries: list[Entry], budget: int, *, query: str = "", family: str 
         raise ValueError("上下文条目类型或 ID 无效")
     kb = KnowledgeBase([], [{"source": e.id, "title": e.id, "text": e.full} for e in entries])
     scores = {x["source"]: x["score"] for x in kb.search(query, k=len(entries))}
-    fixed = sorted((e for e in entries if e.required or e.kind in FIXED), key=lambda e: (FIXED.index(e.kind) if e.kind in FIXED else len(FIXED), e.id))
+    fixed = sorted((e for e in entries if e.required or e.kind in FIXED), key=lambda e: (
+        FIXED.index(e.kind) if e.kind in FIXED else len(FIXED), e.recency if e.kind == "user_note" else 0, e.id))
     optional = sorted((e for e in entries if e not in fixed), key=lambda e: (
         0 if e.kind == "failed_attempt" and e.family == family and family else 1,
         -scores.get(e.id, 0) * e.strength * e.recency, e.id))
@@ -95,7 +96,7 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
     contract = run.contract if run else {}
     entries = [Entry("contract", "contract", dump(contract), index="研究约定: " + str(contract.get("objective", "")), required=True)]
     candidates = store.rows("candidates", limit=10000)
-    frontier = [c for c in candidates if c["frontier"]]
+    frontier = [c for c in candidates if c["frontier"] and (not run or c["details"].get("run") == run.run_dir.name)]
     experiments = store.rows(limit=10000)
     by_candidate: dict[str, list[dict]] = {}
     for experiment in experiments:
@@ -116,7 +117,7 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
     for c in candidates:
         details = c["details"]
         current_family = c["family"] or details.get("route", "")
-        failed = details.get("decision") in ("refuted", "stop") or bool(details.get("stopped_at"))
+        failed = details.get("decision") in ("refuted", "stop") or bool(details.get("stopped_at")) or details.get("feasible") is False
         evidence = by_candidate.get(c["id"], [])
         failed |= any(e["status"] == "failed" for e in evidence)
         kind = "parent_card" if c["id"] in parents else "failed_attempt" if failed else "family_history"
@@ -132,6 +133,12 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
     for missing in sorted(parents - {c["id"] for c in candidates}):
         entries.append(Entry("parent:" + missing, "parent_card", missing, index=missing, source="runs/mars.db#candidates"))
     if run:
+        from mars.control import notes, read
+        through = read(run.run_dir).get("notes_seen", {}).get(family, 0)
+        for n, note in enumerate(notes(run.run_dir, family)):
+            if note["created"] > through:
+                entries.append(Entry(f"control_note:{n:08d}", "user_note", note["text"], index=note["text"], recency=note["created"],
+                                     source=f"runs/{run.run_dir.name}/control.json#notes/{n}"))
         note_paths = [run.run_dir / "notes.jsonl"]
         if family:
             note_paths.append(run.run_dir / "step2" / family / "notes.jsonl")

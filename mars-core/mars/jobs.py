@@ -57,18 +57,22 @@ def bind_llm(llm: Any) -> None:
     previous, token = llm.state_callback, object()
 
     def on_state(state: str, details: dict[str, Any]) -> None:
-        with _model_lock:
-            if cancelled.is_set():
-                return
-            if state == "waiting_model":
-                _model_waits.add(token)
-            else:
-                _model_waits.discard(token)
-            set_state("waiting_model" if _model_waits else "running")
-        if previous:
+        if _model_state(token, state) and previous:
             previous(state, details)
 
     llm.state_callback = on_state
+
+
+def _model_state(token: object, state: str) -> bool:
+    with _model_lock:
+        if cancelled.is_set() or current_directory() is None:
+            return False
+        if state == "waiting_model":
+            _model_waits.add(token)
+        else:
+            _model_waits.discard(token)
+        set_state("waiting_model" if _model_waits else "running")
+        return True
 
 
 @contextmanager
@@ -280,7 +284,7 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
         return active
 
 
-def resume(job_id: str, *, project_root: str | Path | None = None, approve: builtins.list[str] | None = None) -> None:
+def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
     path = directory(job_id, project_root)
     with control(path), edit(path) as data:
         if data.get('command') and not data['command'].get('confirmed'):

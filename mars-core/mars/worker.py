@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -111,14 +112,36 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         return {"cards": cards}
     data = api.status(params["run_id"], project_root=project)
     if data["phase"] == "finished":
-        return {"run_id": params["run_id"]}
+        return {"run_id": params["run_id"], "result_level": data.get("result_level")}
     job = jobs.status(jobs.current_directory().name, project_root=project)
-    initial = {"round": 0, "auto_approve": params.get("auto_approve", False), "mode": "refine" if kind == "refine" else "rsi"}
-    approval = job.get("approve") or params.get("approve")
+    initial = {"round": 0, "auto_approve": params.get("auto_approve", False), "contract_confirmed": params.get("contract_confirmed", False),
+               "mode": "refine" if kind == "refine" else "rsi"}
+    approval = job.get("approve") if job.get("approve") is not None else params.get("approve")
     payload = Command(resume=approval) if approval else None
     jobs.update(current_step="research")
     outcome = _invoke(run_dir, payload, Path(project), initial=initial)
     state = api.status(params["run_id"], project_root=project)
+    from mars.control import mode, read
+    import yaml
+    contract = yaml.safe_load((run_dir / "contract.yaml").read_text(encoding="utf-8"))
+    while state["phase"] == "awaiting_approval":
+        controls, pending = read(run_dir), read(run_dir, "pending.json")
+        timeout = controls.get("approval_timeout_hours", contract.get("approval_timeout_hours"))
+        if not pending or pending["kind"] in ("contract", "paused") or timeout is None or mode(contract, controls) != "key":
+            break
+        jobs.set_state("awaiting_approval")
+        deadline = pending["created"] + timeout * 3600
+        while time.time() < deadline and not jobs.cancelled.is_set():
+            controls = read(run_dir)
+            if pending["id"] in controls.get("answers", {}) or controls.get("stop") or mode(contract, controls) != "key":
+                break
+            jobs.cancelled.wait(min(1, max(0, deadline - time.time())))
+        if jobs.cancelled.is_set():
+            raise jobs.Stopped()
+        answer = controls.get("answers", {}).get(pending["id"])
+        jobs.set_state("running")
+        outcome = _invoke(run_dir, Command(resume=answer) if answer is not None else None, Path(project))
+        state = api.status(params["run_id"], project_root=project)
     if state["phase"] == "awaiting_approval":
         jobs.set_state("awaiting_approval")
     return {"run_id": params["run_id"], "outcome": outcome.get("outcome"), "result_level": outcome.get("result_level")}

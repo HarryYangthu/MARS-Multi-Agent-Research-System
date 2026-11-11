@@ -224,9 +224,10 @@ class Store:
 
     def history(self) -> list[dict]:
         with self.connection() as db:
-            rows = db.execute('SELECT details FROM candidates ORDER BY id').fetchall()
+            rows = db.execute('SELECT id,card,summary,details FROM candidates ORDER BY id').fetchall()
         return [{'kind': 'mars_history', 'source': str(self.path), 'title': item.get('title', ''),
-                 'text': json.dumps(item, ensure_ascii=False)} for row in rows if (item := json.loads(row[0]))]
+                 'text': json.dumps({**item, 'id': row['id'], 'card': row['card'] or row['summary']}, ensure_ascii=False)}
+                for row in rows if (item := json.loads(row['details'])) or row['card'] or row['summary']]
 
     def _import_history(self, db) -> None:
         """Atomic one-time import. Prefer actual metrics in artifacts over journal gap summaries."""

@@ -1,0 +1,72 @@
+import { useState } from 'react';
+import { api, type RunDetail } from '../api';
+import { ErrorNote } from './ui';
+import { useT } from '../prefs';
+import { useProjects } from '../projects';
+
+export function parseResearchBudget(text: string): Record<string, number | null> {
+  return Object.fromEntries(text.split(',').map((entry) => {
+    const parts = entry.split('=');
+    const key = parts[0].trim();
+    const raw = parts[1]?.trim();
+    if (parts.length !== 2 || !key || !raw) throw new Error('请输入有效预算');
+    const value = raw === 'null' ? null : Number(raw);
+    if (value !== null && !Number.isFinite(value)) throw new Error('请输入有效预算');
+    return [key, value];
+  }));
+}
+
+export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () => void }) {
+  const t = useT();
+  const { current } = useProjects();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState('note');
+  const [text, setText] = useState('');
+  const [family, setFamily] = useState('');
+  const [timeout, setTimeout] = useState(String(run.controls?.approval_timeout_hours ?? run.contract.approval_timeout_hours ?? ''));
+  const act = async (execute: () => Promise<unknown>) => {
+    setBusy(true); setError('');
+    try { await execute(); refresh(); } catch (e) { setError(t((e as Error).message)); } finally { setBusy(false); }
+  };
+  const submit = () => act(() => {
+    if (action === 'budget') {
+      const budget = parseResearchBudget(text);
+      return api.researchControl(run.id, { action, budget });
+    }
+    return api.researchControl(run.id, { action, text, family, candidate: text });
+  });
+  const levels = { expected: '达到期望', acceptable: '落在可接受范围', not_reached: '未达到' };
+  const nodes: Record<string, string> = { contract: '研究约定确认', conclusion: '最终结论确认', verify: '全预算复验确认', paused: '家族已暂停' };
+  const pending = run.pending_node;
+  return <section className="card stack">
+    {error && <ErrorNote error={error} />}
+    <div className="section-head">
+      <strong>{run.result_level ? t(levels[run.result_level]) : t('研究')}</strong>
+      {current?.connected && <div className="actions">
+        <select aria-label={t('审批方式')} disabled={busy} value={run.approval_mode ?? 'key'} onChange={(e) => act(() => api.researchControl(run.id, { action: 'mode', mode: e.target.value, timeout_hours: timeout ? Number(timeout) : null }))}>
+          <option value="key">{t('关键节点审批')}</option><option value="step">{t('逐步审批')}</option><option value="ai">{t('AI 接管')}</option>
+        </select>
+        {run.approval_mode === 'key' && <label>{t('自动决定时限（小时）')}<input type="number" min={0} step="any" value={timeout} onChange={(e) => setTimeout(e.target.value)} onBlur={() => act(() => api.researchControl(run.id, { action: 'mode', mode: 'key', timeout_hours: timeout ? Number(timeout) : null }))} /></label>}
+      </div>}
+    </div>
+    {pending && pending.kind !== 'proposals' && <div className="stack">
+      <h3>{t(nodes[pending.kind] ?? pending.kind)}</h3>
+      {pending.kind === 'contract' && <pre className="code-block">{JSON.stringify(pending.payload.contract, null, 2)}</pre>}
+      {pending.kind === 'verify' && <strong className="mono">{String(pending.payload.candidate ?? '')}</strong>}
+      {current?.connected && <button className="primary" disabled={busy} onClick={() => act(() => api.approveNode(run.id, pending.id))}>{t('确认')}</button>}
+    </div>}
+    {Boolean(run.frontier?.length) && <div className="table-wrap"><table><thead><tr><th>{t('折中前沿')}</th><th>{t('家族')}</th><th>{t('阶段')}</th><th>{t('目标值')}</th></tr></thead>
+      <tbody>{run.frontier?.map((c) => <tr key={c.id} title={c.card}><td className="mono">{c.id}</td><td>{c.family}</td><td>{t(({ screen: '筛选', verify: '复验', confirm: '确认' } as Record<string, string>)[c.stage] ?? c.stage)}</td><td>{c.details.gates?.map((g) => `${g.metric ?? `${g.check}.${g.field}`} ${g.values.join(' / ')}`).join(' · ') ?? c.details.vector?.join(' / ')}</td></tr>)}</tbody></table></div>}
+    {run.review_correlation && <span>Spearman {run.review_correlation.spearman?.toFixed(3) ?? '—'} · n={run.review_correlation.samples}</span>}
+    {run.controls?.suggestions?.map((s, i) => <div className="note" key={i}>{t(s.text)}</div>)}
+    {current?.connected && run.state !== 'finished' && <details><summary>{t('介入')}</summary><div className="form">
+      <label>{t('操作')}<select value={action} onChange={(e) => setAction(e.target.value)}>
+        <option value="note">{t('批注')}</option><option value="pause">{t('暂停家族')}</option><option value="continue">{t('从候选继续')}</option><option value="proposal">{t('追加方案')}</option><option value="budget">{t('改预算')}</option><option value="stop">{t('停止')}</option>
+      </select></label>
+      {['note', 'pause'].includes(action) && <label>{t('家族')}<select value={family} onChange={(e) => setFamily(e.target.value)}><option value="">{t('全项目')}</option>{run.routes.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}</select></label>}
+      {!['pause', 'stop'].includes(action) && <label>{t(action === 'continue' ? '候选 ID' : action === 'budget' ? '预算（hours=24,evaluations=100,tokens=100000）' : '内容')}<textarea value={text} onChange={(e) => setText(e.target.value)} /></label>}
+      <div className="actions"><button disabled={busy || (action === 'pause' && !family)} onClick={submit}>{t('应用')}</button>{action === 'pause' && <button disabled={busy || !family} onClick={() => act(() => api.researchControl(run.id, { action, family, paused: false }))}>{t('恢复家族')}</button>}</div>
+    </div></details>}
+  </section>;
+}

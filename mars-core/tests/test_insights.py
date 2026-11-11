@@ -168,9 +168,12 @@ def test_existing_route_and_run_end_hooks_are_connected(toy, monkeypatch):
     monkeypatch.setattr(run, "distill", lambda trigger, **args: calls.append((trigger, args)))
     evolver = Evolver(run)
     route = evolver.new_route({"id": "F", "proposal": {"title": "test"}})
-    run.save("step2/F/i1/record.json", {"iteration": 1, "task": {}, "implementation": {"ok": False}, "evidence": {}, "decision": {"verdict": "stop"}})
+    route["refuted_streak"] = 3
+    run.save("step2/F/i1/record.json", {"iteration": 1, "task": {}, "branch": "cand/hooks-F-i1",
+             "commit": run.kernel.baseline_commit(), "base_commit": run.kernel.baseline_commit(),
+             "implementation": {"ok": False}, "evidence": {}, "decision": {"verdict": "refuted"}})
     evolver.step(route)
     assert calls[0] == ("family_disabled", {"family": "F"})
     monkeypatch.setattr(graph, "_run", lambda config: run)
-    graph.node_finish({"routes": []}, {})
+    graph.node_finish({"routes": [], "legacy_completed": True}, {})
     assert calls[-1][0] == "run_end"

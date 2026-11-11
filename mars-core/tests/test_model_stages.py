@@ -55,7 +55,8 @@ def test_weak_decision_selects_program_option_and_reason(configured_run):
     decision = evolver._decide(route, record)
     assert decision["verdict"] == "stop" and decision["rationale"]
     schema = json.loads(peer.requests[-1]["messages"][-1]["content"].split("JSON Schema：\n")[1])
-    assert set(schema["properties"]) == {"option", "reason", "operator_notes"}
+    assert set(schema["properties"]) == {"option", "reason", "operator_notes", "card", "suggestions"}
+    assert schema["properties"]["card"]["maxLength"] == 300
     assert set(schema["properties"]["option"]["enum"]) == {"continue", "promote", "refuted", "stop"}
 
 
@@ -156,7 +157,7 @@ def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatc
         view = api.model_profiles(path, save_tiers=True)
         assert view["same_vendor"] is True and view["profiles"]["strong"]["tier"] == "strong"
         assert (tmp_path / ".mars/model_profiles.json").is_file()
-        assert api.API_VERSION == 4 and peer.requests == []
+        assert api.API_VERSION == 5 and peer.requests == []
 
 
 @pytest.mark.parametrize("elapsed,waiting,remaining", [(35, 30, 5), (15, 0, -5), (60, 60, 10), (0, 0, 10)])

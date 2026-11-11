@@ -101,10 +101,10 @@ def derive_state(phase: str, running: bool, events: list[dict[str, Any]]) -> str
     """Dashboard state from api.status(): running | finished | waiting_approval | stopped (process gone) | new."""
     if phase == "finished":
         return "finished"
-    if running:
-        return "running"
     if phase == "awaiting_approval":
         return "waiting_approval"
+    if running:
+        return "running"
     return "stopped" if events else "new"
 
 
@@ -291,6 +291,7 @@ def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
         "screen_gap": {d: _primary_gap(screen.get(d)) for d in datasets},
         "screen_passed": evidence.get("screen_passed"),
         "verify_passed": verify.get("passed"),
+        "result_level": record.get("result_level"),
         "verdict": decision.get("verdict"),
         "assessment": assessment,
         "decision_error": bool(decision.get("failed")) or assessment.startswith("决策调用失败"),
@@ -350,7 +351,8 @@ def _route_event(event: dict[str, Any]) -> tuple[str | None, int, str]:
 
 
 def routes(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    final = {r["id"]: r for r in _json(run_dir / "step2/routes_final.json", []) or [] if isinstance(r, dict)}
+    saved = _json(run_dir / "step2/routes_final.json", []) or _json(run_dir / "step2/families.json", []) or []
+    final = {r["id"]: r for r in saved if isinstance(r, dict)}
     status: dict[str, str] = {}
     in_progress: dict[str, int] = {}
     for event in events:
@@ -433,7 +435,8 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
     state = derive_state(phase, bool(status.get("running")), events)
     state = {"running": "running", "waiting_model": "running", "awaiting_approval": "waiting_approval",
              "interrupted": "stopped", "completed": "finished"}.get(status.get("task_state"), state)
-    return {"id": run_dir.name, "task_state": status.get("task_state"), "task_error": status.get("task_error"),
+    return {"id": run_dir.name, **{k: status.get(k) for k in ("frontier", "result_level", "controls")},
+            "task_state": status.get("task_state"), "task_error": status.get("task_error"),
             "title": spec.get("title", ""), "task_id": spec.get("id", ""), "state": state,
             "kind": status.get("kind", "rsi"), "alerts": alerts(state, status.get("health")),
             "phase": phase, "pid": status.get("pid"), "step1_round": status.get("step1_round"),
@@ -450,9 +453,13 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
     found = _routes_for_state(run_dir, events, head["state"])
     spec = contract(run_dir)
     for route in found:
+        controls = status.get("controls") or _json(run_dir / "control.json", {}) or {}
+        paused = controls.get("families", {}).get(route["id"])
+        if paused is True or route["status"] == "paused" and paused is False:
+            route["status"] = "paused" if paused else "active"
         selected = recommended_iteration([route], spec)
         route["recommended_iteration"] = selected["iteration"] if selected else None
-    return {**head, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir), "routes": found,
+    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "result_level", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir), "routes": found,
             "recommended": recommended_iteration(found, spec),
             "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
             "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,

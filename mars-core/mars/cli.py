@@ -142,28 +142,60 @@ def status(ctx: typer.Context, run_id: str):
 
 
 @command(research_app, 'approve')
-def resume(ctx: typer.Context, run_id: str, approve: str = typer.Option('', help='逗号分隔的方案 id')):
-    _confirm(ctx, api.task_plan('research', {'task': str(_scope(ctx).run(run_id) / 'contract.yaml')}, project_root=ctx.obj['project_root']))
-    api.resume(run_id, approve=[s.strip() for s in approve.split(',') if s.strip()] or None, project_root=ctx.obj['project_root'])
+def resume(ctx: typer.Context, run_id: str, approve: str = typer.Option('', '--approve', '--ids', help='逗号分隔的方案 id'),
+           reject: bool = False):
+    state = api.status(run_id, project_root=ctx.obj['project_root'])
+    if state.get('pending_node'):
+        answer = [s.strip() for s in approve.split(',') if s.strip()] if approve else {'approve': not reject}
+        api.approve_research(run_id, answer, approval_id=state['pending_node']['id'], project_root=ctx.obj['project_root'])
+    else:
+        _confirm(ctx, api.task_plan('research', {'task': str(_scope(ctx).run(run_id) / 'contract.yaml')}, project_root=ctx.obj['project_root']))
+        api.resume(run_id, approve=[s.strip() for s in approve.split(',') if s.strip()] or None, project_root=ctx.obj['project_root'])
     _emit(ctx, api.status(run_id, project_root=ctx.obj['project_root']))
 
 
 @command(research_app, 'pause')
-def stop(ctx: typer.Context, run_id: str, route: str = ''):
-    if route: api.stop_route(run_id, route, '命令行请求停止', project_root=ctx.obj['project_root'])
+def stop(ctx: typer.Context, run_id: str, family: str = typer.Argument(''),
+         resume: bool = False, route: str = ''):
+    family = family or route
+    if family: api.pause_family(run_id, family, not resume, project_root=ctx.obj['project_root'])
     else: api.stop(run_id, project_root=ctx.obj['project_root'])
-    _emit(ctx, {'run_id': run_id, 'paused': True})
+    _emit(ctx, {'run_id': run_id, 'family': family, 'paused': not resume})
 
 
 @command(research_app, 'note')
-def note(ctx: typer.Context, run_id: str, text: str, route: str = typer.Option(...)):
-    api.add_route_note(run_id, route, text, project_root=ctx.obj['project_root'])
+def note(ctx: typer.Context, run_id: str, text: str, route: str = typer.Option('', '--route', '--family')):
+    api.research_note(run_id, text, route, project_root=ctx.obj['project_root'])
     _emit(ctx, {'run_id': run_id, 'route': route, 'text': text})
 
 
 @command(research_app, 'budget')
 def budget(ctx: typer.Context, run_id: str, set_: list[str] = typer.Option(..., '--set')):
     _emit(ctx, api.adjust_budget(run_id, _args(set_), project_root=ctx.obj['project_root']))
+
+
+@command(research_app, 'continue')
+def research_continue(ctx: typer.Context, run_id: str, candidate: str):
+    api.continue_candidate(run_id, candidate, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'candidate': candidate})
+
+
+@command(research_app, 'proposal')
+def research_proposal(ctx: typer.Context, run_id: str, text: str):
+    api.add_proposal(run_id, text, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'saved': True})
+
+
+@command(research_app, 'mode')
+def research_mode(ctx: typer.Context, run_id: str, mode: str, timeout_hours: float = None):
+    api.set_approval(run_id, mode, timeout_hours, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'approval_mode': mode})
+
+
+@command(research_app, 'stop')
+def research_stop(ctx: typer.Context, run_id: str):
+    api.stop_research(run_id, project_root=ctx.obj['project_root'])
+    _emit(ctx, {'run_id': run_id, 'stop': True})
 
 
 @command(app, 'verify')
@@ -388,9 +420,7 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
         pending = graph.get_state(config).tasks
         interrupts = [i.value for t in pending for i in (t.interrupts or [])]
         if interrupts:
-            typer.echo("\n等待人工确认：\n" + interrupts[0]["ranking"])
-            ids = [row.split()[0] for row in interrupts[0]["ranking"].splitlines() if row.strip()]
-            typer.echo(f"\n确认后运行：mars resume {run_dir.name} --approve {','.join(ids[:2])}")
+            typer.echo(json.dumps(interrupts[0], ensure_ascii=False, indent=1))
         else:
             typer.echo(f"\n结束：{result.get('outcome')}；报告：{run_dir / 'report.md'}")
         return result

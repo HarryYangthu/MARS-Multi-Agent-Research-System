@@ -1,10 +1,13 @@
 """Human-readable run report assembled only from saved artifacts (no model calls)."""
 from __future__ import annotations
 
+import os
+import uuid
 from pathlib import Path
 from typing import Any
 
 from mars.run import Run
+from mars.objectives import LEVELS
 
 
 def _fmt(value: Any, digits: int = 3) -> str:
@@ -13,7 +16,15 @@ def _fmt(value: Any, digits: int = 3) -> str:
 
 def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
     lines = [f"# MARS 运行报告：{run.contract['title']}", "",
-             f"- 运行目录：`{run.run_dir}`", f"- 结果：**{'达到目标与约束' if outcome == 'success' else '未达到目标'}**", ""]
+             f"- 运行目录 `{run.run_dir}`", f"- 结果 **{LEVELS.get(outcome, outcome)}**", ""]
+    if run.has("step2/frontier.json"):
+        summary = run.load("step2/frontier.json")
+        for key, title in (("frontier", "折中前沿"), ("closest", "最接近硬约束的候选")):
+            lines += [f"## {title}", "", "| 候选 | 家族 | 阶段 | 目标值 | 超出幅度 | 提交 |", "|---|---|---|---|---|---|"]
+            lines += [f"| {c['id']} | {c['family']} | {c['stage']} | " +
+                      ", ".join(f"{g.get('metric', g.get('field'))} {g['values']}" for g in c['details'].get('gates', [])) +
+                      f" | {_fmt(c['details'].get('violation'))} | {c['commit_hash'][:10]} |"
+                      for c in summary[key]] + [""]
     rounds = sorted(p.name for p in (run.run_dir / "step1").glob("r*") if p.is_dir())
     for name in rounds:
         base = f"step1/{name}"
@@ -70,10 +81,17 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
                 v = verify[d]
                 lines.append(f"| {d} | " + " | ".join(f"{_fmt(v['metrics'].get(n))}/{_fmt(v['baseline_metrics'].get(n))}" for n in names) + " |")
             lines += ["", f"- 候选分支：`{route['success']['branch']}`，提交 `{route['success']['commit'][:10]}`", ""]
-    lines += ["## 说明", "- 所有指标来自项目评测命令的真实执行；模型只负责提出与解释，判定由程序按研究约定执行。",
-              "- 筛选比较使用多种子基线的中位数与噪声门槛；验收为单种子完整预算，跨种子稳定性需另行验证。", ""]
+    lines += ["## 评测", "", "- 筛选使用基线种子的中位数和噪声边界。复验使用单种子完整预算。达到期望后，三个种子的中位数确认决定停止。", ""]
     path = run.path("report.md")
-    path.write_text("\n".join(lines), encoding="utf-8")
+    temporary = path.with_name(f".report-{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines))
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return path
 
 

@@ -57,7 +57,7 @@ def routes(api: Callable) -> APIRouter:
         core = api()
         result = core.confirm_contract(body.name, body.contract)
         if body.start:
-            result["run_id"] = core.start_run(result["path"], run_id=body.name, environment=body.environment)
+            result["run_id"] = core.start_run(result["path"], run_id=body.name, environment=body.environment, contract_confirmed=True)
         return result
 
     @router.get("/api/insights")

@@ -50,16 +50,13 @@ def _common_context(run: Run) -> dict[str, Any]:
 
 def goal(run: Run) -> str:
     """The research goal in words, from the objective and the contract gates."""
+    from mars.objectives import gates
     targets, fields = run.contract.get("targets") or {}, run.kernel.metrics["fields"]
     parts = [run.contract.get("objective") or run.kernel.cfg["objective"] or "（未写目标）"]
-    for gate in targets.get("gates") or [{"metric": run.kernel.metrics["primary"], "max_worse": 0.0}]:
-        meta, limit = fields[gate["metric"]], float(gate.get("max_worse", 0.0))
-        name = f"{meta.get('label', gate['metric'])}（{gate['metric']}，{'越低越好' if meta['better'] == 'lower' else '越高越好'}）"
-        parts.append(f"完整验收：{name}" + (f" 至少比基线好 {-limit:g}{meta.get('unit', '')}" if limit < 0 else
-                                        f" 不比基线差超过 {limit:g}{meta.get('unit', '')}" if limit > 0 else " 不劣于基线"))
-    for gate in targets.get("checks") or []:
-        bounds = "，".join(f"{k} {v}" for k, v in (("≤", gate.get("max")), ("≥", gate.get("min"))) if v is not None)
-        parts.append(f"检查 {gate['check']}.{gate['field']} {bounds}" + ("（不满足则不训练）" if gate.get("stop") else ""))
+    for gate in gates(targets, run.kernel.metrics["primary"]):
+        name = f"{gate['check']}.{gate['field']}" if "check" in gate else fields[gate["metric"]].get("label", gate["metric"])
+        bounds = {k: gate[k] for k in ("min", "max", "max_worse", "acceptable") if k in gate}
+        parts.append(f"{name} {json.dumps(bounds, ensure_ascii=False)}" + ("（不满足则不训练）" if gate.get("stop") else ""))
     return "；".join(parts)
 
 

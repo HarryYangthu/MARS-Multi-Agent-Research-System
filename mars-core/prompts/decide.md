@@ -16,23 +16,11 @@
 # 项目可用的诊断
 {{diagnostics}}
 
-# 项目背景与历史结论
-{{lessons}}
-
-# 本路线历史（每轮改动与关键数字）
-{{history}}
-
 # 本轮记录（任务、分支、改动文件、实测证据）
 {{record}}
 
 # 本轮编码过程（各轮检查结果）
 {{implementation}}
-
-# 相关项目知识
-{{kb}}
-
-# 操作者留言（尚未回应，按时间先后）
-{{notes}}
 
 # 证据说明
 - checks / check_gates：项目检查在训练前的输出，以及研究约定中检查门槛的判断；stop 门槛不满足时不训练。
@@ -52,7 +40,9 @@
 4. verdict：
    - continue：路线仍有支持，给出下一轮改动；
    - promote：筛选已过、建议完整验收（系统会在门槛满足时自动验收）；
-   - refuted：关键机制被实测否定（连续两次将终止本路线，回到 Step1 重新提方案）；
-   - stop：已达目标或继续无意义。
+   - refuted：该候选的关键机制被实测否定，家族连续两次否定后抽样权重减半，连续四次后停用；
+   - stop：该候选已评完。
 5. next_change（continue 时必填）：每轮只做一个主要改动，必须能区分上面的不同解释；implementation_spec 要具体；expected_observation 写清预期会在哪个指标上看到什么变化。若本轮编码失败或被检查门槛拦下，下一轮应先修正实现。剩余可用轮数：{{remaining}}。需要先测量再决定的问题写进 next_change.diagnostics（从项目可用的诊断中选择，最多 2 条），系统会在下一轮 prequick 前执行；只写在 implementation_spec 里不会被执行。本轮 record.evidence 中若有诊断结果，必须在判断中使用。
-6. operator_notes：按上面留言的顺序逐条给出 {"note": 留言原文, "adopted": true/false, "reason": 理由}；采纳的要体现在 next_change 里，不采纳要说明依据（例如与实测证据或硬约束冲突）。没有留言时为空列表。
+6. operator_notes：按上下文中 user_note 条目的顺序逐条给出 {"note": 留言原文, "adopted": true/false, "reason": 理由}；采纳的要体现在 next_change 里，不采纳要说明依据（例如与实测证据或硬约束冲突）。没有留言时为空列表。
+7. card：同时输出一张不超过 300 字的记录卡，包含改了什么、实测数字、原因判断和下一步建议。
+8. 如需改评测口径或数据、放宽硬约束、追加预算，只能在 suggestions 中提出建议，不得实施，仍在当前约定内工作。

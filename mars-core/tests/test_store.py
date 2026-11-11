@@ -247,7 +247,9 @@ def test_decision_summary_replaces_jsonl_and_candidate_lineage(toy):
     run = Run(toy / 'runs/research', {'budget': {}}, LLM(Path(ctx.binding['models_config'])), Workspace(ctx))
     evolve = Evolver(run)
     evolve._archive_candidate('research-A-i1', 'cand/parent', 'commit', 'change', 'A')
-    run.remember({'route': 'A', 'iteration': 1, 'title': 'result', 'assessment': 'observed'})
+    evolve.archive_record({'id': 'A'}, {'iteration': 1, 'task': {'summary': 'change'},
+        'branch': 'cand/research-A-i1', 'parents': ['parent'], 'commit': 'commit', 'base_commit': 'base',
+        'implementation': {'ok': False}, 'evidence': {}, 'decision': {'verdict': 'stop', 'card': 'observed'}})
     row = Store(toy).rows('candidates', id='research-A-i1')[0]
     assert row['parents'] == ['parent'] and row['family'] == 'A'
     assert not (toy / 'runs/history.jsonl').exists()

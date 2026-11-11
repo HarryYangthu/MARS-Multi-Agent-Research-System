@@ -68,7 +68,7 @@ class EvidenceUse(BaseModel):
 
 
 class Diagnostic(BaseModel):
-    name: str = Field(description="one of the diagnostics the project declares")
+    name: str = Field(description="a declared project diagnostic or a registered tool")
     args: dict[str, Any] = Field(default_factory=dict, description="arguments for that diagnostic, as the project describes them")
     question: str = Field(description="what the result decides")
 
@@ -143,6 +143,11 @@ class NextChange(BaseModel):
                                           description="project diagnostics the system runs before prequick; results land in record evidence")
 
 
+class Suggestion(BaseModel):
+    kind: Literal["evaluation", "constraints", "budget"]
+    text: str
+
+
 class Decision(BaseModel):
     verdict: Literal["continue", "promote", "refuted", "stop"]
     mechanism_assessment: str
@@ -152,3 +157,5 @@ class Decision(BaseModel):
     next_change: NextChange | None = None
     rationale: str
     operator_notes: list[dict[str, Any]] = Field(default_factory=list, description="per operator note: {note, adopted, reason}")
+    card: str = Field(default="", max_length=300, description="record card: change, measured numbers, causal assessment and next step; at most 300 characters")
+    suggestions: list[Suggestion] = Field(default_factory=list, description="requests to change evaluation/data, relax constraints or add budget; suggestions only")

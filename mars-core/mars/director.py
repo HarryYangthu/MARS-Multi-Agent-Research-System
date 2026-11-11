@@ -19,7 +19,7 @@ from mars.store import Store
 from mars.tools import catalog
 
 ACTIONS = ("research", "task", "figure", "answer")
-APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover")
+APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
 DEFAULT_BUDGET = {"proposers": 3, "routes": 2, "research_sources": 6, "debate_rounds": 2, "repair_turns": 2,
@@ -61,6 +61,11 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
         if not isinstance(gate, dict):
             raise ValueError("目标字段必须是映射")
         name = gate.get("metric", "")
+        if name not in fields:
+            check = next((key for key in sorted(checks, key=len, reverse=True) if name.startswith(key + ".")), None)
+            if check:
+                gate.pop("metric")
+                gate.update(check=check, field=name[len(check) + 1:])
         check_field = bool(gate.get("check") in checks and gate.get("field"))
         if name not in fields and not check_field and not any(name.startswith(k + ".") for k in checks):
             raise ValueError(f"未知指标或检查字段：{name}")
@@ -95,13 +100,17 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     limits = {k: v for k, v in budget.items() if k in ("hours", "evaluations", "tokens") and v is not None}
     if not limits:
         budget["hours"] = 24
-    if any(not finite(v) or v <= 0 for v in [*limits.values(), *[v for k, v in budget.items() if k in DEFAULT_BUDGET and k not in ("screen", "verify")]]):
+    if any(not finite(v) or v <= 0 for v in limits.values()) or any(
+            not finite(v) or v < 0 or v == 0 and k != "repair_turns"
+            for k, v in budget.items() if k in DEFAULT_BUDGET and k not in ("screen", "verify")):
         raise ValueError("预算必须是正数")
     spec["budget"] = {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
-    mode = spec.setdefault("approval_mode", "key_nodes")
+    mode = spec.setdefault("approval_mode", "ai_takeover" if spec.get("human_approval") is False else "key_nodes")
     if mode not in APPROVAL_MODES:
         raise ValueError("未知审批方式")
-    spec["human_approval"] = mode != "ai_takeover"
+    spec["human_approval"] = mode not in ("ai", "ai_takeover")
+    from mars.control import validate
+    validate(spec)
     spec.pop("execution", None)  # a draft never carries an old immutable execution binding
     return spec
 

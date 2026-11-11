@@ -178,7 +178,8 @@ def confirm(project_root, job_id: str, *, contract: dict | None = None, name: st
         if response['action'] == 'research':
             saved = api.confirm_contract(name or f'research-{job_id[4:]}', contract or response['args'], project_root=root)
             # Reuse this instruction job; there is no second, duplicate research task.
-            data.update(kind='research', params={'task': saved['path'], 'run_id': name or f'research-{job_id[4:]}', 'environment': environment})
+            data.update(kind='research', params={'task': saved['path'], 'run_id': name or f'research-{job_id[4:]}',
+                                                'environment': environment, 'contract_confirmed': True})
         elif response['action'] != 'task':
             raise ValueError('指令没有可确认的任务')
         with jobs.edit(path) as current:
@@ -204,21 +205,3 @@ def resolve(project_root, job_id: str, selections: list[dict]) -> dict:
         result = _figure(spec, root, selections)
         _record(root, job_id, result=result, completed_steps=['interpret', 'resolve', 'execute'])
         return {**result, 'job_id': job_id}
-
-
-def budget(project_root, run_id: str, limits: dict) -> dict:
-    """Update the existing run contract. Runtime budget enforcement belongs to the research kernel."""
-    scope = Scope(project_root)
-    if set(limits) - {'hours', 'evaluations', 'tokens'} or not limits or any(
-            not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 < v < float('inf') for v in limits.values()):
-        raise ValueError('预算需要正数 hours/evaluations/tokens')
-    path = scope.run(run_id) / 'contract.yaml'
-    with (path.parent / 'budget.lock').open('a+') as handle:
-        from mars.osutil import lock
-        lock(handle, blocking=True)
-        spec = yaml.safe_load(path.read_text())
-        spec['budget'] = {**spec.get('budget', {}), **limits}
-        temporary = path.with_suffix('.yaml.tmp')
-        temporary.write_text(yaml.safe_dump(spec, allow_unicode=True), encoding='utf-8')
-        temporary.replace(path)
-    return spec['budget']

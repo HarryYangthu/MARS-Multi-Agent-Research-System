@@ -11,7 +11,6 @@ import yaml
 from pydantic import BaseModel
 
 from mars.knowledge import KnowledgeBase
-from mars.store import Store
 from mars.llm import LLM
 from mars.project import ExecutionContext, Scope, digest, prepare_run
 from mars.workspace import Workspace
@@ -42,6 +41,10 @@ class Run:
         self.llm.context_run = self
         self.kernel.ensure_base()
         self.refresh_kb()
+        from mars.control import Budget
+        self.budget = Budget(self)
+        self.llm.before_call = self.budget.check
+        self.llm.cancel_check = self.budget.check
 
     @classmethod
     def open(cls, run_dir: Path, task_path: Path | None = None, *, project_root: str | Path | None = None,
@@ -75,11 +78,16 @@ class Run:
 
     def distill(self, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
         from mars.insights import distill
+        # Extraction uses remaining model/time budget after the last allowed evaluation.
+        previous = getattr(self.llm._local, "research_finalizing", False)
+        self.llm._local.research_finalizing = True
         try:
             return distill(self, trigger, family=family, round_=round_)
-        except (RuntimeError, ValueError, KeyError) as error:
+        except (RuntimeError, ValueError, KeyError, InterruptedError) as error:
             self.event("insights", "经验提炼未完成", trigger=trigger, error=str(error))
             return {"error": str(error)}
+        finally:
+            self.llm._local.research_finalizing = previous
 
     # ----- artifacts -----
     def path(self, relative: str) -> Path:
@@ -99,7 +107,9 @@ class Run:
         if relative.endswith(".md"):
             target.write_text(str(value), encoding="utf-8")
         else:
-            target.write_text(json.dumps(value, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+            from mars.jobs import atomic_json
+            serialized = json.loads(json.dumps(value, ensure_ascii=False, default=str))
+            atomic_json(target, serialized)
         return target
 
     def load(self, relative: str) -> Any:
@@ -111,8 +121,3 @@ class Run:
         with self.path("events.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
         print(f"[{record['ts']}] {stage}: {message}", flush=True)
-
-    def remember(self, record: dict[str, Any]) -> None:
-        """Keep existing decision summaries in SQLite; history.jsonl is an import-only format."""
-        cid = f"{self.run_dir.name}-{record['route']}-i{record['iteration']}"
-        Store(self.kernel.scope.root).record_candidate(cid, details={"run": self.run_dir.name, **record})

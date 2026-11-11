@@ -266,18 +266,11 @@ class Registry:
 
     def _lazy(self, entry: str, args: dict[str, Any]) -> Any:
         module, name = entry.rsplit('.', 1)
-        if 'out_path' in args:
-            args = {**args, 'out_path': self.scope.path(args['out_path'])}
         try:
             fn = getattr(importlib.import_module(module), name)
         except (ImportError, AttributeError):
             raise RuntimeError(f'工具执行入口尚不可用：{entry}') from None
-        if module in {'mars.worker', 'mars.job_hpo'}:
-            return fn(args, str(self.scope.root))
-        if 'out_path' in args:
-            args['out_path'].parent.mkdir(parents=True, exist_ok=True)
-        result = fn(**args, project_root=self.scope.root)
-        return {'path': str(result)} if isinstance(result, Path) else result
+        return fn(args, str(self.scope.root))
 
     def _papers(self, args: dict[str, Any]) -> dict[str, Any]:
         from mars.research import Library
