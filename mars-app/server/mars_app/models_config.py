@@ -30,7 +30,7 @@ NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 PROVIDER_FIELDS = {"api_base", "api_key_env", "vendor"}
 # single_user: gateways that accept only one user message (the core folds system + history into it)
 ROLE_FIELDS = {"provider", "model", "max_tokens", "timeout", "idle_timeout", "stream", "json_mode", "thinking",
-               "reasoning_effort", "extra_body", "concurrency", "single_user", "context_length", "tier"}
+               "reasoning_effort", "extra_body", "concurrency", "single_user", "context_length", "tier", "agent"}
 POSITIVE_INTS = ("max_tokens", "timeout", "idle_timeout", "concurrency", "context_length")
 BACKUPS_KEPT = 5
 HEADER = "# 由 mars-app 模型连接配置页保存；上一版本备份在同目录 *.bak-<时间>。字段说明见 mars-deploy/docs/models.md。\n"
@@ -144,6 +144,8 @@ def validate(cfg: dict[str, Any]) -> list[str]:
         if role not in roles:
             problems.append(f"缺少角色 {role}")
     for name, r in roles.items():
+        if 'agent' in r and (name != 'coder' or r['agent'] not in {'zcode', 'aider'}):
+            problems.append(f'{name}：agent 只支持 coder 的 zcode / aider')
         if r.get("provider") not in providers:
             problems.append(f"{name}：服务 {r.get('provider')} 不存在")
         if not str(r.get("model") or "").strip():

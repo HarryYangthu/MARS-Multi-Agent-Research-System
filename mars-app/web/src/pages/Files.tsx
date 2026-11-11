@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { api, type Artifact, type ArtifactPreview } from '../api';
 import { ErrorNote, Splitter, useSplit, Hint } from '../components/ui';
 import { useT } from '../prefs';
+import { Skills } from '../components/Skills';
 
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
@@ -38,6 +39,7 @@ export function Files() {
   return <section className="library-page">
     <div className="page-head"><h1>{t('产物库')}<Hint text="本项目所有运行的产物 · 只读，原文件保留在项目文件夹里" /></h1><button type="button" onClick={refresh}>{t('刷新')}</button></div>
     {error && <ErrorNote error={error} />}
+    <Skills />
     <div className="library-filters"><div className="pills" role="group" aria-label={t('产物类型')}>{KINDS.map(([id, name]) =>
       <button type="button" key={id} className={kind === id ? 'on' : ''} aria-pressed={kind === id} onClick={() => { setKind(id); setSelected(''); }}>
         {t(name)} <span className="muted">{items?.filter((item) => id === 'all' || item.kind === id).length ?? 0}</span>

@@ -402,6 +402,8 @@ def evaluation_labels(stage: str) -> dict[str, str]:
     path = current_directory()
     with edit(path) as data:
         source = "research" if data["kind"] == "refine" else data["kind"]
+        if source in {'tool', 'analyze'}:
+            source = {'evaluate': 'verify', 'batch': 'batch', 'hpo': 'hpo'}.get(data['params'].get('name'), 'verify')
     return {"source": source, "task_id": path.name, "stage": stage}
 
 

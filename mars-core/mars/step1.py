@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from mars.knowledge import tokenize
-from mars.research import Library, quote_found
+from mars.research import load_sources, quote_found
 from mars.run import Run, render
 from mars.schemas import Critique, EvidenceCard, Judgement, ProblemAnalysis, Proposal, Revision, Screening
 
@@ -107,20 +107,24 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
     target = f"{_dir(round_)}/cards.json"
     if run.has(target):
         return run.load(target)
-    library = Library(run.kernel.workspace / "cache/literature")
+    from mars import tools
+    registry = tools.ACTIVE.get() or tools.Registry(run.kernel.scope.root)
+    cache_dir = (run.kernel.workspace / 'cache/literature').relative_to(run.kernel.scope.root).as_posix()
+    library_log: list[dict[str, Any]] = []
     questions = analysis.research_questions
     paper_queries = [q for rq in questions for q in rq.paper_queries]
     web_queries = [q for rq in questions for q in rq.web_queries]
     if run.has(f"{_dir(round_)}/sources.json"):
         sources = run.load(f"{_dir(round_)}/sources.json")
-        library.log = run.load(f"{_dir(round_)}/search_log.json") if run.has(f"{_dir(round_)}/search_log.json") else []
+        library_log = run.load(f"{_dir(round_)}/search_log.json") if run.has(f"{_dir(round_)}/search_log.json") else []
     else:
-        sources = library.search(paper_queries, web_queries)
+        result = registry.run('search_papers', {'paper_queries': paper_queries, 'web_queries': web_queries, 'cache_dir': cache_dir})
+        sources, library_log = result['sources'], result['log']
         run.save(f"{_dir(round_)}/sources.json", sources)
-        run.save(f"{_dir(round_)}/search_log.json", library.log)
-        engines = sorted({e["engine"] for e in library.log if e.get("hits")})
-        failed = sum(1 for e in library.log if "error" in e)
-        if not engines and library.sources.get("on_unavailable") == "fail":
+        run.save(f"{_dir(round_)}/search_log.json", library_log)
+        engines = sorted({e["engine"] for e in library_log if e.get("hits")})
+        failed = sum(1 for e in library_log if "error" in e)
+        if not engines and load_sources().get("on_unavailable") == "fail":
             raise RuntimeError("所有调研来源都不可用（见 search_log.json），sources.yaml 要求 on_unavailable: fail")
         run.event("step1", f"检索完成：{len(paper_queries)} 条论文查询、{len(web_queries)} 条网页查询，去重后 {len(sources)} 个来源"
                            f"（有结果的引擎 {engines}，失败请求 {failed}）")
@@ -141,7 +145,10 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
 
     def read(selection: Any) -> dict[str, Any]:
         source = by_id[selection.source_id]
-        text = library.fetch(source)
+        fetched = registry.run('read_pdf', {'source': source, 'cache_dir': cache_dir})
+        text = fetched['text']
+        source.update(fetched['source'])
+        library_log.extend(fetched['log'])
         if len(text) < 400:
             return {"source_id": source["id"], "title": source["title"], "error": "无可阅读的正文或摘要", "verified": False}
         try:
@@ -158,7 +165,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         cards = list(pool.map(read, chosen))
     for index, card in enumerate(cards):
         card["id"] = f"E{index:02d}"
-    run.save(f"{_dir(round_)}/research_log.json", library.log)
+    run.save(f"{_dir(round_)}/research_log.json", library_log)
     run.save(target, cards)
     verified = sum(1 for c in cards if c.get("verified"))
     run.event("step1", f"精读 {len(cards)} 个来源，{verified} 张证据卡的原文引用核验通过")

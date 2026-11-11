@@ -256,6 +256,9 @@ class ProjectStore:
                     raise ValueError("项目声明不能链接到项目以外的位置")
                 # Fields the settings form does not edit (evaluate, metrics, checks, prompts, ...) are kept.
                 kept = {k: v for k, v in (project["config"] or {}).items() if k not in cleaned and k not in config}
+                for field in ('tools', 'mcp_servers'):
+                    if field in project['config']:
+                        kept[field] = project['config'][field]
                 old_repo = (project["config"] or {}).get("repo") or {}
                 cleaned["repo"] = {**{k: v for k, v in old_repo.items() if k not in cleaned["repo"]}, **cleaned["repo"]}
                 cleaned = {**kept, **cleaned}
