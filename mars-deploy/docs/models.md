@@ -2,19 +2,20 @@
 
 内核按角色调用模型。网页为 `strong`、`fast`、`coding` 分别保存服务地址、模型和Key；三者独立，修改一个角色不影响其他角色。`coding` 在内核配置中名为 `coder`。本包 strong/coding 默认使用MAAS的GLM-V5.2，可选GLM-V5；fast默认使用SH的model1，可选model2。按用户要求，coding初始Key与strong相同，但分别保存在 `MARS_STRONG_API_KEY`、`MARS_FAST_API_KEY`、`MARS_CODER_API_KEY` 中。地址、模型ID和兼容参数写在 `local/models.yaml`，Key写在 `local/models.env`（模板：[`templates/models.intranet.yaml`](../templates/models.intranet.yaml)）。以内网连接检查的实测结果为准。
 
-修改后先点“保存配置”，再分别测试角色。基础连接出现鉴权、地址、限流或网关错误时，检查会立即显示该错误，后续能力探测不再重复请求。
+凭据文件按请求读取，进程环境变量优先。修改后先点“保存配置”，再分别测试角色。每个角色都会检查流式、非流式的文本、JSON 和工具调用。失败项显示上游原始错误，凭据会脱敏。
 
 ## 1. 流式输出
 
 | 情况 | 内核怎么做 | 配置 |
 |---|---|---|
-| 网关支持 `stream: true` | 流式调用；`idle_timeout` 限制两次输出之间的静默时间，`timeout` 限制总时长 | 默认，不用写 |
+| 自动选择 | 流式文本和 JSON 都通过时使用流式，否则选择通过这两项的非流式通道。两种通道都失败时标为不可用 | `stream: auto`，缺省值 |
+| 网关支持 `stream: true` | `idle_timeout` 限制输出间隔，`timeout` 限制总时长 | `stream: true` |
 | 仅非流式可用的部署 | 每次只发一个非流式请求，总时长受 `timeout` 限制，没有静默检测。所以 `timeout` 要按"排队时间加完整生成时间"来设 | `stream: false` |
-| CodingAgent（coder） | CodingAgent 总是用流式请求和原生工具调用。`stream: false` 时，本机 LiteLLM 网关向上游发非流式请求（经内核的非流式路径，兼容 JSON 或 SSE 文本响应），再把完整回答（文本、工具调用、用量）按流式分块回放给 CodingAgent。凭据只放在 Authorization 头里 | 同上，coder 也写 `stream: false` |
+| CodingAgent（coder） | CodingAgent 总是用流式请求和原生工具调用。`stream: false` 时，本机网关通过 `LLM.chat()` 调用上游，读取同一份能力档案并共用重试与等待逻辑。回答中的文本、工具调用和用量作为 SSE 回放给 CodingAgent。等待期间发送 SSE 注释心跳。上游凭据只保留在内核，代理使用临时本机令牌 | 同上，coder 也写 `stream: false` |
 | 网关只接受单条消息 | 有的网关不接受多条 user/system 消息（老 MARS-Product 的 `commander_message_format: single_user`） | 角色里写 `single_user: true`，内核会把多轮合并成一条 user 消息。内网 Qwen 若有此限制再打开 |
 | 网关对非流式请求返回 SSE（`data: ...`） | MARS-Product 在公司 GLM 网关上遇到过 | **内核已兼容**（mars-core b1b640f）：`stream: false` 时内核绕开 LiteLLM，直接请求 `<api_base>/chat/completions`，响应体是 JSON 就按 JSON 解析，是 SSE 文本就把各 `data` 块拼起来（正文、`reasoning_content`、按 index 合并的 tool_calls、usage）。`check_models` 的 `raw.sse_body_for_non_stream` 仍会标出这种格式；非流式检查现在复用内核兼容路径。若基础流式调用通过，后续能力检查默认优先采用流式 |
 
-非流式回放已用真实请求验证过（智谱云 glm-5.2）：普通文本、流式分块、流式工具调用都正确，CodingAgent 端到端也能完成编辑（见 `proposals/mars-core.md` 第 2 节）。
+协议解析失败时，同一次调用只尝试一次另一种通道。成功后更新能力档案并记录 `transport_changed` 事件。超时、提前断流和 5xx 沿原通道退避重试。
 
 ## 2. 思考（thinking）开关
 
@@ -38,12 +39,12 @@
 
 - 内核的结构化输出会发 `response_format: {type: json_object}`，然后自己校验，不合格就让模型修复。如果网关拒绝这个参数，在角色里写 `json_mode: false`，校验和修复照常进行。
 - coder 必须支持**原生工具调用**。检查会按 index 拼接分片中的函数名和 JSON 参数，允许正文为空；核对 `add(2, 3)` 的参数后真实计算 5，将结果作为 tool 消息回传，并保留上轮实际返回的 `reasoning_content` 和 tool call ID，确认模型返回最终答案 5。`tools.native_tool_call`、`arguments_valid` 和 `round_trip.ok` 分别记录这些阶段。CodingAgent 不能用纯文本的工具协议。
-- CodingAgent 侧的上下文窗口目前写死为 128000（`mars/codingagent.py` 的 `provider_config`）。如果内网部署的上下文更小，需要内核把它改成可配置的值。
+- Step2 传给 CodingAgent 的上下文窗口来自 `LLM.profile("coder")["context_length"]`。角色的 `context_length` 配置优先于探测结果。
 
 ## 4. 检查步骤
 
 ```bash
-python checks/check_models.py              # 每个角色最多约 12 次短请求，报告保存在 local/checks/models-*.json
+python checks/check_models.py              # 双通道六项探针、五次 JSON 和上下文检查，报告保存在 local/checks/models-*.json
 python checks/check_models.py --role strong --transport stream --max-tokens 4096  # 明确验证流式强模型
 python checks/check_gateway.py             # coder 经本机网关：非流式、流式、流式工具调用、错误令牌
 python checks/check_codingagent.py --live        # CodingAgent 在沙箱里经网关完成一次真实编辑
@@ -52,14 +53,23 @@ python checks/check_codingagent.py --live        # CodingAgent 在沙箱里经�
 前两步失败时，先看报告里的 `error`：401 是 Key 的问题，404 通常是模型 ID 或 `/v1` 路径不对，429 是限流，超时可能是排队太久（调大 `timeout`）。
 
 
-## 5. 流式能力检查与角色验收（report_version: 2）
+## 5. 能力档案与角色验收（report_version: 3）
 
-- 先做直接 HTTP、非流式及流式基础请求；HTTP 200 只表示接口响应，不能证明模型或研究任务成功。
-- `--transport auto` 优先选择已通过的流式通道，流式不通时才采用已通过的非流式；`--transport stream` 强制能力项走流式。如果指定通道的基础调用失败，JSON/工具等标记为“未检测”，不判定为模型不支持。
-- JSON、工具调用、思考开关均显示实际 `transport`。JSON 校验使用完整回复，不再解析回复尾部；截断、只有思考没有正文、上游错误或缺少终止分片都不作为成功。
-- 流式聚合复用 `mars.nostream.read_stream/assemble`，与内核使用相同的分片解析、usage、静默超时和总时长限制。非流式检查复用 `complete` 的 JSON/SSE 兼容路径。
-- `json` 检查原生 `response_format=json_object`。未通过时建议 `json_mode: false`，然后 `structured` 使用所选通道真实调用 `LLM.structured`，要求 `answer=pong`，检查提示词输出加 schema 校验是否可用。该项禁用角色降级和重试/修复，不允许 fast 的成功代替 strong。
-- strong/fast 的 `ready` 要求 `structured.ok`；coder 要求真实工具结果回传成功。基础 pong 成功不再单独使角色验收通过。通过这些短请求也不等于长上下文、多轮研究或科研结果已验收。
-- 网页可应用 `stream: true/false`、`json_mode: true/false` 建议；仍需点击“保存配置”才生效，不自动改写其他角色或凭据。
+- 网页通过 `mars.api.check_models()` 调内核。部署 CLI 复用同一实现。检查不重试、不降级，也不进入等待状态。
+- `probes.stream` 和 `probes.nonstream` 各有 `text`、`json`、`tools`。工具项包含真实执行 `add(2, 3)` 后的结果回传。
+- 档案位于 `~/.mars/model_profiles.json`，键由 `[provider, model]` 编码得到。进程间加锁，文件原子替换。
+- `context_length` 配置优先。未填时，用填充文本二分测试 8192、32768、131072、200000 档，保存上游报告的输入 Token 数和每次结果。探针使用重复 ASCII 词片，档位表示探针容量分档。
+- 在选中的通道上总共执行五次 JSON 请求。档案记录 JSON 成功次数、请求成功率、工具能力、可见思考输出、首字时间和吞吐。非流式首字时间保存为 null。
+- JSON 成功至少 4/5 且上下文至少 100000 时为强档，其余为弱档。角色的 `tier: auto | strong | weak` 可在设置页调整。
+- 弱档串行提案直到达到数量，大于六个顶层字段的 schema 分成两次输出，决策从程序选项中选择并填写理由，不自主发起寻优。上下文比例为弱档 40%、强档 60%，由 `LLM.context_budget(role)` 提供给后续组装器。
+- 可选 `judge` 用于审稿与评分。未配置时保留 strong/fast 评分组合。设置页在缺少 judge 或识别为同厂商时显示“评审与提案为同一厂商”。可通过 provider 的 `vendor` 明确厂商。
 
-公司内网复测必须在可访问该网关、已配置该角色 Key 的环境运行。外网兼容性回归不能代替公司网关的真实验收。
+## 6. 断流、重试与任务状态接入
+
+- `retry_window_minutes: 30` 是缺省重试时间窗，旧配置缺少该字段时也使用 30 分钟。旧的 `retries` 不再控制模型调用。
+- 时间窗耗尽后尝试已配置备用角色。备用成功时记录 `model_fallback`，调用记录带 `status: degraded_completed` 和“降级完成”事件。
+- 所有通道都失败时进入等待，每 300 秒发最小探针。探针恢复后重发原始请求，保留其消息、JSON 和工具参数。
+- `LLM(..., state_callback=callback)` 的回调签名为 `callback(state: str, details: dict[str, Any]) -> None`，缺省不执行操作。状态为 `waiting_model` 和恢复后的 `running`。`details.waiting_seconds` 为当前 LLM 实例的累计等待秒数，`details.waited_seconds` 为本段等待秒数，并发等待取时间并集。
+- worker 中每次创建 LLM（包括重建 Run 和评测子进程）都会重新注入任务状态回调和停止事件。任务状态的 `elapsed_seconds` 只累计运行时间，`waiting_seconds` 单独累计等待区间；多个客户端并发等待取时间并集，恢复和重建不清零。`LLM.waiting_seconds` 提供当前实例的累计值，Step2 编码回合通过此值排除等待时长。
+- 编码网关与其他角色共用 `LLM.chat()` 的用量记录，写入项目的 `calls` 表并带任务 ID。重试、等待等事件保留在日志中，不占用量行；旧的 LiteLLM 代理用量回调已删除。
+- `LLM.cancel()` 或构造时注入的 `stop_event` 可终止退避和等待。任务层仍负责 worker 进程的停止。

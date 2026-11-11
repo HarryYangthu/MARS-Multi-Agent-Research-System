@@ -1,14 +1,20 @@
 """Chat response assembly shared by streaming calls, gateway probes and non-streaming SSE compatibility."""
 from __future__ import annotations
 
-import asyncio
 import json
 import time
-from typing import Any, AsyncIterator, Iterable
+from typing import Any, Iterable
 
 import httpx
-import litellm
-from litellm.llms.custom_llm import CustomLLM
+
+class UpstreamHTTPError(RuntimeError):
+    def __init__(self, status_code: int, body: str) -> None:
+        self.status_code = status_code
+        super().__init__(f"HTTP {status_code}: {body}")
+
+
+class IncompleteStream(ValueError):
+    """A disconnected stream is retried without changing the transport."""
 
 
 def parse_body(text: str) -> dict[str, Any]:
@@ -40,7 +46,7 @@ def assemble(chunks: Iterable[dict[str, Any]]) -> dict[str, Any]:
                 slot["function"]["arguments"] += (call.get("function") or {}).get("arguments") or ""
             finish = choice.get("finish_reason") or finish
     if not finish:
-        raise ValueError("incomplete stream: no finish_reason (empty response or connection ended early)")
+        raise IncompleteStream("incomplete stream: no finish_reason (empty response or connection ended early)")
     message = {"role": "assistant", "content": "".join(content), "reasoning_content": "".join(reasoning) or None}
     if calls: message["tool_calls"] = [calls[i] for i in sorted(calls)]
     return {"choices": [{"index": 0, "message": message, "finish_reason": finish}],
@@ -57,7 +63,7 @@ def read_stream(chunks: Iterable[Any], timeout: float, started: float) -> tuple[
         row = chunk if isinstance(chunk, dict) else chunk.model_dump(exclude_none=True)
         delta = (row.get("choices") or [{}])[0].get("delta") or {}
         if first is None and any(delta.get(key) for key in ("content", "reasoning_content", "reasoning", "tool_calls")):
-            first = round(elapsed, 1)
+            first = round(elapsed, 3)
         count += 1
         return row
     return assemble(map(record, chunks)), first, count
@@ -69,29 +75,33 @@ def complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float) 
     response = httpx.post(api_base.rstrip("/") + "/chat/completions", json=body, timeout=timeout,
                           headers={"Authorization": f"Bearer {api_key}"})
     if response.status_code >= 400:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
+        raise UpstreamHTTPError(response.status_code, response.text)
     return parse_body(response.text)
 
 
-class NoStream(CustomLLM):
-    async def acompletion(self, *, model: str, messages: list, api_base: str, api_key: str, optional_params: dict,
-                          timeout: Any = None, **_: Any) -> Any:
-        data = await asyncio.to_thread(complete, api_base, api_key, {"model": model, "messages": messages, **optional_params},
-                                       float(timeout or 600))
-        return litellm.ModelResponse(**data)
+def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
+                    idle_timeout: float) -> tuple[dict[str, Any], float | None, int]:
+    body = {**{k: v for k, v in body.items() if k != "extra_body"}, **(body.get("extra_body") or {}),
+            "stream": True, "stream_options": {"include_usage": True}}
+    started = time.monotonic()
+    limits = httpx.Timeout(timeout, read=min(timeout, idle_timeout))
+    with httpx.stream("POST", api_base.rstrip("/") + "/chat/completions", json=body, timeout=limits,
+                      headers={"Authorization": f"Bearer {api_key}"}) as response:
+        if response.status_code >= 400:
+            raise UpstreamHTTPError(response.status_code, response.read().decode("utf-8", "replace"))
 
-    async def astreaming(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        response = await self.acompletion(**kwargs)
-        choice, usage = response.choices[0], response.usage
-        if choice.message.content:
-            yield {"text": choice.message.content, "tool_use": None, "is_finished": False, "finish_reason": "", "usage": None}
-        for index, call in enumerate(choice.message.tool_calls or []):
-            yield {"text": "", "is_finished": False, "finish_reason": "", "usage": None,
-                   "tool_use": {"id": call.id, "type": "function", "index": index,
-                                "function": {"name": call.function.name, "arguments": call.function.arguments}}}
-        yield {"text": "", "tool_use": None, "is_finished": True, "finish_reason": choice.finish_reason or "stop",
-               "usage": {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
-                         "total_tokens": usage.total_tokens} if usage else None}
+        def chunks() -> Iterable[dict[str, Any]]:
+            for line in response.iter_lines():
+                if time.monotonic() - started > timeout:
+                    raise TimeoutError(f"exceeded total budget {timeout}s")
+                line = line.strip()
+                if line.startswith("data:"):
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        return
+                    if payload:
+                        yield json.loads(payload)
+                elif line and not line.startswith(("event:", ":", "id:", "retry:")):
+                    raise ValueError(f"invalid SSE line: {line[:300]}")
 
-
-handler = NoStream()
+        return read_stream(chunks(), timeout, started)

@@ -21,7 +21,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 BUNDLE = Path("/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs")
 TERMINAL_EVENTS = {"turn.completed", "turn.failed", "turn.stopped"}
@@ -243,14 +243,21 @@ class CodingAgentResult:
     tool_events: list[str] = field(default_factory=list)
 
 
+def remaining_budget(timeout: float, elapsed: float, waiting: float) -> float:
+    """The coding time allowance excludes time spent waiting for models."""
+    return timeout - max(0, elapsed - waiting)
+
+
 class CodingAgentSession:
     """One app-server process + one session; send() may be called repeatedly for repair turns."""
 
     def __init__(self, workdir: Path, runtime_root: Path, endpoint: str, token: str, model: str,
-                 policy: PermissionPolicy, log_path: Path, rpc_timeout: int = 60, max_tokens: int = 16000) -> None:
+                 policy: PermissionPolicy, log_path: Path, rpc_timeout: int = 60, max_tokens: int = 16000, *,
+                 context_window: int = 128000, paused_seconds: Callable[[], float] | None = None) -> None:
         self.workdir, self.runtime_root = workdir.resolve(), runtime_root
         self.endpoint, self.token, self.model, self.policy = endpoint, token, model, policy
         self.log_path, self.rpc_timeout, self.max_tokens = log_path, rpc_timeout, max_tokens
+        self.context_window, self.paused_seconds = context_window, paused_seconds or (lambda: 0.0)
         self.process: asyncio.subprocess.Process | None = None
         self.pending: dict[int, asyncio.Future[Any]] = {}
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -267,7 +274,7 @@ class CodingAgentSession:
             handle.write(json.dumps({"ts": round(time.time(), 2), "kind": kind, "payload": payload}, ensure_ascii=False) + "\n")
 
     async def start(self) -> None:
-        provider = provider_config(self.model, self.endpoint, self.token, self.max_tokens, 128000)
+        provider = provider_config(self.model, self.endpoint, self.token, self.max_tokens, self.context_window)
         env = runtime_environment(self.runtime_root, provider)
         port = int(self.endpoint.rsplit(":", 1)[1].split("/")[0])
         sandbox = sandbox_prefix([self.workdir, self.runtime_root], port)
@@ -355,15 +362,15 @@ class CodingAgentSession:
 
     async def send(self, prompt: str, timeout: float) -> CodingAgentResult:
         started = time.monotonic()
+        paused_at_start = self.paused_seconds()
         while not self.events.empty():
             self.events.get_nowait()
         await self.call("session/send", {"sessionId": self.session_id, "content": prompt,
                                          "modelSelection": {"providerId": "mars", "modelId": self.model,
                                                             "options": {"reasoningLevel": "low"}}})
         count, tools, last_text = 0, [], ""
-        deadline = started + timeout
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = remaining_budget(timeout, time.monotonic() - started, self.paused_seconds() - paused_at_start)
             if remaining <= 0:
                 with suppress(Exception):
                     await self.call("session/stop", {"sessionId": self.session_id})

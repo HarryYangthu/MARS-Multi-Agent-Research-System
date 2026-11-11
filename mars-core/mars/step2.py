@@ -17,15 +17,16 @@ import shutil
 import statistics
 import subprocess
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import ConfigDict, create_model
 
 from mars.gateway import LocalGateway
 from mars.workspace import EvalJob, git, running_job, worse_by
 from mars.run import Run, render
-from mars.schemas import Decision
+from mars.schemas import Decision, NextChange
 from mars.codingagent import PermissionPolicy, CodingAgentSession
 
 ALLOWED_COMMANDS = ["python ", "python3 ", "git status", "git diff", "git log", "ls",
@@ -123,6 +124,8 @@ class Evolver:
                         targets=self.targets, history=self._history_brief(route), checks=commands or "（项目未声明检查）",
                         editable=cfg["editable_files"], config_keys=cfg["editable_config_keys"],
                         domain_rules=cfg["prompts"].get("implement") or "（项目未提供编码规则）")
+        if self.run.llm.profile("strong")["tier"] == "weak":
+            prompt += "\n当前使用弱档模型。只执行给定改动、诊断和评测，不得自主发起寻优任务。"
         data_roots = [Path(spec["data"]) if Path(spec["data"]).is_dir() else Path(spec["data"]).parent for spec in cfg["datasets"].values()]
         policy = PermissionPolicy([workdir, runtime, self.kernel.pack, Path(python).parents[1], *data_roots],
                                   ALLOWED_COMMANDS + [python + " ", quote([python]) + " "])  # the project's python
@@ -131,7 +134,8 @@ class Evolver:
         async def session_loop() -> None:
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
                 session = CodingAgentSession(workdir, runtime, gateway.endpoint, gateway.token, gateway.model, policy,
-                                       runtime / "codingagent.jsonl")
+                                       runtime / "codingagent.jsonl", context_window=self.run.llm.profile("coder")["context_length"],
+                                       paused_seconds=lambda: self.run.llm.waiting_seconds)
                 try:
                     await session.start()
                     message = prompt
@@ -444,14 +448,13 @@ class Evolver:
                         kb=[{"id": c["id"], "title": c["title"], "text": c["text"][:600]} for c in
                             self.run.kb.search_many([route["proposal"]["mechanism_hypothesis"], "失败 原因 归因"], k=3, limit=6)],
                         remaining=int(self.budget["max_iterations_per_route"]) - record["iteration"])
-        last_error, messages = "", [{"role": "user", "content": prompt}]
+        messages = [{"role": "user", "content": prompt}]
+        weak = "strong" in self.run.llm.roles and self.run.llm.profile("strong")["tier"] == "weak"
         for attempt in range(3):
-            try:
+            if weak:
+                decision = self._weak_decision(messages, route, record)
+            else:
                 decision = self.run.llm.structured("strong", messages, Decision, tag="step2.decide").model_dump()
-            except RuntimeError as error:
-                last_error = str(error)
-                time.sleep(60 * 2 ** attempt)
-                continue
             # A route ends only after two consecutive refutations; the first one must still name a discriminating change.
             first_refutation = (decision.get("verdict") == "refuted" and not decision.get("next_change")
                                 and route["refuted_streak"] == 0 and record["iteration"] < int(self.budget["max_iterations_per_route"]))
@@ -464,11 +467,30 @@ class Evolver:
                           "核心机制的判别性改动（next_change），写清哪种实测结果会最终否定它。")
             messages = messages[:1] + [{"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)},
                                        {"role": "user", "content": correction + "请重新给出完整决策。"}]
-        self.run.event("step2", f"{route['id']} 第 {record['iteration']} 轮决策调用失败，路线保持活跃，下一步将重做决策",
-                       error=last_error[:300])
-        return {"verdict": "continue", "failed": True, "mechanism_assessment": f"决策调用失败：{last_error}"[:500],
-                "evidence_for": [], "evidence_against": [], "alternative_explanations": [], "next_change": None,
-                "rationale": "模型调用失败（暂时性故障，不作为科学结论）"}
+        raise AssertionError("unreachable")
+
+    def _weak_decision(self, messages: list[dict[str, str]], route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+        remaining = record["iteration"] < int(self.budget["max_iterations_per_route"])
+        options = {"refuted": "机制被实测否定", "stop": "结束本路线"}
+        if remaining:
+            options["continue"] = "提出一项判别性改动"
+        if record["evidence"].get("screen_passed"):
+            options["promote"] = "建议完整复验"
+        choice_schema = create_model("DecisionChoice", __config__=ConfigDict(extra="forbid"),
+                                     option=(Literal[tuple(options)], ...), reason=(str, ...),
+                                     operator_notes=(list[dict[str, Any]], []))
+        selection = self.run.llm.structured("strong", [*messages, {"role": "user", "content":
+            "从程序提供的选项中选择一个并写理由。不得自主发起寻优。\n" + json.dumps(options, ensure_ascii=False)}],
+            choice_schema, tag="step2.decide.choice")
+        change = None
+        if remaining and (selection.option in ("continue", "promote") or
+                          (selection.option == "refuted" and route["refuted_streak"] == 0)):
+            change = self.run.llm.structured("strong", [*messages, {"role": "user", "content":
+                f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性代码改动，禁止自主发起寻优。"}],
+                NextChange, tag="step2.decide.change")
+        return Decision(verdict=selection.option, mechanism_assessment=selection.reason, rationale=selection.reason,
+                        evidence_for=[], evidence_against=[], alternative_explanations=[], next_change=change,
+                        operator_notes=selection.operator_notes).model_dump()
 
     def _update_route(self, route: dict[str, Any], record: dict[str, Any]) -> None:
         evidence, decision = record["evidence"], record["decision"]

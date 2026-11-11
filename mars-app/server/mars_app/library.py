@@ -145,6 +145,8 @@ def compute_summary(runs: Path) -> dict[str, Any]:
                     call = json.loads(line)
                 except ValueError:
                     continue
+                if call.get("event"):
+                    continue
                 known = isinstance(call.get("input_tokens"), int) and isinstance(call.get("output_tokens"), int)
                 usage["known_calls" if known else "unknown_calls"] += 1
                 if known:

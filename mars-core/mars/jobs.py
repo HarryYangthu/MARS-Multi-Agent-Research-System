@@ -32,6 +32,43 @@ class Stopped(BaseException):
 
 
 cancelled = threading.Event()
+_model_waits: set[object] = set()
+_model_lock = threading.RLock()
+
+
+def _account_time(data: dict[str, Any], now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    previous = data.get("clock_at", now)
+    key = "waiting_seconds" if data["state"] == "waiting_model" else "elapsed_seconds"
+    if data["state"] in ("running", "waiting_model"):
+        data[key] = data.get(key, 0.0) + max(0.0, now - previous)
+    data["clock_at"] = now
+
+
+def bind_llm(llm: Any) -> None:
+    """Attach every newly created task client, including graph nodes and evaluation children."""
+    path = current_directory()
+    if path is None:
+        return
+    with edit(path) as data:
+        llm.project_root, llm.task_id = Path(data["project_root"]), data["id"]
+    llm.log_path = llm.log_path or path / "llm_calls.jsonl"
+    llm.stop_event = cancelled
+    previous, token = llm.state_callback, object()
+
+    def on_state(state: str, details: dict[str, Any]) -> None:
+        with _model_lock:
+            if cancelled.is_set():
+                return
+            if state == "waiting_model":
+                _model_waits.add(token)
+            else:
+                _model_waits.discard(token)
+            set_state("waiting_model" if _model_waits else "running")
+        if previous:
+            previous(state, details)
+
+    llm.state_callback = on_state
 
 
 @contextmanager
@@ -145,11 +182,14 @@ def _alive(path: Path, data: dict[str, Any]) -> bool:
 
 
 def _launch(path: Path, data: dict[str, Any]) -> None:
+    heartbeat = path / "heartbeat"
+    _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else time.time())
     (path / "worker.started").unlink(missing_ok=True)
     (path / "heartbeat").touch()
     env = {**os.environ, "PYTHONUTF8": "1", "MARS_JOB_DIR": str(path),
            "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH")]))}
-    data.update(state="running", error=None, pid=None, started_at=time.time(), boot_time=time.time() - time.monotonic())
+    data.update(state="running", error=None, pid=None, started_at=time.time(), clock_at=time.time(),
+                boot_time=time.time() - time.monotonic())
     with (path / "log.txt").open("a", encoding="utf-8") as log:
         try:
             child = subprocess.Popen([sys.executable, "-m", "mars.worker", str(path)], cwd=path,
@@ -189,8 +229,10 @@ def status(job_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         heartbeat = path / "heartbeat"
         age = time.time() - (heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
         if data["state"] in ("running", "waiting_model") and age > STALE_SECONDS and not running:
+            _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
             data.update(state="interrupted", error=data.get("error") or "Worker exited before completion")
         result = {**data, "running": running, "heartbeat_age": max(0, age)}
+        _account_time(result)
     return result
 
 
@@ -230,6 +272,7 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
             _terminate(data["pid"], force=True)
         with edit(path) as latest:
             if latest["state"] != "completed":
+                _account_time(latest)
                 latest.update(state="interrupted", pid=None)
         return active
 
@@ -314,6 +357,7 @@ def set_state(state: str, *, reason: str | None = None, result_level: str | None
         return
     with edit(path) as data:
         changed = data["state"] != state
+        _account_time(data)
         data.update(state=state)
         if reason is not None:
             data["error"] = reason

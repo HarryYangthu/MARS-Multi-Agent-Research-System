@@ -38,6 +38,7 @@ class Run:
 
     def __post_init__(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
         self.kernel.ensure_base()
         self.refresh_kb()
 

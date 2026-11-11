@@ -59,7 +59,7 @@ export function Compute() {
             <div className="card stat"><span className="muted small">{t('训练与编码作业')}</span><strong>{jobs.core.length}</strong><span className="muted small">{[...new Set(jobs.core.map((j) => j.target).filter(Boolean))].join(' · ') || t('暂无活动执行位置')}</span></div>
             <div className="card stat"><span className="muted small">{t('本应用作业')}</span><strong>{jobs.app.length}</strong>
               <span className="muted small">{t('调参与验证共用 {n} 个 GPU 名额', { n: jobs.max_parallel })}</span></div>
-            <div className="card stat"><span className="muted small">{t('已记录的模型用量')}</span><strong>{jobs.usage?.known_calls ? (jobs.usage.input_tokens + jobs.usage.output_tokens).toLocaleString() : '—'}</strong><span className="muted small">{t('tokens · 不含编码 Agent')}</span></div>
+            <div className="card stat"><span className="muted small">{t('已记录的模型用量')}</span><strong>{jobs.usage?.known_calls ? (jobs.usage.input_tokens + jobs.usage.output_tokens).toLocaleString() : '—'}</strong><span className="muted small">tokens</span></div>
           </div>
           <div className="card">
             <div className="section-head"><h2>{t('正在做的事')}</h2><div className="pills">{[['all', '全部'], ['train', '训练'], ['codingagent', '模型与 Agent']].map(([id, name]) => <button type="button" key={id} className={filter === id ? 'on' : ''} aria-pressed={filter === id} onClick={() => setFilter(id)}>{t(name)}</button>)}</div></div>
@@ -101,7 +101,6 @@ export function Compute() {
               </div>
             )}
           </div>
-          <span className="small muted">{t('模型用量')}<Hint text={`${t('模型用量统计只覆盖内核自己发起的调用，不含编码 Agent。')} ${t('已记录 {n} 次调用，另有 {m} 次历史调用没有用量字段。', { n: jobs.usage?.known_calls ?? 0, m: jobs.usage?.unknown_calls ?? 0 })}`} /></span>
           <div className="card"><h2>{t('最近完成')}</h2>{!jobs.recent?.length && <p className="muted">{t('还没有完成的训练记录。')}</p>}{jobs.recent?.map((row, i) => <a className="run-row" key={`${row.run_id}:${row.route}:${row.iteration}:${row.stage}:${i}`} href={`#/runs/${encodeURIComponent(row.run_id)}?route=${encodeURIComponent(row.route)}&iteration=${row.iteration}`}>
             <span className={`badge tone-${row.passed ? 'good' : 'bad'}`}>{t(row.passed ? '✓ 通过' : '✕ 未通过')}</span><span className="mono">{row.route} · {t('第 {k} 轮', { k: row.iteration })}</span><span className="small">{t(STAGE[row.stage] ?? row.stage)}</span><span className="muted small ellipsis">{row.run_id}</span>
           </a>)}</div>

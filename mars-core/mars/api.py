@@ -23,6 +23,28 @@ ROOT = Path(__file__).resolve().parents[1]
 API_VERSION = 4  # 4: durable tasks and the project experiment archive
 
 
+def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = False) -> dict[str, Any]:
+    """Read model observations through the app's core facade without making upstream calls."""
+    from mars.llm import LLM
+    from mars.model_profiles import vendor
+    llm = LLM(config_path=Path(config_path) if config_path else None)
+    if save_tiers:
+        for spec in llm.roles.values():
+            llm.profiles.update(spec, {})
+    same_vendor = "strong" in llm.roles and "judge" not in llm.roles
+    if "judge" in llm.roles and "strong" in llm.roles:
+        same_vendor = vendor(llm.roles["strong"], llm.providers[llm.roles["strong"]["provider"]]) == vendor(
+            llm.roles["judge"], llm.providers[llm.roles["judge"]["provider"]])
+    return {"profiles": {role: llm.profile(role) for role in llm.roles}, "same_vendor": same_vendor}
+
+
+def check_models(role: str, config_path: str | Path | None = None, *, skip_thinking: bool = False) -> dict[str, Any]:
+    """Run the full six-probe matrix and capability measurements for one configured role."""
+    from mars.llm import LLM
+    from mars.modelcheck import probe_role
+    return probe_role(LLM(config_path=Path(config_path) if config_path else None), role, skip_thinking)
+
+
 def inspect_project(project_root: str | Path) -> dict[str, Any]:
     """Read-only inspection; never creates a checkout or starts a model/training process."""
     from mars.project import inspect

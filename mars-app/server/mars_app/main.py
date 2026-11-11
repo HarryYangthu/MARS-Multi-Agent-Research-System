@@ -14,7 +14,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes
 from mars_app.launcher import Launcher
@@ -717,6 +717,7 @@ class ModelsRequest(BaseModel):
     roles: dict[str, dict[str, Any]]
     fallbacks: dict[str, str] = {}
     retries: int | None = None
+    retry_window_minutes: float | None = Field(default=None, strict=True)
 
 
 class KeyRequest(BaseModel):
@@ -743,7 +744,7 @@ def _editable_models() -> tuple[Path, dict[str, Any]]:
 @app.get("/api/models")
 def models_view() -> dict[str, Any]:
     return {**models_config.view(settings.core_root), "roles_required": list(models_config.ROLES),
-            "check_available": model_checks.script.is_file(), "check_script": str(model_checks.script),
+            "check_available": model_checks.available(), "check_script": str(model_checks.script),
             "checks": model_checks.latest()}
 
 
@@ -753,6 +754,7 @@ def models_save(body: ModelsRequest) -> dict[str, Any]:
     merged = models_config.merge(original, body.model_dump())
     try:
         models_config.save(path, merged)
+        core.load(settings.core_root).model_profiles(path, save_tiers=True)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     return models_view()

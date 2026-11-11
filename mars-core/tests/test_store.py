@@ -121,18 +121,42 @@ def test_candidate_insight_and_call_fields(tmp_path):
 
 
 def test_gateway_usage_callback_records_supplied_usage(tmp_path, monkeypatch):
-    from mars.usage import callback
-    from litellm.proxy.types_utils.utils import get_instance_fn
-    assert get_instance_fn(value='mars.usage.callback', config_file_path=str(tmp_path / 'gateway.yaml')) is callback
-    (tmp_path / 'runs/task').mkdir(parents=True)
-    monkeypatch.setenv('MARS_USAGE_PROJECT', str(tmp_path))
-    monkeypatch.setenv('MARS_USAGE_TASK', 'task')
-    callback.log_success_event({}, {'id': 'response', 'model': 'coding', 'usage': {'prompt_tokens': 11, 'completion_tokens': 4}}, None, None)
-    assert Store(tmp_path).rows('calls')[0]['usage']['output_tokens'] == 4
-    callback.log_failure_event({'model': 'coding'}, None, None, None)
-    assert len(Store(tmp_path).rows('calls')) == 2
-    assert Store(tmp_path).rows('calls')[1]['usage']['output_tokens'] is None
-    assert 'prompt_tokens' not in (tmp_path / 'runs/task/llm_calls.jsonl').read_text()
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from mars.gateway import LocalGateway
+    from model_upstream import Upstream
+
+    class UsageUpstream(Upstream):
+        def reply(self, handler, status, body, content_type='application/json'):
+            if status == 200:
+                data = json.loads(body)
+                data['usage'] = {'prompt_tokens': 11, 'completion_tokens': 4}
+                body = json.dumps(data).encode()
+            super().reply(handler, status, body, content_type)
+
+    monkeypatch.setenv('MARS_LOOPBACK_TEST_KEY', 'local-test-token')
+    calls = tmp_path / 'runs/task/llm_calls.jsonl'
+    with UsageUpstream() as peer:
+        llm = LLM(peer.config(tmp_path / 'models.yaml', stream=False), calls,
+                  profiles_path=tmp_path / 'profiles.json')
+        waiting = threading.Event()
+        llm.state_callback = lambda state, details: waiting.set() if state == 'waiting_model' else None
+        with LocalGateway(llm, 'coder', tmp_path / 'gateway') as gateway:
+            request = dict(headers={'Authorization': 'Bearer ' + gateway.token},
+                           json={'model': gateway.model, 'messages': [{'role': 'user', 'content': 'pong'}]})
+            assert httpx.post(gateway.endpoint + '/chat/completions', **request).status_code == 200
+            assert Store(tmp_path).rows('calls')[0]['usage']['output_tokens'] == 4
+            peer.failures = 1
+            with ThreadPoolExecutor() as pool:
+                response = pool.submit(httpx.post, gateway.endpoint + '/chat/completions', **request)
+                assert waiting.wait(3)
+                llm.cancel()
+                assert response.result(timeout=3).status_code == 503
+        rows = Store(tmp_path).rows('calls')
+        assert len(rows) == 2 and all(row['task_id'] == 'task' and row['role'] == 'coder' for row in rows)
+        assert rows[1]['usage']['output_tokens'] is None and rows[1]['details']['ok'] is False
+        assert 'prompt_tokens' not in calls.read_text()
 
 
 def test_toy_raw_data_images_conditions_and_retention(toy):

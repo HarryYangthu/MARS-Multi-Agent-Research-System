@@ -1,36 +1,38 @@
-# 模板：复制为 configs/models.yaml 后填写（configs/models.yaml 不进仓库；也可用 MARS_MODELS_CONFIG 指定路径）
-# 模型角色 → 实际部署。内网替换 api_base / model 即可，代码不变。
-# strong：低频高价值（分析、提方案、辩论、诊断）；fast：高频（检索规划、阅读摘要、证据卡）。
+# 复制为本机 models.yaml，并通过 MARS_MODELS_CONFIG 指定路径。
+# strong 填 GLM 系列当前最新型号的模型 ID，也可换成任何兼容 OpenAI 接口的模型。
+# 所有地址、模型 ID 与环境文件路径均为待填写占位符。
 env_files:
-  - <你的 .env 文件路径>               # 只从这里读 API Key 环境变量（如 ZHIPU_API_KEY=...），Key 不写进本文件
+  - <local-models.env>
 providers:
-  zhipu:
-    api_base: https://open.bigmodel.cn/api/paas/v4
-    api_key_env: ZHIPU_API_KEY
+  external:
+    api_base: https://<openai-compatible-endpoint>/v1
+    api_key_env: MARS_MODEL_API_KEY
 roles:
   strong:
-    provider: zhipu
-    model: glm-5.2          # 与公司内网同版本
-    max_tokens: 48000        # 思考与正文共用；长修订需要较大上限
-    timeout: 1800            # 单次调用总上限（持续输出时）
-    idle_timeout: 240        # 连续无输出多久判为卡住
-    thinking: true
+    provider: external
+    model: <GLM-latest-model-id>
+    max_tokens: 48000
+    timeout: 1800
+    idle_timeout: 240
+    stream: auto
     concurrency: 3
   fast:
-    provider: zhipu
-    model: glm-5.3-flash    # 本机替代内网 Qwen 27B 档
+    provider: external
+    model: <fast-model-id>
     max_tokens: 8000
     timeout: 900
     idle_timeout: 120
-    reasoning_effort: low    # 该模型始终思考，不能关闭，只能选档位
+    stream: auto
     concurrency: 4
-  coder:                    # CodingAgent 使用的模型
-    provider: zhipu
-    model: glm-5.2
+  coder:
+    provider: external
+    model: <coding-model-id>
     max_tokens: 16000
     timeout: 900
-    thinking: true
+    stream: auto
     concurrency: 2
+# 可选 judge 角色使用与 strong 不同厂商的模型，字段与其他角色相同。
+# context_length 可显式填写，tier 可设 auto / strong / weak。
 fallbacks:
-  strong: fast              # strong 重试仍失败时降级，并记录在调用日志里
-retries: 3
+  strong: fast
+retry_window_minutes: 30

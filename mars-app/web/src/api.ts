@@ -432,7 +432,9 @@ export interface ModelRole {
   max_tokens?: number;
   timeout?: number;
   idle_timeout?: number;
-  stream?: boolean;
+  stream?: boolean | 'auto';
+  context_length?: number;
+  tier?: 'auto' | 'strong' | 'weak';
   json_mode?: boolean;
   single_user?: boolean;
   thinking?: boolean;
@@ -484,11 +486,29 @@ export interface ModelCheck {
     json?: ProbeResult;
     structured?: ProbeResult;
     tools?: ProbeResult;
+    probes?: Record<string, Record<string, ProbeResult>>;
+    profile?: ModelProfile;
     thinking?: Record<string, ProbeResult>;
     thinking_switches?: Record<string, { status: string; on: string; off: string }>;
     suggested?: { stream?: boolean; json_mode?: boolean; note_raw?: string; coder?: string;
       to_disable_thinking?: Record<string, unknown>; thinking_switch_effect?: Record<string, number>; thinking_note?: string };
   } | null;
+}
+
+export interface ModelProfile {
+  context_length: number;
+  context_budget_ratio: number;
+  tier: 'strong' | 'weak';
+  automatic_tier: 'strong' | 'weak';
+  transport?: 'stream' | 'nonstream' | null;
+  available?: boolean;
+  error?: string | null;
+  json_successes?: number;
+  tool_calls?: boolean;
+  thinking_output?: boolean;
+  first_token_s?: number | null;
+  tokens_per_second?: number | null;
+  call_success_rate?: number;
 }
 
 export interface ModelsView {
@@ -501,6 +521,9 @@ export interface ModelsView {
   roles: Record<string, ModelRole>;
   fallbacks: Record<string, string>;
   retries: number | null;
+  retry_window_minutes: number;
+  profiles: Record<string, ModelProfile>;
+  same_vendor: boolean;
   keys: Record<string, { set: boolean; in_file: string | null; in_environment: boolean }>;
   roles_required: string[];
   check_available: boolean;
@@ -572,7 +595,7 @@ export const api = {
   stop: (id: string) => post<{ run_id: string }>(`/api/runs/${encodeURIComponent(id)}/stop`),
   streamUrl: (id: string) => projectUrl(`/api/runs/${encodeURIComponent(id)}/stream`),
   models: () => request<ModelsView>('/api/models'),
-  modelsSave: (body: { providers: Record<string, ModelProvider>; roles: Record<string, Record<string, unknown>>; fallbacks: Record<string, string>; retries: number | null }) =>
+  modelsSave: (body: { providers: Record<string, ModelProvider>; roles: Record<string, Record<string, unknown>>; fallbacks: Record<string, string>; retry_window_minutes: number }) =>
     put<ModelsView>('/api/models', body),
   modelsKey: (name: string, value: string) =>
     put<{ env_file: string; warning: string | null; keys: ModelsView['keys'] }>('/api/models/keys', { name, value }),

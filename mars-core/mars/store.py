@@ -216,8 +216,10 @@ class Store:
             if not calls.resolve().is_relative_to(self.scope.root):
                 continue
             for index, item in records(calls):
+                if item.get('event') or not item.get('role') or not item.get('model'):
+                    continue
                 self._insert(db, 'calls', dict(id=item.get('call_id') or digest([calls.parent.name, index, item])[:32],
-                    task_id=calls.parent.name, role=item['role'], model=item['model'],
+                    task_id=item.get('task_id') or calls.parent.name, role=item['role'], model=item['model'],
                     usage={k: item.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')},
                     context_manifest=item.get('context_manifest', ''), created=item.get('ts') or calls.stat().st_mtime))
 
