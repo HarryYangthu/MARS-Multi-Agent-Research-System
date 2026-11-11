@@ -1,5 +1,6 @@
 """Real SQLite, concurrent processes, imports and toy evaluations; no model substitutes."""
 import json
+import multiprocessing
 import sqlite3
 import subprocess
 import sys
@@ -67,6 +68,40 @@ for i in range(40):
     store.record_experiment({'ok': True, 'dataset': '0', 'metrics': {'score': 0}}, task_id='a')
     assert len(store.rows()) == 80
     assert len(api.experiments(project_root=tmp_path, task_id='a', limit=10, offset=10)) == 10
+
+
+def _write_first_open_experiments(project_root, worker, start):
+    start.wait(timeout=30)
+    store = Store(project_root)
+    for index in range(50):
+        store.record_experiment({'ok': True, 'dataset': str(index), 'metrics': {'score': index}},
+                                task_id=f'worker-{worker}')
+
+
+def test_eight_workers_first_open_write_without_loss_or_duplicates(tmp_path):
+    context = multiprocessing.get_context('spawn')
+    start = context.Barrier(9)
+    children = [context.Process(target=_write_first_open_experiments, args=(tmp_path, worker, start))
+                for worker in range(8)]
+    assert not (tmp_path / 'runs/mars.db').exists()
+    try:
+        for child in children:
+            child.start()
+        start.wait(timeout=30)
+        for child in children:
+            child.join(timeout=45)
+        assert [child.exitcode for child in children] == [0] * 8
+    finally:
+        for child in children:
+            if child.is_alive():
+                child.kill()
+            if child.pid is not None:
+                child.join(timeout=5)
+    rows = Store(tmp_path).rows(limit=1000)
+    assert len(rows) == len({row['id'] for row in rows}) == 400
+    assert {(row['task_id'], row['dataset']) for row in rows} == {
+        (f'worker-{worker}', str(index)) for worker in range(8) for index in range(50)}
+    assert all(row['metrics'] == {'score': int(row['dataset'])} for row in rows)
 
 
 @pytest.mark.parametrize('suffix', ['csv', 'xlsx', 'json'])

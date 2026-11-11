@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from mars import osutil
 from mars.project import Scope, digest
 
 SCHEMA = """
@@ -81,19 +82,21 @@ class Store:
         self.scope = Scope(Path(project_root))
         self.path = self.scope.path('runs/mars.db')
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connection() as db:
-            db.executescript(SCHEMA)
-            db.execute('BEGIN IMMEDIATE')
-            if db.execute('PRAGMA user_version').fetchone()[0] == 0:
-                self._import_history(db)
-                db.execute('PRAGMA user_version=1')
+        # WAL setup needs a file lock before SQLite's schema/import transaction can begin.
+        with self.scope.path('runs/mars.db.lock').open('a+') as handle:
+            osutil.lock(handle, blocking=True)
+            with self.connection() as db:
+                db.execute('PRAGMA journal_mode=WAL')
+                db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA)
+                if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+                    self._import_history(db)
+                    db.execute('PRAGMA user_version=1')
 
     @contextmanager
     def connection(self):
         db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
         try:
-            db.execute('PRAGMA journal_mode=WAL')
             with db:
                 yield db
         finally:
