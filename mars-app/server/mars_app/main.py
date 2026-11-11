@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes
+from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes, memory_routes
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
 
@@ -152,6 +152,7 @@ def _core_supports_projects() -> bool:
 
 
 app.include_router(job_routes.routes(_api, settings.data_dir / "job-settings.json"))
+app.include_router(memory_routes.routes(_api))
 
 
 project_store.supports_projects = _core_supports_projects

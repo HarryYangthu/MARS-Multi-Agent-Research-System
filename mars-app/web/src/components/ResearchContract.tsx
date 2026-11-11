@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, openStartedRun, type ResearchContract } from '../api';
+import { readLocal, useProjects, writeLocal } from '../projects';
+import { useT } from '../prefs';
+import { ErrorNote } from './ui';
+import { ExecutionEnvironmentPicker, useExecutionEnvironment } from './ExecutionEnvironment';
+
+function ChangeInput({ value, onChange }: { value: number | undefined; onChange: (value: number | undefined) => void }) {
+  const t = useT();
+  const sign = value !== undefined && (value < 0 || Object.is(value, -0)) ? -1 : 1;
+  return <span className="margin-input"><select aria-label={t('改善或劣化')} value={sign} onChange={(e) => onChange(Number(e.target.value) * Math.abs(value ?? 0))}>
+    <option value={-1}>{t('至少要求改善')}</option><option value={1}>{t('最多允许劣化')}</option></select>
+    <input type="number" min={0} step="any" value={value === undefined ? '' : Math.abs(value)} onChange={(e) => onChange(e.target.value === '' ? undefined : sign * Math.abs(Number(e.target.value)))} /></span>;
+}
+
+export function ResearchForm() {
+  const t = useT();
+  const { current } = useProjects();
+  const key = `mars.director.draft.${current?.id}`;
+  const [saved] = useState(() => readLocal<{ text: string; contract: ResearchContract | null; name: string }>(key, { text: '', contract: null, name: '' }));
+  const [text, setText] = useState(saved.text);
+  const [contract, setContract] = useState(saved.contract);
+  const [name, setName] = useState(saved.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const alive = useRef(true);
+  const execution = useExecutionEnvironment();
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { writeLocal(key, { text, contract, name }); }, [key, text, contract, name]);
+  const ask = async () => {
+    setBusy(true); setError('');
+    try {
+      const result = await api.ask(text, { page: 'new-research' });
+      if (!alive.current) return;
+      if (result.action !== 'research') throw new Error(String(result.args.text ?? t('需要研究约定草稿')));
+      setContract(result.args);
+      if (!name) setName(`research-${Date.now()}`);
+    } catch (e) { if (alive.current) setError((e as Error).message); }
+    finally { if (alive.current) setBusy(false); }
+  };
+  const confirm = async () => {
+    if (!contract) return;
+    setBusy(true); setError('');
+    try {
+      const result = await api.confirmResearch(name, contract, execution.environment);
+      if (alive.current && result.run_id) { writeLocal(key, null); await openStartedRun(result.run_id); }
+    } catch (e) { if (alive.current) setError((e as Error).message); }
+    finally { if (alive.current) setBusy(false); }
+  };
+  return <div className="card form">
+    <h2>{t('新建研究')}</h2>
+    {error && <ErrorNote error={error} />}
+    <label>{t('研究目标')}<textarea rows={5} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
+    <button type="button" disabled={busy || !text.trim()} onClick={ask}>{t(busy ? '正在生成…' : '生成约定草稿')}</button>
+    {contract && <>
+      <ContractCard contract={contract} onChange={setContract} disabled={busy} />
+      <label>{t('运行 id')}<input value={name} disabled={busy} onChange={(e) => setName(e.target.value)} /></label>
+      <ExecutionEnvironmentPicker selection={execution} disabled={busy} />
+      <button type="button" className="primary" disabled={busy || !name.trim() || !execution.ready || !current?.connected} onClick={confirm}>{t('确认开始')}</button>
+    </>}
+  </div>;
+}
+
+export function ContractCard({ contract, onChange, disabled = false }: { contract: ResearchContract; onChange: (value: ResearchContract) => void; disabled?: boolean }) {
+  const t = useT();
+  const patch = (value: Partial<ResearchContract>) => onChange({ ...contract, ...value });
+  const gates = contract.targets.gates;
+  const updateGate = (i: number, value: Partial<ResearchContract['targets']['gates'][number]>) => patch({ targets: { ...contract.targets, gates: gates.map((g, n) => n === i ? { ...g, ...value } : g) } });
+  const checks = contract.targets.checks ?? [];
+  const updateCheck = (i: number, value: Record<string, unknown>) => patch({ targets: { ...contract.targets, checks: checks.map((g, n) => n === i ? { ...g, ...value } : g) } });
+  return <fieldset disabled={disabled} className="form">
+    <legend>{t('研究约定草稿')}</legend>
+    <label>{t('研究标题')}<input value={contract.title} onChange={(e) => patch({ title: e.target.value })} /></label>
+    <label>{t('研究目标')}<textarea value={contract.objective} onChange={(e) => patch({ objective: e.target.value })} /></label>
+    {gates.map((g, i) => {
+      const bound = g.max !== undefined ? 'max' : g.min !== undefined ? 'min' : 'max_worse';
+      return <div className="target-grid" key={i}>
+        <label>{t('指标或检查字段')}<input value={g.metric ?? `${g.check}.${g.field}`} onChange={(e) => updateGate(i, { metric: e.target.value })} /></label>
+        <label>{t('方向')}<select value={g.direction ?? (bound === 'min' ? 'higher' : 'lower')} onChange={(e) => updateGate(i, { direction: e.target.value as 'lower' | 'higher' })}><option value="lower">{t('越低越好')}</option><option value="higher">{t('越高越好')}</option></select></label>
+        <label>{t('期望值')}{bound === 'max_worse' ? <ChangeInput value={g.max_worse} onChange={(value) => updateGate(i, { max_worse: value })} /> : <input type="number" step="any" value={g[bound] ?? 0} onChange={(e) => updateGate(i, { [bound]: Number(e.target.value) })} />}</label>
+        <label>{t('可接受值')}{bound === 'max_worse' ? <ChangeInput value={g.acceptable} onChange={(value) => updateGate(i, { acceptable: value })} /> : <input type="number" step="any" value={g.acceptable ?? ''} onChange={(e) => updateGate(i, { acceptable: e.target.value === '' ? undefined : Number(e.target.value) })} />}</label>
+        <button type="button" onClick={() => patch({ targets: { ...contract.targets, gates: gates.filter((_, n) => n !== i) } })}>{t('移除门槛')}</button>
+      </div>;
+    })}
+    <button type="button" onClick={() => patch({ targets: { ...contract.targets, gates: [...gates, { metric: '', max_worse: 0, acceptable: 0 }] } })}>+ {t('添加验收指标')}</button>
+    {checks.map((g, i) => <div className="target-grid" key={i}>
+      <label>{t('检查')}<input value={String(g.check ?? '')} onChange={(e) => updateCheck(i, { check: e.target.value })} /></label>
+      <label>{t('字段')}<input value={String(g.field ?? '')} onChange={(e) => updateCheck(i, { field: e.target.value })} /></label>
+      <label>{t('上限或下限')}<select value={g.min !== undefined ? 'min' : 'max'} onChange={(e) => updateCheck(i, e.target.value === 'max' ? { min: undefined, max: g.min ?? 0 } : { max: undefined, min: g.max ?? 0 })}><option value="max">≤</option><option value="min">≥</option></select></label>
+      <label>{t('数值')}<input type="number" step="any" value={Number(g.min ?? g.max ?? 0)} onChange={(e) => updateCheck(i, { [g.min !== undefined ? 'min' : 'max']: Number(e.target.value) })} /></label>
+      <label className="inline"><input type="checkbox" checked={Boolean(g.stop)} onChange={(e) => updateCheck(i, { stop: e.target.checked })} />{t('不满足不训练')}</label>
+    </div>)}
+    <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
+    <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}
+      <input type="number" min={1} value={contract.budget[key] ?? ''} onChange={(e) => patch({ budget: { ...contract.budget, [key]: e.target.value ? Number(e.target.value) : undefined } })} /></label>)}</div>
+    <label>{t('审批方式')}<select value={contract.approval_mode} onChange={(e) => patch({ approval_mode: e.target.value as ResearchContract['approval_mode'] })}>
+      <option value="key_nodes">{t('关键节点审批')}</option><option value="stepwise">{t('逐步审批')}</option><option value="ai_takeover">{t('AI 接管')}</option>
+    </select></label>
+  </fieldset>;
+}

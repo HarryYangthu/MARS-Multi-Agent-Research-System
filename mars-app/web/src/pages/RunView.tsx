@@ -10,6 +10,7 @@ import {
   datasetsLabel, Hint, eventText } from '../components/ui';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
+import { ContextManifest } from '../components/ContextManifest';
 import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
 import EvolutionStory from '../components/EvolutionStory';
@@ -668,6 +669,7 @@ function RecordView({ runId, route, it }: { runId: string; route: string; it: It
       {checkLines(it.check_gates).length > 0 && (<><h3>{t('检查门槛')}</h3>
         <ul className="prose">{checkLines(it.check_gates).map((c) => <li key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</li>)}</ul></>)}
       {error && <ErrorNote error={error} />}
+      <ContextManifest runId={runId} family={route} iteration={it.iteration} />
       {data && (
         <details>
           <summary>{t('完整记录（实测证据与决策）')}</summary>

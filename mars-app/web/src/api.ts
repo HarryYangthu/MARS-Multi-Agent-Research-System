@@ -1,3 +1,12 @@
+export interface ResearchContract {
+  title: string; objective: string; constraints: string[];
+  targets: { gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number }[]; checks?: Record<string, unknown>[] };
+  budget: Record<string, unknown> & { hours?: number; evaluations?: number; tokens?: number };
+  approval_mode: 'key_nodes' | 'stepwise' | 'ai_takeover';
+}
+export interface Insight { id: string; body: string; scope: string; evidence: string[]; status: 'valid' | 'pending_review' | 'refuted'; disabled: boolean | number; user_edited: boolean | number; conditions: string; source: string }
+export interface ContextCall { id: string; context_manifest: string; details: { tag?: string; family?: string; iteration?: number }; created: number }
+export type DirectorResult = { action: 'research'; args: ResearchContract } | { action: 'task' | 'figure' | 'answer'; args: Record<string, unknown> };
 export type TaskState = 'running' | 'waiting_model' | 'awaiting_approval' | 'interrupted' | 'completed';
 export interface Task {
   id: string; kind: string; state: TaskState; running: boolean; params: Record<string, unknown>;
@@ -573,6 +582,13 @@ export async function openStartedRun(id: string): Promise<void> {
 }
 
 export const api = {
+  ask: (text: string, context: Record<string, unknown>) => post<DirectorResult>('/api/ask', { text, context }),
+  confirmResearch: (name: string, contract: ResearchContract, environment: ExecutionEnvironment) => post<{ path: string; run_id?: string }>('/api/director/confirm', { name, contract, start: true, environment }),
+  insights: () => request<Insight[]>('/api/insights'),
+  editInsight: (id: string, changes: Partial<Insight>) => put<Insight>(`/api/insights/${encodeURIComponent(id)}`, changes),
+  insightEvidence: (id: string) => request<Record<string, unknown>[]>(`/api/insights/${encodeURIComponent(id)}/evidence`),
+  contextCalls: () => request<ContextCall[]>('/api/archive/calls?limit=10000'),
+  callContext: (id: string) => request<Record<string, unknown>>(`/api/calls/${encodeURIComponent(id)}/context`),
   jobSettings: () => request<{ auto_resume: boolean }>('/api/job-settings'),
   saveJobSettings: (auto_resume: boolean) => put<{ auto_resume: boolean }>('/api/job-settings', { auto_resume }),
   resumeJob: (id: string) => post<Task>(`/api/jobs/${encodeURIComponent(id)}/resume`),

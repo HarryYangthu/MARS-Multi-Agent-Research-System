@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, type Artifact, type ArtifactPreview } from '../api';
-import { ErrorNote, Splitter, useSplit, Hint } from '../components/ui';
+import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { useT } from '../prefs';
+import { Insights } from '../components/Insights';
 
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
@@ -16,6 +17,8 @@ export function Files() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
+  const [tab, setTab] = useState('materials');
+  const [insightRevision, setInsightRevision] = useState(0);
   const viewer = useSplit('mars.files.viewer', 440, 300, () => Math.max(300, window.innerWidth - 690), 'after');
   const refresh = () => api.artifacts().then((data) => { setItems(data); setError(''); }, (e: Error) => setError(e.message));
   useEffect(() => { void refresh(); }, []);
@@ -36,7 +39,8 @@ export function Files() {
     return [...byRun.entries()];
   }, [filtered]);
   return <section className="library-page">
-    <div className="page-head"><h1>{t('产物库')}<Hint text="本项目所有运行的产物 · 只读，原文件保留在项目文件夹里" /></h1><button type="button" onClick={refresh}>{t('刷新')}</button></div>
+    <div className="page-head"><h1>{t('资料')}</h1><div className="pills"><button type="button" aria-pressed={tab === 'materials'} onClick={() => setTab('materials')}>{t('项目资料')}</button><button type="button" aria-pressed={tab === 'insights'} onClick={() => setTab('insights')}>{t('经验')}</button></div><button type="button" onClick={() => tab === 'insights' ? setInsightRevision((v) => v + 1) : refresh()}>{t('刷新')}</button></div>
+    {tab === 'insights' ? <Insights key={insightRevision} /> : <>
     {error && <ErrorNote error={error} />}
     <div className="library-filters"><div className="pills" role="group" aria-label={t('产物类型')}>{KINDS.map(([id, name]) =>
       <button type="button" key={id} className={kind === id ? 'on' : ''} aria-pressed={kind === id} onClick={() => { setKind(id); setSelected(''); }}>
@@ -69,6 +73,7 @@ export function Files() {
       <Splitter dragging={viewer.dragging} handle={viewer.handle} label="拖动调整查看器宽度，双击恢复" />
       <aside className="artifact-viewer">{current ? <ArtifactView key={current.id} item={current} /> : <p className="muted">{t('选择一项产物')}</p>}</aside>
     </div>}
+    </>}
   </section>;
 }
 

@@ -490,9 +490,3 @@ class Workspace:
             files.append((path, doc["kind"]))
         return files + [(self.base / name, "baseline_code") for name in self.cfg["repo"].get("context_files") or []
                         if (self.base / name).is_file()]
-
-    def baseline_code(self, limit: int = 60_000) -> str:
-        """The repository files the project marks as context (repo.context_files), for the models to read."""
-        parts = [f"### {name}\n{(self.base / name).read_text(encoding='utf-8', errors='replace')}"
-                 for name in self.cfg["repo"].get("context_files") or [] if (self.base / name).is_file()]
-        return "\n\n".join(parts)[:limit] or "（项目未在 repo.context_files 中声明需要阅读的基线代码文件）"
