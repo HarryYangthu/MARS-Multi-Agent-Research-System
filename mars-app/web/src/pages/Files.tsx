@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, type Artifact, type ArtifactPreview } from '../api';
-import { ErrorNote, Splitter, useSplit, Hint } from '../components/ui';
+import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { useT } from '../prefs';
+import { workbench, type Insight } from '../workbench';
+import { MermaidView, StructureView } from '../components/StructureView';
 
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
@@ -16,9 +18,11 @@ export function Files() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
+  const [insights, setInsights] = useState<Insight[]>([]);
   const viewer = useSplit('mars.files.viewer', 440, 300, () => Math.max(300, window.innerWidth - 690), 'after');
   const refresh = () => api.artifacts().then((data) => { setItems(data); setError(''); }, (e: Error) => setError(e.message));
   useEffect(() => { void refresh(); }, []);
+  useEffect(() => { workbench.insights().then(setInsights, (e: Error) => setError(e.message)); }, []);
   const filtered = useMemo(() => (items ?? []).filter((item) => (kind === 'all' || kind === item.kind)
     && (run === 'all' || run === item.run_id) && `${item.title} ${item.source} ${item.path}`.toLowerCase().includes(search.toLowerCase())), [items, kind, run, search]);
   const current = filtered.find((item) => item.id === selected) ?? null;
@@ -36,7 +40,8 @@ export function Files() {
     return [...byRun.entries()];
   }, [filtered]);
   return <section className="library-page">
-    <div className="page-head"><h1>{t('产物库')}<Hint text="本项目所有运行的产物 · 只读，原文件保留在项目文件夹里" /></h1><button type="button" onClick={refresh}>{t('刷新')}</button></div>
+    <div className="page-head"><h1>{t('资料')}</h1><button type="button" onClick={refresh}>{t('刷新')}</button></div>
+    <details className="card"><summary>{t('经验')} · {insights.length}</summary><div className="stack">{insights.map((insight) => <article key={insight.id}><strong>{t(insight.status)}</strong>{insight.disabled ? <span className="tag">{t('已停用')}</span> : null}<p>{insight.body}</p><span>{insight.scope}</span><div className="actions">{insight.evidence.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id}</a>)}</div></article>)}</div></details>
     {error && <ErrorNote error={error} />}
     <div className="library-filters"><div className="pills" role="group" aria-label={t('产物类型')}>{KINDS.map(([id, name]) =>
       <button type="button" key={id} className={kind === id ? 'on' : ''} aria-pressed={kind === id} onClick={() => { setKind(id); setSelected(''); }}>
@@ -103,6 +108,9 @@ function ArtifactView({ item }: { item: Artifact }) {
     {error && <ErrorNote error={error} />}
     {!preview && !error && <p className="muted">{t('正在读取…')}</p>}
     {preview?.format === 'image' && <a href={api.artifactUrl(item.id)} target="_blank" rel="noreferrer"><img className="artifact-image" src={api.artifactUrl(item.id)} alt={item.title} /></a>}
+    {preview?.format === 'pdf' && <iframe className="pdf-preview" title={item.title} src={api.artifactUrl(item.id)} />}
+    {preview?.format === 'mermaid' && <MermaidView text={preview.text ?? ''} />}
+    {preview?.format === 'structure' && <StructureView item={item} />}
     {preview?.format === 'markdown' && <div className="markdown artifact-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.text ?? ''}</ReactMarkdown></div>}
     {preview?.format === 'text' && <pre className="code-block artifact-text">{preview.text}</pre>}
     {preview?.format === 'diff' && <div className="stack">{preview.diff?.files.map((file) => <details key={file.path} open><summary className="mono">{file.path}</summary><pre className="diff">{file.patch.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line || ' '}</span>)}</pre>{file.truncated && <span className="small muted">{t('此文件差异较长，预览已截断。')}</span>}</details>)}</div>}

@@ -470,6 +470,65 @@ def version() -> str:
     return current_version()
 
 
+def figures(*, project_root: str | Path | None = None) -> builtins.list[dict]:
+    from mars.figures import listing
+    return listing(_scope(project_root).root)
+
+
+def figure(id: str, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import load
+    return load(id, _scope(project_root).root)
+
+
+def save_figure(spec: dict, id: str | None = None, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import save
+    return save(spec, _scope(project_root).root, id)
+
+
+def figure_data(spec: dict, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import prepare
+    return prepare(spec, _scope(project_root).root)
+
+
+def figure_export(id: str, format: str, *, project_root: str | Path | None = None) -> str:
+    from mars import figures as charts
+    root = _scope(project_root).root
+    spec = charts.load(id, root)
+    if format == 'csv':
+        return charts.csv_data(spec, root)
+    output = charts._path(id, root, '.' + format)
+    import uuid
+    temporary = output.with_name(f'.{id}.{uuid.uuid4().hex}.{format}')
+    try:
+        charts.render(spec, root, temporary)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(output)
+
+
+def figure_preset(kind: str, experiments: builtins.list[str], x: str | None = None, y: str | None = None,
+                  *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import preset
+    return preset(kind, experiments, _scope(project_root).root, x, y)
+
+
+def correlate(columns: builtins.list[str] | None = None, sources: builtins.list[dict] | None = None,
+              filters: dict | None = None, *, project_root: str | Path | None = None) -> dict:
+    from mars.figures import correlate as analyze
+    return analyze(columns, sources, filters=filters, project_root=_scope(project_root).root)
+
+
+def resolve_figure(name: str, *, project_root: str | Path | None = None) -> builtins.list[dict]:
+    from mars.figures import resolve
+    return resolve(name, _scope(project_root).root)
+
+
+def save_derived(name: str, values: dict, provenance: dict, *, project_root: str | Path | None = None) -> None:
+    from mars.store import Store
+    Store(_scope(project_root).root).save_derived(name, values, provenance)
+
+
 def execution_environments(*, project_root: str | Path | None = None) -> dict[str, Any]:
     """Safe execution choices for CLI/app clients; contains no host addresses or credentials."""
     found = inspect_project(_scope(project_root).root)

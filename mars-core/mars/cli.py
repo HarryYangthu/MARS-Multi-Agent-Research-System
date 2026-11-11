@@ -209,6 +209,19 @@ def kb(ctx: typer.Context, query: str, k: int = 6) -> None:
         typer.echo(f"{chunk['id']} [{chunk['kind']}] {Path(chunk['source']).name} · {chunk['title']}\n  {chunk['text'][:200]}\n")
 
 
+@app.command()
+def plot(ctx: typer.Context, spec: Path, output: Path = typer.Option(None, '--output', '-o'),
+         json_: bool = typer.Option(False, '--json')) -> None:
+    """Render a project figure description as png, svg or pdf."""
+    from mars.figures import render, save
+    root = _scope(ctx).root
+    description = json.loads(_given(ctx, spec).read_text(encoding='utf-8'))
+    saved = save(description, root)
+    destination = _given(ctx, output) if output else root / 'runs/figures' / (saved['id'] + '.png')
+    path = render(description, root, destination)
+    typer.echo(json.dumps({'id': saved['id'], 'path': str(path)}, ensure_ascii=False) if json_ else str(path))
+
+
 @app.command('import')
 def import_(ctx: typer.Context, path: Path, map_: list[str] = typer.Option([], '--map', help='来源列=指标名'),
             json_: bool = typer.Option(False, '--json')) -> None:

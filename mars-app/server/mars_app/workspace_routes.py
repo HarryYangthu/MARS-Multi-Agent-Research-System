@@ -160,6 +160,13 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     @router.get("/artifacts/{aid}/preview")
     def artifact_preview(aid: str):
         item = library.find(entries(), aid)
+        if item['extension'] == '.drawio':
+            path = Path(item['path'])
+            names = [str(path.with_suffix(suffix)) for suffix in ('.svg', '.pdf')]
+            names += [str(path) + suffix for suffix in ('.svg', '.pdf')]
+            preview = next((row for name in names for row in entries() if row['path'] == name), None)
+            return {'format': 'structure', 'preview_id': preview['id'] if preview else None,
+                    'preview_format': 'pdf' if preview and preview['extension'] == '.pdf' else 'image'}
         if item["virtual"]:
             diff = api().iteration_diff(item["run_id"], item["route"], item["iteration"])
             return {"format": "diff", "diff": diff}

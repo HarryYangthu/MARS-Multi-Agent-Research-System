@@ -13,5 +13,5 @@ export function TaskBadge({ state }: { state: TaskState }) {
 
 export function taskHref(task: Task): string {
   if (task.kind === 'verify' || task.kind === 'hpo') return `#/${task.kind}/${encodeURIComponent(task.id)}`;
-  return task.params.run_id ? `#/runs/${encodeURIComponent(String(task.params.run_id))}` : '#/compute';
+  return task.params.run_id ? `#/runs/${encodeURIComponent(String(task.params.run_id))}` : `#/jobs/${encodeURIComponent(task.id)}`;
 }

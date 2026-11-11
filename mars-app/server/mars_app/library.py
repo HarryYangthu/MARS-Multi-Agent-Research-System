@@ -17,7 +17,7 @@ LABELS = {"contract": "研究约定", "report": "内核报告", "analysis": "分
           "ranking": "排序", "handoff": "交接包", "user_proposal": "用户方案", "routes_final": "路线终态",
           "record": "本轮记录", "diff": "代码差异", "codingagent_summary": "编码过程摘要", "notes": "留言", "followups": "补充实验"}
 STAGES = {"baseline_": "基线 · ", "screen": "筛选", "verify": "完整验收", "quick": "快速训练"}
-EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg", ".webp", ".npz", ".md", ".txt", ".json", ".yaml", ".yml", ".docx", ".pptx", ".xlsx", ".csv", ".pdf"}
+EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg", ".webp", ".npz", ".md", ".txt", ".json", ".yaml", ".yml", ".docx", ".pptx", ".xlsx", ".csv", ".pdf", ".mmd", ".mermaid", ".drawio"}
 
 
 def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
@@ -74,6 +74,10 @@ def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
         for path in reports.rglob("*"):
             relative = path.relative_to(reports)
             add(path, reports, relative.parts[0] if len(relative.parts) > 1 else "", "reports")
+    context = runs.parent / 'context'
+    if context.is_dir() and context.resolve().is_relative_to(runs.parent.resolve()):
+        for path in context.rglob('*'):
+            add(path, context, '', 'context')
     return sorted(items, key=lambda item: item["modified"], reverse=True)
 
 
@@ -88,7 +92,9 @@ def preview(item: dict[str, Any]) -> dict[str, Any]:
     path = Path(item["path"])
     if item["kind"] == "fig":
         return {"format": "image"}
-    if item["extension"] in {".pdf", ".docx", ".pptx", ".xlsx"}:
+    if item['extension'] == '.pdf':
+        return {'format': 'pdf'}
+    if item["extension"] in {".docx", ".pptx", ".xlsx"}:
         return {"format": "download", "text": "请下载或用系统应用打开此文件。"}
     limit = 256 * 1024
     raw = path.read_bytes()[:limit + 1]
@@ -98,7 +104,8 @@ def preview(item: dict[str, Any]) -> dict[str, Any]:
             text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
         except ValueError:
             pass
-    return {"format": "markdown" if item["extension"] == ".md" else "text", "text": text, "truncated": len(raw) > limit}
+    format = 'mermaid' if item['extension'] in {'.mmd', '.mermaid'} else 'markdown' if item['extension'] == '.md' else 'text'
+    return {"format": format, "text": text, "truncated": len(raw) > limit}
 
 
 def overview(runs: Path, datasets: list[str] | None = None) -> dict[str, Any]:
