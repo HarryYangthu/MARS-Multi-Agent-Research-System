@@ -4,6 +4,7 @@ import { needsAttention, useInbox } from '../activity';
 import { AlertList, ErrorNote, KindBadge, RouteBadge, StateBadge, alertDetail, Hint, eventText } from '../components/ui';
 import { readLocal, useProjects, visitKey, writeLocal, type Visit } from '../projects';
 import { useT } from '../prefs';
+import { TaskInbox } from '../components/TaskInbox';
 import { MODEL_LABEL, useModelStatus, type ModelState } from '../modelStatus';
 
 /** Project home: attention and changes first, with real artifact counts beside the research activity. */
@@ -12,6 +13,7 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
   const { current } = useProjects();
   const { items, dismiss } = useInbox(runs);
   const [filter, setFilter] = useState('all');
+  const [taskCount, setTaskCount] = useState(0);
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [query, setQuery] = useState('');
@@ -41,15 +43,16 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
           <strong className="mono">{previous.id}{visit.route ? ` · ${visit.route} · ${t('第 {k} 轮', { k: visit.iteration })}` : ''}</strong>
           <span className="small muted">{previous.events > visit.events ? t('之后新增 {n} 条事件', { n: previous.events - visit.events }) : t('暂时没有新的事件')}</span></div>
           <a className="button" href={`#/runs/${encodeURIComponent(previous.id)}${visit.route ? `?route=${encodeURIComponent(visit.route)}&iteration=${visit.iteration}&viewer=${visit.viewer ?? 'eval'}` : ''}`}>{t('继续')} →</a></div>}
-        {!fresh && !demo && <section className="stack" style={{ gap: 10 }}>
-          <div className="section-head"><h2>{t('待处理')} <span className="muted">· {items.length}</span></h2>
+        {!demo && <section className="stack" style={{ gap: 10 }}>
+          <div className="section-head"><h2>{t('待处理')} <span className="muted">· {items.length + taskCount}</span></h2>
             <div className="pills" role="group" aria-label={t('收件箱筛选')}>{[['all', '全部'], ['approval', '待确认'], ['result', '新结果'], ['error', '异常']].map(([id, name]) => <button type="button" key={id} aria-pressed={filter === id} className={filter === id ? 'on' : ''} onClick={() => setFilter(id)}>{t(name)}</button>)}</div></div>
+          {current?.connected && <TaskInbox filter={filter} onCount={setTaskCount} />}
           <div className="inbox">{shown.map((item) => <div key={item.key} className="inbox-row">
             <span className={`badge tone-${item.kind === 'approval' ? 'wait' : item.kind === 'error' ? 'warn' : 'info'}`}>{t(item.kind === 'approval' ? '◆ 待确认' : item.kind === 'error' ? '△ 异常' : '● 新结果')}</span>
             <div className="inbox-body"><strong className="mono">{item.run.id}</strong><span className="small">{item.kind === 'approval' ? item.run.title : item.kind === 'error' && item.run.alerts[0] ? alertDetail(item.run.alerts[0], t) : item.message}</span><span className="muted small">{item.at}</span>
               <a href={`#/runs/${encodeURIComponent(item.run.id)}`}>{t(item.kind === 'approval' ? '去确认' : '在工作台查看')} →</a></div>
             <button type="button" className="icon-button" title={t('标记已处理')} aria-label={t('标记 {id} 已处理', { id: item.run.id })} onClick={() => dismiss(item.key)}>✓</button>
-          </div>)}{shown.length === 0 && <div className="inbox-empty">{t(items.length === 0 ? '暂无待处理事项' : '这一类暂时没有事项')}</div>}</div>
+          </div>)}{shown.length === 0 && (taskCount === 0 || !['all', 'error'].includes(filter)) && <div className="inbox-empty">{t(items.length === 0 ? '暂无待处理事项' : '这一类暂时没有事项')}</div>}</div>
         </section>}
         {!fresh && !demo && <section className="stack" style={{ gap: 10 }}><h2>{t('进行中')} <span className="muted">· {active.length}</span></h2>
           {active.map((run) => <RunCard key={run.id} run={run} />)}

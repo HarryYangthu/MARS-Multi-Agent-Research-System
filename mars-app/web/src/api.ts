@@ -1,3 +1,9 @@
+export type TaskState = 'running' | 'waiting_model' | 'awaiting_approval' | 'interrupted' | 'completed';
+export interface Task {
+  id: string; kind: string; state: TaskState; running: boolean; params: Record<string, unknown>;
+  current_step: string | null; completed_steps: string[]; error: string | null; result_level: string | null;
+}
+
 export type RunState = 'running' | 'finished' | 'waiting_approval' | 'stopped' | 'new';
 
 export interface EventItem {
@@ -22,6 +28,8 @@ export interface RunSummary {
   id: string;
   title: string;
   task_id: string;
+  task_state?: TaskState;
+  task_error?: string | null;
   state: RunState;
   kind: string;
   alerts: RunAlert[];
@@ -117,8 +125,9 @@ export interface CoreJob {
 }
 
 export interface Jobs {
+  tasks: Task[];
   core: CoreJob[];
-  app: { kind: 'hpo' | 'verify'; id: string; title: string; state: string; counts?: Record<string, number> }[];
+  app: { kind: string; id: string; title: string; state: TaskState; run_id?: string; counts?: Record<string, number> }[];
   core_error: string | null;
   max_parallel: number;
   usage: { input_tokens: number; output_tokens: number; cached_tokens: number; known_calls: number; unknown_calls: number };
@@ -327,7 +336,7 @@ export interface HpoTrial {
   seconds: number | null;
 }
 
-export type HpoState = 'running' | 'stopping' | 'paused' | 'finished';
+export type HpoState = TaskState;
 
 export interface HpoSummary {
   id: string;
@@ -339,6 +348,7 @@ export interface HpoSummary {
 }
 
 export interface HpoDetail extends HpoSummary {
+  error?: string | null;
   running: boolean;
   stopping: boolean;
   reference: { datasets?: Record<string, EvalSummary>; value?: number | null; error?: string } | null;
@@ -379,6 +389,8 @@ export interface VerifySummary {
   title: string;
   run_id: string;
   stage: VerifyStage;
+  state: TaskState;
+  result_level?: string | null;
   running: boolean;
   datasets: string[];
   steps: number;
@@ -538,6 +550,9 @@ export async function openStartedRun(id: string): Promise<void> {
 }
 
 export const api = {
+  jobSettings: () => request<{ auto_resume: boolean }>('/api/job-settings'),
+  saveJobSettings: (auto_resume: boolean) => put<{ auto_resume: boolean }>('/api/job-settings', { auto_resume }),
+  resumeJob: (id: string) => post<Task>(`/api/jobs/${encodeURIComponent(id)}/resume`),
   executionEnvironments: () => request<{ options: ExecutionOption[] }>('/api/execution-environments'),
   health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; version?: string; error: string | null }>('/api/health'),
   runs: () => request<RunSummary[]>('/api/runs'),

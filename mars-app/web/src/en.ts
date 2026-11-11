@@ -1,5 +1,13 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '等待模型': 'Waiting for model',
+  '等你确认': 'Awaiting your confirmation',
+  '已中断可继续': 'Interrupted, resumable',
+  '启动时自动继续': 'Resume automatically on startup',
+  '停止验证？检查点和已完成的评测会保留。': 'Stop verification? Checkpoints and completed evaluations will be saved.',
+  '继续验证？将从未完成的步骤继续。': 'Resume verification from the remaining steps?',
+  '停止寻优？检查点和已完成的评测会保留。': 'Stop search? Checkpoints and completed evaluations will be saved.',
+
   "服务地址": "Service URL",
   "未检测": "Not tested",
   "正在检查模型连接与调用能力…": "Checking model connectivity and capabilities…",

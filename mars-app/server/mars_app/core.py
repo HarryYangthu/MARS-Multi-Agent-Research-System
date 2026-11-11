@@ -12,7 +12,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-SUPPORTED_API_VERSIONS = {3}  # 3: projects only; metrics, checks and gates declared by the project
+SUPPORTED_API_VERSIONS = {4}  # 4: durable tasks and the project experiment archive
 
 
 class CoreUnavailable(RuntimeError):

@@ -93,9 +93,22 @@ class Launcher:
             raise ValueError(f"项目中没有研究约定 {name}")
         return path
 
-    def log_tail(self, run_id: str, max_bytes: int = 20000) -> str:
-        path = self.settings.runs_dir / f"{run_id}.log"  # where mars.api sends the CLI output
-        return path.read_bytes()[-max_bytes:].decode(errors="replace") if path.exists() else ""
+    def log_tail(self, run_id: str, max_bytes: int = 20000, runs_dir: Path | None = None) -> str:
+        root = runs_dir or self.settings.runs_dir
+        if not RUN_ID.fullmatch(run_id):
+            raise ValueError("无效的运行 ID")
+        link = root / run_id / "job_id"
+        path = root / f"{run_id}.log"
+        if link.is_file():
+            if not link.resolve().is_relative_to(root.resolve()):
+                raise ValueError("任务链接越过运行目录")
+            job_id = link.read_text(encoding="utf-8").strip()
+            if not RUN_ID.fullmatch(job_id):
+                raise ValueError("无效的任务 ID")
+            path = root / "jobs" / job_id / "log.txt"
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError("日志链接越过运行目录")
+        return path.read_bytes()[-max_bytes:].decode(errors="replace") if path.is_file() else ""
 
     def templates(self, directory: Path) -> list[dict[str, Any]]:
         """Research contracts of the selected project (its tasks/ folder): the ones it ships and the ones saved here."""

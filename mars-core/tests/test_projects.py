@@ -26,7 +26,7 @@ def test_public_scope_signatures() -> None:
     names = ("start_run", "start_refine", "implement", "resume", "stop", "stop_route", "list_runs", "status", "events",
              "implementation", "route_summaries", "iteration_diff", "codingagent_summary", "baseline_dir", "search_space",
              "evaluate", "execution_environments", "active_jobs", "steps_per_epoch")
-    assert api.API_VERSION == 3
+    assert api.API_VERSION == 4
     for name in names:
         parameter = inspect.signature(getattr(api, name)).parameters["project_root"]
         assert parameter.default is None and parameter.kind is inspect.Parameter.KEYWORD_ONLY

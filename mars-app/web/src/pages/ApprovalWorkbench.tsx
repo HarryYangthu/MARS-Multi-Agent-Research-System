@@ -1,3 +1,4 @@
+import { TaskBadge } from '../components/TaskBadge';
 import { useEffect, useState } from 'react';
 import { api, type Approval, type ApprovalCandidate, type RunDetail } from '../api';
 import { ErrorNote, KindBadge, Splitter, StateBadge, num, scoreText, useSplit, Hint } from '../components/ui';
@@ -53,7 +54,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
   return <div className="workbench approval-workbench" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${viewer.width}px` }}>
     <div className="wb-main stack">
       <a className="back-link" href="#/">← {t('返回首页')}</a>
-      <div className="wb-meta"><strong className="mono">{run.id}</strong><KindBadge kind={run.kind} /><StateBadge state={run.state} /></div>
+      <div className="wb-meta"><strong className="mono">{run.id}</strong><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}</div>
       <h1 className="wb-title">{run.title}</h1>
       {error && <ErrorNote error={error} />}
       {pending && <div className="note note-warn"><strong>{t('研究暂停，等你确认进入进化的方案。')}</strong><Hint text="确认之前不会开始编码和 GPU 训练。" /></div>}

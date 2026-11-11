@@ -275,7 +275,7 @@ class CodingAgentSession:
         self.process = await asyncio.create_subprocess_exec(
             *sandbox, *resolve_command(), "app-server", cwd=self.workdir, env=env, limit=64 * 1024 * 1024,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            start_new_session=True)
+            start_new_session=not bool(os.environ.get("MARS_JOB_DIR")))
         asyncio.create_task(self._read())
         asyncio.create_task(self._drain_stderr())
         await self.call("runtime/capabilities", {})
@@ -416,7 +416,10 @@ class CodingAgentSession:
             subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], capture_output=True)
         else:
             with suppress(ProcessLookupError):
-                os.killpg(self.process.pid, sig)
+                if os.getpgid(self.process.pid) == self.process.pid:
+                    os.killpg(self.process.pid, sig)
+                else:
+                    os.kill(self.process.pid, sig)
 
 
 def _session_id(result: Any) -> str:

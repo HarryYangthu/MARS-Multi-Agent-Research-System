@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal
 
@@ -15,13 +16,20 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library
+from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
 
 settings = Settings.from_env()
 launcher = Launcher(settings)
-app = FastAPI(title="MARS App", version="0.3.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(job_routes.scan, project_store, _api_for,
+                            job_routes.preferences(settings.data_dir / "job-settings.json")["auto_resume"])
+    yield
+
+
+app = FastAPI(title="MARS App", version="0.3.0", lifespan=lifespan)
 project_store = projects.ProjectStore(settings.data_dir, settings.core_root)
 
 
@@ -75,7 +83,7 @@ async def project_scope(request: Request, call_next):
     try:
         if project.get("demo") and request.method not in ("GET", "HEAD") and request.url.path.startswith("/api/"):
             return JSONResponse({"detail": "演示项目只读：可以查看结果，不能启动或修改。"}, status_code=403)
-        if not project["connected"] and request.url.path.startswith(("/api/runs", "/api/refine", "/api/hpo", "/api/verify")) \
+        if not project["connected"] and request.url.path.startswith(("/api/runs", "/api/refine", "/api/hpo", "/api/verify", "/api/jobs/")) \
                 and (request.method not in ("GET", "HEAD") or request.url.path.startswith(("/api/hpo", "/api/verify"))):
             return JSONResponse({"detail": "此项目尚未连接可执行的内核工作区，可以保存设置和浏览产物；当前内核尚未提供独立项目运行接口。"}, status_code=409)
         return await call_next(request)
@@ -143,14 +151,16 @@ def _core_supports_projects() -> bool:
         return False
 
 
+app.include_router(job_routes.routes(_api, settings.data_dir / "job-settings.json"))
+
+
 project_store.supports_projects = _core_supports_projects
 if os.environ.get("MARS_DEMO_PROJECT"):  # the installer's read-only demo project (real results, no repo or data needed)
     project_store.register(os.environ["MARS_DEMO_PROJECT"])
 if os.environ.get("MARS_DEFAULT_PROJECT"):
     project_store.register(os.environ["MARS_DEFAULT_PROJECT"])
 
-# Searches and simulation checks live with their project: <project>/hpo/<id>, <project>/verify/<id>;
-# the core's default workspace keeps them in the app's data folder.
+# Managers only submit core tasks and read views. Older app directories remain readable.
 _managers: dict[tuple[str, str], Any] = {}
 
 
@@ -159,8 +169,8 @@ def _manager(kind: str) -> Any:
     key = (kind, root or "")
     if key not in _managers:
         base = Path(root) if root else settings.data_dir
-        _managers[key] = (hpo.HpoManager(base / "hpo", _api_for) if kind == "hpo"
-                          else verify.VerifyManager(base / "verify", Path(root) / "runs" if root else settings.runs_dir, _api_for))
+        _managers[key] = (hpo.HpoManager(base / "hpo", _api_for, root) if kind == "hpo"
+                          else verify.VerifyManager(base / "verify", Path(root) / "runs" if root else settings.runs_dir, _api_for, root))
     return _managers[key]
 
 
@@ -429,7 +439,7 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
     """What is computing now: the core's registered jobs (training / coding) plus this app's own searches and
     verifications. remote_progress reads remote training progress over ssh (~1 s), so callers ask for it on demand."""
     if not _connected():
-        return {"core": [], "app": [], "core_error": None, "max_parallel": gpu.MAX_PARALLEL, **library.compute_summary(_runs_root())}
+        return {"tasks": [], "core": [], "app": [], "core_error": None, "max_parallel": gpu.MAX_PARALLEL, **library.compute_summary(_runs_root())}
     api = _api()
     try:
         core_jobs = list(api.active_jobs(remote_progress=remote_progress))
@@ -437,11 +447,10 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
         core_jobs, core_error = [], str(error)
     else:
         core_error = None
-    app_jobs = [{"kind": "hpo", "id": s["id"], "title": s["spec"].get("title", ""), "state": s["state"],
-                 "counts": s["counts"]} for s in _manager('hpo').list() if s["state"] in ("running", "stopping")]
-    app_jobs += [{"kind": "verify", "id": v["id"], "title": v["title"], "state": v["stage"]}
-                 for v in _manager('verify').list() if v["running"]]
-    return {"core": core_jobs, "app": app_jobs, "core_error": core_error, "max_parallel": gpu.MAX_PARALLEL,
+    tasks = api.list()
+    app_jobs = [{"kind": task["kind"], "id": task["id"], "title": task["params"].get("title", ""),
+                 "state": task["state"], "run_id": task["params"].get("run_id")} for task in tasks if task["state"] in ("running", "waiting_model")]
+    return {"tasks": tasks, "core": core_jobs, "app": app_jobs, "core_error": core_error, "max_parallel": gpu.MAX_PARALLEL,
             **library.compute_summary(_runs_root())}
 
 
@@ -464,8 +473,7 @@ def report(run_id: str) -> str:
 @app.get("/api/runs/{run_id}/log", response_class=PlainTextResponse)
 def run_log(run_id: str) -> str:
     _run_dir(run_id)
-    path = _runs_root() / f"{run_id}.log"
-    return path.read_bytes()[-20000:].decode(errors="replace") if path.is_file() else ""
+    return launcher.log_tail(run_id, runs_dir=_runs_root())
 
 
 @app.get("/api/runs/{run_id}/export/{fmt}")
