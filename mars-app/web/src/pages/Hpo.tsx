@@ -1,20 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoState, type HpoSummary, type SearchKey } from '../api';
+import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoSummary, type SearchKey } from '../api';
 import { ErrorNote, Hint, datasetNames, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
+import { TaskBadge } from '../components/TaskBadge';
 import { useProjects } from '../projects';
 import { useConfirm } from '../components/Confirm';
 import { StepsInput } from '../components/StepsInput';
 
-const STATE_LABEL: Record<HpoState, string> = { running: '进行中', stopping: '正在停止', paused: '已暂停', finished: '已完成' };
-const STATE_CLASS: Record<HpoState, string> = { running: 'state-running', stopping: 'state-waiting_approval', paused: '', finished: 'state-finished' };
 const TRIAL_LABEL: Record<string, string> = { complete: '完成', fail: '失败', running: '训练中', interrupted: '中断', waiting: '排队', pruned: '剪枝' };
-
-function HpoBadge({ state }: { state: HpoState }) {
-  const t = useT();
-  return <span className={`badge ${STATE_CLASS[state]}`}>{t(STATE_LABEL[state])}</span>;
-}
 
 function value(v: unknown): string {
   if (typeof v === 'number') return Number.isInteger(v) ? String(v) : Math.abs(v) < 1e-3 || Math.abs(v) >= 1e4 ? v.toExponential(2) : String(+v.toPrecision(4));
@@ -68,7 +62,7 @@ export function HpoList() {
                 <tr key={s.id} className="clickable" onClick={() => (window.location.hash = `#/hpo/${s.id}`)}>
                   <td><strong>{s.spec.title || s.id}</strong><div className="muted small mono">{s.id}</div></td>
                   <td>{s.spec.target.label || s.spec.target.kind}<div className="muted small">{datasetNames(s.spec.datasets)} · {s.spec.steps ? t('{n} 步', { n: s.spec.steps }) : t('完整预算')}</div></td>
-                  <td><HpoBadge state={s.state} /></td>
+                  <td><TaskBadge state={s.state} /></td>
                   <td className="num">{s.counts.complete + s.counts.fail} / {s.spec.n_trials}{s.counts.fail > 0 && <span className="muted">{t('（失败 {n}）', { n: s.counts.fail })}</span>}</td>
                   <td className="num">{s.best ? num(s.best.value, 4) : '—'}</td>
                   <td className="num">{delta(s.best_gain)}</td>
@@ -292,7 +286,7 @@ export function HpoView({ id }: { id: string }) {
 
   const control = async (action: 'stop' | 'resume') => {
     const prompt = action === 'stop'
-      ? t('停止寻优？已经开始训练的试验会跑完，之后不再开始新的试验；可以随时继续。')
+      ? t('停止寻优？检查点和已完成的评测会保留。')
       : t('继续寻优？会接着跑完剩余的试验次数。');
     if (!(await confirm(prompt))) return;
     setBusy(true);
@@ -313,7 +307,7 @@ export function HpoView({ id }: { id: string }) {
         <div>
           <h1>{spec.title || id}</h1>
           <div className="wb-meta">
-            <HpoBadge state={study.state} />
+            <TaskBadge state={study.state} />
             <span>{spec.target.label}</span>
             <span>{datasetNames(spec.datasets)}</span>
             <span>{spec.steps ? t('{n} 步', { n: spec.steps }) : t('完整预算')}</span>
@@ -322,14 +316,12 @@ export function HpoView({ id }: { id: string }) {
           </div>
         </div>
         <div className="actions">
-          {study.state === 'running' && !demo && <button disabled={busy} onClick={() => control('stop')}>{t('停止')}</button>}
-          {study.state === 'paused' && !demo && <button className="primary" disabled={busy} onClick={() => control('resume')}>{t('继续')}</button>}
+          {study.running && !demo && <button disabled={busy} onClick={() => control('stop')}>{t('停止')}</button>}
+          {study.state === 'interrupted' && !demo && <button className="primary" disabled={busy} onClick={() => control('resume')}>{t('继续')}</button>}
         </div>
       </div>
       {error && <ErrorNote error={error} />}
-      {study.state === 'paused' && study.counts.interrupted > 0 && (
-        <div className="alert alert-warn">{t('有 {n} 次试验因应用重启被中断，不计入次数；点“继续”会补跑。', { n: study.counts.interrupted })}</div>
-      )}
+      {study.error && <ErrorNote error={study.error} />}
       <div className="stat-grid">
         <div className="card stat">
           <span className="muted small">{t('进度')}</span>

@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 import typer
-from langgraph.types import Command
 
 from mars import osutil
-from mars.run import ROOT, Run
+from mars.run import Run
 from mars.project import Scope, resolve_path
 
 app = typer.Typer(add_completion=False, help="MARS 最小核心：Step1 提方案 + Step2 Evolve")
@@ -19,13 +17,12 @@ app = typer.Typer(add_completion=False, help="MARS 最小核心：Step1 提方�
 @app.callback()
 def main(ctx: typer.Context,
          environment: str = typer.Option(None, "--environment", "--env", help="训练执行位置：local（本地）/ remote（远程 GPU）；放在子命令前"),
-         project: Path = typer.Option(None, "--project", "--project-root", help="独立项目根目录；放在子命令前"),
-         prepared: bool = typer.Option(False, "--prepared", hidden=True)) -> None:
+         project: Path = typer.Option(None, "--project", "--project-root", help="独立项目根目录；放在子命令前")) -> None:
     if environment is not None:
         if environment not in ("local", "remote"):
             raise typer.BadParameter("请选择 local 或 remote", param_hint="--environment")
     ctx.obj = {"project_root": project.expanduser().resolve() if project is not None else None,
-               "environment": environment, "prepared": prepared}
+               "environment": environment}
 
 
 def _given(ctx: typer.Context, path: Path) -> Path:
@@ -68,7 +65,8 @@ def _lock(run_dir: Path):
     return handle
 
 
-def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, environment: str | None = None) -> None:
+def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, environment: str | None = None,
+            initial: dict | None = None) -> dict:
     if os.name == "nt":  # keep Windows awake during multi-hour runs (bin/mars uses caffeinate on macOS)
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
@@ -80,7 +78,22 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
         graph, connection = build(run_dir)
         thread = run_dir.name  # each run has its own checkpoint file, so the run id is unique; no absolute path (folders move)
         config = {"configurable": {"thread_id": thread, "run_dir": str(run_dir), "project_root": str(project_root) if project_root else None, "environment": environment}, "recursion_limit": 500}
-        result = graph.invoke(payload, config)
+        if payload is None and not graph.get_state(config).values:
+            payload = initial or {"round": 0}
+        from mars import jobs
+        for update in graph.stream(payload, config, stream_mode="updates"):
+            for node in update:
+                if node.startswith("__"):
+                    continue
+                snapshot = graph.get_state(config)
+                path = jobs.current_directory()
+                if path:
+                    name = f"research/{snapshot.metadata['step']}/{node}"
+                    with jobs.edit(path) as data:
+                        if name not in data["completed_steps"]:
+                            data["completed_steps"].append(name)
+                        data["current_step"] = ",".join(snapshot.next) or node
+        result = graph.get_state(config).values
         pending = graph.get_state(config).tasks
         interrupts = [i.value for t in pending for i in (t.interrupts or [])]
         if interrupts:
@@ -89,6 +102,7 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
             typer.echo(f"\n确认后运行：mars resume {run_dir.name} --approve {','.join(ids[:2])}")
         else:
             typer.echo(f"\n结束：{result.get('outcome')}；报告：{run_dir / 'report.md'}")
+        return result
     finally:
         if connection:
             connection.close()
@@ -99,76 +113,36 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
 def run(ctx: typer.Context, task: Path, run_id: str = typer.Option("", help="默认使用时间戳"),
         auto_approve: bool = typer.Option(False, help="按评审排序自动进入 Step2（不等待人工确认）")) -> None:
     """从研究约定启动一次完整研究。"""
-    run_id = run_id or time.strftime("%Y%m%d-%H%M%S") + "-" + task.stem
-    run_dir = _scope(ctx).run(run_id)
-    if (run_dir / "contract.yaml").exists() and not ctx.obj["prepared"]:
-        raise SystemExit(f"运行 {run_id} 已存在；继续请用 mars resume {run_id}，新研究请换一个 run-id")
-    Run.open(run_dir, _given(ctx, task), project_root=ctx.obj["project_root"], environment=ctx.obj["environment"])
-    typer.echo(f"运行目录：{run_dir}")
-    _invoke(run_dir, {"round": 0, "auto_approve": auto_approve}, ctx.obj["project_root"], ctx.obj["environment"])
+    from mars import api
+    typer.echo(api.start_run(_given(ctx, task), run_id, auto_approve, ctx.obj["environment"],
+                            project_root=ctx.obj["project_root"]))
 
 
 @app.command()
-def resume(ctx: typer.Context, run_id: str, approve: str = typer.Option("", help="逗号分隔的方案 id，用于回答人工确认")) -> None:
-    """从检查点继续（中断、崩溃或人工确认之后）。"""
-    run_dir = _scope(ctx).run(run_id)
-    if not (run_dir / "contract.yaml").exists():
-        raise SystemExit(f"找不到运行 {run_id}")
-    if (run_dir / "implement").exists():  # an implement run has no graph: rerun it from its saved spec
-        return implement(ctx, run_dir / "contract.yaml", None, run_id, None)
-    from mars.api import _validate_approval
-    _validate_approval(run_id, [a.strip() for a in approve.split(",") if a.strip()] if approve else None, ctx.obj["project_root"])
-    payload = Command(resume=[a.strip() for a in approve.split(",") if a.strip()]) if approve else None
-    _invoke(run_dir, payload, ctx.obj["project_root"], ctx.obj["environment"])
+def resume(ctx: typer.Context, run_id: str, approve: str = typer.Option("", help="逗号分隔的方案 id")) -> None:
+    """从检查点继续后台任务。"""
+    from mars import api
+    api.resume(run_id, approve=[a.strip() for a in approve.split(",") if a.strip()] if approve else None,
+               project_root=ctx.obj["project_root"])
+    typer.echo(run_id)
 
 
 @app.command()
-def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(..., help="用户方案（Markdown/文本）"),
-           run_id: str = typer.Option("", help="默认使用时间戳"),
-           auto_approve: bool = typer.Option(False, help="不等待对结构化方案的人工确认")) -> None:
-    """方案完善：把用户方案结构化后直接进入 Step2，在方案附近短预算进化（不回到 Step1）。"""
-    run_id = run_id or time.strftime("%Y%m%d-%H%M%S") + "-refine"
-    run_dir = _scope(ctx).run(run_id)
-    if (run_dir / "contract.yaml").exists() and not ctx.obj["prepared"]:
-        raise SystemExit(f"运行 {run_id} 已存在；继续请用 mars resume {run_id}")
-    run = Run.open(run_dir, _given(ctx, task), project_root=ctx.obj["project_root"], environment=ctx.obj["environment"])
-    run.path("step1/r0").mkdir(parents=True, exist_ok=True)
-    run.path("step1/r0/user_proposal.md").write_text(_given(ctx, proposal).read_text(encoding="utf-8"), encoding="utf-8")
-    typer.echo(f"运行目录：{run_dir}")
-    _invoke(run_dir, {"round": 0, "auto_approve": auto_approve, "mode": "refine"}, ctx.obj["project_root"], ctx.obj["environment"])
+def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(...), run_id: str = "",
+           auto_approve: bool = False) -> None:
+    """提交方案完善任务。"""
+    from mars import api
+    typer.echo(api.start_refine(_given(ctx, task), _given(ctx, proposal), run_id, auto_approve,
+                               ctx.obj["environment"], project_root=ctx.obj["project_root"]))
 
 
 @app.command()
-def implement(ctx: typer.Context, task: Path, spec: Path = typer.Option(None, help="方案描述；续跑时可省略"),
-              run_id: str = typer.Option("", help="默认使用时间戳"),
-              parent: str = typer.Option(None, help="在哪个分支上实现；默认 mars/base，续跑沿用")) -> None:
-    """仿真验证：按方案描述实现一次（编码、检查、修复、提交、资源账），不训练、不进化。"""
-    from mars.step2 import Evolver
-    run_id = run_id or time.strftime("%Y%m%d-%H%M%S") + "-implement"
-    run_dir = _scope(ctx).run(run_id)
-    run = Run.open(run_dir, _given(ctx, task), project_root=ctx.obj["project_root"], environment=ctx.obj["environment"])
-    parent_file = run.path("implement/parent.txt")
-    saved_parent = parent_file.read_text(encoding="utf-8") if parent_file.exists() else None
-    if parent and saved_parent and parent != saved_parent:
-        raise ValueError("实现基于的父版本已固定；更换父版本请使用新的 run_id")
-    parent = saved_parent or parent or "mars/base"
-    parent_file.write_text(parent, encoding="utf-8")
-    target = run.path("implement/spec.md")
-    if spec is not None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        text = _given(ctx, spec).read_text(encoding="utf-8")
-        if target.exists() and target.read_text(encoding="utf-8") != text:
-            raise ValueError("实现方案已固定；修改方案请使用新的 run_id")
-        target.write_text(text, encoding="utf-8")
-    if not target.exists():
-        raise SystemExit("缺少方案描述：请用 --spec 指定")
-    lock = _lock(run_dir)
-    try:
-        result = Evolver(run).implement_once(target.read_text(encoding="utf-8"), parent)
-    finally:
-        lock.close()
-    typer.echo(json.dumps({k: result.get(k) for k in ("ok", "candidate_dir", "commit", "violations", "gates")},
-                          ensure_ascii=False, indent=1))
+def implement(ctx: typer.Context, task: Path, spec: Path = typer.Option(...), run_id: str = "",
+              parent: str = "mars/base") -> None:
+    """提交一次实现任务。"""
+    from mars import api
+    typer.echo(api.implement(_given(ctx, task), _given(ctx, spec), run_id, parent,
+                            ctx.obj["environment"], project_root=ctx.obj["project_root"]))
 
 
 @app.command()
@@ -232,6 +206,48 @@ def kb(ctx: typer.Context, query: str, k: int = 6) -> None:
     base = KnowledgeBase(kernel.knowledge_files(), load_history(kernel.scope.runs / "history.jsonl"))
     for chunk in base.search(query, k):
         typer.echo(f"{chunk['id']} [{chunk['kind']}] {Path(chunk['source']).name} · {chunk['title']}\n  {chunk['text'][:200]}\n")
+
+
+jobs_app = typer.Typer(help="后台任务", add_completion=False)
+app.add_typer(jobs_app, name="jobs")
+
+
+def _job_output(value: object, as_json: bool) -> None:
+    if as_json or not isinstance(value, list):
+        typer.echo(json.dumps(value, ensure_ascii=False, indent=1))
+    else:
+        labels = {"running": "运行中", "waiting_model": "等待模型", "awaiting_approval": "等你确认",
+                  "interrupted": "已中断可继续", "completed": "完成"}
+        for job in value:
+            typer.echo(f"{job['id']}  {job['kind']}  {labels[job['state']]}  {job.get('current_step') or ''}")
+
+
+@jobs_app.command("list")
+def jobs_list(ctx: typer.Context, json_: bool = typer.Option(False, "--json")) -> None:
+    from mars import api
+    _job_output(api.list(project_root=ctx.obj["project_root"]), json_)
+
+
+@jobs_app.command("status")
+def jobs_status(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False, "--json")) -> None:
+    from mars import api
+    _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
+
+
+@jobs_app.command("resume")
+def jobs_resume(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False, "--json"),
+                approve: str = typer.Option("", help="逗号分隔的方案 id")) -> None:
+    from mars import api
+    api.resume(job_id, approve=[a.strip() for a in approve.split(",") if a.strip()] if approve else None,
+               project_root=ctx.obj["project_root"])
+    _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
+
+
+@jobs_app.command("stop")
+def jobs_stop(ctx: typer.Context, job_id: str, json_: bool = typer.Option(False, "--json")) -> None:
+    from mars import api
+    api.stop(job_id, project_root=ctx.obj["project_root"])
+    _job_output(api.status(job_id, project_root=ctx.obj["project_root"]), json_)
 
 
 if __name__ == "__main__":

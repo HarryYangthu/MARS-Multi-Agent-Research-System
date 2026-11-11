@@ -1,26 +1,16 @@
-"""Simulation verification (scenario "成熟方案，只做实现和适配"): the user's design text goes to mars.api.implement,
-then the app evaluates the resulting candidate and the baseline on the same budget with api.evaluate(details=True)
-and shows them side by side, metric by metric as the project declares them.
-
-A job lives in data/verify/<id>/job.json and moves implementing → evaluating → done | failed (or interrupted when
-the app or the core process stopped). Resuming is cheap: the core caches every evaluation by code and config.
-"""
+"""Verification views and legacy artifact readers. Execution belongs to mars.api tasks."""
 from __future__ import annotations
 
 import json
 import re
-import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 import yaml
 
-from mars_app.gpu import SLOTS
 
 JOB_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
-POLL_SECONDS = 15
-LAUNCH_GRACE_SECONDS = 90  # the core process takes its run lock shortly after start_run / implement returns
 RESULT_KEYS = ("ok", "metrics", "missing_metrics", "curve", "info", "plots", "checks", "elapsed_seconds", "executed_on",
                "run_dir", "error")
 IMPLEMENTATION_KEYS = ("ok", "candidate_dir", "branch", "commit", "changed_files", "violations", "checks",
@@ -71,153 +61,75 @@ def compare(job: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any]:
 
 
 class VerifyManager:
-    def __init__(self, root: Path, runs_dir: Path, api: Callable[[str | None], Any]) -> None:
-        self.root, self.runs_dir, self._api = root, runs_dir, api
-        self._threads: dict[str, threading.Thread] = {}
-        self._stops: dict[str, threading.Event] = {}
-        self._lock = threading.Lock()
+    def __init__(self, root: Path, runs_dir: Path, api: Callable[[str | None], Any], project_root: str | None = None) -> None:
+        self.root, self.runs_dir, self._api, self.project_root = root, runs_dir, api, project_root
 
-    # ----- persistence -----
-    def _path(self, vid: str) -> Path:
-        if not JOB_ID.match(vid) or not (self.root / vid / "job.json").exists():
-            raise KeyError(vid)
-        return self.root / vid / "job.json"
+    def _jobs(self) -> list[dict[str, Any]]:
+        return [job for job in self._api(self.project_root).list() if job["kind"] == "verify"
+                and not job["params"].get("implementation_only")]
+
+    def _job(self, vid: str) -> dict[str, Any] | None:
+        return next((job for job in self._jobs() if job["id"] == vid or job["params"].get("legacy_id") == vid), None)
 
     def load(self, vid: str) -> dict[str, Any]:
-        return json.loads(self._path(vid).read_text(encoding="utf-8"))
+        path = self.root / vid / "job.json"
+        if not JOB_ID.fullmatch(vid) or not path.is_file() or not path.resolve().is_relative_to(self.root.resolve()):
+            raise KeyError(vid)
+        return json.loads(path.read_text(encoding="utf-8"))
 
-    def _save(self, job: dict[str, Any]) -> None:
-        path = self.root / job["id"] / "job.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(job, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-        tmp.replace(path)  # readers never see a half-written job
-
-    # ----- lifecycle -----
     def create(self, title: str, task_path: Path, spec: str, datasets: list[str], steps: int, seed: int,
                parent: str, environment: str | None = None, project_root: str | None = None) -> str:
-        if environment is not None and environment not in ("local", "remote"):
-            raise ValueError("执行环境必须是 local 或 remote")
-        vid = time.strftime("%Y%m%d-%H%M%S") + "-" + f"{time.time_ns() & 0xFFFF:04x}"
-        run_id = f"verify-{vid}"
-        (self.root / vid).mkdir(parents=True)
-        job = {"id": vid, "title": title or spec.strip().splitlines()[0][:80], "run_id": run_id, "task": str(task_path),
-               "spec": spec, "parent": parent, "datasets": datasets, "steps": steps, "seed": seed,
-               "created": time.strftime("%Y-%m-%d %H:%M:%S"), "started_at": time.time(),
-               "stage": "implementing", "error": None, "implementation": None, "results": {}, "environment": environment,
-               "project_root": project_root}
-        self._save(job)
-        try:
-            self._api(project_root).implement(task_path, spec, run_id=run_id, parent=parent,
-                                  **({"environment": environment} if environment else {}))  # str = the text itself
-        except Exception as error:  # noqa: BLE001 - recorded on the job; nothing was started
-            job.update(stage="failed", error=f"无法启动实现：{type(error).__name__}: {error}"[:800])
-            self._save(job)
-            return vid
-        self._start(vid)
-        return vid
-
-    def running(self, vid: str) -> bool:
-        thread = self._threads.get(vid)
-        return bool(thread and thread.is_alive())
-
-    def _start(self, vid: str) -> None:
-        with self._lock:
-            if self.running(vid):
-                raise RuntimeError("这个验证正在进行")
-            stop = threading.Event()
-            thread = threading.Thread(target=self._work, args=(vid, stop), name=f"verify-{vid}", daemon=True)
-            self._stops[vid], self._threads[vid] = stop, thread
-            thread.start()
+        return self._api(self.project_root).submit("verify", {"title": title or spec.strip().splitlines()[0][:80],
+                    "task": str(task_path), "spec": spec, "parent": parent, "datasets": datasets,
+                    "steps": steps, "seed": seed, "environment": environment})
 
     def resume(self, vid: str) -> None:
-        job = self.load(vid)
-        if job["stage"] == "done":
-            raise RuntimeError("这个验证已经完成")
-        api = self._api(job.get("project_root"))
-        if job["implementation"] is None and api.implementation(job["run_id"]) is None \
-                and not api.status(job["run_id"]).get("running"):
-            api.resume(job["run_id"])  # the core reruns the implementation from its saved spec
-        job.update(stage="implementing" if job["implementation"] is None else "evaluating", error=None,
-                   started_at=time.time())
-        self._save(job)
-        self._start(vid)
+        found = self._job(vid)
+        if found:
+            self._api(self.project_root).resume(found["id"])
+        else:
+            old = self.load(vid)
+            self._api(self.project_root).submit("verify", {**old, "legacy_id": vid,
+                "legacy_implementation": old.get("implementation"), "legacy_results": old.get("results", {})})
 
     def stop(self, vid: str) -> None:
-        job = self.load(vid)
-        if not self.running(vid):
+        found = self._job(vid)
+        if found is None:
             raise RuntimeError("这个验证没有在进行")
-        self._stops[vid].set()
-        if job["stage"] == "implementing":
-            self._api(job.get("project_root")).stop(job["run_id"])  # ends CodingAgent and its gateway; the candidate branch is kept
+        self._api(self.project_root).stop(found["id"])
 
-    # ----- the job -----
-    def _work(self, vid: str, stop: threading.Event) -> None:
-        job = self.load(vid)
-        api = self._api(job.get("project_root"))
-        try:
-            while job["implementation"] is None:
-                impl = api.implementation(job["run_id"])
-                if impl is not None:
-                    job["implementation"] = compact_implementation(impl)
-                    break
-                launched_recently = time.time() - float(job.get("started_at", 0)) < LAUNCH_GRACE_SECONDS
-                if stop.is_set() or not (api.status(job["run_id"]).get("running") or launched_recently):
-                    job.update(stage="interrupted", error="实现进程已结束但没有产出结果（被停止或中途退出）")
-                    return
-                stop.wait(POLL_SECONDS)
-            if not job["implementation"].get("ok"):
-                job.update(stage="failed", error="实现没有通过检查（改动范围或项目检查），见实现详情")
-                return
-            job["stage"] = "evaluating"
-            job.setdefault("metrics", api.search_space()["metrics"])  # the project's metric declaration, kept with the job
-            self._save(job)
-            baseline_dir = str(api.baseline_dir())
-            for dataset in job["datasets"]:
-                pair = job["results"].setdefault(dataset, {})
-                for role, directory, is_baseline in (("baseline", baseline_dir, True),
-                                                     ("candidate", job["implementation"]["candidate_dir"], False)):
-                    if (pair.get(role) or {}).get("ok"):
-                        continue
-                    if stop.is_set():
-                        job.update(stage="interrupted", error="已停止；继续时会接着评测")
-                        return
-                    with SLOTS:
-                        result = api.evaluate(directory, dataset, int(job["steps"]), int(job["seed"]),
-                                              baseline=is_baseline, details=True,
-                                              **({"environment": job["environment"]} if job.get("environment") else {}))
-                    pair[role] = compact_result(result)
-                    self._save(job)
-            failed = [f"{d} {role}：{r.get('error')}" for d, pair in job["results"].items()
-                      for role, r in pair.items() if not r.get("ok")]
-            job.update(stage="failed" if failed else "done", error="；".join(failed)[:1200] or None)
-        except Exception as error:  # noqa: BLE001 - e.g. the core rejected a request; shown on the job
-            job.update(stage="failed", error=f"{type(error).__name__}: {error}"[:1200])
-        finally:
-            self._save(job)
-
-    # ----- views -----
     def detail(self, vid: str) -> dict[str, Any]:
-        job = self.load(vid)
+        task = self._job(vid)
+        if task:
+            result = task.get("result", {})
+            job = {**task["params"], **result, "id": vid, "state": task["state"], "job_id": task["id"],
+                   "running": task["running"], "error": task.get("error"), "result_level": task.get("result_level"),
+                   "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(task["created_at"])),
+                   "implementation": compact_implementation(result["implementation"]) if result.get("implementation") else None,
+                   "results": {d: {role: compact_result(value) for role, value in pair.items()} for d, pair in result.get("results", {}).items()}}
+            job["stage"] = ("failed" if task.get("error") else "done") if task["state"] == "completed" else \
+                           "interrupted" if task["state"] == "interrupted" else \
+                           "evaluating" if job["implementation"] else "implementing"
+        else:
+            job = self.load(vid)
+            job.update(state="completed" if job["stage"] in ("done", "failed") else "interrupted", running=False)
         runs = Path(job["project_root"]) / "runs" if job.get("project_root") else self.runs_dir
-        contract_file = runs / job["run_id"] / "contract.yaml"
         try:
-            contract = yaml.safe_load(contract_file.read_text(encoding="utf-8")) or {}
+            contract = yaml.safe_load((runs / job["run_id"] / "contract.yaml").read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             contract = {}
-        running = self.running(vid)
-        stage = job["stage"]
-        if not running and stage in ("implementing", "evaluating"):
-            stage = "interrupted"  # the app restarted while the job was in flight
-        return {**job, "stage": stage, "running": running, "targets": contract.get("targets") or {},
-                "comparison": compare(job, contract)}
+        return {**job, "targets": contract.get("targets") or {}, "comparison": compare(job, contract)}
 
     def list(self) -> list[dict[str, Any]]:
+        ids = [job["params"].get("legacy_id", job["id"]) for job in self._jobs()]
+        ids += [path.parent.name for path in sorted(self.root.glob("*/job.json"), reverse=True) if path.parent.name not in ids]
         items = []
-        for path in sorted(self.root.glob("*/job.json"), reverse=True):
+        for vid in ids:
             try:
-                d = self.detail(path.parent.name)
+                detail = self.detail(vid)
             except (KeyError, ValueError, OSError):
                 continue
-            items.append({k: d[k] for k in ("id", "title", "run_id", "stage", "running", "datasets", "steps", "created", "error")}
-                         | {"all_ok": d["comparison"]["all_ok"] if d["stage"] == "done" else None})
+            items.append({key: detail.get(key) for key in ("id", "title", "run_id", "stage", "state", "running", "datasets",
+                                                         "steps", "created", "error", "result_level")}
+                         | {"all_ok": detail["comparison"]["all_ok"] if detail["stage"] == "done" else None})
         return items

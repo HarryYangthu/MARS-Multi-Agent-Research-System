@@ -230,8 +230,22 @@ function BackLink({ route }: { route: Route }) {
 function SettingsHome() {
   const t = useT();
   const { current } = useProjects();
+  const [autoResume, setAutoResume] = useState<boolean | null>(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { api.jobSettings().then((value) => setAutoResume(value.auto_resume), (e: Error) => setError(e.message)); }, []);
   return <section className="stack"><h1>{t('设置')}</h1><div className="project-tiles">
     <a className="card run-card" href="#/project/settings"><h2>{t('项目设置')}</h2><span className="muted">{current?.name}</span></a>
     <a className="card run-card" href="#/models"><h2>{t('模型连接')}</h2></a>
-  </div></section>;
+  </div>
+    {!current?.demo && <label className="card inline"><input type="checkbox" checked={autoResume === true} disabled={autoResume === null || saving}
+      onChange={async (event) => {
+        const value = event.target.checked;
+        setSaving(true);
+        try { setAutoResume((await api.saveJobSettings(value)).auto_resume); setError(''); }
+        catch (e) { setError((e as Error).message); }
+        finally { setSaving(false); }
+      }} />{t('启动时自动继续')}</label>}
+    {error && <ErrorNote error={error} />}
+  </section>;
 }

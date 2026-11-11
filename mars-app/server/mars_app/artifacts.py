@@ -431,7 +431,10 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
     last = events[-1] if events else None
     phase = str(status.get("phase", "unknown"))
     state = derive_state(phase, bool(status.get("running")), events)
-    return {"id": run_dir.name, "title": spec.get("title", ""), "task_id": spec.get("id", ""), "state": state,
+    state = {"running": "running", "waiting_model": "running", "awaiting_approval": "waiting_approval",
+             "interrupted": "stopped", "completed": "finished"}.get(status.get("task_state"), state)
+    return {"id": run_dir.name, "task_state": status.get("task_state"), "task_error": status.get("task_error"),
+            "title": spec.get("title", ""), "task_id": spec.get("id", ""), "state": state,
             "kind": status.get("kind", "rsi"), "alerts": alerts(state, status.get("health")),
             "phase": phase, "pid": status.get("pid"), "step1_round": status.get("step1_round"),
             "started": events[0]["ts"] if events else None,

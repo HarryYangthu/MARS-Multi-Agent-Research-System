@@ -5,6 +5,7 @@ internal modules. Artifact fields are append-only; breaking changes bump API_VER
 """
 from __future__ import annotations
 
+import builtins
 import json
 import re
 import os
@@ -14,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from mars import jobs
 from mars.osutil import alive, lock, unlock
 from mars.project import ExecutionContext, Scope, resolve, resolve_path
 
@@ -83,7 +85,7 @@ def _prepare_task(task_path: str | Path, run_id: str, project_root: str | Path |
     return scope.run(run_id) / "contract.yaml"
 
 
-def _validate_approval(run_id: str, approve: list[str] | None, project_root: str | Path | None = None) -> None:
+def _validate_approval(run_id: str, approve: builtins.list[str] | None, project_root: str | Path | None = None) -> None:
     if approve is None:
         return
     run = _run_path(run_id, project_root)
@@ -96,37 +98,49 @@ def _validate_approval(run_id: str, approve: list[str] | None, project_root: str
         raise ValueError(f"只能批准当前轮次中的方案 ID：{sorted(allowed)}")
 
 
-def _launcher() -> str:
-    return str(ROOT / "bin/mars")
+def _is_job(identifier: str, project_root: str | Path | None) -> bool:
+    return bool(jobs.JOB_ID.fullmatch(identifier) and (jobs.directory(identifier, project_root) / "job.json").is_file())
+
+
+def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None) -> str:
+    """Submit one detached task in the selected project."""
+    return jobs.submit(kind, params, project_root=project_root)
+
+
+def list(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    return jobs.list(project_root=project_root)
+
+
+def job_detail(job_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
+    data = jobs.status(job_id, project_root=project_root)
+    if data["kind"] == "hpo":
+        from mars.job_hpo import view
+        data["result"] = view(jobs.directory(job_id, project_root), data["params"], ready=data.get("study_ready", False))
+    return data
+
+
+def legacy_hpo(path: str, spec: dict[str, Any], *, project_root: str | Path | None = None) -> dict[str, Any]:
+    """Read an older Optuna study through the facade, leaving its files in place."""
+    from mars.job_hpo import view
+    result = view(Path(path), spec)
+    counted = result["counts"]["complete"] + result["counts"]["fail"]
+    return {**result, "id": Path(path).name, "state": "completed" if counted >= spec["n_trials"] else "interrupted",
+            "running": False, "stopping": False}
+
+
+def _task_for_run(kind: str, run_id: str, params: dict[str, Any], project_root: str | Path | None) -> str:
+    job_id = submit(kind, {**params, "run_id": run_id}, project_root=project_root)
+    (_run_path(run_id, project_root) / "job_id").write_text(job_id, encoding="utf-8")
+    return job_id
 
 
 def start_run(task_path: str | Path, run_id: str = "", auto_approve: bool = False, environment: str | None = None,
               *, project_root: str | Path | None = None) -> str:
-    """Start a research run (Step1 + Step2) in the background; returns its run id. Progress: events()/status()."""
+    """Submit research backed by the existing run checkpoint, returning the run id."""
     run_id = _new_run_id(run_id, Path(task_path).stem, project_root)
     task = _prepare_task(task_path, run_id, project_root, environment)
-    _launch(run_id, ["run", str(task), "--run-id", run_id] + (["--auto-approve"] if auto_approve else []), environment, project_root, True)
+    _task_for_run("research", run_id, {"task": str(task), "auto_approve": auto_approve}, project_root)
     return run_id
-
-
-def _launch(run_id: str, args: list[str], environment: str | None = None,
-            project_root: str | Path | None = None, prepared: bool = False) -> None:
-    """Detached CLI process for a run; Windows has no sh launcher, so the core venv's python runs mars.cli directly."""
-    if environment not in (None, "local", "remote"):
-        raise ValueError("执行环境必须是 local 或 remote")
-    scope = _scope(project_root)
-    scope.run(run_id)
-    args = ["--project", str(scope.root)] + (["--environment", environment] if environment else []) + (["--prepared"] if prepared else []) + args
-    runs = scope.runs
-    runs.mkdir(parents=True, exist_ok=True)
-    log = (runs / f"{run_id}.log").open("a", encoding="utf-8")
-    if os.name == "nt":
-        env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
-        subprocess.Popen([str(ROOT / ".venv/Scripts/python.exe"), "-m", "mars.cli", *args], cwd=ROOT, env=env, stdout=log,
-                         stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
-    else:
-        subprocess.Popen([_launcher(), *args], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    log.close()
 
 
 def _new_run_id(run_id: str, suffix: str, project_root: str | Path | None = None) -> str:
@@ -159,8 +173,8 @@ def start_refine(task_path: str | Path, proposal: str | Path, run_id: str = "", 
     run_id = _new_run_id(run_id, Path(task_path).stem + "-refine", project_root)
     task = _prepare_task(task_path, run_id, project_root, environment)
     staged = _text_file(run_id, "proposal", proposal, project_root)
-    _launch(run_id, ["refine", str(task), "--proposal", str(staged), "--run-id", run_id]
-            + (["--auto-approve"] if auto_approve else []), environment, project_root, True)
+    _task_for_run("refine", run_id, {"task": str(task), "proposal": staged.read_text(encoding="utf-8"),
+                                  "auto_approve": auto_approve}, project_root)
     return run_id
 
 
@@ -172,8 +186,8 @@ def implement(task_path: str | Path, spec: str | Path, run_id: str = "", parent:
     run_id = _new_run_id(run_id, "implement", project_root)
     task = _prepare_task(task_path, run_id, project_root, environment)
     staged = _text_file(run_id, "spec", spec, project_root)
-    _launch(run_id, ["implement", str(task), "--spec", str(staged), "--run-id", run_id,
-                     "--parent", parent], environment, project_root, True)
+    _task_for_run("verify", run_id, {"task": str(task), "spec": staged.read_text(encoding="utf-8"),
+                                  "parent": parent, "implementation_only": True}, project_root)
     return run_id
 
 
@@ -184,18 +198,35 @@ def implementation(run_id: str, *, project_root: str | Path | None = None) -> di
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-def resume(run_id: str, approve: list[str] | None = None, *, project_root: str | Path | None = None) -> None:
-    """Continue a run from its checkpoint; `approve` answers a pending human approval with proposal ids."""
-    if not (_run_path(run_id, project_root) / "contract.yaml").exists():
+def resume(run_id: str, approve: builtins.list[str] | None = None, *, project_root: str | Path | None = None) -> None:
+    """Resume a task or an existing run, including runs created before the task layer."""
+    if _is_job(run_id, project_root):
+        return jobs.resume(run_id, project_root=project_root, approve=approve)
+    path = _run_path(run_id, project_root)
+    if not (path / "contract.yaml").is_file():
         raise ValueError(f"run {run_id} not found")
     if _process(run_id, project_root)[0]:
         raise RuntimeError(f"run {run_id} is already running")
     _validate_approval(run_id, approve, project_root)
     _saved_context(run_id, project_root, validate=True)
-    _launch(run_id, ["resume", run_id] + (["--approve", ",".join(approve)] if approve else []), project_root=project_root)
+    if (path / "job_id").is_file():
+        return jobs.resume((path / "job_id").read_text(encoding="utf-8"), project_root=project_root, approve=approve)
+    params: dict[str, Any] = {"task": str(path / "contract.yaml")}
+    if (path / "implement/spec.md").is_file():
+        kind = "verify"
+        params.update(spec=(path / "implement/spec.md").read_text(encoding="utf-8"), implementation_only=True,
+                      parent=(path / "implement/parent.txt").read_text(encoding="utf-8") if (path / "implement/parent.txt").exists() else "mars/base")
+    elif (path / "step1/r0/user_proposal.md").is_file():
+        kind = "refine"
+        params["proposal"] = (path / "step1/r0/user_proposal.md").read_text(encoding="utf-8")
+    else:
+        kind = "research"
+    if approve:
+        params["approve"] = approve
+    _task_for_run(kind, run_id, params, project_root)
 
 
-def list_runs(*, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+def list_runs(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     runs = []
     root = _scope(project_root).runs
     for path in sorted(root.iterdir()) if root.exists() else []:
@@ -204,7 +235,7 @@ def list_runs(*, project_root: str | Path | None = None) -> list[dict[str, Any]]
     return runs
 
 
-def events(run_id: str, since: int = 0, *, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+def events(run_id: str, since: int = 0, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     """Events with all fields; `since` is the number of events already consumed."""
     path = _artifact(run_id, "events.jsonl", project_root)
     if not path.exists():
@@ -220,6 +251,8 @@ def events(run_id: str, since: int = 0, *, project_root: str | Path | None = Non
 
 def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     """phase: starting / step1 / awaiting_approval / step2 / finished; `running` says whether a process is executing it."""
+    if _is_job(run_id, project_root):
+        return jobs.status(run_id, project_root=project_root)
     run = _run_path(run_id, project_root)
     if not (run / "contract.yaml").is_file():
         raise ValueError(f"此项目中不存在运行 {run_id}")
@@ -245,6 +278,10 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         result["kind"], result["implementation"] = "implement", implementation(run_id, project_root=project_root)
     else:
         result["kind"] = "refine" if (run / "step1/r0/user_proposal.md").exists() else "rsi"
+    link = run / "job_id"
+    if link.is_file():
+        job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
+        result.update(job_id=job["id"], task_state=job["state"], task_error=job.get("error"))
     if phase == "awaiting_approval" and latest:
         result["pending_approval"] = json.loads((latest / "ranking.json").read_text(encoding="utf-8"))
     result["project_root"] = str(_scope(project_root).root)
@@ -256,6 +293,11 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
 def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | None = None) -> bool:
     """Stop the process executing a run and everything it started (training, gateways, CodingAgent).
     The checkpoint is kept, so resume() continues from the last completed step. Returns False if nothing was running."""
+    if _is_job(run_id, project_root):
+        return jobs.stop(run_id, project_root=project_root, wait_seconds=wait_seconds)
+    link = _run_path(run_id, project_root) / "job_id"
+    if link.is_file():
+        return jobs.stop(link.read_text(encoding="utf-8"), project_root=project_root, wait_seconds=wait_seconds)
     running, pid = _process(run_id, project_root)
     if not running or not pid:
         return False
@@ -266,7 +308,10 @@ def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | No
             time.sleep(0.5)
         return True
     os.kill(pid, signal.SIGSTOP)  # freeze it so no new children appear while the tree is collected
-    tree = _descendants(pid)
+    try:
+        tree = _descendants(pid)
+    except OSError:
+        tree = []
     for child in reversed(tree):
         try:
             os.kill(child, signal.SIGTERM)
@@ -307,7 +352,7 @@ def add_route_note(run_id: str, route: str, text: str, *, project_root: str | Pa
             handle.write(json.dumps(item, ensure_ascii=False) + "\n")
 
 
-def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     summaries, run = [], _run_path(run_id, project_root)
     for route_dir in sorted((run / "step2").glob("[A-Z]*")):
         if not route_dir.is_dir():
@@ -344,9 +389,10 @@ def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 20
     kernel = _kernel(project_root, environment, workdir)
     if baseline:
         kernel.ensure_base()
-    result = kernel.evaluate(EvalJob(workdir, dataset, steps, seed, baseline=baseline, overrides=overrides))
-    if details and result.get("ok") and not baseline:
-        result["checks"] = kernel.checks(workdir, "measure")
+    with jobs.evaluation_slot(kernel.scope.root, int(kernel.cfg["evaluate"]["max_parallel"])):
+        result = kernel.evaluate(EvalJob(workdir, dataset, steps, seed, baseline=baseline, overrides=overrides))
+        if details and result.get("ok") and not baseline:
+            result["checks"] = kernel.checks(workdir, "measure")
     return result
 
 
@@ -369,7 +415,7 @@ def search_space(*, project_root: str | Path | None = None) -> dict[str, Any]:
     kernel = _kernel(project_root)
     declared = kernel.cfg["search_space"]
     keys = [{"key": key, **(declared.get(key) or {}), "declared": key in declared} for key in kernel.cfg["editable_config_keys"]]
-    return {"datasets": list(kernel.cfg["datasets"]), "keys": keys, "metrics": kernel.metrics,
+    return {"datasets": builtins.list(kernel.cfg["datasets"]), "keys": keys, "metrics": kernel.metrics,
             "project_root": str(kernel.scope.root), "binding_id": kernel.context.binding["id"]}
 
 
@@ -428,7 +474,7 @@ def iteration_diff(run_id: str, route: str, iteration: int, max_patch_bytes: int
 
 
 def active_jobs(run_id: str | None = None, remote_progress: bool = False,
-                *, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+                *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     """Trainings and coding sessions running right now (registered by processes started after 2026-10-25).
     kind train|codingagent; route "baseline" for baseline evaluations; target "local-cpu" or "<server>/<device>".
     progress: {step, total, epoch} from {output}/progress.json if the evaluation writes one — read locally for CPU runs;
@@ -526,7 +572,7 @@ def _repo(project_root: str | Path | None = None, run_id: str | None = None) -> 
     return _workspace(project_root, run_id) / "base"
 
 
-def _editable_files(project_root: str | Path | None = None, run_id: str | None = None) -> list[str]:
+def _editable_files(project_root: str | Path | None = None, run_id: str | None = None) -> builtins.list[str]:
     snapshot = _snapshot(project_root, run_id)
     return snapshot["binding"]["config"]["editable_files"] if snapshot else []
 
@@ -568,7 +614,7 @@ def _candidate_dir(branch: str | None, project_root: str | Path | None = None, r
     return str(path) if path.exists() else None
 
 
-def _health(items: list[dict[str, Any]]) -> dict[str, Any]:
+def _health(items: builtins.list[dict[str, Any]]) -> dict[str, Any]:
     """For alerts: time since the last event and the most recent failure (model API, remote training, crash)."""
     last = items[-1]["ts"] if items else None
     idle = None
@@ -603,13 +649,13 @@ def _process(run_id: str, project_root: str | Path | None = None) -> tuple[bool,
         return False, None
 
 
-def _descendants(pid: int) -> list[int]:
+def _descendants(pid: int) -> builtins.list[int]:
     """All descendants of pid, parents before children."""
     table = subprocess.run(["ps", "-ax", "-o", "pid=,ppid="], capture_output=True, text=True, encoding="utf-8").stdout.split()
-    children: dict[int, list[int]] = {}
+    children: dict[int, builtins.list[int]] = {}
     for child, parent in zip(map(int, table[::2]), map(int, table[1::2])):
         children.setdefault(parent, []).append(child)
-    order, queue = [], list(children.get(pid, []))
+    order, queue = [], builtins.list(children.get(pid, []))
     while queue:
         current = queue.pop(0)
         order.append(current)

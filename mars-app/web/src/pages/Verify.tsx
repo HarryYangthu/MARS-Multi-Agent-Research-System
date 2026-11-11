@@ -1,26 +1,16 @@
 import { useEffect, useState } from 'react';
-import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifyStage, type VerifySummary } from '../api';
+import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifySummary } from '../api';
 import { ErrorNote, Hint, datasetNames, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
+import { TaskBadge } from '../components/TaskBadge';
 import { useProjects } from '../projects';
 import { useConfirm } from '../components/Confirm';
 import { StepsInput } from '../components/StepsInput';
 import { missingModels } from '../modelStatus';
 import { checkLines, metricLabel } from '../metrics';
 
-const STAGE_LABEL: Record<VerifyStage, string> = {
-  implementing: '实现中', evaluating: '训练评测中', done: '已完成', failed: '失败', interrupted: '已中断',
-};
-const STAGE_CLASS: Record<VerifyStage, string> = {
-  implementing: 'state-running', evaluating: 'state-running', done: 'state-finished', failed: 'tone-bad', interrupted: 'state-waiting_approval',
-};
 const EXAMPLE = '描述要实现的改动：改哪一部分、怎么改、初始化方式，其余保持不变。';
-
-function StageBadge({ stage }: { stage: VerifyStage }) {
-  const t = useT();
-  return <span className={`badge ${STAGE_CLASS[stage]}`}>{t(STAGE_LABEL[stage])}</span>;
-}
 
 function Verdict({ ok }: { ok: boolean | null | undefined }) {
   const t = useT();
@@ -66,7 +56,7 @@ export function VerifyList() {
               {items.map((v) => (
                 <tr key={v.id} className="clickable" onClick={() => (window.location.hash = `#/verify/${v.id}`)}>
                   <td><strong>{v.title}</strong><div className="muted small mono">{v.run_id}</div>{v.error && <div className="tone-bad-text small">{v.error}</div>}</td>
-                  <td><StageBadge stage={v.stage} /></td>
+                  <td><TaskBadge state={v.state} /></td>
                   <td className="small">{datasetNames(v.datasets)} · {v.steps ? t('{n} 步', { n: v.steps }) : t('完整预算')}</td>
                   <td>{v.stage === 'done' ? <Verdict ok={v.all_ok} /> : <span className="muted">—</span>}</td>
                   <td className="small muted">{v.created}</td>
@@ -271,8 +261,8 @@ export function VerifyView({ id }: { id: string }) {
 
   const control = async (action: 'stop' | 'resume') => {
     const prompt = action === 'stop'
-      ? t('停止验证？实现阶段会结束编码 Agent；评测阶段已经开始的训练会跑完，之后不再开始新的评测。可以随时继续。')
-      : t('继续验证？没完成的实现会重新开始，已完成的评测直接读缓存。');
+      ? t('停止验证？检查点和已完成的评测会保留。')
+      : t('继续验证？将从未完成的步骤继续。');
     if (!(await confirm(prompt))) return;
     setBusy(true);
     try {
@@ -298,7 +288,7 @@ export function VerifyView({ id }: { id: string }) {
         <div>
           <h1>{job.title}</h1>
           <div className="wb-meta">
-            <StageBadge stage={job.stage} />
+            <TaskBadge state={job.state} />
             <span>{datasetNames(job.datasets)}</span>
             <span>{job.steps ? t('{n} 步', { n: job.steps }) : t('完整预算')}</span>
             <span>{t('种子')} {job.seed}</span>
@@ -309,7 +299,7 @@ export function VerifyView({ id }: { id: string }) {
         </div>
         <div className="actions">
           {job.running && !demo && <button disabled={busy} onClick={() => control('stop')}>{t('停止')}</button>}
-          {!job.running && !demo && (job.stage === 'interrupted' || job.stage === 'failed') && (
+          {!job.running && !demo && job.state === 'interrupted' && (
             <button className="primary" disabled={busy} onClick={() => control('resume')}>{t('继续')}</button>
           )}
         </div>

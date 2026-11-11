@@ -1,0 +1,201 @@
+"""A detached worker for one durable task. Run with python -m mars.worker <job_dir>."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import threading
+import traceback
+from pathlib import Path
+from typing import Any
+
+
+from mars import api, jobs, osutil
+
+
+def _implementation(params: dict[str, Any], project: str) -> dict[str, Any]:
+    from mars.cli import _lock
+    from mars.run import Run
+    from mars.step2 import Evolver
+    run_id = params["run_id"]
+    run_dir = api._run_path(run_id, project)
+    if not (run_dir / "contract.yaml").exists():
+        api._prepare_task(params["task"], run_id, project, params.get("environment"))
+    (run_dir / "job_id").write_text(jobs.current_directory().name, encoding="utf-8")
+    run = Run.open(run_dir, project_root=project)
+    target = run.path("implement/spec.md")
+    if target.exists() and target.read_text(encoding="utf-8") != params["spec"]:
+        raise ValueError("实现方案已固定")
+    target.write_text(params["spec"], encoding="utf-8")
+    parent_file = run.path("implement/parent.txt")
+    parent = params.get("parent", "mars/base")
+    if parent_file.exists() and parent_file.read_text(encoding="utf-8") != parent:
+        raise ValueError("实现父版本已固定")
+    parent_file.write_text(parent, encoding="utf-8")
+    with _lock(run_dir):
+        return Evolver(run).implement_once(params["spec"], parent)
+
+
+def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
+    implementation = jobs.step("implement", lambda: params.get("legacy_implementation") or _implementation(params, project))
+    kernel = api._kernel(project, params.get("environment"), Path(implementation["candidate_dir"]))
+    result = {"implementation": implementation, "results": {}, "metrics": kernel.metrics}
+    jobs.update(result=result)
+    if not implementation.get("ok"):
+        raise RuntimeError("Implementation checks failed")
+    if params.get("implementation_only"):
+        return result
+    kernel.ensure_base()
+    baseline = str(kernel.base)
+    for dataset in params["datasets"]:
+        for seed in params.get("seeds", [params.get("seed", 2026)]):
+            pair = {}
+            for role, directory in (("baseline", baseline), ("candidate", implementation["candidate_dir"])):
+                name = f"evaluate/{dataset}/{seed}/{role}"
+                request = {"candidate_dir": directory, "dataset": dataset, "steps": int(params["steps"]),
+                           "seed": int(seed), "baseline": role == "baseline", "details": True,
+                           "environment": params.get("environment")}
+                evaluation = jobs.step(name, lambda: params.get("legacy_results", {}).get(dataset, {}).get(role)
+                                       or jobs.evaluate_step(name, request, project))
+                pair[role] = evaluation
+                result["results"][dataset] = pair
+                result.setdefault("seed_results", {}).setdefault(dataset, {})[str(seed)] = pair
+                jobs.update(result=result)
+    failures = [r.get("error", "Evaluation failed") for seeds in result["seed_results"].values()
+                for pair in seeds.values() for r in pair.values() if not r.get("ok")]
+    if failures:
+        raise RuntimeError("; ".join(failures)[:2000])
+    return result
+
+
+def batch(params: dict[str, Any], project: str) -> dict[str, Any]:
+    # The matrix UI can supply explicit cells, or datasets × configs × seeds.
+    cells = params.get("cells")
+    if cells is None:
+        cells = [{**config, "dataset": dataset, "seed": seed, "steps": params.get("steps", 0)}
+                 for config in params["configs"] for dataset in params["datasets"] for seed in params.get("seeds", [2026])]
+    results = []
+    for index, cell in enumerate(cells):
+        name = f"cell/{index}"
+        value = jobs.step(name, lambda: jobs.evaluate_step(name, cell, project))
+        results.append(value)
+        jobs.update(result={"cells": results})
+    if any(not value.get("ok") for value in results):
+        raise RuntimeError("One or more batch evaluations failed")
+    return {"cells": results}
+
+
+def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
+    from langgraph.types import Command
+    from mars.cli import _invoke
+    run_dir = api._run_path(params["run_id"], project)
+    if not (run_dir / "contract.yaml").exists():
+        api._prepare_task(params["task"], params["run_id"], project, params.get("environment"))
+    (run_dir / "job_id").write_text(jobs.current_directory().name, encoding="utf-8")
+    if kind == "refine":
+        proposal = run_dir / "step1/r0/user_proposal.md"
+        proposal.parent.mkdir(parents=True, exist_ok=True)
+        if not proposal.exists():
+            proposal.write_text(params["proposal"], encoding="utf-8")
+    if kind == "survey":
+        from mars import step1
+        from mars.run import Run
+        run = Run.open(run_dir, project_root=project)
+        analysis = jobs.step("analyze", lambda: step1.analyze(run, 0).model_dump())
+        from mars.schemas import ProblemAnalysis
+        cards = jobs.step("survey", lambda: step1.research(run, 0, ProblemAnalysis.model_validate(analysis)))
+        return {"cards": cards}
+    data = api.status(params["run_id"], project_root=project)
+    if data["phase"] == "finished":
+        return {"run_id": params["run_id"]}
+    job = jobs.status(jobs.current_directory().name, project_root=project)
+    initial = {"round": 0, "auto_approve": params.get("auto_approve", False), "mode": "refine" if kind == "refine" else "rsi"}
+    approval = job.get("approve") or params.get("approve")
+    payload = Command(resume=approval) if approval else None
+    jobs.update(current_step="research")
+    outcome = _invoke(run_dir, payload, Path(project), initial=initial)
+    state = api.status(params["run_id"], project_root=project)
+    if state["phase"] == "awaiting_approval":
+        jobs.set_state("awaiting_approval")
+    return {"run_id": params["run_id"], "outcome": outcome.get("outcome"), "result_level": outcome.get("result_level")}
+
+
+def execute(data: dict[str, Any]) -> dict[str, Any]:
+    params, project, kind = data["params"], data["project_root"], data["kind"]
+    if kind in ("research", "refine", "survey"):
+        return research(params, project, kind)
+    if kind == "verify":
+        return verify(params, project)
+    if kind == "batch":
+        return batch(params, project)
+    if kind == "hpo":
+        from mars.job_hpo import run
+        return run(params, project)
+    # The tool registry and analysis planner are owned by sections 7.1 and 6.4.
+    from mars import tools
+    return jobs.step(kind, lambda: tools.run(params["name"], params.get("args", {}), project_root=project))
+
+
+def main(job_dir: str) -> None:
+    path = Path(job_dir).resolve()
+    with jobs.edit(path) as saved:
+        data = dict(saved)
+    if path != jobs.directory(data["id"], data["project_root"]).resolve():
+        raise ValueError("任务目录与所属项目不一致")
+    os.environ["MARS_JOB_DIR"] = str(path)
+    stopped = threading.Event()
+
+    def heartbeat() -> None:
+        while not stopped.is_set():
+            (path / "heartbeat").touch()
+            stopped.wait(jobs.HEARTBEAT_SECONDS)
+
+    def interrupt(_signum: int, _frame: Any) -> None:
+        jobs.cancelled.set()
+        raise jobs.Stopped()
+
+    signal.signal(signal.SIGTERM, interrupt)
+    signal.signal(signal.SIGINT, interrupt)
+    with (path / "worker.lock").open("a+", encoding="utf-8") as lease:
+        try:
+            osutil.lock(lease)
+        except BlockingIOError:
+            return
+        (path / "worker.started").touch()
+        jobs.update(pid=os.getpid())
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            jobs.contain_process_tree()
+            result = execute(data)
+            jobs.update(result=result)
+            current = jobs.status(data["id"], project_root=data["project_root"])
+            if current["state"] != "awaiting_approval":
+                jobs.step("finish", lambda: result)
+                # Section 4.2 can supply this field in the result without changing the task layer.
+                jobs.set_state("completed", result_level=result.get("result_level"))
+        except (KeyboardInterrupt, InterruptedError, jobs.Stopped):
+            jobs.set_state("interrupted")
+        except Exception as error:
+            traceback.print_exc()
+            jobs.set_state("completed", reason=f"{type(error).__name__}: {error}"[:2000])
+        finally:
+            stopped.set()
+            thread.join(timeout=2)
+            jobs.update(pid=None)
+
+
+def evaluate(request_file: str) -> None:
+    request_path = Path(request_file)
+    request = json.loads(request_path.read_text(encoding="utf-8"))
+    with request_path.with_suffix(".lock").open("a+") as lease:
+        osutil.lock(lease, blocking=True)
+        jobs.step(request["step"], lambda: api.evaluate(project_root=request["project_root"], **request["params"]))
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--evaluate":
+        evaluate(sys.argv[2])
+    else:
+        main(sys.argv[1])

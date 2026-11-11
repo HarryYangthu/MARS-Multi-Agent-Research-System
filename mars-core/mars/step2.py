@@ -158,27 +158,34 @@ class Evolver:
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
         """Simulation-verification entry: implement a given design once (CodingAgent + checks + repair turns), commit it and
         run the measure-time checks. No training and no decision; evaluate the returned checkout with api.evaluate."""
+        from mars.jobs import atomic_json
         if self.run.has("implement/result.json"):
             return self.run.load("implement/result.json")
         name = f"{self.run.run_dir.name}-impl"
-        self.kernel.remove_candidate(name)  # a previous attempt that was interrupted mid-edit starts over cleanly
-        workdir = self.kernel.create_candidate(name, parent)
         title = spec.strip().splitlines()[0][:120] if spec.strip() else "user design"
-        route = {"id": "IMPL", "proposal": {"title": title, "implementation_spec": spec}, "history": []}
-        task = {"summary": title, "implementation_spec": spec, "kind": "initial"}
-        self.run.event("implement", "开始实现", parent=parent)
-        implementation = self._implement(route, workdir, task, "i1", runtime=self.run.path("implement/codingagent"))
+        if self.run.has("implement/code.json"):
+            result = self.run.load("implement/code.json")
+            workdir = Path(result["candidate_dir"])
+        else:
+            self.kernel.remove_candidate(name)
+            workdir = self.kernel.create_candidate(name, parent)
+            route = {"id": "IMPL", "proposal": {"title": title, "implementation_spec": spec}, "history": []}
+            task = {"summary": title, "implementation_spec": spec, "kind": "initial"}
+            self.run.event("implement", "开始实现", parent=parent)
+            implementation = self._implement(route, workdir, task, "i1", runtime=self.run.path("implement/codingagent"))
+            final = implementation["turns"][-1] if implementation["turns"] else {}
+            result = {"ok": implementation["ok"], "candidate_dir": str(workdir), "branch": f"cand/{name}",
+                      "changed_files": self.kernel.changed_files(workdir), "violations": final.get("violations"),
+                      "checks": final.get("checks"), "turns": [{k: v for k, v in t.items() if k != "final_text"}
+                                                               for t in implementation["turns"]],
+                      "summary": final.get("final_text", "")}
+            atomic_json(self.run.path("implement/code.json"), result)
         commit = self.kernel.commit(workdir, f"MARS implement: {title[:60]}")
-        final = implementation["turns"][-1] if implementation["turns"] else {}
-        result = {"ok": implementation["ok"], "candidate_dir": str(workdir), "branch": f"cand/{name}", "commit": commit,
-                  "changed_files": self.kernel.changed_files(workdir), "violations": final.get("violations"),
-                  "checks": final.get("checks"), "turns": [{k: v for k, v in t.items() if k != "final_text"}
-                                                           for t in implementation["turns"]],
-                  "summary": final.get("final_text", "")}
-        if implementation["ok"]:
+        result["commit"] = commit
+        if result["ok"]:
             measured = self.kernel.checks(workdir, "measure")
             result["measure_checks"], result["gates"] = measured, check_gates(self.targets.get("checks") or [], measured)
-        self.run.save("implement/result.json", result)
+        atomic_json(self.run.path("implement/result.json"), result)
         self.run.event("implement", f"实现{'完成' if result['ok'] else '失败'}", candidate_dir=str(workdir), commit=commit[:10])
         return result
 

@@ -1,0 +1,365 @@
+"""File-backed, process-independent tasks in each project's runs/jobs directory."""
+from __future__ import annotations
+
+import builtins
+import copy
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+from mars import osutil
+from mars.project import Scope
+
+KINDS = {"research", "verify", "batch", "hpo", "survey", "analyze", "refine", "tool"}
+STATES = {"running", "waiting_model", "awaiting_approval", "interrupted", "completed"}
+JOB_ID = re.compile(r"^job-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}$")
+HEARTBEAT_SECONDS = 10
+STALE_SECONDS = 60
+
+
+class Stopped(BaseException):
+    """Cancellation must bypass model/evaluation retry handlers."""
+
+
+cancelled = threading.Event()
+
+
+@contextmanager
+def control(path: Path) -> Iterator[None]:
+    with (path / "control.lock").open("a+", encoding="utf-8") as handle:
+        osutil.lock(handle, blocking=True)
+        yield
+
+
+def process_alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                return False
+        except ChildProcessError:
+            pass
+    return osutil.alive(pid)
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def directory(job_id: str, project_root: str | Path | None = None) -> Path:
+    scope = Scope(Path(project_root) if project_root is not None else None)
+    root = scope.path("runs/jobs")
+    path = root / job_id
+    if not JOB_ID.fullmatch(job_id) or not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("无效的任务 ID 或任务目录")
+    return path
+
+
+@contextmanager
+def edit(path: Path) -> Iterator[dict[str, Any]]:
+    with (path / "state.lock").open("a+", encoding="utf-8") as handle:
+        osutil.lock(handle, blocking=True)
+        data = json.loads((path / "job.json").read_text(encoding="utf-8"))
+        original = copy.deepcopy(data)
+        yield data
+        if data != original:
+            atomic_json(path / "job.json", data)
+
+
+def process_options(platform: str | None = None) -> dict[str, Any]:
+    # Values are defined here so the Windows branch can also be checked on POSIX.
+    return {"creationflags": 0x00000008 | 0x00000200} if (platform or os.name) == "nt" else {"start_new_session": True}
+
+
+def windows_job_limits():
+    """Win32 x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, also inspectable on POSIX."""
+    import ctypes as c
+
+    class BasicLimits(c.Structure):
+        _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", c.c_uint32),
+                    ("min_working_set", c.c_size_t), ("max_working_set", c.c_size_t),
+                    ("active_processes", c.c_uint32), ("affinity", c.c_size_t),
+                    ("priority", c.c_uint32), ("scheduling", c.c_uint32)]
+
+    class ExtendedLimits(c.Structure):
+        _fields_ = [("basic", BasicLimits), ("io_counters", c.c_uint64 * 6),
+                    ("process_memory", c.c_size_t), ("job_memory", c.c_size_t),
+                    ("peak_process_memory", c.c_size_t), ("peak_job_memory", c.c_size_t)]
+
+    limits = ExtendedLimits()
+    limits.basic.flags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    return limits
+
+
+def contain_process_tree() -> None:
+    """Windows closes this process's job handle on exit, including an externally killed worker."""
+    if os.name != "nt":
+        return
+    import ctypes as c
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes, kernel.CreateJobObjectW.restype = [c.c_void_p, c.c_wchar_p], c.c_void_p
+    kernel.GetCurrentProcess.restype = c.c_void_p
+    kernel.SetInformationJobObject.argtypes = [c.c_void_p, c.c_int, c.c_void_p, c.c_uint32]
+    kernel.AssignProcessToJobObject.argtypes = [c.c_void_p, c.c_void_p]
+    kernel.CloseHandle.argtypes = [c.c_void_p]
+    handle = kernel.CreateJobObjectW(None, None)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    limits = windows_job_limits()
+    if not kernel.SetInformationJobObject(handle, 9, c.byref(limits), c.sizeof(limits)) \
+            or not kernel.AssignProcessToJobObject(handle, kernel.GetCurrentProcess()):
+        error = c.get_last_error()
+        kernel.CloseHandle(handle)
+        raise c.WinError(error)
+    # Keep the native handle open until process exit. Closing it here would terminate this worker too.
+
+
+def _alive(path: Path, data: dict[str, Any]) -> bool:
+    pid = data.get("pid")
+    if not isinstance(pid, int) or pid <= 0 or not process_alive(pid):
+        return False
+    with (path / "worker.lock").open("a+", encoding="utf-8") as handle:
+        try:
+            osutil.lock(handle)
+        except BlockingIOError:
+            return True
+    # The launcher writes pid before the new interpreter acquires its lease.
+    return not (path / "worker.started").exists() and time.time() - data.get("started_at", 0) < STALE_SECONDS
+
+
+def _launch(path: Path, data: dict[str, Any]) -> None:
+    (path / "worker.started").unlink(missing_ok=True)
+    (path / "heartbeat").touch()
+    env = {**os.environ, "PYTHONUTF8": "1", "MARS_JOB_DIR": str(path),
+           "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH")]))}
+    data.update(state="running", error=None, pid=None, started_at=time.time(), boot_time=time.time() - time.monotonic())
+    with (path / "log.txt").open("a", encoding="utf-8") as log:
+        try:
+            child = subprocess.Popen([sys.executable, "-m", "mars.worker", str(path)], cwd=path,
+                                     env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                     **process_options())
+            data["pid"] = child.pid
+        except OSError as error:
+            data.update(state="interrupted", error=str(error))
+
+
+def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None) -> str:
+    if kind not in KINDS:
+        raise ValueError(f"未知任务种类 {kind}")
+    # Reject unserializable input before creating a task.
+    json.dumps(params, allow_nan=False)
+    scope = Scope(Path(project_root) if project_root is not None else None)
+    job_id = time.strftime("job-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:12]
+    path = directory(job_id, scope.root)
+    params = dict(params)
+    if kind in ("research", "verify", "refine", "survey"):
+        params.setdefault("run_id", f"{kind}-{job_id[4:]}")
+    path.mkdir(parents=True)
+    atomic_json(path / "job.json", {"id": job_id, "kind": kind, "params": params, "state": "interrupted",
+                "pid": None, "project_root": str(scope.root), "created_at": time.time(), "current_step": None,
+                "completed_steps": [], "error": None, "result_level": None})
+    with edit(path) as data:
+        _launch(path, data)
+    return job_id
+
+
+def status(job_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
+    path = directory(job_id, project_root)
+    if not (path / "job.json").is_file():
+        raise ValueError(f"任务 {job_id} 不存在")
+    with edit(path) as data:
+        running = _alive(path, data)
+        heartbeat = path / "heartbeat"
+        age = time.time() - (heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
+        if data["state"] in ("running", "waiting_model") and age > STALE_SECONDS and not running:
+            data.update(state="interrupted", error=data.get("error") or "Worker exited before completion")
+        result = {**data, "running": running, "heartbeat_age": max(0, age)}
+    return result
+
+
+def list(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
+    scope = Scope(Path(project_root) if project_root is not None else None)
+    found = []
+    for path in sorted(scope.path("runs/jobs").glob("*/job.json"), reverse=True):
+        try:
+            found.append(status(path.parent.name, project_root=scope.root))
+        except (ValueError, OSError):
+            continue
+    return found
+
+
+def _terminate(pid: int, force: bool = False) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
+    else:
+        try:
+            os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: float = 5) -> bool:
+    path = directory(job_id, project_root)
+    with control(path):
+        data = status(job_id, project_root=project_root)
+        if data["state"] == "completed":
+            return False
+        active = data["running"]
+        if active:
+            _terminate(data["pid"])
+            deadline = time.monotonic() + wait_seconds
+            while _alive(path, data) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            _terminate(data["pid"], force=True)
+        with edit(path) as latest:
+            if latest["state"] != "completed":
+                latest.update(state="interrupted", pid=None)
+        return active
+
+
+def resume(job_id: str, *, project_root: str | Path | None = None, approve: builtins.list[str] | None = None) -> None:
+    path = directory(job_id, project_root)
+    with control(path), edit(path) as data:
+        if data["state"] == "completed":
+            raise RuntimeError("任务已经完成")
+        if _alive(path, data):
+            raise RuntimeError("任务正在运行")
+        # A killed worker can leave an evaluation in its old process group.
+        if data.get("pid") and os.name != "nt" and not process_alive(data["pid"]) \
+                and abs(data.get("boot_time", 0) - (time.time() - time.monotonic())) < 5:
+            _terminate(data["pid"], force=True)
+        data["approve"] = approve
+        if approve is not None:
+            from mars.api import _validate_approval
+            _validate_approval(data["params"]["run_id"], approve, data["project_root"])
+        _launch(path, data)
+
+
+def current_directory() -> Path | None:
+    value = os.environ.get("MARS_JOB_DIR")
+    return Path(value) if value else None
+
+
+@contextmanager
+def evaluation_slot(project_root: str | Path, limit: int) -> Iterator[None]:
+    """Share the declared evaluation capacity across detached workers and their threads."""
+    root = Scope(Path(project_root)).path("workspace/job-slots")
+    root.mkdir(parents=True, exist_ok=True)
+    while True:
+        if cancelled.is_set():
+            raise Stopped()
+        for index in range(max(1, limit)):
+            handle = (root / f"{index}.lock").open("a+", encoding="utf-8")
+            try:
+                osutil.lock(handle)
+            except BlockingIOError:
+                handle.close()
+                continue
+            try:
+                yield
+            finally:
+                handle.close()
+            return
+        time.sleep(0.1)
+
+
+def update(**fields: Any) -> None:
+    path = current_directory()
+    if path:
+        with edit(path) as data:
+            data.update(fields)
+
+
+def notification_command(title: str, message: str, platform: str | None = None) -> builtins.list[str]:
+    platform = platform or sys.platform
+    if platform == "darwin":
+        return ["osascript", "-e", f"display notification {json.dumps(message, ensure_ascii=False)} with title {json.dumps(title, ensure_ascii=False)}"]
+    if platform == "win32":
+        # Quote as PowerShell single-quoted strings, then XML-escape user content.
+        title, message = title.replace("'", "''"), message.replace("'", "''")
+        script = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; "
+                  "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] > $null; "
+                  f"$toastTitle=[System.Security.SecurityElement]::Escape('{title}'); $toastBody=[System.Security.SecurityElement]::Escape('{message}'); "
+                  "$toastXml=New-Object Windows.Data.Xml.Dom.XmlDocument; "
+                  "$toastXml.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$toastTitle</text><text>$toastBody</text></binding></visual></toast>\"); "
+                  "$toastNotification=[Windows.UI.Notifications.ToastNotification]::new($toastXml); "
+                  "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('MARS').Show($toastNotification)")
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+    return ["notify-send", title, message]
+
+
+def set_state(state: str, *, reason: str | None = None, result_level: str | None = None) -> None:
+    """Worker/model integration. Outside a worker this is a no-op. States are persisted across threads."""
+    if state not in STATES:
+        raise ValueError(f"未知任务状态 {state}")
+    path = current_directory()
+    if path is None:
+        return
+    with edit(path) as data:
+        changed = data["state"] != state
+        data.update(state=state)
+        if reason is not None:
+            data["error"] = reason
+        elif state in ("running", "completed"):
+            data["error"] = None
+        if result_level is not None:
+            data["result_level"] = result_level
+        title = str(data["params"].get("title") or data["id"])
+    if changed and state in ("awaiting_approval", "completed"):
+        try:
+            message = "等你确认" if state == "awaiting_approval" else "完成"
+            subprocess.run(notification_command(title, reason or message), capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def step(name: str, execute: Callable[[], Any]) -> Any:
+    """Persist output before acknowledging a step, covering a crash between those two writes."""
+    path = current_directory()
+    if path is None:
+        raise RuntimeError("任务步骤需要在 worker 中执行")
+    if cancelled.is_set():
+        raise Stopped()
+    results = path / "steps"
+    results.mkdir(exist_ok=True)
+    output = results / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+    update(current_step=name)
+    if output.is_file():
+        result = json.loads(output.read_text(encoding="utf-8"))
+    else:
+        result = execute()
+        if cancelled.is_set():
+            raise Stopped()
+        atomic_json(output, result)
+    with edit(path) as data:
+        if name not in data["completed_steps"]:
+            data["completed_steps"].append(name)
+    return result
+
+
+def evaluate_step(name: str, params: dict[str, Any], project_root: str) -> dict[str, Any]:
+    """An evaluation child commits its cache and step output even if the task worker is killed."""
+    path = current_directory()
+    requests = path / "evaluations"
+    requests.mkdir(exist_ok=True)
+    request = requests / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+    atomic_json(request, {"step": name, "params": params, "project_root": project_root})
+    subprocess.run([sys.executable, "-m", "mars.worker", "--evaluate", str(request)], stdin=subprocess.DEVNULL, check=True)
+    return json.loads((path / "steps" / (hashlib.sha256(name.encode()).hexdigest() + ".json")).read_text(encoding="utf-8"))

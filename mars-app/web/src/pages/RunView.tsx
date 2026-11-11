@@ -9,6 +9,7 @@ import {
   AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
   datasetsLabel, Hint, eventText } from '../components/ui';
 import { useT } from '../prefs';
+import { TaskBadge } from '../components/TaskBadge';
 import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
 import EvolutionStory from '../components/EvolutionStory';
@@ -123,11 +124,12 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   const main = (
     <div className="wb-main">
       <a className="back-link" href="#/">← {t('返回首页')}</a>
+      {run.task_error && <ErrorNote error={run.task_error} />}
       <div className="wb-head">
         <div>
           <div className="wb-meta">
             <strong className="mono" style={{ color: 'var(--text)' }}>{run.id}</strong>
-            <KindBadge kind={run.kind} /> <StateBadge state={run.state} />{!current?.connected && <span className="tag">{t('只读')}</span>}
+            <KindBadge kind={run.kind} /> {run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}{!current?.connected && <span className="tag">{t('只读')}</span>}
             <span>{t('开始于 {ts}', { ts: run.started ?? '—' })} · {t('{n} 条事件', { n: run.events })}</span>
           </div>
           <h1 className="wb-title">{run.title}</h1>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, type CoreJob, type Jobs } from '../api';
 import { ErrorNote, Hint } from '../components/ui';
 import { useT } from '../prefs';
+import { TaskBadge } from '../components/TaskBadge';
 
 const KIND: Record<string, string> = { train: '训练', codingagent: '编码 Agent', hpo: '超参寻优', verify: '仿真验证' };
 const STAGE: Record<string, string> = { prequick: '起步检查', quick: '快速训练', screen: '筛选', verify: '完整验收', implement: '实现', reference: '参考评测' };
@@ -90,9 +91,9 @@ export function Compute() {
                         <td><span className="badge tone-muted">{t(KIND[job.kind] ?? job.kind)}</span></td>
                         <td>{job.title || job.id}</td>
                         <td className="muted">—</td>
-                        <td>{job.counts ? t('完成 {c} · 失败 {f} · 进行中 {r}', { c: job.counts.complete ?? 0, f: job.counts.fail ?? 0, r: job.counts.running ?? 0 }) : job.state}</td>
+                        <td>{job.counts ? t('完成 {c} · 失败 {f} · 进行中 {r}', { c: job.counts.complete ?? 0, f: job.counts.fail ?? 0, r: job.counts.running ?? 0 }) : <TaskBadge state={job.state} />}</td>
                         <td className="num">—</td>
-                        <td><a href={`#/${job.kind}/${encodeURIComponent(job.id)}`}>{t('查看')}</a></td>
+                        <td><a href={job.kind === 'verify' || job.kind === 'hpo' ? `#/${job.kind}/${encodeURIComponent(job.id)}` : `#/runs/${encodeURIComponent(job.run_id ?? '')}`}>{t('查看')}</a></td>
                       </tr>
                     ))}
                   </tbody>
