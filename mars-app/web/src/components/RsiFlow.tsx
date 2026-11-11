@@ -43,8 +43,8 @@ export function RsiFlow({ kind, current, active = false, humanApproval = true }:
       const approval = i === APPROVAL[kind];
       return <li key={text} className={state} aria-current={state === 'now' || state === 'paused' ? 'step' : undefined}>
         <span className="rsi-mark" aria-hidden="true">{state === 'done' ? '✓' : i + 1}</span>
-        <span>{t(approval && !humanApproval ? '按评审排序自动选择方案' : text)}
-          {approval && humanApproval && current === undefined && <span className="small muted"> · {t('在这里暂停')}</span>}</span>
+        <span>{t(approval && !humanApproval ? '自动选择方案' : text)}
+          </span>
       </li>;
     })}
   </ol>;
@@ -56,8 +56,8 @@ export function RunFlow({ run }: { run: RunDetail }) {
   const { kind, index, finished } = currentStep(run);
   const humanApproval = run.approval_mode ? run.approval_mode !== 'ai' : run.contract.human_approval !== false;
   return <details className="card run-flow" open={!finished}>
-    <summary>Model RSI · {finished ? t('已完成') : run.state === 'running' ? t('正在进行第 {n} 步', { n: index + 1 })
-      : run.state === 'waiting_approval' ? t('停在第 {n} 步，等你确认', { n: index + 1 }) : t('停在第 {n} 步', { n: index + 1 })}</summary>
+    <summary>Model RSI · {finished ? t('已完成') : run.state === 'running' ? t('步骤 {n}', { n: index + 1 })
+      : run.state === 'waiting_approval' ? t('步骤 {n} · 等你确认', { n: index + 1 }) : t('步骤 {n}', { n: index + 1 })}</summary>
     <RsiFlow kind={kind} current={index} active={run.state === 'running'} humanApproval={humanApproval} />
   </details>;
 }

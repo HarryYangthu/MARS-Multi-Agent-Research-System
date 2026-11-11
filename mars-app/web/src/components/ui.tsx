@@ -4,16 +4,16 @@ import { useT } from '../prefs';
 
 /** Alert titles come from the server in Chinese; by code they are rebuilt in the interface language. */
 const ALERT_TITLE: Record<string, string> = {
-  model_quota: '模型余额不足，研究已停滞',
-  model_api: '模型服务异常，研究已停滞',
+  model_quota: '模型余额不足',
+  model_api: '模型服务异常',
   stalled: '可能停滞：{hours} 小时没有新事件',
-  stopped: '进程已退出，研究没有在推进',
-  awaiting_approval: '等待你确认进入 Step2 的方案（已等 {hours} 小时）',
+  stopped: '已中断可继续',
+  awaiting_approval: '等你确认 · {hours} 小时',
 };
 const ALERT_DETAIL: Record<string, string> = {
-  stalled: '进程还在，但很久没有进展。常见原因：本机睡眠、GPU 远程任务卡住、模型调用挂起。',
-  stopped: '最后一条事件在 {last_event_ts}。处理完原因后可以从检查点续跑。',
-  awaiting_approval: '运行停在 Step1 → Step2 的确认点，确认前不会继续。',
+  stalled: '进度停滞',
+  stopped: '最近事件 {last_event_ts}',
+  awaiting_approval: '等你确认',
 };
 
 /** An alert's explanation in the interface language (the server's own text when the code is unknown). */
@@ -195,16 +195,9 @@ export function useSplit(key: string, initial: number, min: number, max: () => n
 export function Splitter({ dragging, handle, label }: { dragging: boolean; handle: ReturnType<typeof useSplit>['handle']; label: string }) {
   const t = useT();
   return (
-    <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t(label)} title={t('拖动调整宽度，双击恢复')}
+    <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t(label)}
       className={dragging ? 'splitter dragging' : 'splitter'} {...handle} />
   );
-}
-
-/** A "?" that shows its explanation on hover or focus; pages keep only titles, labels, values and actions. */
-export function Hint({ text, params }: { text: string; params?: Record<string, string | number | null | undefined> }) {
-  const t = useT();
-  const body = t(text, params);
-  return <span className="hint" tabIndex={0} role="note" aria-label={body}>?<span className="hint-body" aria-hidden="true">{body}</span></span>;
 }
 
 /** The project's dataset names in order, joined. */

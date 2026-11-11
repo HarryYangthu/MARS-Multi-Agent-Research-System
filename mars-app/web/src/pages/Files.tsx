@@ -17,7 +17,7 @@ export function Files() {
   const [kind, setKind] = useState('all');
   const [run, setRun] = useState('all');
   const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(() => new URLSearchParams((globalThis.location?.hash ?? '').split('?')[1]).get('artifact') ?? '');
   const [error, setError] = useState('');
   const [tab, setTab] = useState('materials');
   const [insightRevision, setInsightRevision] = useState(0);
@@ -51,7 +51,7 @@ export function Files() {
       </button>)}</div><div className="actions">
       <select aria-label={t('筛选运行')} value={run} onChange={(e) => { setRun(e.target.value); setSelected(''); }}><option value="all">{t('全部运行')}</option>
         {[...new Set(items?.map((item) => item.run_id).filter(Boolean))].map((id) => <option key={id}>{id}</option>)}</select>
-      <input type="search" aria-label={t('搜索产物')} placeholder={t('搜索名称、路线或文件路径')} value={search} onChange={(e) => setSearch(e.target.value)} />
+      <input type="search" aria-label={t('搜索产物')} placeholder={t('搜索产物')} value={search} onChange={(e) => setSearch(e.target.value)} />
     </div></div>
     {items === null && !error && <p className="muted">{t('正在读取…')}</p>}
     {items && <div className="library-layout" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${viewer.width}px` }}>
@@ -73,7 +73,7 @@ export function Files() {
         </details>)}
         {filtered.length === 0 && <div className="empty-state"><span aria-hidden="true">▱</span><h3>{t(items.length ? '没有匹配的产物' : '还没有产物')}</h3></div>}
       </div>
-      <Splitter dragging={viewer.dragging} handle={viewer.handle} label="拖动调整查看器宽度，双击恢复" />
+      <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
       <aside className="artifact-viewer">{current ? <ArtifactView key={current.id} item={current} /> : <p className="muted">{t('选择一项产物')}</p>}</aside>
     </div>}
     </>}
@@ -104,7 +104,9 @@ function ArtifactView({ item }: { item: Artifact }) {
   const reveal = async () => {
     try { await api.artifactReveal(item.id); setNotice(t('已在系统文件管理器中显示。')); } catch (e) { setError((e as Error).message); }
   };
-  const link = `#/runs/${encodeURIComponent(item.run_id)}${item.route ? `?route=${encodeURIComponent(item.route)}&iteration=${item.iteration}&viewer=${item.kind === 'code' ? 'code' : item.kind === 'fig' ? 'eval' : 'record'}` : ''}`;
+  const taskArtifact = item.relative_path.startsWith('runs/jobs/');
+  const link = taskArtifact ? `#/jobs/${encodeURIComponent(item.run_id)}`
+    : `#/runs/${encodeURIComponent(item.run_id)}${item.route ? `?route=${encodeURIComponent(item.route)}&iteration=${item.iteration}&viewer=${item.kind === 'code' ? 'code' : item.kind === 'fig' ? 'eval' : 'record'}` : ''}`;
   return <div className="stack">
     <span className="small muted">{t(KINDS.find(([id]) => id === item.kind)?.[1] ?? item.kind)}</span>
     <h2>{item.title}</h2>
@@ -116,12 +118,12 @@ function ArtifactView({ item }: { item: Artifact }) {
     {preview?.format === 'structure' && <StructureView item={item} />}
     {preview?.format === 'markdown' && <div className="markdown artifact-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.text ?? ''}</ReactMarkdown></div>}
     {preview?.format === 'text' && <pre className="code-block artifact-text">{preview.text}</pre>}
-    {preview?.format === 'diff' && <div className="stack">{preview.diff?.files.map((file) => <details key={file.path} open><summary className="mono">{file.path}</summary><pre className="diff">{file.patch.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line || ' '}</span>)}</pre>{file.truncated && <span className="small muted">{t('此文件差异较长，预览已截断。')}</span>}</details>)}</div>}
-    {preview?.format === 'download' && <div className="empty-state compact"><span className="artifact-glyph mono">{item.extension.slice(1).toUpperCase()}</span><p className="muted">{t('下载后可用系统应用打开此文件。')}</p></div>}
-    {preview?.truncated && <span className="small muted">{t('预览已截断，请下载查看完整文件。')}</span>}
+    {preview?.format === 'diff' && <div className="stack">{preview.diff?.files.map((file) => <details key={file.path} open><summary className="mono">{file.path}</summary><pre className="diff">{file.patch.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line || ' '}</span>)}</pre>{file.truncated && <span className="small muted">{t('预览已截断')}</span>}</details>)}</div>}
+    {preview?.format === 'download' && <div className="empty-state compact"><span className="artifact-glyph mono">{item.extension.slice(1).toUpperCase()}</span></div>}
+    {preview?.truncated && <span className="small muted">{t('预览已截断')}</span>}
     <dl className="kv"><dt>{t('来自')}</dt><dd>{item.source || t('项目报告')}</dd><dt>{t('路径')}</dt><dd className="mono">{item.path}</dd>
       <dt>{t('修改时间')}</dt><dd>{new Date(item.modified * 1000).toLocaleString()}</dd><dt>{t('文件大小')}</dt><dd>{item.size === null ? '—' : item.size < 1024 ? `${item.size} B` : `${(item.size / 1024).toFixed(1)} KB`}</dd></dl>
-    <div className="actions">{item.run_id && <a className="button primary" href={link}>{t('在运行中查看')}</a>}
+    <div className="actions">{item.run_id && !item.relative_path.startsWith('runs/analysis/artifacts/') && <a className="button primary" href={link}>{t(taskArtifact ? '任务详情' : '在运行中查看')}</a>}
       <a className="button" href={api.artifactUrl(item.id, true)} download>{t('下载')}</a>
       {!item.virtual && <button type="button" onClick={reveal}>{t('在文件管理器中显示')}</button>}</div>
     {notice && <span role="status" className="small muted">{notice}</span>}

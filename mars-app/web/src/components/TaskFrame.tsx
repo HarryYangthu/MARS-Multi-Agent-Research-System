@@ -38,7 +38,7 @@ export function TaskFrame({ id, children }: { id: string; children?: ReactNode }
   const currentStep = !step || selected === task?.current_step;
   return <div className="task-frame" style={{ gridTemplateColumns: `${left.width}px 6px minmax(280px, 1fr) 6px ${right.width}px` }}>
     <aside className="task-steps card stack"><a href="#/experiments">← {t('实验')}</a><h2>{t('步骤')}</h2>{steps.map((name) => <button className={selected === name ? 'on' : ''} key={name} onClick={() => setStep(name)}>{task?.completed_steps.includes(name) ? '✓ ' : '● '}{taskStepLabel(name, t)}</button>)}</aside>
-    <Splitter dragging={left.dragging} handle={left.handle} label="拖动调整侧边栏宽度，双击恢复" />
+    <Splitter dragging={left.dragging} handle={left.handle} label="侧边栏宽度" />
     <section className="stack task-center">{children && currentStep ? children : <><div className="section-head"><h1>{String(task?.params.title || id)}</h1>{task && <TaskBadge state={task.state} />}</div>
       {error && <ErrorNote error={error} />}{task?.error && <ErrorNote error={task.error} />}
       {task?.command && !task.command.confirmed && ['awaiting_approval', 'interrupted'].includes(task.state) && task.result && !current?.demo
@@ -47,7 +47,7 @@ export function TaskFrame({ id, children }: { id: string; children?: ReactNode }
       <h2>{taskStepLabel(selected, t)}</h2>{task && <div className="actions">{task.state === 'interrupted' && !current?.demo && <button onClick={() => api.resumeJob(id).then(setTask, (e: Error) => setError(e.message))}>{t('继续')}</button>}{task.running && <button onClick={() => workbench.stop(id).then(setTask, (e: Error) => setError(e.message))}>{t('停止')}</button>}</div>}
       <div className="table-wrap"><table><thead><tr><th>{t('实验')}</th><th>{t('数据集')}</th><th>{t('种子')}</th><th>{t('指标')}</th></tr></thead><tbody>{shown.map((row) => <tr key={row.id}><td><a href={`#/experiments?id=${encodeURIComponent(row.id)}`}>{row.id}</a></td><td>{row.dataset}</td><td>{row.seed}</td><td>{Object.entries(row.metrics).map(([key, value]) => `${key}: ${value ?? '—'}`).join(' · ')}</td></tr>)}</tbody></table></div>
     </>}</section>
-    <Splitter dragging={right.dragging} handle={right.handle} label="拖动调整查看器宽度，双击恢复" />
+    <Splitter dragging={right.dragging} handle={right.handle} label="查看器宽度" />
     <aside className="task-artifacts card stack"><h2>{t('产物')}</h2>{rows.map((row) => <a key={row.id} href={`#/experiments?id=${encodeURIComponent(row.id)}`}>{row.dataset} · {row.seed} · {row.id}</a>)}<a href="#/files">{t('资料')} →</a></aside>
   </div>;
 }

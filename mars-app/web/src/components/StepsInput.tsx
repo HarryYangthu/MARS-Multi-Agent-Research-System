@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api, type EpochInfo } from '../api';
 import { useT } from '../prefs';
-import { Hint, datasetOrder } from './ui';
+import { datasetOrder } from './ui';
 
 /**
  * Evaluation budget in the project's steps, with the epoch equivalent per dataset when the project declares a
  * steps_per_epoch diagnostic (asked once per target). 0 = the project's full budget.
  */
-export function StepsInput({ steps, onChange, candidateDir, overrides, hint }: {
-  steps: number; onChange: (steps: number) => void; candidateDir?: string | null; overrides?: Record<string, unknown>; hint?: string;
+export function StepsInput({ steps, onChange, candidateDir, overrides }: {
+  steps: number; onChange: (steps: number) => void; candidateDir?: string | null; overrides?: Record<string, unknown>;
 }) {
   const t = useT();
   const [unit, setUnit] = useState<'steps' | 'epochs'>('steps');
@@ -30,7 +30,7 @@ export function StepsInput({ steps, onChange, candidateDir, overrides, hint }: {
   const show = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(n < 1 ? 2 : 1));
 
   return <label>
-    <span>{t('训练步数')}<Hint text={t('步数由项目的评测命令解释；0 = 项目的完整预算。') + (hint ? `\n${t(hint)}` : '')} /></span>
+    <span>{t('训练步数')}</span>
     <span className="steps-input">
       <input type="number" min={0} step={unit === 'epochs' ? 'any' : 1}
         value={unit === 'steps' || uniform === null ? steps : show(steps / uniform)}
@@ -40,8 +40,7 @@ export function StepsInput({ steps, onChange, candidateDir, overrides, hint }: {
         }} />
       <span className="seg" role="group" aria-label={t('单位')}>
         <button type="button" className={unit === 'steps' ? 'on' : ''} onClick={() => setUnit('steps')}>{t('步')}</button>
-        <button type="button" className={unit === 'epochs' ? 'on' : ''} disabled={uniform === null} onClick={() => setUnit('epochs')}
-          title={uniform === null ? t('各数据集每 epoch 步数不同，请按步输入') : ''}>epoch</button>
+        <button type="button" className={unit === 'epochs' ? 'on' : ''} disabled={uniform === null} onClick={() => setUnit('epochs')}>epoch</button>
       </span>
     </span>
     <span className="muted small">
@@ -49,7 +48,7 @@ export function StepsInput({ steps, onChange, candidateDir, overrides, hint }: {
         ? t('≈ {e} epoch（每 epoch {n} 步）', { e: show(epochs(datasets[0])), n: uniform })
         : datasets.map((d) => t('{d} ≈ {e} epoch', { d, e: show(epochs(d)) })).join(' · '))}
       {!info && !error && t('正在计算 epoch…')}
-      {error && <span className="tone-bad-text">{t('无法折算 epoch：{e}', { e: error })}</span>}
+      {error && <span className="tone-bad-text">{t('无法折算 epoch：{e}', { e: t(error) })}</span>}
     </span>
   </label>;
 }

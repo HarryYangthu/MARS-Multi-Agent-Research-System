@@ -17,7 +17,7 @@ LABELS = {"contract": "研究约定", "report": "内核报告", "analysis": "分
           "ranking": "排序", "handoff": "交接包", "user_proposal": "用户方案", "routes_final": "路线终态",
           "record": "本轮记录", "diff": "代码差异", "codingagent_summary": "编码过程摘要", "notes": "留言", "followups": "补充实验"}
 STAGES = {"baseline_": "基线 · ", "screen": "筛选", "verify": "完整验收", "quick": "快速训练"}
-EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg", ".webp", ".npz", ".md", ".txt", ".json", ".yaml", ".yml", ".docx", ".pptx", ".xlsx", ".csv", ".pdf", ".mmd", ".mermaid", ".drawio"}
+EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg", ".webp", ".npz", ".md", ".txt", ".json", ".yaml", ".yml", ".docx", ".pptx", ".xlsx", ".csv", ".pdf", ".mmd", ".mermaid", ".drawio", ".py"}
 
 
 def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
@@ -50,6 +50,10 @@ def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
                       "path": str(path), "relative_path": f"{prefix}/{relative}", "size": stat.st_size,
                       "modified": stat.st_mtime, "extension": suffix, "virtual": False})
     if runs.is_dir():
+        for directory in [runs / 'analysis', *(runs / 'jobs').glob('job-*')]:
+            if directory.resolve().is_relative_to(runs.resolve()):
+                for path in (directory / 'artifacts').rglob('*'):
+                    add(path, runs, directory.name, 'runs')
         for run in sorted(runs.iterdir(), reverse=True):
             if not artifacts.is_run_dir(run) or not run.resolve().is_relative_to(runs.resolve()):
                 continue

@@ -1,8 +1,4 @@
-"""Stable facade for the MARS application layer (Web, CLI wrappers, VSCode). Import only this module.
-
-Everything here reads saved run artifacts or launches the CLI as a subprocess, so callers never depend on
-internal modules. Artifact fields are append-only; breaking changes bump API_VERSION.
-"""
+"""Public application facade. Artifact fields are append-only. Breaking changes bump API_VERSION."""
 from __future__ import annotations
 
 import builtins
@@ -317,8 +313,7 @@ def _new_run_id(run_id: str, suffix: str, project_root: str | Path | None = None
 
 
 def _text_file(run_id: str, name: str, text_or_path: str | Path, project_root: str | Path | None = None) -> Path:
-    """Stage the content next to the run log for the CLI to copy. Only a Path object is read as a file; a str is
-    always the text itself, so user-typed text that happens to look like a path never reads a server file."""
+    """Stage text verbatim or read an explicitly supplied Path for the worker."""
     scope = _scope(project_root)
     text = (resolve_path(text_or_path, scope.root).read_text(encoding="utf-8")
             if isinstance(text_or_path, Path) else str(text_or_path))
@@ -332,9 +327,7 @@ def _text_file(run_id: str, name: str, text_or_path: str | Path, project_root: s
 
 def start_refine(task_path: str | Path, proposal: str | Path, run_id: str = "", auto_approve: bool = False,
                  environment: str | None = None, *, project_root: str | Path | None = None) -> str:
-    """Refine scenario: structure the user's own design (str = the text, Path = a file to read), then evolve it in Step2 with a short
-    budget (the task's max_iterations_per_route) without returning to Step1. Unless auto_approve, the run stops
-    at awaiting_approval with the structured proposal (pending_approval, step1/r0/debate.json) for confirmation."""
+    """Structure a user proposal and evolve it under the contract budget and approval mode."""
     run_id = _new_run_id(run_id, Path(task_path).stem + "-refine", project_root)
     task = _prepare_task(task_path, run_id, project_root, environment)
     staged = _text_file(run_id, "proposal", proposal, project_root)
@@ -345,9 +338,7 @@ def start_refine(task_path: str | Path, proposal: str | Path, run_id: str = "", 
 
 def implement(task_path: str | Path, spec: str | Path, run_id: str = "", parent: str = "mars/base",
               environment: str | None = None, *, project_root: str | Path | None = None) -> str:
-    """Simulation-verification scenario: implement a given design once in its own candidate branch (CodingAgent with
-    checks and repair turns), commit it and run its measure checks. spec: str = the text, Path = a file to read. Runs in the background; poll
-    implementation(run_id), then train/evaluate `candidate_dir` with evaluate()."""
+    """Implement one supplied design with checks and repairs, returning a background run id."""
     run_id = _new_run_id(run_id, "implement", project_root)
     task = _prepare_task(task_path, run_id, project_root, environment)
     staged = _text_file(run_id, "spec", spec, project_root)
@@ -357,8 +348,7 @@ def implement(task_path: str | Path, spec: str | Path, run_id: str = "", parent:
 
 
 def implementation(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any] | None:
-    """Result of implement(): ok, candidate_dir, branch, commit, changed_files, violations, checks, measure_checks, gates,
-    turns, summary. None while it is still running (see status(run_id)["running"])."""
+    """Read the saved implementation result, or return None while it is unavailable."""
     path = _artifact(run_id, "implement/result.json", project_root)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
@@ -582,8 +572,7 @@ def stop_research(run_id: str, *, project_root: str | Path | None = None) -> Non
 
 
 def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | None = None) -> bool:
-    """Stop the process executing a run and everything it started (training, gateways, CodingAgent).
-    The checkpoint is kept, so resume() continues from the last completed step. Returns False if nothing was running."""
+    """Stop the process executing a run and everything it started (training, gateways, CodingAgent)."""
     if _is_job(run_id, project_root):
         return jobs.stop(run_id, project_root=project_root, wait_seconds=wait_seconds)
     link = _run_path(run_id, project_root) / "job_id"
@@ -622,8 +611,7 @@ def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | No
 
 
 def stop_route(run_id: str, route_id: str, reason: str = "", *, project_root: str | Path | None = None) -> None:
-    """Legacy entry for pausing a family before its next candidate. Other families continue.
-    Keep the STOP marker readable for older runs; pause_family(..., False) resumes the family."""
+    """Legacy entry for pausing a family before its next candidate. Other families continue."""
     route_dir = _route_path(run_id, route_id, project_root)
     if not route_dir.is_dir():
         raise ValueError(f"route {route_id} not found in run {run_id}")
@@ -632,8 +620,7 @@ def stop_route(run_id: str, route_id: str, reason: str = "", *, project_root: st
 
 
 def add_route_note(run_id: str, route: str, text: str, *, project_root: str | Path | None = None) -> None:
-    """Leave a note for one Step2 route ("try X next", "stop doing Y"). Its next decision reads every unanswered note
-    and records in decision["operator_notes"] whether each was adopted and why."""
+    """Save a route note for its next decision and later adoption record."""
     route_dir, stamp = _route_path(run_id, route, project_root), time.strftime("%Y-%m-%d %H:%M:%S")
     if not route_dir.is_dir() or not text.strip():
         raise ValueError(f"route {route} not found in run {run_id}, or the note is empty")
@@ -672,10 +659,7 @@ def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> b
 def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 2026, baseline: bool = False,
              overrides: dict[str, Any] | None = None, details: bool = False, environment: str | None = None,
              *, project_root: str | Path | None = None, source: str = 'verify', task_id: str = '', stage: str = '') -> dict[str, Any]:
-    """Run the project's evaluation command on one committed checkout (a candidate, or with baseline=True the base
-    repository); blocks until it ends. steps: budget passed to the command, 0 = full. overrides: editable_config_keys
-    for this evaluation only (ValueError otherwise); results cached per (code, overrides, data, command, pack, target).
-    details: also the project's measure-time checks for a candidate."""
+    """Evaluate one committed checkout with validated overrides, caching and optional measure-time checks."""
     from mars.workspace import EvalJob
     workdir = resolve_path(candidate_dir, _scope(project_root).root)
     kernel = _kernel(project_root, environment, workdir)
@@ -818,8 +802,7 @@ def baseline_dir(*, project_root: str | Path | None = None) -> str:
 
 
 def search_space(*, project_root: str | Path | None = None) -> dict[str, Any]:
-    """Config keys a hyperparameter search may override (editable_config_keys) with the ranges the project declares
-    (search_space: {key: {type: float|int|categorical, low, high, log, choices}})."""
+    """Read the declared editable configuration keys and their search ranges."""
     kernel = _kernel(project_root)
     declared = kernel.cfg["search_space"]
     keys = [{"key": key, **(declared.get(key) or {}), "declared": key in declared} for key in kernel.cfg["editable_config_keys"]]
@@ -829,8 +812,7 @@ def search_space(*, project_root: str | Path | None = None) -> dict[str, Any]:
 
 def steps_per_epoch(candidate_dir: str | Path | None = None, overrides: dict[str, Any] | None = None,
                     *, project_root: str | Path | None = None) -> dict[str, Any]:
-    """Budget units per epoch for each dataset, when the project declares a diagnostic named steps_per_epoch (its JSON
-    carries {"datasets": {name: steps}}); overrides are passed as a JSON file like evaluate()."""
+    """Run the optional steps_per_epoch diagnostic for each declared dataset."""
     import tempfile
     workdir = resolve_path(candidate_dir, _scope(project_root).root) if candidate_dir else None
     kernel = _kernel(project_root, workdir=workdir)
@@ -851,9 +833,7 @@ def steps_per_epoch(candidate_dir: str | Path | None = None, overrides: dict[str
 
 def iteration_diff(run_id: str, route: str, iteration: int, max_patch_bytes: int = 200_000,
                    *, project_root: str | Path | None = None) -> dict[str, Any]:
-    """Code change of one Step2 iteration against the version it was built from, limited to the candidate's
-    editable files (infrastructure synced from the baseline is not part of the change). Read from the run's own
-    copy i<k>/diff.json when present, so copied runs/ work without the candidate repository."""
+    """Read a cached iteration diff or compute it against its recorded parent commit."""
     cache = _route_path(run_id, route, project_root) / f"i{iteration}" / "diff.json"
     if cache.is_file() and max_patch_bytes == 200_000:
         return json.loads(cache.read_text(encoding="utf-8"))
@@ -883,10 +863,7 @@ def iteration_diff(run_id: str, route: str, iteration: int, max_patch_bytes: int
 
 def active_jobs(run_id: str | None = None, remote_progress: bool = False,
                 *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
-    """Trainings and coding sessions running right now (registered by processes started after 2026-10-25).
-    kind train|codingagent; route "baseline" for baseline evaluations; target "local-cpu" or "<server>/<device>".
-    progress: {step, total, epoch} from {output}/progress.json if the evaluation writes one — read locally for CPU runs;
-    for remote runs only with remote_progress=True (one ssh round trip, about a second)."""
+    """Trainings and coding sessions running right now (registered by processes started after 2026-10-25)."""
     from mars.workspace import Workspace
     scope = _scope(project_root)
     jobs_dir = scope.workspace / "jobs"
@@ -926,9 +903,7 @@ def active_jobs(run_id: str | None = None, remote_progress: bool = False,
 
 
 def codingagent_summary(run_id: str, route: str, iteration: int, *, project_root: str | Path | None = None) -> dict[str, Any]:
-    """What the coding agent did in one Step2 iteration: one entry per turn (the first implementation turn, then
-    repair turns after failed checks) plus session-wide tool usage parsed from its log; cached as
-    i<k>/codingagent_summary.json, which is read first (the raw log is not needed to view a copied run)."""
+    """Read or cache coding turns, file changes, tool usage and permission denials."""
     from mars.codingagent import summarize_log
     cache = _route_path(run_id, route, project_root) / f"i{iteration}" / "codingagent_summary.json"
     if cache.is_file():
@@ -970,8 +945,7 @@ def _snapshot(project_root: str | Path | None, run_id: str | None) -> dict[str, 
 
 
 def _workspace(project_root: str | Path | None, run_id: str | None) -> Path:
-    """Where a run's candidates live. A run copied into a project without its execution snapshot has none here:
-    views fall back to the run's own cached copies."""
+    """Locate candidates from the saved execution binding, including moved projects."""
     scope, snapshot = _scope(project_root), _snapshot(project_root, run_id)
     return scope.path(f"workspace/bindings/{snapshot['binding']['id']}") if snapshot else scope.workspace / "none"
 
@@ -990,8 +964,7 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _lineage(run_id: str, route: str, record: dict[str, Any], project_root: str | Path | None = None) -> dict[str, Any]:
-    """Which iteration this one was built from: recorded since 2026-10-25; older records use the parent in the
-    "开始实现" event and git."""
+    """Resolve recorded ancestry, using saved events and Git for older runs."""
     parent = record.get("parent_branch")
     if not parent:
         marker = f"{route} 第 {record['iteration']} 轮：开始实现"

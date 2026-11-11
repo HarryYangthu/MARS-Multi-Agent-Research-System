@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import uuid
 from typing import Any, Callable
 
@@ -238,6 +239,9 @@ class Registry:
             False, 'mars.figures.render', self._plot)
         add('correlate', '按描述分析实验列或原始序列的相关性。', schema({'spec': {**obj, 'description':
             '{columns:[实验表列名], filters:{}} 或 {sources:[{experiment:id,series:name},...]}，至少两个量。'}}, ('spec',)), False, 'mars.figures.correlate', self._correlate)
+        add('analysis_script', '在只读 runs 数据的沙箱执行 Python 分析，保存脚本、图片、数据及可选派生列。',
+            schema({'script': {**string, 'minLength': 1}, 'experiments': {**strings, 'minItems': 1, 'uniqueItems': True}},
+                   ('script', 'experiments')), False, 'mars.tools.Registry._analysis', self._analysis)
         add('report', '按来源块生成项目报告。', schema({'spec': {**obj, 'description':
             '{title,blocks:[{type:text,text}|{type:figure,figure:已保存图表id}|{type:table,query:{filters:{}},columns:[]}|{type:number,experiment:id,metric:指标名}],template?:templates/文件名}。'}, 'out_path': string}, ('spec', 'out_path')),
             False, 'mars.report.generate', self._report)
@@ -262,6 +266,71 @@ class Registry:
         from mars import figures
         result = figures.correlate(**args['spec'], project_root=self.scope.root)
         result['saved_figures'] = [self._plot({'spec': spec}) for spec in result['figures']]
+        return result
+
+    def _analysis(self, args: dict) -> dict:
+        import hashlib
+        import math
+        import sysconfig
+        from mars import jobs
+        from mars.codingagent import sandbox_prefix
+        from mars.store import Store
+        root, store = self.scope.root, Store(self.scope.root)
+        rows = [store.rows(id=eid) for eid in args['experiments']]
+        if any(not row for row in rows):
+            raise ValueError('分析引用了不存在的实验')
+        rows = [row[0] for row in rows]
+        task = jobs.current_directory() or self.scope.path('runs/analysis')
+        output = self.scope.path((task / 'artifacts' / uuid.uuid4().hex).relative_to(root).as_posix())
+        output.mkdir(parents=True)
+        script = output / 'analysis.py'
+        script.write_text(args['script'], encoding='utf-8')
+        jobs.atomic_json(output / 'experiments.json', rows)
+        paths = [sys.base_prefix, sys.prefix, *sysconfig.get_paths().values()]
+        runtime = list(dict.fromkeys(Path(path).resolve() for path in paths if Path(path).is_dir()))
+        prefix = sandbox_prefix([output], 0, readable=[self.scope.path('runs'), *runtime])
+        bootstrap = f'''
+import json
+import runpy
+from pathlib import Path
+runpy.run_path("analysis.py", init_globals={{
+    "RUNS_DIR": {str(root / 'runs')!r}, "OUTPUT_DIR": str(Path.cwd()),
+    "EXPERIMENTS": json.loads(Path("experiments.json").read_text(encoding="utf-8"))
+}})
+'''
+        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'WINDIR') if key in os.environ}
+        env.update(HOME=str(output), USERPROFILE=str(output), TMPDIR=str(output), TEMP=str(output), TMP=str(output),
+                   MPLCONFIGDIR=str(output / 'matplotlib'), MPLBACKEND='Agg', PYTHONIOENCODING='utf-8')
+        with (output / 'log.txt').open('w', encoding='utf-8') as log:
+            process = subprocess.Popen([*prefix, sys.executable, '-I', '-B', '-c', bootstrap], cwd=output, env=env,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+            deadline = time.monotonic() + 120
+            try:
+                while process.poll() is None:
+                    if jobs.cancelled.wait(.1) or time.monotonic() >= deadline:
+                        raise RuntimeError('分析已停止或超过 120 秒')
+            finally:
+                jobs._terminate(process.pid, force=True)
+                process.wait()
+        if process.returncode:
+            raise RuntimeError(f'分析脚本退出码 {process.returncode}：{output / "log.txt"}')
+        files = [p for p in output.rglob('*') if p.is_file()]
+        if any(p.is_symlink() or not p.resolve().is_relative_to(output) for p in output.rglob('*')):
+            raise ValueError('分析产物不能包含链接或越界路径')
+        script.write_text(args['script'], encoding='utf-8')
+        jobs.atomic_json(output / 'experiments.json', rows)
+        derived = json.loads((output / 'result.json').read_text(encoding='utf-8')) if (output / 'result.json').is_file() else {}
+        provenance = {'script': str(script.relative_to(root)), 'sha256': hashlib.sha256(script.read_bytes()).hexdigest(),
+                      'experiments': {row['id']: row['conditions'] for row in rows}}
+        if derived:
+            values, name = derived.get('values'), derived.get('column')
+            if (not isinstance(name, str) or not name.strip() or not isinstance(values, dict) or not values
+                    or set(values) - set(args['experiments']) or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values.values())):
+                raise ValueError('派生列需要 column 和已选实验的有限数值 values')
+            store.save_derived(name, values, provenance)
+        result = {'artifact_dir': str(output.relative_to(root)), 'files': [str(p.relative_to(root)) for p in files],
+                  'derived': derived, 'provenance': provenance}
+        jobs.atomic_json(output / 'receipt.json', result)
         return result
 
     def _lazy(self, entry: str, args: dict[str, Any]) -> Any:

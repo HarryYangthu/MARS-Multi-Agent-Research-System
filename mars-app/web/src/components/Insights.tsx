@@ -26,7 +26,7 @@ export function Insights() {
       {items === null && !error && <p>{t('正在读取…')}</p>}
       {items?.length === 0 && !error && <p>{t('暂无经验')}</p>}
     </div>
-    <Splitter dragging={viewer.dragging} handle={viewer.handle} label="拖动调整查看器宽度，双击恢复" />
+    <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
     <aside className="artifact-viewer">{current ? <InsightEditor key={current.id} item={current} onSave={(next) => setItems((previous) => (previous ?? []).map((item) => item.id === next.id ? next : item))} /> : <p>{t('选择一条经验')}</p>}</aside>
   </div>;
 }

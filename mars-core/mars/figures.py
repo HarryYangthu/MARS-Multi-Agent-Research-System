@@ -1,8 +1,4 @@
-"""Project figure descriptions, shared numeric preparation and offline rendering.
-
-Only this module transforms data. Browser charts, CSV and matplotlib consume prepare().
-Sources refer to immutable experiments or flattened table columns; no executable expressions.
-"""
+"""Shared figure descriptions, numerical preparation and offline rendering."""
 from __future__ import annotations
 
 import csv
@@ -204,12 +200,7 @@ def _sample_rate(data, op):
 
 
 def transform(data, operations: list[dict], other=None) -> dict:
-    """Apply the whitelist to an x/y packet (or a 1D array). Pair operations require aligned axes.
-
-    select(start/stop/step/indices/component), filter(field/min/max), smooth(n), psd(fs/db),
-    diff/corr/xcorr/coherence(other packet), corr_matrix(matrix/columns), aggregate(by/reducer).
-    Correlations use pairwise finite observations, average tied ranks and null for constants.
-    """
+    """Apply the whitelist to an x/y packet (or a 1D array). Pair operations require aligned axes."""
     result = dict(data) if isinstance(data, dict) else {'x': np.arange(len(data)), 'y': data}
     if np.asarray(result['y']).ndim != 1 or len(result['x']) != len(result['y']):
         raise ValueError('Sources must have equal length 1D x/y arrays')

@@ -154,6 +154,28 @@ def linux_inner(port: int, command: list[str]) -> int:
     return run_child(command)
 
 
+def analysis_sandbox(writes: list[str], reads: list[Path], deny: list[Path], command: list[str]) -> int:
+    """Analysis gets a filesystem allow-list and no network namespace access."""
+    if not sys.platform.startswith('linux'):
+        return refuse('分析脚本的严格读取沙箱需要 macOS sandbox-exec 或 Linux bubblewrap')
+    bwrap = os.environ.get('MARS_BWRAP') or shutil.which('bwrap')
+    if not bwrap:
+        return refuse('分析脚本需要 bubblewrap（bwrap）以限制读取和网络')
+    args = [bwrap, '--die-with-parent', '--unshare-all', '--tmpfs', '/', '--proc', '/proc',
+            '--dev-bind', '/dev/null', '/dev/null', '--ro-bind', '/dev/urandom', '/dev/urandom']
+    reads = [*reads, *(Path(p) for p in ('/usr/lib', '/lib', '/lib64', '/etc/ld.so.cache') if Path(p).exists())]
+    # Bind each allowed tree into an empty namespace. No host-wide read-only mount.
+    for path in sorted(set(reads), key=lambda p: (len(p.parts), str(p))):
+        args += ['--ro-bind', str(path), str(path)]
+    for path in writes:
+        args += ['--bind', path, path]
+    for path in deny:
+        if any(path.is_relative_to(p) for p in [*reads, *(Path(w) for w in writes)]):
+            args += ['--tmpfs', str(path)] if path.is_dir() else ['--ro-bind', '/dev/null', str(path)]
+    announce(platform='linux', tool='bubblewrap', writable=writes, readable=[str(p) for p in reads], network='none')
+    return run_child([*args, '--chdir', os.getcwd(), '--', *command])
+
+
 READ_FILE, READ_DIR = 1 << 2, 1 << 3
 
 
@@ -347,6 +369,7 @@ def main(argv: list[str]) -> int:
     split = argv.index("--")
     parser = argparse.ArgumentParser(prog="mars_sandbox.py")
     parser.add_argument("--write", action="append", default=[])
+    parser.add_argument("--read", action="append", default=[])
     parser.add_argument("--deny-read", action="append", default=[])  # credential paths the agent must not read
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--inner", action="store_true")
@@ -363,6 +386,10 @@ def main(argv: list[str]) -> int:
     # The launcher and the kernel may each list the same credential path, so de-duplicate (bwrap would double-mount).
     deny = [p.resolve() for p in (Path(x).expanduser() for x in args.deny_read) if p.exists()]
     deny = list(dict.fromkeys(deny))
+    if args.read:
+        if not writes or args.port:
+            return refuse('分析沙箱需要 --write、--read 和 --port=0')
+        return analysis_sandbox(writes, [Path(p).resolve() for p in args.read], deny, command)
     if not writes or not args.port:
         return refuse("至少需要一个 --write 目录和 --port")
     if sys.platform.startswith("linux"):

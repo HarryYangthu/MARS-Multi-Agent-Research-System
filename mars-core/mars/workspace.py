@@ -1,7 +1,4 @@
-"""Project workspace: pinned base copy, candidate branches, scope checks, and real evaluation through the project's
-declared commands (locally or on the remote GPU server). No LLM and no domain knowledge here: every number comes from
-the project's own evaluation command running on its own data.
-"""
+"""Pinned baseline, candidate worktrees, scope checks and project-declared evaluations."""
 from __future__ import annotations
 
 import fnmatch
@@ -183,8 +180,7 @@ class Workspace:
                 git(self.base, "branch", "-D", f"cand/{name}")
 
     def relink(self, workdir: Path) -> bool:
-        """Keep a candidate a worktree of the shared repository: the agent can rewrite the `.git` pointer (seen twice: commits
-        went to a private repository). Restores it; True when it had been changed."""
+        """Restore the candidate's shared Git worktree identity before checking its changes."""
         pointer = workdir / ".git"
         registry = self.base / ".git/worktrees"
         admin = next((d for d in registry.iterdir() if (d / "gitdir").exists()
@@ -213,8 +209,7 @@ class Workspace:
         return commit
 
     def sync_base(self, workdir: Path) -> None:
-        """Bring the current mars/base into a candidate branch created before it changed.
-        On conflicts the candidate's own files win (-X ours), so only infrastructure files are updated."""
+        """Bring the current mars/base into a candidate branch created before it changed."""
         ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", "mars/base", "HEAD"], cwd=workdir).returncode == 0
         if not ancestor:
             git(workdir, "merge", "-q", "--no-edit", "-X", "ours", "-m", "MARS: sync from mars/base", "mars/base")
@@ -264,8 +259,7 @@ class Workspace:
         return value
 
     def checks(self, workdir: Path, when: str) -> dict[str, dict[str, Any]]:
-        """Declared checks for one moment: "implement" (each repair turn) or "measure" (before training). A check's
-        `when` is one of them or a list; without it the check runs at both."""
+        """Run project checks declared for implementation or measurement."""
         def moments(spec: dict[str, Any]) -> list[str]:
             value = spec.get("when") or ["implement", "measure"]
             return [value] if isinstance(value, str) else value
@@ -326,8 +320,7 @@ class Workspace:
                 "binding_id": self.context.binding["id"]}
 
     def verify_remote_data(self, dataset: str) -> None:
-        """The remote data must have the bound content. Checked once per process and file, only when an evaluation is about
-        to start (cached results stay readable while the server is offline)."""
+        """Verify remote dataset fingerprints once per process before an evaluation."""
         remote = self.cfg["remote"]
         path = remote["data"][dataset]
         if (remote["name"], path) in self._verified_remote:
@@ -434,8 +427,7 @@ class Workspace:
                 "-p", str(remote["port"]), f"{remote['user']}@{remote['host']}"]
 
     def _run_remote(self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], remote: dict[str, Any]) -> subprocess.CompletedProcess[str]:
-        """Push the exact commit and the project pack, run the evaluation command on the GPU host in a detached worktree,
-        fetch the run directory back."""
+        """Evaluate the exact candidate commit remotely and retrieve its complete output directory."""
         root, name = remote["root"], output.parent.name + "/" + output.name
         ssh = shlex.join(self._ssh(remote)[:-1])
         env = {**os.environ, "GIT_SSH_COMMAND": ssh}

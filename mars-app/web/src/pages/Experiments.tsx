@@ -107,7 +107,7 @@ export function Experiments() {
               {visible.map((column) => <td key={`${index}-${column}`} title={String(item.row[column] ?? '')}>{column === 'external_import' && item.row[column] ? <span className="tag">{t('外部导入')}</span> : column === 'created' && typeof item.row[column] === 'number' ? new Date(Number(item.row[column]) * 1000).toLocaleString() : String(item.row[column] ?? '—')}</td>)}
             </tr>)}<tr className="virtual-spacer" aria-hidden="true"><td colSpan={visible.length + 2} style={{ height: windowed.after }} /></tr></tbody>
         </table></div><span className="small muted">{sorted.length} / {rows.length}</span></div>
-      <Splitter dragging={detail.dragging} handle={detail.handle} label="拖动调整查看器宽度，双击恢复" />
+      <Splitter dragging={detail.dragging} handle={detail.handle} label="查看器宽度" />
       <aside className="artifact-viewer">{focused ? <div className="stack"><h2 className="mono">{focused.id}</h2>{focused.external_import ? <span className="tag">{t('外部导入')}</span> : null}<dl className="kv">{Object.entries(rows.find((r) => r.id === focused.id) ?? {}).map(([column, value]) => <div key={column}><dt>{t(column)}</dt><dd>{String(value ?? '—')}</dd></div>)}</dl>
         <a className="button" href={`#/figures?experiments=${encodeURIComponent(focused.id)}`}>{t('新建图表')}</a>{focused.task_id && <a href={`#/jobs/${encodeURIComponent(focused.task_id)}`}>{t('任务详情')}</a>}
       </div> : t('选择实验')}</aside>

@@ -184,6 +184,9 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "使用登记工具时 kind=tool，params={name:登记名,args:符合该工具参数 schema 的对象}。\n"
               "figure: args={title,type,series:[{source:{experiment:id,series:name}或{table:列名,filter:{}},transform:[{op:...}],label:...}],x:{},y:{}}；"
               "type: line/scatter/bar/heatmap/box/lineage；变换: " + ",".join(sorted(TRANSFORMS)) + "。\n"
+              "描述表达不了的图或派生量用 task，kind=analyze，params={name:analysis_script,args:{script:Python源码,experiments:[实验id]}}。"
+              "脚本可用 RUNS_DIR、OUTPUT_DIR、EXPERIMENTS（已选完整实验记录列表），只读 runs/ 的数据，只写 OUTPUT_DIR。"
+              "图片与数据写 OUTPUT_DIR；保存派生列时写 result.json={column:列名,values:{实验id:有限数值}}，之后引用 derived.列名。\n"
               "answer: args={text:文字,experiments:[引用的实验id]}。名字对不上就回答列出候选，不猜。"
               "页面 new-research 的目标输入产出研究约定草稿。\n" + json.dumps({"input": text, "context": context,
                   "tools": tools, "declaration": declaration(root)}, ensure_ascii=False))

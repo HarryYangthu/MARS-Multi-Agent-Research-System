@@ -1,7 +1,7 @@
 import { TaskBadge } from '../components/TaskBadge';
 import { useEffect, useState } from 'react';
 import { api, type Approval, type ApprovalCandidate, type RunDetail } from '../api';
-import { ErrorNote, KindBadge, Splitter, StateBadge, num, scoreText, useSplit, Hint } from '../components/ui';
+import { ErrorNote, KindBadge, Splitter, StateBadge, num, scoreText, useSplit } from '../components/ui';
 import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
@@ -45,9 +45,8 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
   const toggle = (id: string) => setSelected((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
   const submit = async () => {
     const lines = [t('确认以下方案进入 Step2：{ids}', { ids: selected.join('、') })];
-    if (selected.length !== budget) lines.push(t('研究约定的路线数是 {b}，你选了 {n} 条。', { b: budget, n: selected.length }));
-    if (flagged.length) lines.push(t('其中 {ids} 预检未通过或与其他方案重复。', { ids: flagged.map((c) => c.id).join('、') }));
-    lines.push(t('确认后内核会开始真实的编码与训练。'));
+    if (selected.length !== budget) lines.push(t('路线数 {n} / {b}', { b: budget, n: selected.length }));
+    if (flagged.length) lines.push(t('预检异常 {ids}', { ids: flagged.map((c) => c.id).join('、') }));
     if (!(await confirm(lines.join('\n')))) return;
     setBusy(true); setError('');
     try { await api.approve(run.id, selected); onDone(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -59,7 +58,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
       <h1 className="wb-title">{run.title}</h1>
       {!round && <ResearchPanel run={run} refresh={onDone} />}
       {error && <ErrorNote error={error} />}
-      {pending && <div className="note note-warn"><strong>{t('研究暂停，等你确认进入进化的方案。')}</strong><Hint text="确认之前不会开始编码和 GPU 训练。" /></div>}
+      {pending && <div className="note note-warn"><strong>{t('等你确认')}</strong></div>}
       <RunFlow run={run} />
       {round && <div className="note note-muted">{t('历史提案（只读）')}</div>}
       <section className="stack" style={{ gap: 8 }}><div className="section-head"><h2>{t('候选方案')}</h2></div>
@@ -76,23 +75,23 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
       </section>
       <div className="approval-bottom card">
         <div><strong>{t('已选 {n} 个', { n: selected.length })}：{selected.join('、') || '—'}</strong>
-          <p className="small muted">{t(selected.length === budget ? '与研究约定的路线数一致' : '研究约定的路线数是 {b}，你选了 {n} 条。', { b: budget, n: selected.length })}</p>
-          {flagged.length > 0 && <p className="small tone-bad-text">{t('其中 {ids} 预检未通过或与其他方案重复。', { ids: flagged.map((c) => c.id).join('、') })}</p>}</div>
+          <p className="small muted">{t(selected.length === budget ? '路线数已匹配' : '路线数 {n} / {b}', { b: budget, n: selected.length })}</p>
+          {flagged.length > 0 && <p className="small tone-bad-text">{t('预检异常 {ids}', { ids: flagged.map((c) => c.id).join('、') })}</p>}</div>
         <div className="actions"><a className="button" href="#/">{t('稍后决定')}</a>{pending && <button type="button" className="primary" disabled={busy || !selected.length || !current?.connected} onClick={submit}>{busy ? t('正在提交…') : t('确认并开始进化')}</button>}</div>
-        {!current?.connected && pending && <span className="small muted">{t('此项目尚未连接研究执行环境。')}</span>}
+        {!current?.connected && pending && <span className="small muted">{t('执行环境未连接')}</span>}
       </div>
       {/* the page is for choosing: how the candidates came about stays folded below the decision */}
       {story && <details className="card"><summary>{t('调研过程')} · <span className="mono">{storyRound}</span></summary><Step1StoryView story={story} t={t} /></details>}
       {round && <button type="button" onClick={onDone}>{t('返回运行进展')}</button>}
     </div>
-    <Splitter dragging={viewer.dragging} handle={viewer.handle} label="拖动调整查看器宽度，双击恢复" />
+    <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
     <aside className="viewer" aria-label={t('提案查看器')}><div className="tabs" role="tablist">
       <button type="button" role="tab" aria-selected={tab === 'detail'} className={`tab${tab === 'detail' ? ' active' : ''}`} onClick={() => setTab('detail')}>{t('方案详情')}</button>
       <button type="button" role="tab" aria-selected={tab === 'compare'} className={`tab${tab === 'compare' ? ' active' : ''}`} onClick={() => setTab('compare')}>{t('并排比较')} ({picked.length})</button>
     </div><div className="viewer-body">{tab === 'detail' && candidate && <CandidateDetail candidate={candidate} />}
       {tab === 'compare' && (picked.length ? <div className="table-wrap compare-table"><table><thead><tr><th>{t('比较项')}</th>{picked.map((c) => <th key={c.id}>{c.id}<div>{c.title}</div></th>)}</tr></thead><tbody>
         {['评分', '资源估计', '质询', '预检', '机制', '否定条件'].map((label) => <tr key={label}><th>{t(label)}</th>{picked.map((c) => <td key={c.id}>{label === '评分' ? scoreText(c.score) : label === '资源估计' ? c.resource_estimate : label === '质询' ? t('致命 {f} · 重要 {m}', { f: c.critiques.fatal, m: c.critiques.major }) : label === '预检' ? c.precheck.join('；') || t('通过') : label === '机制' ? c.mechanism_hypothesis || c.one_sentence : c.falsification}</td>)}</tr>)}
-      </tbody></table></div> : <p className="viewer-empty">{t('先在中间勾选需要比较的方案。')}</p>)}
+      </tbody></table></div> : <p className="viewer-empty">{t('未选择方案')}</p>)}
     </div></aside>
   </div>;
 }

@@ -6,6 +6,22 @@ import { ChartView } from './ChartView';
 import { ContractCard } from './ResearchContract';
 import { ErrorNote } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
+import { api, type Artifact } from '../api';
+
+function AnalysisArtifacts({ files }: { files: string[] }) {
+  const [items, setItems] = useState<Artifact[]>([]);
+  const [error, setError] = useState('');
+  const key = files.join('\n');
+  useEffect(() => { let active = true;
+    api.artifacts().then((rows) => { if (active) setItems(rows.filter((row) => files.includes(row.relative_path))); },
+      (e: Error) => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [key]);
+  return <div className="stack">{error && <ErrorNote error={error} />}{items.map((item) => <div key={item.id}>
+    {item.kind === 'fig' && <img className="artifact-image" src={api.artifactUrl(item.id)} alt={item.title} />}
+    <a href={`#/files?artifact=${item.id}`}>{item.title}</a> <a download href={api.artifactUrl(item.id)}>{item.extension.slice(1).toUpperCase()}</a>
+  </div>)}</div>;
+}
 
 const Selection = createContext<{ selected: string[]; setSelected: (ids: string[]) => void }>({ selected: [], setSelected: () => {} });
 export function CommandProvider({ children }: { children: ReactNode }) {
@@ -31,6 +47,7 @@ export function ToolOutput({ value }: { value: unknown }) {
   if (Array.isArray(value)) return <div className="stack">{value.map((item, i) => <ToolOutput key={i} value={item} />)}</div>;
   if (typeof value !== 'object') return <span>{String(value)}</span>;
   const obj = value as Record<string, unknown>;
+  if (obj.artifact_dir && Array.isArray(obj.files)) return <AnalysisArtifacts files={obj.files as string[]} />;
   if ('basis' in obj && 'assumptions' in obj && 'range' in obj) return <EstimateValue value={obj as Estimate} />;
   if (obj.report_id) return <div className="actions"><a href={`#/reports/${obj.report_id}`}>{String(obj.report_id)}</a><a download href={reports.exportUrl(String(obj.report_id), String(obj.format))}>{String(obj.format)}</a></div>;
   if (obj.id && obj.spec) return <a href={`#/figures/${obj.id}`}>{String((obj.spec as { title?: string }).title || obj.id)}</a>;

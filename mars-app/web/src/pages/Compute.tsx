@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type CoreJob, type Jobs } from '../api';
-import { ErrorNote, Hint } from '../components/ui';
+import { ErrorNote } from '../components/ui';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
 
@@ -45,9 +45,9 @@ export function Compute() {
     <section>
       <div className="page-head">
         <div>
-          <h1>{t('算力')}<Hint text="内核登记的训练与编码作业，以及本应用发起的超参寻优和仿真验证。每 10 秒刷新。" /></h1>
+          <h1>{t('算力')}</h1>
         </div>
-        <button disabled={remoteBusy} onClick={() => load(true)} title={t('通过 ssh 读一次远程训练进度，每次约 1 秒')}>
+        <button disabled={remoteBusy} onClick={() => load(true)} title={t('刷新远程进度')}>
           {remoteBusy ? t('正在读取…') : t('读取远程训练进度')}
         </button>
       </div>
@@ -58,7 +58,7 @@ export function Compute() {
           <div className="stat-grid">
             <div className="card stat"><span className="muted small">{t('训练与编码作业')}</span><strong>{jobs.core.length}</strong><span className="muted small">{[...new Set(jobs.core.map((j) => j.target).filter(Boolean))].join(' · ') || t('暂无活动执行位置')}</span></div>
             <div className="card stat"><span className="muted small">{t('本应用作业')}</span><strong>{jobs.app.length}</strong>
-              <span className="muted small">{t('调参与验证共用 {n} 个 GPU 名额', { n: jobs.max_parallel })}</span></div>
+              <span className="muted small">{t('GPU 并发上限 {n}', { n: jobs.max_parallel })}</span></div>
             <div className="card stat"><span className="muted small">{t('已记录的模型用量')}</span><strong>{jobs.usage?.known_calls ? (jobs.usage.input_tokens + jobs.usage.output_tokens).toLocaleString() : '—'}</strong><span className="muted small">tokens</span></div>
           </div>
           <div className="card">
@@ -101,7 +101,7 @@ export function Compute() {
               </div>
             )}
           </div>
-          <div className="card"><h2>{t('最近完成')}</h2>{!jobs.recent?.length && <p className="muted">{t('还没有完成的训练记录。')}</p>}{jobs.recent?.map((row, i) => <a className="run-row" key={`${row.run_id}:${row.route}:${row.iteration}:${row.stage}:${i}`} href={`#/runs/${encodeURIComponent(row.run_id)}?route=${encodeURIComponent(row.route)}&iteration=${row.iteration}`}>
+          <div className="card"><h2>{t('最近完成')}</h2>{!jobs.recent?.length && <p className="muted">{t('暂无训练记录')}</p>}{jobs.recent?.map((row, i) => <a className="run-row" key={`${row.run_id}:${row.route}:${row.iteration}:${row.stage}:${i}`} href={`#/runs/${encodeURIComponent(row.run_id)}?route=${encodeURIComponent(row.route)}&iteration=${row.iteration}`}>
             <span className={`badge tone-${row.passed ? 'good' : 'bad'}`}>{t(row.passed ? '✓ 通过' : '✕ 未通过')}</span><span className="mono">{row.route} · {t('第 {k} 轮', { k: row.iteration })}</span><span className="small">{t(STAGE[row.stage] ?? row.stage)}</span><span className="muted small ellipsis">{row.run_id}</span>
           </a>)}</div>
         </>

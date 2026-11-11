@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoSummary, type SearchKey } from '../api';
-import { ErrorNote, Hint, datasetNames, datasetOrder, num } from '../components/ui';
+import { ErrorNote, datasetNames, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
@@ -45,7 +45,7 @@ export function HpoList() {
   return (
     <section>
       <div className="page-head">
-        <h1>{t('超参寻优')}<Hint text="在固定的基线或某个候选上只改训练配置，用 Optuna 搜索；每次试验调用内核评测，结果按配置缓存。" /></h1>
+        <h1>{t('超参寻优')}</h1>
         {!demo && <a className="button primary" href="#/hpo/new">{t('新建寻优')}</a>}
       </div>
       {error && <ErrorNote error={error} />}
@@ -130,8 +130,7 @@ export function HpoNew() {
 
   const submit = async () => {
     const label = target === 'baseline' ? t('基线') : candidate ? `${candidate.run_id} · ${candidate.route} ${t('第 {k} 轮', { k: candidate.iteration })}` : target;
-    const message = t('启动寻优：{e} 次评测（{n} 次试验 + 1 次默认配置参照，各跑 {d}，每次 {s}）。', { e: evaluations, n: nTrials, d: datasetNames(datasets), s: steps ? t('{n} 步', { n: steps }) : t('完整预算') }) + '\n' +
-      t('评测在所选环境中真实训练；已经跑过的配置会直接读缓存。');
+    const message = t('寻优 · {e} 次评测 · {d} · {s}？', { e: evaluations, d: datasetNames(datasets), s: steps ? t('{n} 步', { n: steps }) : t('完整预算') });
     if (!(await confirm(message))) return;
     setBusy(true);
     setError('');
@@ -151,13 +150,13 @@ export function HpoNew() {
 
   return (
     <section>
-      <div className="page-head"><h1>{t('新建寻优')}<Hint text="结构不变，只搜索项目声明的可调配置。目标：所选数据集上项目主指标 {m} 的平均值。" params={{ m: meta ? `${meta.search_space.metrics.primary ?? '—'}（${meta.search_space.metrics.fields[meta.search_space.metrics.primary ?? '']?.better === 'higher' ? '越高越好' : '越低越好'}）` : '' }} /></h1></div>
+      <div className="page-head"><h1>{t('新建寻优')}</h1></div>
       {error && <ErrorNote error={error} />}
       <div className="card form">
         <ExecutionEnvironmentPicker selection={execution} disabled={busy} />
         <label>
           {t('名称')}
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('留空则按对象和参数自动命名')} />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('标题')} />
         </label>
         <label>
           {t('评测对象')}
@@ -180,7 +179,7 @@ export function HpoNew() {
             ))}
           </fieldset>
           <StepsInput steps={steps} onChange={setSteps} candidateDir={target === 'baseline' ? null : target}
-            hint="按默认配置折算；试验改了影响每 epoch 步数的配置时，实际步数会随之变化。" />
+             />
           <label>
             {t('种子')}
             <input type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
@@ -190,7 +189,7 @@ export function HpoNew() {
             <input type="number" min={1} max={meta.max_trials} value={nTrials} onChange={(e) => setNTrials(Number(e.target.value))} />
           </label>
           <label>
-            <span>{t('同时运行')}<Hint text="所有寻优合计最多 {n} 个" params={{ n: meta.max_parallel }} /></span>
+            <span>{t('同时运行')}</span>
             <select value={parallel} onChange={(e) => setParallel(Number(e.target.value))}>
               {Array.from({ length: meta.max_parallel }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
@@ -234,7 +233,7 @@ export function HpoNew() {
           )}
         </div>
         <div className="approval-foot">
-          <span className="tag">{t('{n} 次评测', { n: evaluations })}<Hint text="含 1 次默认配置参照；已跑过的配置直接读缓存。" /></span>
+          <span className="tag">{t('{n} 次评测', { n: evaluations })}</span>
           <button className="primary" disabled={busy || !execution.ready || rows.length === 0 || datasets.length === 0} onClick={submit}>
             {busy ? t('正在启动…') : t('启动寻优')}
           </button>
@@ -286,8 +285,8 @@ export function HpoView({ id }: { id: string }) {
 
   const control = async (action: 'stop' | 'resume') => {
     const prompt = action === 'stop'
-      ? t('停止寻优？检查点和已完成的评测会保留。')
-      : t('继续寻优？会接着跑完剩余的试验次数。');
+      ? t('停止寻优？')
+      : t('继续寻优？');
     if (!(await confirm(prompt))) return;
     setBusy(true);
     try {

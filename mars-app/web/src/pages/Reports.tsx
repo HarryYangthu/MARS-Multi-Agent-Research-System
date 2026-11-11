@@ -67,7 +67,7 @@ export function Reports({ id }: { id?: string }) {
     {error && <ErrorNote error={error} />}
     <div className="figures-layout" style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
       <aside className="card stack"><h2>{t('报告')}</h2>{items.map((item) => <a key={item.id} href={`#/reports/${item.id}`}>{item.title}</a>)}</aside>
-      <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="拖动调整侧边栏宽度，双击恢复" />
+      <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />
       <div className="stack"><fieldset disabled={busy || current?.demo} className="form report-editor"><label>{t('标题')}<input value={spec.title} onChange={(e) => edit({ ...spec, title: e.target.value })} /></label>
         {spec.blocks.map((block, i) => <div className="card stack" key={i}><div className="section-head"><label>{t('内容块')} {i + 1}<select value={block.type} onChange={(e) => update(i, { type: e.target.value as ReportBlock['type'] })}>{[['text', '文字'], ['figure', '图表'], ['table', '表格'], ['number', '数字']].map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}</select></label>
           <div className="actions"><button type="button" disabled={i === 0} aria-label={t('上移')} onClick={() => { const blocks = [...spec.blocks]; [blocks[i - 1], blocks[i]] = [blocks[i], blocks[i - 1]]; edit({ ...spec, blocks }); }}>↑</button><button type="button" aria-label={t('删除内容块')} onClick={() => edit({ ...spec, blocks: spec.blocks.filter((_, j) => j !== i) })}>×</button></div></div>

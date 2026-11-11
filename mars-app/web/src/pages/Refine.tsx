@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, openStartedRun, type Template } from '../api';
-import { ErrorNote, Hint } from '../components/ui';
+import { ErrorNote } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 import { missingModels } from '../modelStatus';
 
-const EXAMPLE = '想法：把基线中参数最多的部分换成更紧凑的结构，并从与基线等价的初始化开始训练；其余保持不变。';
 
 function defaultId(): string {
   const now = new Date();
@@ -43,16 +42,14 @@ export function Refine() {
     try {
       const missing = await missingModels();
       if (missing.length) {
-        setError(t('模型还没配置好，启动后会立刻失败：{p}。请先到“设置 → 模型连接”补全。', { p: missing.map((m) => t(m.text, m.params)).join('；') }));
+        setError(t('模型配置缺失 {p}', { p: missing.map((m) => t(m.text, m.params)).join('；') }));
         return;
       }
     } catch (e) {
       setError((e as Error).message);
       return;
     }
-    const message = t(humanApproval
-      ? '启动方案完善 {id}：先把你的方案结构化并做参数预检，停下来等你确认，然后在方案附近进化（会调用模型并在所选环境中训练，轮数按研究约定的 max_iterations_per_route）。'
-      : '启动方案完善 {id}：先把你的方案结构化并做参数预检，然后在方案附近进化（会调用模型并在所选环境中训练，轮数按研究约定的 max_iterations_per_route）。', { id: runId });
+    const message = t('启动方案完善 {id}？', { id: runId });
     if (!(await confirm(message))) return;
     setBusy(true);
     setError('');
@@ -70,24 +67,24 @@ export function Refine() {
 
   return (
     <section>
-      <div className="page-head"><h1>{t('方案完善')}<Hint text="你已经有一个粗略的想法：系统把它结构化、预检参数量，然后在这个方案附近短预算进化，不重新调研和提案。" /></h1></div>
+      <div className="page-head"><h1>{t('方案完善')}</h1></div>
       {error && <ErrorNote error={error} />}
       <div className="card form">
         <ExecutionEnvironmentPicker selection={execution} disabled={busy} />
         <label>
           {t('你的方案')}
-          <textarea rows={10} value={proposal} onChange={(e) => setProposal(e.target.value)} placeholder={t('例如：{x}', { x: t(EXAMPLE) })} />
+          <textarea rows={10} value={proposal} onChange={(e) => setProposal(e.target.value)} placeholder={t('方案描述')} />
         </label>
         <label className="switch">
           <input type="checkbox" checked={humanApproval} onChange={(e) => setHumanApproval(e.target.checked)} />
-          <span>{t('结构化之后由我确认再开始进化')}<Hint text="运行会停在确认点，在运行页面查看结构化后的方案（U00）、预检和参数估计后再继续。" /></span>
+          <span>{t('方案审批')}</span>
         </label>
         <label>
           {t('运行 id')}
           <input className="mono" value={runId} onChange={(e) => setRunId(e.target.value)} spellCheck={false} />
         </label>
         <details>
-          <summary>{t('研究约定（目标、约束与预算）')}</summary>
+          <summary>{t('研究约定')}</summary>
           <label>
             {t('模板')}
             <select value={chosen} onChange={(e) => { const found = templates.find((x) => x.name === e.target.value); if (found) { setChosen(found.name); setYaml(found.yaml); } }}>

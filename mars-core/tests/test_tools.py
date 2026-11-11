@@ -50,11 +50,13 @@ def test_builtin_catalog_and_project_validation_are_domain_neutral(toy):
     configure_tool(toy)
     catalog = {tool['name']: tool for tool in api.tool_catalog(project_root=toy)}
     assert set(catalog) == {'search_papers', 'read_pdf', 'evaluate', 'batch', 'hpo', 'experiments',
-                            'search_knowledge', 'plot', 'correlate', 'report', 'echo_text'}
+                            'search_knowledge', 'plot', 'correlate', 'analysis_script', 'report', 'echo_text'}
     assert all({'name', 'description', 'parameters', 'consumes_compute', 'entrypoint'} <= tool.keys() for tool in catalog.values())
     assert catalog['plot']['entrypoint'] == 'mars.figures.render'
     assert catalog['correlate']['entrypoint'] == 'mars.figures.correlate'
     assert catalog['report']['entrypoint'] == 'mars.report.generate'
+    assert catalog['analysis_script']['parameters']['required'] == ['script', 'experiments']
+    assert not catalog['analysis_script']['consumes_compute']
     assert catalog['evaluate']['consumes_compute'] and not catalog['experiments']['consumes_compute']
     assert inspect(toy)[0]['ready']['local']
 

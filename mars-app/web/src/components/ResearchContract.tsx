@@ -94,7 +94,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
       <label>{t('字段')}<input value={String(g.field ?? '')} onChange={(e) => updateCheck(i, { field: e.target.value })} /></label>
       <label>{t('上限或下限')}<select value={g.min !== undefined ? 'min' : 'max'} onChange={(e) => updateCheck(i, e.target.value === 'max' ? { min: undefined, max: g.min ?? 0 } : { max: undefined, min: g.max ?? 0 })}><option value="max">≤</option><option value="min">≥</option></select></label>
       <label>{t('数值')}<input type="number" step="any" value={Number(g.min ?? g.max ?? 0)} onChange={(e) => updateCheck(i, { [g.min !== undefined ? 'min' : 'max']: Number(e.target.value) })} /></label>
-      <label className="inline"><input type="checkbox" checked={Boolean(g.stop)} onChange={(e) => updateCheck(i, { stop: e.target.checked })} />{t('不满足不训练')}</label>
+      <label className="inline"><input type="checkbox" checked={Boolean(g.stop)} onChange={(e) => updateCheck(i, { stop: e.target.checked })} />{t('检查失败时停止')}</label>
     </div>)}
     <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
     <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifySummary } from '../api';
-import { ErrorNote, Hint, datasetNames, datasetOrder, num } from '../components/ui';
+import { ErrorNote, datasetNames, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
@@ -10,7 +10,6 @@ import { StepsInput } from '../components/StepsInput';
 import { missingModels } from '../modelStatus';
 import { checkLines, metricLabel } from '../metrics';
 
-const EXAMPLE = '描述要实现的改动：改哪一部分、怎么改、初始化方式，其余保持不变。';
 
 function Verdict({ ok }: { ok: boolean | null | undefined }) {
   const t = useT();
@@ -42,7 +41,7 @@ export function VerifyList() {
   return (
     <section>
       <div className="page-head">
-        <h1>{t('仿真验证')}<Hint text="给定一个成熟方案，由编码 Agent 实现成候选，再和基线在同样的预算下训练对比。" /></h1>
+        <h1>{t('仿真验证')}</h1>
         {!demo && <a className="button primary" href="#/verify/new">{t('新建验证')}</a>}
       </div>
       {error && <ErrorNote error={error} />}
@@ -100,14 +99,14 @@ export function VerifyNew() {
     try {
       const missing = await missingModels();
       if (missing.length) {
-        setError(t('模型还没配置好，启动后会立刻失败：{p}。请先到“设置 → 模型连接”补全。', { p: missing.map((m) => t(m.text, m.params)).join('；') }));
+        setError(t('模型配置缺失 {p}', { p: missing.map((m) => t(m.text, m.params)).join('；') }));
         return;
       }
     } catch (e) {
       setError((e as Error).message);
       return;
     }
-    const message = t('开始仿真验证：编码 Agent 实现方案（会调用模型，通常 10–40 分钟），然后在 {d} 上各训练候选和基线一次（每次 {s}，基线有缓存时直接读取）。', { d: datasetNames(datasets), s: steps ? t('{n} 步', { n: steps }) : t('完整预算') });
+    const message = t('仿真验证 · {d} · {s}？', { d: datasetNames(datasets), s: steps ? t('{n} 步', { n: steps }) : t('完整预算') });
     if (!(await confirm(message))) return;
     setBusy(true);
     setError('');
@@ -128,16 +127,16 @@ export function VerifyNew() {
       <div className="card form">
         <ExecutionEnvironmentPicker selection={execution} disabled={busy} />
         <label>
-          <span>{t('方案描述')}<Hint text="写清要改哪一层、改成什么、怎么初始化、哪些部分保持不变。编码 Agent 只能改候选模型文件和允许的训练配置键。" /></span>
-          <textarea rows={8} value={spec} onChange={(e) => setSpec(e.target.value)} placeholder={t('例如：{x}', { x: t(EXAMPLE) })} />
+          <span>{t('方案描述')}</span>
+          <textarea rows={8} value={spec} onChange={(e) => setSpec(e.target.value)} placeholder={t('方案描述')} />
         </label>
         <label>
           {t('名称')}
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('留空则取方案描述第一行')} />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('标题')} />
         </label>
         <div className="form-row">
           <label>
-            <span>{t('研究约定')}<Hint text="用其中的指标门槛和检查门槛判断是否达标" /></span>
+            <span>{t('研究约定')}</span>
             <select value={template} onChange={(e) => setTemplate(e.target.value)}>
               {meta.templates.map((x) => <option key={x.name} value={x.name}>{x.name}</option>)}
             </select>
@@ -163,7 +162,7 @@ export function VerifyNew() {
               </label>
             ))}
           </fieldset>
-          <StepsInput steps={steps} onChange={setSteps} hint="按基线折算；实现后的候选若改了切窗或 batch，会略有不同。" />
+          <StepsInput steps={steps} onChange={setSteps}  />
           <label>
             {t('种子')}
             <input type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
@@ -261,8 +260,8 @@ export function VerifyView({ id }: { id: string }) {
 
   const control = async (action: 'stop' | 'resume') => {
     const prompt = action === 'stop'
-      ? t('停止验证？检查点和已完成的评测会保留。')
-      : t('继续验证？将从未完成的步骤继续。');
+      ? t('停止验证？')
+      : t('继续验证？');
     if (!(await confirm(prompt))) return;
     setBusy(true);
     try {
@@ -316,9 +315,8 @@ export function VerifyView({ id }: { id: string }) {
         <div className={`alert ${cmp.all_ok ? 'alert-info' : 'alert-warn'}`}>
           <strong>{cmp.all_ok ? t('所有门槛都满足') : t('有门槛未满足')}</strong>
           <span className="tag" style={{ marginLeft: 8 }}>{cmp.full_budget ? t('完整预算') : t('短预算参考')}</span>
-          <Hint text={cmp.full_budget ? '完整预算单种子结果：与内核的正式验收口径一致，跨种子稳定性需另行确认。'
-            : '{n} 步筛选预算下的参考对比：短预算排名可能在完整训练后翻转，正式结论请用完整预算（步数 0）再验证。'} params={{ n: job.steps }} />
-          {cmp.check_gates && 'all' in cmp.check_gates && cmp.check_gates.all === false && <div className="small">{t('检查门槛未满足，见实现详情。')}</div>}
+
+          {cmp.check_gates && 'all' in cmp.check_gates && cmp.check_gates.all === false && <div className="small">{t('检查门槛未满足')}</div>}
         </div>
       )}
 

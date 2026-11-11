@@ -1,12 +1,4 @@
-"""Drive the official CodingAgent app-server (stdio NDJSON) as the coding executor inside a candidate checkout.
-
-Uses isolated HOME and upstream storage settings with a
-personal provider file make app-server use the configured OpenAI-compatible endpoint (the official headless mode
-cannot select a model, zai-org/feedback#1014). CodingAgent works in the isolated candidate worktree with its own tools,
-but in "build" mode: every permission request is decided by PermissionPolicy (paths inside allowed roots, commands
-from an allowlist), and the model endpoint is the loopback gateway with a short-lived token, never the upstream key.
-The engine checks scope and re-runs every measurement itself afterwards.
-"""
+"""Drive the official coding app-server inside a candidate checkout and an OS sandbox."""
 from __future__ import annotations
 
 import asyncio
@@ -136,8 +128,7 @@ def _keyed_strings(value: Any, key: str = "") -> Any:
 
 
 def secret_paths() -> list[Path]:
-    """What the agent must not read (key variables are already filtered by SECRET_ENV): API-key env files and the model
-    config naming them, the GPU private key, ~/.ssh, MARS_SECRET_PATHS (os.pathsep-separated)."""
+    """Credential paths hidden from the agent, including model env files and SSH keys."""
     import yaml
     root = Path(__file__).resolve().parents[1]
     found = [Path.home() / ".ssh"]
@@ -158,21 +149,20 @@ def secret_paths() -> list[Path]:
     return sorted({p.resolve() for p in found if p.exists()})
 
 
-def sandbox_prefix(writable: list[Path], gateway_port: int) -> list[str]:
-    """OS sandbox for the agent and its children: writes only to `writable`, no reads of secret_paths(), network only to
-    the gateway. macOS: sandbox-exec; elsewhere MARS_SANDBOX_COMMAND (JSON argv) taking --write= --deny-read= --port= --,
-    which refuses to start what it cannot enforce."""
+def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Path] | None = None) -> list[str]:
+    """Build the OS sandbox command with write roots and an optional strict read allow-list."""
     secrets = secret_paths()
     if os.environ.get("MARS_SANDBOX_COMMAND"):
         return [*json.loads(os.environ["MARS_SANDBOX_COMMAND"]), *(f"--write={p.resolve()}" for p in writable),
+                *(f"--read={p.resolve()}" for p in readable or []),
                 *(f"--deny-read={p}" for p in secrets), f"--port={gateway_port}", "--"]
     if not Path("/usr/bin/sandbox-exec").exists():
-        if os.environ.get("MARS_ALLOW_UNSANDBOXED_AGENT") == "1":
+        if readable is None and os.environ.get("MARS_ALLOW_UNSANDBOXED_AGENT") == "1":
             return []
         raise RuntimeError("当前系统没有可用的编码 Agent 沙箱（macOS sandbox-exec）。请用 MARS_SANDBOX_COMMAND 配置等价的系统沙箱；"
                            "确需无沙箱运行时显式设置 MARS_ALLOW_UNSANDBOXED_AGENT=1")
     roots = " ".join(f'(subpath "{p.resolve()}")' for p in writable)
-    denied = " ".join(f'({"subpath" if p.is_dir() else "literal"} "{p}")' for p in secrets)
+    denied = " ".join(f'({"subpath" if p.is_dir() else "literal"} {json.dumps(str(p), ensure_ascii=False)})' for p in secrets)
     deny_read = f"(deny file-read* {denied})" if denied else ""
     profile = f"""(version 1)
 (allow default)
@@ -183,6 +173,17 @@ def sandbox_prefix(writable: list[Path], gateway_port: int) -> list[str]:
 (allow network* (local unix-socket))
 (allow network-outbound (remote ip "localhost:{gateway_port}"))
 """
+    if readable is not None:
+        def paths(items):
+            return " ".join(f'(subpath {json.dumps(str(p.resolve()), ensure_ascii=False)})' for p in items)
+        profile = f'''(version 1)
+(allow default)
+(deny file-read-data file-write* network*)
+(allow file-read-data {paths([*readable, *writable])})
+(allow file-read-data (literal "/dev/null") (literal "/dev/urandom") (subpath "/System/Library") (subpath "/usr/lib"))
+(allow file-write* {paths(writable)} (literal "/dev/null"))
+{deny_read}
+'''
     return ["/usr/bin/sandbox-exec", "-p", profile]
 
 
@@ -456,8 +457,7 @@ def _text_of(value: Any) -> str:
 
 
 def summarize_log(path: Path) -> dict[str, Any]:
-    """Aggregate one CodingAgent session log (codingagent.jsonl, written by CodingAgentSession): tool usage, tool errors, permission
-    decisions, files written, time span. Telemetry and streamed text deltas are skipped."""
+    """Aggregate coding turns, tool calls, errors and permission denials from the session log."""
     tools: dict[str, int] = {}
     names: dict[str, str] = {}
     errors, approved, denied, touched, first, last = 0, 0, 0, set(), None, None

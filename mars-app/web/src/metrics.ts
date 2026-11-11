@@ -30,7 +30,7 @@ export function checkLines(gates: CheckGates | null | undefined): { text: string
   return (gates?.gates ?? []).map((g) => {
     const bounds = [g.max !== undefined ? `≤ ${g.max}` : '', g.min !== undefined ? `≥ ${g.min}` : ''].filter(Boolean).join('，');
     const values = g.values.map((v) => (typeof v === 'number' ? Number(v.toPrecision(4)) : String(v))).join(' / ') || '—';
-    return { text: `${g.check}.${g.field} = ${values}（${bounds}${g.stop ? '，不满足不训练' : ''}）`, ok: g.ok };
+    return { text: `${g.check}.${g.field} = ${values}（${bounds}）`, ok: g.ok };
   });
 }
 

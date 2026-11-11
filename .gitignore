@@ -4,3 +4,17 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+runs/
+workspace/
+node_modules/
+*.egg-info/
+*.tsbuildinfo
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+REPORT_*.md
+bench/results/
+*.log
+*.tmp
+*.swp

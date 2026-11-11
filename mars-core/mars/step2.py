@@ -239,6 +239,7 @@ class Evolver:
             except ResearchStopped:
                 raise
             except (ValueError, RuntimeError, OSError) as error:
+                self.ledger.check(include_evaluations=False)
                 return {**spec, "error": str(error)}
         if declared.get("source") == "baseline":
             workdir, output = self.kernel.base, next(iter(self.baseline("screen").values()))["run_dir"]

@@ -109,7 +109,7 @@ function Workspace() {
   return (
     <div className={sidebar.dragging ? 'app dragging' : 'app'} style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
       <Sidebar route={route} runs={runs} />
-      <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="拖动调整侧边栏宽度，双击恢复" />
+      <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />
       <main className="content" style={{ '--sidebar-width': `${sidebar.width}px` } as CSSProperties}>
         <div className="workspace-body">{route.page === 'run' ? (
           <RunView id={route.id} sidebarWidth={sidebar.width} />
@@ -227,7 +227,7 @@ function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
         </div>
         <div className="small">
           {notifications.permission === 'default' && (
-            <button onClick={notifications.request} title={t('运行出现余额不足、停滞或意外退出时弹出系统通知（需保持本页打开）')}>
+            <button onClick={notifications.request} title={t('启用通知')}>
               {t('开启系统通知')}
             </button>
           )}

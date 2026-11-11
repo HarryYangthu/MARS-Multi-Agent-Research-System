@@ -7,7 +7,7 @@ import {
 } from '../api';
 import {
   AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
-  datasetsLabel, Hint, eventText } from '../components/ui';
+  datasetsLabel, eventText } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
 import { TaskBadge } from '../components/TaskBadge';
@@ -20,7 +20,7 @@ import { ApprovalWorkbench } from './ApprovalWorkbench';
 import { readLocal, useProjects, visitKey, writeLocal, type Visit } from '../projects';
 import { markSeen } from '../activity';
 import { MetricTable } from '../components/Metrics';
-import { checkLines, failedChecks, primaryLabel, verifyGap } from '../metrics';
+import { checkLines, failedChecks, verifyGap } from '../metrics';
 
 type Tab = 'progress' | 'replay' | 'followups' | 'events' | 'report' | 'contract' | 'log';
 const TABS: [Tab, string][] = [['progress', '进展'], ['replay', '进化回放'], ['followups', '补充实验'], ['events', '事件'], ['report', '报告'], ['contract', '研究约定'], ['log', '运行日志']];
@@ -139,10 +139,10 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
         <div className="actions">
           {(current?.connected || current?.demo) && <div className="export-group" role="group" aria-label={t('导出')}>
             <span className="muted small">{t('导出')}</span>
-            <a className="button" href={api.exportUrl(id, 'docx')} download title={t('完整报告：约定、Step1 排序与交接方案、Step2 逐轮表格与判断、评测图、内核报告原文')}>Word</a>
-            <a className="button" href={api.exportUrl(id, 'pptx')} download title={t('周报摘要：目标、概要、排序、路线一览、最好一轮的指标与评测图、最近判断')}>PPT</a>
+            <a className="button" href={api.exportUrl(id, 'docx')} download>Word</a>
+            <a className="button" href={api.exportUrl(id, 'pptx')} download>PPT</a>
             <a className="button" href={api.exportUrl(id, 'md')} download>Markdown</a>
-            <a className="button" href={api.exportUrl(id, 'xlsx')} download title={t('逐轮数据：Step1 排序、Step2 逐轮、筛选明细、验收、事件、主指标图表')}>Excel</a>
+            <a className="button" href={api.exportUrl(id, 'xlsx')} download>Excel</a>
           </div>}
           {current?.connected && run.state === 'running' && <button disabled={busy} onClick={() => act('stop')}>{t('停止')}</button>}
           {current?.connected && run.state === 'stopped' && <button className="primary" disabled={busy} onClick={() => act('resume')}>{t('从检查点续跑')}</button>}
@@ -176,7 +176,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   return (
     <div className="workbench" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${viewer.width}px` }}>
       {main}
-      <Splitter dragging={viewer.dragging} handle={viewer.handle} label="拖动调整查看器宽度，双击恢复" />
+      <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
       <section className="viewer" aria-label={t('查看器')}>
         <div className="tabs" role="tablist">
           {VIEWER_TABS.map(([key, label]) => (
@@ -218,7 +218,7 @@ function Progress(props: {
   const [routeError, setRouteError] = useState('');
   const [stoppingRoute, setStoppingRoute] = useState(false);
   const stopRoute = async () => {
-    if (!route || !(await confirm(t('停止路线 {id}？当前轮次结束后会停止，其余路线继续。', { id: route.id })))) return;
+    if (!route || !(await confirm(t('停止路线 {id}？', { id: route.id })))) return;
     setStoppingRoute(true); setRouteError('');
     try { await api.stopRoute(run.id, route.id); props.onRefresh(); } catch (e) { setRouteError((e as Error).message); }
     finally { setStoppingRoute(false); }
@@ -286,29 +286,17 @@ function Progress(props: {
   );
 }
 
-/** Plain-language state of the run, built from the records by code (never by a model). */
 function Narrative({ run, goal }: { run: RunDetail; goal: Focus | null }) {
   const t = useT();
-  const iterations = run.routes.reduce((n, r) => n + r.iterations.length, 0);
-  const route = run.routes.find((r) => r.id === goal?.route);
-  const it = route?.iterations.find((x) => x.iteration === goal?.iteration);
-  const parts = [t('{r} 条路线、共 {n} 轮迭代。', { r: run.routes.length, n: iterations })];
-  if (route && it) {
-    parts.push(t('重点查看 {route} 第 {k} 轮的已完成评测。', { route: route.id, k: it.iteration }));
-    const failed = failedChecks(it.check_gates);
-    if (it.check_gates?.gates?.length) parts.push(failed.length ? t('检查门槛未通过：{f}。', { f: failed.join('、') }) : t('检查门槛全部通过。'));
-    if (reachedVerify(it)) {
-      parts.push(t('完整验收：门槛指标最多比基线差 {a}，{result}。', { a: pair(verifyGap(it), 4, true), result: it.verify_passed ? t('验收通过') : t('验收未通过') }));
-    } else if (Object.keys(it.screen ?? {}).length) {
-      parts.push(t('筛选：{m} 比基线差 {a}，{result}。', { m: primaryLabel(run.metrics), a: pair(it.screen_gap, 4, true), result: it.screen_passed ? t('通过') : t('未通过') }));
-    }
-  }
-  return (
-    <section className="stack" style={{ gap: 6 }}>
-      <h2>{t('目前进展')}<Hint text="以上由程序根据运行记录生成，不经过模型改写。数值依次为 {ds}；“差于基线”为负表示比基线好。" params={{ ds: datasetsLabel(run.datasets) }} /></h2>
-      <p className="narrative">{parts.join(' ')}</p>
-    </section>
-  );
+  const route = run.routes.find((item) => item.id === goal?.route);
+  const iteration = route?.iterations.find((item) => item.iteration === goal?.iteration);
+  return <section className="stack"><h2>{t('目前进展')}</h2><dl className="kv">
+    <div><dt>{t('家族')}</dt><dd>{run.routes.length}</dd></div>
+    <div><dt>{t('轮')}</dt><dd>{run.routes.reduce((sum, item) => sum + item.iterations.length, 0)}</dd></div>
+    {route && iteration && <><div><dt>{t('候选')}</dt><dd>{route.id} · {iteration.iteration}</dd></div>
+      <div><dt>{t('检查')}</dt><dd>{iteration.check_gates?.gates?.length ? t(failedChecks(iteration.check_gates).length ? '未通过' : '通过') : '—'}</dd></div>
+      <div><dt>{t('相对基线')}</dt><dd>{pair(reachedVerify(iteration) ? verifyGap(iteration) : iteration.screen_gap, 4, true)}</dd></div></>}
+  </dl></section>;
 }
 
 type Mark = 'good' | 'bad' | 'info' | 'none';
@@ -451,7 +439,7 @@ function ImplementationCard({ run }: { run: RunDetail }) {
   return (
     <div className="card">
       <h2>{t('仿真验证的实现')}</h2>
-      {job && <p>{t('完整的对比结果见')} <a href={`#/verify/${job}`}>{t('仿真验证页面')}</a>。</p>}
+      {job && <a href={`#/verify/${job}`}>{t('仿真验证页面')}</a>}
       {impl ? (
         <dl className="proposal-fields">
           <dt>{t('结果')}</dt><dd>{impl.ok ? t('通过检查') : t('未通过检查')}</dd>
@@ -701,7 +689,7 @@ function RouteNotes({ runId, route, open, iterations }: { runId: string; route: 
   };
   if (!open && !notes?.length) return null;
   return <section className="stack" style={{ gap: 6 }}>
-    <h2>{t('留言')} · <span className="mono">{route}</span><Hint text="下一轮决策会读入留言，并在记录里说明是否采纳。" /></h2>
+    <h2>{t('留言')} · <span className="mono">{route}</span></h2>
     {notes?.map((n, i) => <div key={i} className="note-row">
       <span className="prose">{n.text}</span>
       {n.answer ? <span className={`badge tone-${n.answer.adopted ? 'good' : 'muted'}`} title={n.answer.reason ?? ''}>
@@ -709,7 +697,7 @@ function RouteNotes({ runId, route, open, iterations }: { runId: string; route: 
         : <span className="badge tone-info">{t('待下一轮')}</span>}
     </div>)}
     {error && <ErrorNote error={error} />}
-    {open && <div className="path-bar"><input value={text} maxLength={2000} placeholder={t('给这条路线的下一轮留言')} onChange={(e) => setText(e.target.value)}
+    {open && <div className="path-bar"><input value={text} maxLength={2000} placeholder={t('留言')} onChange={(e) => setText(e.target.value)}
       onKeyDown={(e) => { if (e.key === 'Enter' && text.trim() && !busy) void send(); }} />
       <button type="button" disabled={busy || !text.trim()} onClick={send}>{t('发送')}</button></div>}
   </section>;
@@ -762,7 +750,7 @@ function Report({ id, available }: { id: string; available: boolean }) {
   useEffect(() => {
     if (available) api.report(id).then(setText, (e: Error) => setError(e.message));
   }, [id, available]);
-  if (!available) return <p className="muted">{t('报告在运行结束时由内核生成。')}</p>;
+  if (!available) return <p className="muted">{t('暂无报告')}</p>;
   if (error) return <ErrorNote error={error} />;
   return <article className="card markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text ?? t('正在读取…')}</ReactMarkdown></article>;
 }

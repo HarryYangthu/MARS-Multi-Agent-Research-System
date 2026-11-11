@@ -65,7 +65,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
         <option value="note">{t('批注')}</option><option value="pause">{t('暂停家族')}</option><option value="continue">{t('从候选继续')}</option><option value="proposal">{t('追加方案')}</option><option value="budget">{t('改预算')}</option><option value="stop">{t('停止')}</option>
       </select></label>
       {['note', 'pause'].includes(action) && <label>{t('家族')}<select value={family} onChange={(e) => setFamily(e.target.value)}><option value="">{t('全项目')}</option>{run.routes.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}</select></label>}
-      {!['pause', 'stop'].includes(action) && <label>{t(action === 'continue' ? '候选 ID' : action === 'budget' ? '预算（hours=24,evaluations=100,tokens=100000）' : '内容')}<textarea value={text} onChange={(e) => setText(e.target.value)} /></label>}
+      {!['pause', 'stop'].includes(action) && <label>{t(action === 'continue' ? '候选 ID' : action === 'budget' ? '预算' : '内容')}<textarea value={text} onChange={(e) => setText(e.target.value)} /></label>}
       <div className="actions"><button disabled={busy || (action === 'pause' && !family)} onClick={submit}>{t('应用')}</button>{action === 'pause' && <button disabled={busy || !family} onClick={() => act(() => api.researchControl(run.id, { action, family, paused: false }))}>{t('恢复家族')}</button>}</div>
     </div></details>}
   </section>;

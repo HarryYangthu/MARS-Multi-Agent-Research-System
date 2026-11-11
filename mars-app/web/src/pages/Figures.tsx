@@ -42,7 +42,7 @@ export function Figures({ id, runs }: { id?: string; runs: RunSummary[] | null }
         <h2>{t('结构图')}</h2>{structures.map((item) => <button key={item.id} className="link-button" onClick={() => { setStructure(item); setCreating(false); }}>{item.title}</button>)}
         <h2>{t('报告')}</h2>{runs?.filter((run) => run.has_report).map((run) => <div className="stack" key={run.id}><a href={`#/runs/${encodeURIComponent(run.id)}`}>{run.title || run.id}</a><div className="actions">{(['md', 'docx', 'pptx', 'xlsx'] as const).map((format) => <a key={format} href={api.exportUrl(run.id, format)}>{format}</a>)}</div></div>)}
       </aside>
-      <Splitter dragging={viewer.dragging} handle={viewer.handle} label="拖动调整侧边栏宽度，双击恢复" />
+      <Splitter dragging={viewer.dragging} handle={viewer.handle} label="侧边栏宽度" />
       <div className="stack figure-content">{structure ? <StructureView item={structure} /> : creating ? <FigureForm onSave={saved} /> : spec && <>
         <div className="section-head"><h2>{spec.title}</h2><div className="actions">{id && ['png', 'svg', 'csv'].map((format) => <a className="button" download key={format} href={workbench.exportUrl(id, format)}>{format}</a>)}</div></div>
         {data && <ChartView data={data} />}
