@@ -55,9 +55,12 @@ class LocalGateway:
                       **thinking_params(spec)}}],
                   "litellm_settings": settings}
         path = self.root / "gateway.yaml"
-        path.write_text(yaml.safe_dump(config), encoding="utf-8")
         env = {**os.environ, "LITELLM_MASTER_KEY": self.token, "LITELLM_LOCAL_MODEL_COST_MAP": "True",
                "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))}
+        if self.llm.log_path and self.llm.log_path.parent.parent.name == 'runs':
+            settings['callbacks'] = ['mars.usage.callback']
+            env.update(MARS_USAGE_PROJECT=str(self.llm.log_path.parent.parent.parent), MARS_USAGE_TASK=self.llm.log_path.parent.name)
+        path.write_text(yaml.safe_dump(config), encoding='utf-8')
         log = (self.root / "gateway.log").open("ab")
         # python -m instead of the venv's console script: works on Windows (Scripts/litellm.exe) and macOS alike
         self.process = subprocess.Popen([sys.executable, "-m", "litellm.proxy.proxy_cli", "--config", str(path),

@@ -19,7 +19,7 @@ STEP1_STAGES = [("analysis", "问题分析"), ("sources", "检索"), ("cards", "
 ROUTE_STARTED = re.compile(r"^(\S+) 第 (\d+) 轮：开始实现")
 ROUTE_FINISHED = re.compile(r"^(\S+) 第 (\d+) 轮完成：(\S+)")
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
-PLOT_NAME = re.compile(r"^(baseline_)?(screen|verify)_[A-Za-z0-9_.-]+\.png$")  # {stage}_{dataset}_{file}.png
+IMAGE_SUFFIXES = {'.png', '.svg', '.jpg', '.jpeg', '.webp'}
 
 
 def _json(path: Path, default: Any = None) -> Any:
@@ -305,7 +305,7 @@ def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
         "verify": {d: {k: (verify.get(d) or {}).get(k) for k in metric_keys + ("gates",)}
                    for d in datasets if isinstance(verify.get(d), dict)},
         "diagnostics": [x for x in (evidence.get("diagnostics") or []) + (evidence.get("auto_diagnostics") or []) if isinstance(x, dict)],
-        "plots": {k: v for k, v in (evidence.get("plots") or {}).items() if PLOT_NAME.match(k)},
+        "plots": {k: v for k, v in (evidence.get("plots") or {}).items() if Path(k).suffix.lower() in IMAGE_SUFFIXES},
         "parent_iteration": None,
         "base_commit": None,
     }
@@ -407,12 +407,12 @@ def add_lineage(found: list[dict[str, Any]], summaries: list[dict[str, Any]]) ->
 
 
 def plot_file(run_dir: Path, route_id: str, iteration: int | None, name: str) -> Path | None:
-    """An image the core copied into runs/: step2/<route>/i<n>/plots/<name>, or step2/plots/baseline_<...>."""
-    if not PLOT_NAME.match(name) or not RUN_ID.match(route_id):
+    """An image registered by path. Legacy flat names remain readable."""
+    if Path(name).suffix.lower() not in IMAGE_SUFFIXES or not RUN_ID.fullmatch(route_id) or '\\' in name:
         return None
-    base = run_dir / "step2/plots" if name.startswith("baseline_") else run_dir / f"step2/{route_id}/i{iteration}/plots"
+    base = run_dir / 'step2/plots' if route_id == 'baseline' else run_dir / f'step2/{route_id}/i{iteration}/plots'
     path = base / name
-    return path if path.is_file() and path.resolve().is_relative_to(run_dir.resolve()) else None
+    return path if path.is_file() and path.resolve().is_relative_to(base.resolve()) and base.resolve().is_relative_to(run_dir.resolve()) else None
 
 
 def _routes_for_state(run_dir: Path, events: list[dict[str, Any]], state: str) -> list[dict[str, Any]]:

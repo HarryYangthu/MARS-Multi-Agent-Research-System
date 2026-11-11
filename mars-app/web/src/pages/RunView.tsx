@@ -517,7 +517,7 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
   const available = datasetsFor(current);
   const dataset = chosen && available.includes(chosen) ? chosen : available[0];
   const entry = (current === 'verify' ? it.verify : it.screen)?.[dataset];
-  const images = Object.keys(plots).filter((k) => k.startsWith(`${current}_${dataset}_`)).sort();
+  const images = Object.keys(plots).filter((k) => k.startsWith(`${current}/${dataset}/`) || k.startsWith(`${current}_${dataset}_`)).sort();
   return (
     <>
       <div className="section-head">
@@ -542,7 +542,7 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
             <figcaption>{t('候选')} · {name.slice(current.length + dataset.length + 2)}</figcaption>
           </figure>
           <figure className="eval-figure">
-            <img src={api.runPlotUrl(runId, 'baseline', `baseline_${name}`)} alt={t('{d} 基线', { d: dataset })}
+            <img src={api.runPlotUrl(runId, 'baseline', name.startsWith(`${current}/`) ? `baseline/${name}` : `baseline_${name}`)} alt={t('{d} 基线', { d: dataset })}
               onError={(e) => ((e.currentTarget.parentElement as HTMLElement).style.display = 'none')} />
             <figcaption>{t('基线')}</figcaption>
           </figure>

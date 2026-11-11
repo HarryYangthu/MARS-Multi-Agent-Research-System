@@ -1,7 +1,6 @@
 """Project knowledge base: heading/code-aware chunks with BM25 retrieval (no vector store needed at this scale)."""
 from __future__ import annotations
 
-import json
 import math
 import hashlib
 import re
@@ -106,16 +105,3 @@ class KnowledgeBase:
                     seen.add(chunk["id"])
                     found.append(chunk)
         return found[:limit]
-
-
-def load_history(path: Path) -> list[dict[str, Any]]:
-    """MARS's own experiment journal (one JSON record per evaluated candidate / decision)."""
-    if not path.exists():
-        return []
-    records = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            item = json.loads(line)
-            records.append({"kind": "mars_history", "source": str(path), "title": item.get("title", ""),
-                            "text": json.dumps(item, ensure_ascii=False)})
-    return records

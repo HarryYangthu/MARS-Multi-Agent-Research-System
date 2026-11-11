@@ -134,9 +134,15 @@ class ProjectStore:
     def clean_config(config: dict[str, Any]) -> dict[str, Any]:
         """The fields the project form edits (schema_version 2). API keys, passwords and private keys never enter a
         manifest; evaluation, metrics, checks and the other declarations are kept by update() as they are."""
-        allowed = ("name", "objective", "repo", "datasets", "context_sources", "remote")
+        allowed = ("name", "objective", "repo", "datasets", "context_sources", "remote", "storage")
         result = {k: config[k] for k in allowed if k in config}
         result["schema_version"] = 2
+        storage = result.get('storage')
+        if storage is not None:
+            limit = storage.get('raw_data_limit_gb') if isinstance(storage, dict) else None
+            if not isinstance(limit, (int, float)) or isinstance(limit, bool) or not 0 <= limit < float('inf'):
+                raise ValueError('storage.raw_data_limit_gb 必须是非负数')
+            result['storage'] = {'raw_data_limit_gb': limit}
         repo = result.get("repo") or {}
         if not isinstance(repo, dict):
             raise ValueError("代码仓声明必须是映射")
@@ -148,7 +154,7 @@ class ProjectStore:
         if not isinstance(result.get("datasets", []), list) or any(not isinstance(row, dict) for row in result.get("datasets", [])):
             raise ValueError("数据集声明必须是列表")
         result["remote"] = {k: remote.get(k) for k in ("enabled", "name", "device", "parallel", "data_path")}
-        result["datasets"] = [{k: row[k] for k in ("name", "config", "data") if row.get(k)} for row in result.get("datasets", [])]
+        result["datasets"] = [{k: row[k] for k in ("name", "config", "data", "version") if row.get(k)} for row in result.get("datasets", [])]
         if not isinstance(result.get("context_sources", []), list):
             raise ValueError("背景资料必须是文件或文件夹列表")
         result["context_sources"] = [str(p) for p in result.get("context_sources", [])]

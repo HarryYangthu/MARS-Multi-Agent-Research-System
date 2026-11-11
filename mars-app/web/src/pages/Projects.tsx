@@ -164,6 +164,8 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
             <button type="button" onClick={() => patch({ datasets: datasets.filter((_, n) => n !== i) })}>{t('移除数据集')}</button>
           </fieldset>)}
           <button type="button" onClick={() => patch({ datasets: [...datasets, { name: '', config: '', data: '' }] })}>+ {t('添加数据集')}</button>
+          <label>{t('原始数据上限 (GB)')}<input type="number" min={0} step="any" value={config.storage?.raw_data_limit_gb ?? ''}
+            onChange={(e) => patch({ storage: e.target.value === '' ? null : { raw_data_limit_gb: Number(e.target.value) } })} /></label>
         </>}
         {step === 4 && <>
           <label className="inline"><input type="checkbox" checked={!!remote.enabled} onChange={(e) => patch({ remote: { ...remote, enabled: e.target.checked } })} />{t('使用远程 GPU（SSH）')}</label>

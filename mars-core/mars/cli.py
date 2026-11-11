@@ -225,13 +225,34 @@ def stop(ctx: typer.Context, run_id: str, route: str = typer.Option("", help="�
 @app.command()
 def kb(ctx: typer.Context, query: str, k: int = 6) -> None:
     """检索项目知识库。"""
-    from mars.knowledge import KnowledgeBase, load_history
+    from mars.knowledge import KnowledgeBase
+    from mars.store import Store
     from mars.api import _kernel
     kernel = _kernel(ctx.obj["project_root"], ctx.obj["environment"])
     kernel.ensure_base()
-    base = KnowledgeBase(kernel.knowledge_files(), load_history(kernel.scope.runs / "history.jsonl"))
+    base = KnowledgeBase(kernel.knowledge_files(), Store(kernel.scope.root).history())
     for chunk in base.search(query, k):
         typer.echo(f"{chunk['id']} [{chunk['kind']}] {Path(chunk['source']).name} · {chunk['title']}\n  {chunk['text'][:200]}\n")
+
+
+@app.command('import')
+def import_(ctx: typer.Context, path: Path, map_: list[str] = typer.Option([], '--map', help='来源列=指标名'),
+            json_: bool = typer.Option(False, '--json')) -> None:
+    """导入外部结果（外部，未经复验）。"""
+    from mars import api
+    mapping = dict(item.split('=', 1) for item in map_) if map_ else None
+    ids = api.import_results(_given(ctx, path), mapping, project_root=ctx.obj['project_root'])
+    typer.echo(json.dumps({'ids': ids, 'status': 'external_unverified'}, ensure_ascii=False) if json_ else f'已导入 {len(ids)} 条（外部，未经复验）')
+
+
+@app.command()
+def update(path: Path = typer.Argument(None), rollback: bool = False, json_: bool = typer.Option(False, '--json')) -> None:
+    """安装代码更新包，或回滚到上一版。"""
+    from mars.update import apply_update, rollback as undo
+    if bool(path) == rollback:
+        raise typer.BadParameter('请指定更新包，或使用 --rollback')
+    result = undo() if rollback else apply_update(path)
+    typer.echo(json.dumps(result, ensure_ascii=False) if json_ else result['version'])
 
 
 if __name__ == "__main__":

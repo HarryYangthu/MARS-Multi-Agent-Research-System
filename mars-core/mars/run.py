@@ -10,7 +10,8 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
-from mars.knowledge import KnowledgeBase, load_history
+from mars.knowledge import KnowledgeBase
+from mars.store import Store
 from mars.llm import LLM
 from mars.project import ExecutionContext, Scope, digest, prepare_run
 from mars.workspace import Workspace
@@ -66,7 +67,7 @@ class Run:
                    Workspace(context))
 
     def refresh_kb(self) -> None:
-        self.kb = KnowledgeBase(self.kernel.knowledge_files(), load_history(self.kernel.scope.runs / "history.jsonl"))
+        self.kb = KnowledgeBase(self.kernel.knowledge_files(), Store(self.kernel.scope.root).history())
 
     def reference(self) -> str:
         """Project background and MARS experiment history, for the models' analysis and decisions."""
@@ -104,12 +105,6 @@ class Run:
         print(f"[{record['ts']}] {stage}: {message}", flush=True)
 
     def remember(self, record: dict[str, Any]) -> None:
-        """Append to the cross-run MARS experiment history (part of the knowledge base for later runs)."""
-        history = self.kernel.scope.runs / "history.jsonl"
-        history.parent.mkdir(parents=True, exist_ok=True)
-        with history.open("a", encoding="utf-8") as handle:
-            from mars.osutil import lock
-            lock(handle, blocking=True)
-            binding = {"project_root": str(self.kernel.scope.root), "binding_id": self.kernel.context.binding["id"],
-                       "source_commit": self.kernel.cfg["repo"]["commit"], "environment": self.kernel.environment}
-            handle.write(json.dumps({"run": self.run_dir.name, **binding, **record}, ensure_ascii=False, default=str) + "\n")
+        """Keep existing decision summaries in SQLite; history.jsonl is an import-only format."""
+        cid = f"{self.run_dir.name}-{record['route']}-i{record['iteration']}"
+        Store(self.kernel.scope.root).record_candidate(cid, details={"run": self.run_dir.name, **record})

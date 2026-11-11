@@ -149,6 +149,7 @@ export function Models() {
   const confirm = useConfirm();
   const t = useT();
   const [view, setView] = useState<ModelsView | null>(null);
+  const [version, setVersion] = useState('');
   const [providers, setProviders] = useState<ProviderForm[]>([]);
   const [roles, setRoles] = useState<Record<string, RoleForm>>({});
   const [fallbacks, setFallbacks] = useState<Record<string, string>>({});
@@ -183,6 +184,7 @@ export function Models() {
   };
 
   useEffect(() => {
+    api.health().then((health) => setVersion(health.version ?? ''), () => {});
     api.models().then(load, (e: Error) => setError(e.message));
     const timers = polls.current;
     return () => Object.values(timers).forEach((timer) => window.clearInterval(timer));
@@ -261,6 +263,7 @@ export function Models() {
           <Hint text={t('内核正在用自带的 configs/models.yaml，应用不修改内核目录。要在这里编辑，请启动 mars-app 时用环境变量 MARS_MODELS_CONFIG 指向一个配置文件（内网部署包会自动指向 local/models.yaml）。测试连接仍可使用。')} />
         </div>
       )}
+      {version && <span className="small muted">{t('当前版本')} · {version}</span>}
       {view.error && <ErrorNote error={t('读取配置失败：{e}', { e: view.error })} />}
       {error && <ErrorNote error={error} />}
       {notice && <div className="alert alert-info">{notice}</div>}

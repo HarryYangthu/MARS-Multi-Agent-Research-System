@@ -228,7 +228,8 @@ class ApprovalRequest(BaseModel):
 def health() -> dict[str, Any]:
     try:
         api = core.load(settings.core_root)
-        return {"core_root": str(settings.core_root), "core_found": True, "api_version": api.API_VERSION, "error": None}
+        return {"core_root": str(settings.core_root), "core_found": True, "api_version": api.API_VERSION,
+                "version": api.version() if hasattr(api, 'version') else 'unknown', "error": None}
     except (core.CoreUnavailable, ImportError) as error:
         return {"core_root": str(settings.core_root), "core_found": False, "api_version": None, "error": str(error)}
 
@@ -365,7 +366,35 @@ def iteration_coding(run_id: str, route_id: str, iteration: int) -> dict[str, An
     return _core_call(lambda: api.codingagent_summary(run_id, route_id, iteration), f"{route_id} 第 {iteration} 轮没有编码记录")
 
 
-@app.get("/api/runs/{run_id}/plots/{route_id}/{name}")
+@app.get('/api/experiments')
+def experiments(limit: int = 500, offset: int = 0, source: str | None = None, task_id: str | None = None,
+                candidate_id: str | None = None, dataset: str | None = None, status: str | None = None):
+    filters = {k: v for k, v in locals().items() if k not in {'limit', 'offset'} and v is not None}
+    return _api_for(_project_root()).experiments(limit=limit, offset=offset, **filters)
+
+
+@app.get('/api/experiments/{id}')
+def experiment(id: str):
+    result = _api_for(_project_root()).experiment(id)
+    if result is None:
+        raise HTTPException(404, '实验不存在')
+    return result
+
+
+@app.get('/api/archive/{table}')
+def archive(table: Literal['candidates', 'insights', 'calls'], limit: int = 500, offset: int = 0):
+    return _api_for(_project_root()).archive(table, limit=limit, offset=offset)
+
+
+@app.get('/api/experiments/{id}/data/{name:path}')
+def experiment_data(id: str, name: str):
+    path = _api_for(_project_root()).experiment_data(id, name)
+    if path is None:
+        raise HTTPException(404, '原始数据不存在或已清理')
+    return FileResponse(path)
+
+
+@app.get("/api/runs/{run_id}/plots/{route_id}/{name:path}")
 def run_plot(run_id: str, route_id: str, name: str, iteration: int | None = None) -> FileResponse:
     """Spectra the core keeps in runs/ (route "baseline" with name baseline_<stage>_<dataset> for the reference)."""
     path = artifacts.plot_file(_run_dir(run_id), route_id, iteration, name)

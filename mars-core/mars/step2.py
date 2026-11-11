@@ -105,7 +105,8 @@ class Evolver:
         return summary
 
     def _label(self, route_id: str, tag: str | None, stage: str) -> dict[str, Any]:
-        return {"run_id": self.run.run_dir.name, "route": route_id, "iteration": int(tag[1:]) if tag else None, "stage": stage}
+        return {"source": "research", "run_id": self.run.run_dir.name, "route": route_id,
+                "iteration": int(tag[1:]) if tag else None, "stage": stage}
 
     # ---------- implementation through CodingAgent ----------
     def _implement(self, route: dict[str, Any], workdir: Path, task: dict[str, Any], tag: str,
@@ -179,8 +180,15 @@ class Evolver:
             measured = self.kernel.checks(workdir, "measure")
             result["measure_checks"], result["gates"] = measured, check_gates(self.targets.get("checks") or [], measured)
         self.run.save("implement/result.json", result)
+        self._archive_candidate(name, parent, commit, title, 'IMPL')
         self.run.event("implement", f"实现{'完成' if result['ok'] else '失败'}", candidate_dir=str(workdir), commit=commit[:10])
         return result
+
+    def _archive_candidate(self, name: str, parent: str, commit: str, summary: str, family: str = '', stage: str = 'screen') -> None:
+        from mars.store import Store
+        parent_id = parent.removeprefix('cand/') if parent.startswith('cand/') else 'baseline:' + git(self.kernel.base, 'rev-parse', parent)
+        Store(self.kernel.scope.root).record_candidate(name, parents=[parent_id],
+            commit_hash=commit, summary=summary, family=family, stage=stage)
 
     def _revert_out_of_scope(self, workdir: Path) -> list[str]:
         """Restore files the agent is not allowed to change (scope is also re-checked by kernel.check_scope)."""
@@ -227,18 +235,19 @@ class Evolver:
             evidence["diagnostics"] = [self._diagnose(workdir, d) for d in task["diagnostics"]]
         pq = self.budget.get("prequick")
         if pq:
-            pre = self.kernel.evaluate(EvalJob(workdir, pq["dataset"], pq["steps"], 2026, label=self._label(route["id"], tag, "prequick")))
+            pre = self.kernel.evaluate(EvalJob(workdir, pq["dataset"], pq["steps"], 2026, label=self._label(route["id"], tag, "prequick"), checks=checks))
             rows = [{**g, "value": (pre.get("metrics") or {}).get(g["metric"])} for g in pq.get("gates") or []]
             for row in rows:
                 row["ok"] = isinstance(row["value"], (int, float)) and ("max" not in row or row["value"] <= row["max"]) and ("min" not in row or row["value"] >= row["min"])
             evidence["prequick"] = {"ok": pre["ok"], "error": pre.get("error"), "metrics": pre.get("metrics"),
-                                    "curve": pre.get("curve", []), "gates": rows, "passed": bool(pre["ok"] and all(r["ok"] for r in rows))}
+                                    "curve": pre.get("curve", []), "gates": rows, "passed": bool(pre["ok"] and all(r["ok"] for r in rows)),
+                                    "run_dir": pre["run_dir"], "plots": pre.get("plots", [])}
             if not evidence["prequick"]["passed"]:
                 evidence["stopped_at"] = "prequick"
                 return evidence
         s = self.budget["screen"]
         screen_base = self.baseline("screen")
-        results = self.kernel.evaluate_many([EvalJob(workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"))
+        results = self.kernel.evaluate_many([EvalJob(workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"), checks=checks)
                                              for d in self.datasets])
         screen, passed = {}, True
         for r in results:
@@ -262,15 +271,15 @@ class Evolver:
         window = float(self.budget["verify"].get("window", 0.0))
         near = bool(screen) and all("worse_by" in x and x["worse_by"][self.primary] <= max(x["margin"], window) for x in screen.values())
         if (passed or near) and gates["all"]:
-            evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"))
+            evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), checks)
         evidence["plots"] = self._keep_plots(route["id"], tag, evidence)
         return evidence
 
-    def _verify(self, workdir: Path, label: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _verify(self, workdir: Path, label: dict[str, Any] | None = None, checks: dict | None = None) -> dict[str, Any]:
         v = self.budget["verify"]
         base = self.baseline("verify")
         gates = self.targets.get("gates") or [{"metric": self.primary, "max_worse": 0.0}]
-        results = self.kernel.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label) for d in self.datasets])
+        results = self.kernel.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks) for d in self.datasets])
         report, passed = {}, True
         for r in results:
             b = base[r["dataset"]]
@@ -287,23 +296,26 @@ class Evolver:
         return report
 
     def _keep_plots(self, route_id: str, tag: str, evidence: dict[str, Any]) -> dict[str, str]:
-        """Copy evaluation plots into the run (workspace/evals may be cleaned or absent elsewhere):
-        step2/<route>/<tag>/plots/{stage}_{dataset}_{name} and baselines under step2/plots/."""
+        """Keep image paths, including nested directories, without interpreting file names."""
         kept = {}
         for stage in ("screen", "verify"):
             for dataset, item in (evidence.get(stage) or {}).items():
                 for name in item.get("plots", []) if isinstance(item, dict) else []:
                     source = Path(item["run_dir"]) / name
                     if source.exists():
-                        key = f"{stage}_{dataset}_{name}"
+                        if not source.resolve().is_relative_to(Path(item['run_dir']).resolve()):
+                            raise ValueError('图片越过评测目录')
+                        key = f"{stage}/{dataset}/{name}"
                         target = self.run.path(f"step2/{route_id}/{tag}/plots/{key}")
                         shutil.copyfile(source, target)
                         kept[key] = f"plots/{key}"
             summary = self.run.load(f"step2/baseline_{stage}.json") if self.run.has(f"step2/baseline_{stage}.json") else {}
             for dataset, item in summary.items():
                 for name in item.get("plots", []):
-                    source, target = Path(item["run_dir"]) / name, self.run.path(f"step2/plots/baseline_{stage}_{dataset}_{name}")
+                    source, target = Path(item["run_dir"]) / name, self.run.path(f"step2/plots/baseline/{stage}/{dataset}/{name}")
                     if source.exists() and not target.exists():
+                        if not source.resolve().is_relative_to(Path(item['run_dir']).resolve()):
+                            raise ValueError('图片越过评测目录')
                         shutil.copyfile(source, target)
         return kept
 
@@ -378,7 +390,10 @@ class Evolver:
                 implementation = self._implement(route, workdir, task, tag)
                 commit = self.kernel.commit(workdir, f"MARS {route['id']} {tag}: {task.get('summary', '')[:60]}")
                 self.run.save(done, {"commit": commit, "implementation": implementation})
+            self._archive_candidate(name, route['parent'], commit, task.get('summary', ''), route['id'])
             evidence = self._measure(route, workdir, tag, task) if implementation["ok"] else {"stopped_at": "implementation"}
+            if evidence.get('verify'):
+                self._archive_candidate(name, route['parent'], commit, task.get('summary', ''), route['id'], 'verify')
             record = {"iteration": k, "task": task, "branch": f"cand/{name}", "commit": commit,
                       "parent_branch": route["parent"], "base_commit": base_commit,
                       "diff_files": self.kernel.changed_files(workdir), "implementation": implementation, "evidence": evidence}

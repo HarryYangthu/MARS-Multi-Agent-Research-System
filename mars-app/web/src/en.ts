@@ -757,4 +757,6 @@ export const EN: Record<string, string> = {
   "正在复制…": "Copying…",
   "复制进项目 code/": "Copy into code/",
   "研究代码仓（项目内 code/）": "Research code repository (in the project's code/)",
+  "当前版本": "Current version",
+  "原始数据上限 (GB)": "Raw data limit (GB)",
 };

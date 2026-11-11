@@ -77,6 +77,7 @@ class EvalJob:
     baseline: bool = False
     overrides: dict[str, Any] | None = None   # extra config for this job only (hyperparameter search)
     label: dict[str, Any] | None = None       # who asked (run_id, route, iteration, stage); shown by active_jobs only
+    checks: dict[str, Any] | None = None
 
 
 class Workspace:
@@ -164,6 +165,12 @@ class Workspace:
                 return path
             self.candidates.mkdir(parents=True, exist_ok=True)
             git(self.base, "worktree", "add", "-q", "-b", f"cand/{name}", str(path), parent)
+        from mars.store import Store
+        store = Store(self.scope.root)
+        parent_commit = git(self.base, 'rev-parse', parent)
+        parent_id = parent.removeprefix('cand/') if parent.startswith('cand/') else 'baseline:' + parent_commit
+        store.record_candidate(parent_id, commit_hash=parent_commit)
+        store.record_candidate(name, parents=[parent_id], commit_hash=parent_commit)
         return path
 
     def remove_candidate(self, name: str) -> None:
@@ -199,7 +206,11 @@ class Workspace:
         if git(workdir, "status", "--porcelain"):
             git(workdir, "commit", "-q", "-m", message)
         self.sync_base(workdir)
-        return git(workdir, "rev-parse", "HEAD")
+        commit = git(workdir, "rev-parse", "HEAD")
+        if workdir.is_relative_to(self.candidates):
+            from mars.store import Store
+            Store(self.scope.root).record_candidate(workdir.name, commit_hash=commit, summary=message)
+        return commit
 
     def sync_base(self, workdir: Path) -> None:
         """Bring the current mars/base into a candidate branch created before it changed.
@@ -298,7 +309,9 @@ class Workspace:
         output.parent.mkdir(parents=True, exist_ok=True)
         with lock, (output.parent / f"{output.name}.lock").open("w", encoding="utf-8") as handle:
             osutil.lock(handle, blocking=True)  # also serializes the same job across processes
-            return self._evaluate_locked(job, commit, output, overrides, key)
+            result = self._evaluate_locked(job, commit, output, overrides, key)
+            from mars.data import preserve
+            return preserve(self, job, result)
 
     def evaluation_identity(self, job: EvalJob, commit: str, overrides: dict[str, Any]) -> dict[str, Any]:
         remote = self.cfg["remote"]
@@ -374,7 +387,7 @@ class Workspace:
                 argv = fill(self.cfg["evaluate"]["command"], self.values(
                     job.workdir, dataset=job.dataset, data=self.cfg["datasets"][job.dataset]["data"],
                     config=self.cfg["datasets"][job.dataset]["config"], steps=job.steps, seed=job.seed, output=output,
-                    baseline=int(job.baseline), overrides=overrides_file))
+                    baseline=int(job.baseline), overrides=overrides_file, data_dir=output / 'data'))
                 with self._slots, running_job(info, self.jobs):
                     completed = subprocess.run(argv, cwd=job.workdir, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
             raw = last_json(completed.stdout) or {"ok": False, "error": f"评测命令没有输出 JSON：{completed.stderr.strip()[-1500:]}"}
@@ -395,6 +408,7 @@ class Workspace:
         return result
 
     def _summarize(self, job: EvalJob, commit: str, output: Path, raw: dict[str, Any]) -> dict[str, Any]:
+        from mars.data import images
         base = {"dataset": job.dataset, "steps": job.steps, "seed": job.seed, "baseline": job.baseline,
                 "commit": commit, "run_dir": str(output)}
         if not raw.get("ok"):
@@ -406,7 +420,7 @@ class Workspace:
         return {**base, "ok": True, "metrics": metrics, "missing_metrics": missing,
                 "curve": raw.get("curve") if isinstance(raw.get("curve"), list) else [],
                 "info": raw.get("info") if isinstance(raw.get("info"), dict) else {},
-                "plots": sorted(p.name for p in output.glob("*.png")) if output.is_dir() else []}
+                "plots": images(output)}
 
     def evaluate_many(self, jobs: list[EvalJob]) -> list[dict[str, Any]]:
         with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
@@ -443,7 +457,7 @@ class Workspace:
         argv = fill(self.cfg["evaluate"]["command"], {
             "python": "python3", "pack": pack, "project": root, "workdir": f"{root}/wt/{commit}", "dataset": job.dataset,
             "data": remote["data"][job.dataset], "config": self.cfg["datasets"][job.dataset]["config"], "steps": job.steps,
-            "seed": job.seed, "output": run, "baseline": int(job.baseline), "overrides": f"{run}.overrides.json"})
+            "seed": job.seed, "output": run, "data_dir": f"{run}/data", "baseline": int(job.baseline), "overrides": f"{run}.overrides.json"})
         # reached only without a valid local result, so a remote run dir left by an interrupted attempt is stale
         script = (f"set -e; cd {shlex.quote(root)}; [ -d wt/{commit} ] || git -C repo.git worktree add -q --detach ../wt/{commit} {commit}; "
                   f"mkdir -p runs/{output.parent.name}; rm -rf runs/{name}; cat > runs/{name}.overrides.json; "

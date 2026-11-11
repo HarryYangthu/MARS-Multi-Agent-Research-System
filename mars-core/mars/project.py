@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 SCHEMA_VERSION = 2
 PLACEHOLDERS = {"python", "pack", "project", "workdir", "dataset", "data", "config", "steps", "seed", "output", "baseline",
-                "overrides", "checkpoint"}
+                "overrides", "checkpoint", "data_dir"}
 SECRET_KEYS = {"api_key", "password", "private_key", "ssh_key", "api_token", "secret"}
 
 
@@ -311,6 +311,8 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
             require(f"datasets[{i}].data", data.exists(), f"数据不存在：{data}")
             data_hashes[name] = fingerprint(data)
             datasets[name] = {"data": str(data), "config": str(row.get("config") or "")}
+            if row.get("version") is not None:
+                datasets[name]["version"] = row["version"]
 
         evaluate = spec.get("evaluate") if isinstance(spec.get("evaluate"), dict) else {}
         try:
@@ -383,6 +385,11 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
                    "remote_profile_id": profile_id, "pack_hash": fingerprint(pack) if pack.is_dir() else None,
                    "setup_patch_hash": fingerprint(setup_patch) if setup_patch else None,
                    "models_config": str(Path(os.environ.get("MARS_MODELS_CONFIG") or ROOT / "configs/models.yaml").resolve())}
+        if spec.get("storage") is not None:
+            storage = spec["storage"]
+            limit = storage.get("raw_data_limit_gb") if isinstance(storage, dict) else None
+            require("storage", isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 <= limit < float('inf'),
+                    "storage.raw_data_limit_gb 必须是非负数")
         check("models.shared_config", "pass" if Path(binding["models_config"]).is_file() else "fail", "共享模型配置引用：" + binding["models_config"], ["rsi", "refine", "implement"])
         check("models.connectivity", "not_checked", "未测试模型服务或凭据", ["rsi", "refine", "implement"])
         binding["id"] = binding_id(binding, scope.root)

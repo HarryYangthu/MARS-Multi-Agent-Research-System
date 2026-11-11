@@ -59,6 +59,26 @@ def verify(everything: bool) -> dict:
                 bad.append(entry["path"])
     if bad:
         raise SystemExit("离线包不完整或被改动，请重新解压完整的离线包：\n  " + "\n  ".join(bad[:20]))
+    if everything and manifest.get('kind') == 'dependencies':
+        path = CODE / 'manifest.json'
+        if not path.is_file():
+            raise SystemExit('请先把匹配的代码更新包解压到 code/，再安装依赖包')
+        update = json.loads(path.read_text(encoding='utf-8'))
+        locks = list(BUNDLE.glob('pylock.*.toml'))
+        def sha256(file):
+            with file.open('rb') as stream:
+                return hashlib.file_digest(stream, 'sha256').hexdigest()
+        if (update.get('schema') != 'mars.code-update.v1' or len(locks) != 1 or
+                update.get('dependency_lock_sha256') != sha256(locks[0])):
+            raise SystemExit('代码更新包与依赖包不匹配')
+        for name, expected_hash in update['files'].items():
+            file = CODE / name
+            if not file.is_file() or not file.resolve().is_relative_to(CODE.resolve()) or sha256(file) != expected_hash:
+                raise SystemExit(f'代码更新包校验失败：{name}')
+        sys.path.insert(0, str(CODE / 'mars-core'))
+        from mars.update import managed
+        if not all(managed(name) for name in update['files']):
+            raise SystemExit('代码更新包包含受保护路径')
     return manifest
 
 

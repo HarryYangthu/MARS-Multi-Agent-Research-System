@@ -17,7 +17,7 @@ LABELS = {"contract": "研究约定", "report": "内核报告", "analysis": "分
           "ranking": "排序", "handoff": "交接包", "user_proposal": "用户方案", "routes_final": "路线终态",
           "record": "本轮记录", "diff": "代码差异", "codingagent_summary": "编码过程摘要", "notes": "留言", "followups": "补充实验"}
 STAGES = {"baseline_": "基线 · ", "screen": "筛选", "verify": "完整验收", "quick": "快速训练"}
-EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".md", ".txt", ".json", ".yaml", ".yml", ".docx", ".pptx", ".xlsx", ".csv", ".pdf"}
+EXTENSIONS = {".png", ".svg", ".jpg", ".jpeg", ".webp", ".npz", ".md", ".txt", ".json", ".yaml", ".yml", ".docx", ".pptx", ".xlsx", ".csv", ".pdf"}
 
 
 def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
@@ -30,7 +30,7 @@ def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
         if any(p in {"codingagent", "zcode", "checkpoints", ".git"} for p in path.relative_to(root).parts):
             return
         suffix = path.suffix.lower()
-        kind = "fig" if suffix in {".png", ".jpg", ".jpeg", ".webp"} else "report" if suffix in {".md", ".docx", ".pptx", ".xlsx", ".pdf"} else "record"
+        kind = "fig" if suffix in artifacts.IMAGE_SUFFIXES else "report" if suffix in {".md", ".docx", ".pptx", ".xlsx", ".pdf"} else "record"
         match = re.search(r"step2/([^/]+)/i(\d+)/", relative)
         route, iteration = (match[1], int(match[2])) if match else (None, None)
         source = f"{run_id} · {route} · {iteration}" if route else run_id
@@ -101,12 +101,17 @@ def preview(item: dict[str, Any]) -> dict[str, Any]:
     return {"format": "markdown" if item["extension"] == ".md" else "text", "text": text, "truncated": len(raw) > limit}
 
 
-def overview(runs: Path) -> dict[str, Any]:
+def overview(runs: Path, datasets: list[str] | None = None) -> dict[str, Any]:
     stats = {"runs": 0, "routes": 0, "iterations": 0, "sources": 0, "passed": 0}
     latest: dict[str, Any] = {}
+    declared = list(datasets or [])
+    if datasets is None:
+        import yaml
+        path = runs.parent / '.mars/project.yaml'
+        spec = yaml.safe_load(path.read_text(encoding='utf-8')) or {} if path.is_file() else {}
+        declared = [str(row['name']) for row in spec.get('datasets') or [] if isinstance(row, dict) and 'name' in row]
     if not runs.is_dir():
-        return {"stats": stats, "contract": latest, "datasets": []}
-    datasets: set[str] = set()
+        return {"stats": stats, "contract": latest, "datasets": declared}
     dirs = sorted((p for p in runs.iterdir() if artifacts.is_run_dir(p)), key=lambda p: (p / "contract.yaml").stat().st_mtime, reverse=True)
     for run in dirs:
         spec = artifacts.contract(run)
@@ -122,9 +127,7 @@ def overview(runs: Path) -> dict[str, Any]:
             evidence = (artifacts._json(file, {}) or {}).get("evidence") or {}
             verified = evidence.get("verify") or {}
             stats["passed"] += int(verified.get("passed") is True)
-            datasets.update(k for k in verified if k.isdigit())
-            datasets.update(k for k in (evidence.get("screen") or {}) if k.isdigit())
-    return {"stats": stats, "contract": latest, "datasets": sorted(datasets, key=int)}
+    return {"stats": stats, "contract": latest, "datasets": declared}
 
 
 def compute_summary(runs: Path) -> dict[str, Any]:

@@ -196,6 +196,8 @@ def resume(run_id: str, approve: list[str] | None = None, *, project_root: str |
 
 
 def list_runs(*, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+    from mars.store import Store
+    Store(_scope(project_root).root)
     runs = []
     root = _scope(project_root).runs
     for path in sorted(root.iterdir()) if root.exists() else []:
@@ -334,7 +336,7 @@ def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> l
 
 def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 2026, baseline: bool = False,
              overrides: dict[str, Any] | None = None, details: bool = False, environment: str | None = None,
-             *, project_root: str | Path | None = None) -> dict[str, Any]:
+             *, project_root: str | Path | None = None, source: str = 'verify', task_id: str = '', stage: str = '') -> dict[str, Any]:
     """Run the project's evaluation command on one committed checkout (a candidate, or with baseline=True the base
     repository); blocks until it ends. steps: budget passed to the command, 0 = full. overrides: editable_config_keys
     for this evaluation only (ValueError otherwise); results cached per (code, overrides, data, command, pack, target).
@@ -344,10 +346,60 @@ def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 20
     kernel = _kernel(project_root, environment, workdir)
     if baseline:
         kernel.ensure_base()
-    result = kernel.evaluate(EvalJob(workdir, dataset, steps, seed, baseline=baseline, overrides=overrides))
-    if details and result.get("ok") and not baseline:
-        result["checks"] = kernel.checks(workdir, "measure")
+    checks = kernel.checks(workdir, 'measure') if details and not baseline else None
+    result = kernel.evaluate(EvalJob(workdir, dataset, steps, seed, baseline=baseline, overrides=overrides,
+                                   checks=checks, label={'source': source, 'task_id': task_id, 'stage': stage}))
     return result
+
+
+def experiments(*, project_root: str | Path | None = None, limit: int = 500, offset: int = 0, **filters) -> list[dict]:
+    from mars.store import Store
+    return Store(_scope(project_root).root).rows(limit=limit, offset=offset, **filters)
+
+
+def experiment(id: str, *, project_root: str | Path | None = None) -> dict | None:
+    return next(iter(experiments(project_root=project_root, id=id)), None)
+
+
+def experiment_data(id: str, name: str = 'manifest.json', *, project_root: str | Path | None = None) -> str | None:
+    """Resolve one preserved raw file. The application never follows paths supplied by a manifest."""
+    scope = _scope(project_root)
+    row = experiment(id, project_root=project_root)
+    if row is None or row['external_import'] or not row['artifact_dir']:
+        return None
+    base = scope.path(row['artifact_dir']) / 'data'
+    path = base / name
+    if (not base.resolve().is_relative_to(scope.runs) or not path.resolve().is_relative_to(base.resolve())
+            or path.suffix.lower() not in {'.npz', '.csv', '.json'} or '\\' in name):
+        raise ValueError('无效的原始数据路径')
+    return str(path) if path.is_file() else None
+
+
+def archive(table: str, *, project_root: str | Path | None = None, limit: int = 500, offset: int = 0, **filters) -> list[dict]:
+    """Saved candidates, insights and model-call usage; no execution binding or model service needed."""
+    from mars.store import Store
+    return Store(_scope(project_root).root).rows(table, limit=limit, offset=offset, **filters)
+
+
+def record_experiment(result: dict, *, source: str = 'verify', task_id: str = '', candidate_id: str = '',
+                      stage: str = '', project_root: str | Path | None = None) -> str:
+    """Worker integration: record an already measured result. evaluate() records automatically with the same labels."""
+    from mars.store import Store, conditions
+    root = _scope(project_root).root
+    result = {**result, 'conditions': result.get('conditions') or conditions(resolve(root))}
+    return Store(root).record_experiment(result, source=source, task_id=task_id or result.get('task_id', ''),
+                                        candidate_id=candidate_id or result.get('candidate_id', ''), stage=stage or result.get('stage', ''))
+
+
+def import_results(path: str | Path, mapping: dict[str, str] | None = None, *, project_root: str | Path | None = None) -> list[str]:
+    from mars.store import import_results as ingest
+    root = _scope(project_root).root
+    return ingest(root, resolve_path(path, root), mapping)
+
+
+def version() -> str:
+    from mars.update import current_version
+    return current_version()
 
 
 def execution_environments(*, project_root: str | Path | None = None) -> dict[str, Any]:

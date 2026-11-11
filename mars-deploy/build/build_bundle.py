@@ -103,8 +103,6 @@ def packable(rel: str) -> bool:
 
 
 def head_commit(root: Path) -> str | None:
-    if not (root / ".git").exists():
-        return None
     done = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root, capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
 
@@ -114,7 +112,10 @@ def stage_tree(root: Path, target: Path) -> dict:
     of the working tree. Other directories are packed from the working tree."""
     commit = head_commit(root)
     if commit:
-        data = subprocess.run(["git", "archive", "--format=tar", commit], cwd=root, capture_output=True, check=True).stdout
+        prefix = subprocess.run(['git', 'rev-parse', '--show-prefix'], cwd=root, capture_output=True, text=True, check=True).stdout.strip().rstrip('/')
+        repository = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+        tree = commit + ':' + prefix if prefix else commit
+        data = subprocess.run(["git", "archive", "--format=tar", tree], cwd=repository, capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             members = [m for m in archive.getmembers() if m.isfile() and packable(m.name)]
             archive.extractall(target, members=members, filter="data")
@@ -160,18 +161,16 @@ def stage_sources(stage: Path) -> dict[str, dict]:
 
 # ---------------- dependencies ----------------
 def requirements(work: Path, code: Path = CODE, training: bool = False) -> tuple[Path, Path]:
-    """One shared environment: the dependencies (and test runners) of both pyproject.toml files, pinned to the versions
-    of the developers' verified venvs (mars-core's first; packages only mars-app uses from mars-app's venv)."""
+    """Both projects' dependencies and test runners, pinned from the worktree's shared .venv."""
     core = tomllib.loads((code / "mars-core/pyproject.toml").read_text())  # the staged snapshot, not the working tree
     app = tomllib.loads((code / "mars-app/pyproject.toml").read_text())
     wanted = [*core["project"]["dependencies"], *core["project"].get("optional-dependencies", {}).get("dev", []),
               *app["project"]["dependencies"], *app.get("dependency-groups", {}).get("dev", [])]
     pins: dict[str, str] = {}
-    for venv in ("mars-app", "mars-core"):  # mars-core last: its pins win
-        python = CODE / venv / ".venv/bin/python"
-        frozen = subprocess.run(["uv", "pip", "freeze", "--python", str(python)], capture_output=True, text=True, check=True).stdout
-        pins.update({line.split("==")[0].lower(): line for line in frozen.splitlines()
-                     if "==" in line and not line.startswith(("-e", "mars-core", "mars-app"))})
+    python = CODE / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    frozen = subprocess.run(["uv", "pip", "freeze", "--python", str(python)], capture_output=True, text=True, check=True).stdout
+    pins.update({line.split("==")[0].lower(): line for line in frozen.splitlines()
+                 if "==" in line and not line.startswith(("-e", "mars-core", "mars-app"))})
     if training:
         scientific = {"torch": "2.11.0+cpu", "numpy": "2.3.5", "scipy": "1.16.3", "matplotlib": "3.10.6",
                       "seaborn": "0.13.2", "pandas": "2.3.3", "tensorboard": "2.21.0", "protobuf": "6.33.6"}
@@ -288,7 +287,7 @@ def stage_project(src: Path, stage: Path, directory: str = "demo") -> dict:
 
 
 def build(platform: str, out: Path, cache: Path, demo: Path | None = None, project: Path | None = None,
-          model_keys: Path | None = None, site_defaults: Path | None = None) -> Path:
+          model_keys: Path | None = None, site_defaults: Path | None = None, split: bool = False, version: str = '') -> Path:
     spec = PLATFORMS[platform]
     name = f"MARS-{'study' if project else 'intranet'}-{platform}-{time.strftime('%Y%m%d')}"
     stage = Path(tempfile.mkdtemp(prefix="mars-bundle-")) / name
@@ -336,6 +335,12 @@ def build(platform: str, out: Path, cache: Path, demo: Path | None = None, proje
                 "site_defaults": sorted(p.name for p in defaults.iterdir()) if defaults.is_dir() else [], "files": files}
     (stage / "MANIFEST.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     out.mkdir(parents=True, exist_ok=True)
+    if split:
+        from releases import split_bundle
+        dependencies, update = split_bundle(stage, out, version or time.strftime('%Y.%m.%d'))
+        shutil.rmtree(stage.parent)
+        log(f'依赖包：{dependencies}；代码更新包：{update}')
+        return update
     if platform == "windows-x64":
         archive = out / f"{name}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -361,6 +366,8 @@ def main() -> None:
     parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=DEPLOY / "dist/cache")
+    parser.add_argument('--split', action='store_true', help='分别生成依赖包和代码更新包')
+    parser.add_argument('--version', default='', help='更新包版本号')
     parser.add_argument("--demo-project", type=Path, help="已组装好的演示项目目录（标准项目布局），原样打进 demo/<名称>/")
     parser.add_argument("--project", type=Path, help="可写研究项目，打进 projects/<名称>/，附Windows CPU训练依赖")
     parser.add_argument("--model-keys", type=Path, help="用户明确指定的本机默认Key文件；只作为离线安装数据，不进入源码")
@@ -368,7 +375,8 @@ def main() -> None:
     args = parser.parse_args()
     if not shutil.which("uv"):
         raise SystemExit("需要 uv（只用于解析依赖版本）")
-    build(args.platform, args.out.resolve(), args.cache.resolve(), args.demo_project, args.project, args.model_keys, args.site_defaults)
+    build(args.platform, args.out.resolve(), args.cache.resolve(), args.demo_project, args.project, args.model_keys, args.site_defaults,
+          args.split, args.version)
 
 
 if __name__ == "__main__":

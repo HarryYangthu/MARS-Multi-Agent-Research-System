@@ -31,7 +31,7 @@ def _json(path: Path, default: Any = None) -> Any:
         return default
 
 
-def _plots(run_dir: Path, route_id: str, iteration: int | None, keys: Any, prefix: str) -> list[Path]:
+def _plots(run_dir: Path, route_id: str, iteration: int | None, keys: Any, prefix: str | tuple[str, ...]) -> list[Path]:
     """The images the core copied into runs/ for one stage and dataset (keys like screen_<dataset>_<file>.png)."""
     found = [artifacts.plot_file(run_dir, route_id, iteration, key) for key in sorted(keys or []) if str(key).startswith(prefix)]
     return [p for p in found if p]
@@ -70,9 +70,9 @@ def _iteration(run_dir: Path, route_id: str, row: dict[str, Any]) -> dict[str, A
     for dataset, item in sorted((evidence.get("screen") or {}).items(), key=lambda kv: _order(kv[0])):
         screen[dataset] = {**{x: item.get(x) for x in ("metrics", "baseline_metrics", "worse_by", "primary", "margin", "passed", "error")},
                            "ok": item.get("ok", True), "gap": (item.get("worse_by") or {}).get(item.get("primary")),
-                           "plots": _plots(run_dir, route_id, k, keys, f"screen_{dataset}_")}
+                           "plots": _plots(run_dir, route_id, k, keys, (f"screen/{dataset}/", f"screen_{dataset}_"))}
     verify = {d: {**{x: v.get(x) for x in ("metrics", "baseline_metrics", "worse_by", "gates", "passed")},
-                  "plots": _plots(run_dir, route_id, k, keys, f"verify_{d}_")}
+                  "plots": _plots(run_dir, route_id, k, keys, (f"verify/{d}/", f"verify_{d}_"))}
               for d, v in sorted((evidence.get("verify") or {}).items(), key=lambda kv: _order(kv[0])) if isinstance(v, dict)}
     return {**row, "screen": screen, "screen_mean_gap": _mean([x["gap"] for x in screen.values()]),
             "verify": verify, "verify_passed": (evidence.get("verify") or {}).get("passed"),
@@ -105,8 +105,9 @@ def gather(run_dir: Path, api: ModuleType) -> dict[str, Any]:
     for round_ in detail["step1"]:
         rounds.append({**round_, "handoff_details": _handoff(run_dir / "step1" / round_["round"])})
     baseline_screen = _json(run_dir / "step2/baseline_screen.json", {}) or {}
-    stored = [p.name for p in (run_dir / "step2/plots").glob("baseline_screen_*.png")]
-    baseline_plots = {d: _plots(run_dir, "plots", None, stored, f"baseline_screen_{d}_")
+    plot_root = run_dir / 'step2/plots'
+    stored = [p.relative_to(plot_root).as_posix() for p in plot_root.rglob('*') if p.suffix.lower() in artifacts.IMAGE_SUFFIXES]
+    baseline_plots = {d: _plots(run_dir, "baseline", None, stored, (f"baseline/screen/{d}/", f"baseline_screen_{d}_"))
                       for d, x in sorted(baseline_screen.items(), key=lambda kv: _order(kv[0])) if isinstance(x, dict)}
     report = run_dir / "report.md"
     best_overall = min((r["best"] for r in routes if r["best"]),

@@ -10,7 +10,7 @@ datasets:
   - {name: clean, data: data/clean.csv}
   - {name: noisy, data: data/noisy.csv}
 evaluate:
-  command: "{python} {pack}/evaluate.py --data {data} --steps {steps} --seed {seed} --output {output} --overrides {overrides}"
+  command: "{python} {pack}/evaluate.py --data {data} --steps {steps} --seed {seed} --output {output} --overrides {overrides} --data-dir {data_dir}"
   timeout_seconds: 600
   max_parallel: 2
 metrics:

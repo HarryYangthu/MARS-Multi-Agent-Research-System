@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -87,9 +88,13 @@ class LLM:
     def _log(self, record: dict[str, Any]) -> None:
         if self.log_path is None:
             return
+        record.setdefault('call_id', uuid.uuid4().hex)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self._log_lock, self.log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            from mars.store import Store
+            if self.log_path.parent.parent.name == 'runs':
+                Store(self.log_path.parent.parent.parent).record_call(record, task_id=self.log_path.parent.name, id=record.get('call_id', ''))
 
     def text(self, role: str, messages: list[dict[str, str]], *, json_mode: bool = False,
              max_tokens: int | None = None, tag: str = "") -> str:
@@ -97,6 +102,7 @@ class LLM:
         original = messages
         errors = []
         for current in chain:
+            call_id = uuid.uuid4().hex
             spec = self.deployment(current)
             started = time.monotonic()
             messages = ([{"role": "user", "content": "\n\n".join(f"[{m['role']}]\n{m['content']}" for m in original)}]
@@ -105,7 +111,7 @@ class LLM:
                 with self._slots[current]:
                     content, reasoning, first, usage = self._stream(spec, messages, max_tokens, json_mode)
                 content = strip_thinking(content)
-                self._log({"ts": time.time(), "tag": tag, "role": current, "model": spec["model"],
+                self._log({"call_id": call_id, "ts": time.time(), "tag": tag, "role": current, "model": spec["model"],
                            "seconds": round(time.monotonic() - started, 1), "first_token_s": first,
                            "ok": bool(content), "reasoning_chars": len(reasoning), **usage, "prompt": messages, "output": content})
                 if not content:
@@ -113,7 +119,7 @@ class LLM:
                 return content
             except Exception as error:  # every provider failure is recorded, then the fallback is tried
                 errors.append(f"{current}: {type(error).__name__}: {error}")
-                self._log({"ts": time.time(), "tag": tag, "role": current, "model": spec["model"],
+                self._log({"call_id": call_id, "ts": time.time(), "tag": tag, "role": current, "model": spec["model"],
                            "seconds": round(time.monotonic() - started, 1), "ok": False, "error": errors[-1]})
         raise RuntimeError("模型调用失败：" + " | ".join(errors))
 

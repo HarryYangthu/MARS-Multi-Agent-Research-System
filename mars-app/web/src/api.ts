@@ -225,6 +225,7 @@ export interface ProjectConfig {
   repo?: { path: string; ref: string; commit: string; editable_files: string[] | string };
   datasets?: { name: string; config: string; data: string }[];
   context_sources?: string[];
+  storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
   copy_repo?: boolean;  // new project only: clone the repository into code/ (default) instead of referencing it
   copy_data?: boolean;  // new project only: copy the data into data/ (default: reference in place)
@@ -538,7 +539,7 @@ export async function openStartedRun(id: string): Promise<void> {
 
 export const api = {
   executionEnvironments: () => request<{ options: ExecutionOption[] }>('/api/execution-environments'),
-  health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; error: string | null }>('/api/health'),
+  health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; version?: string; error: string | null }>('/api/health'),
   runs: () => request<RunSummary[]>('/api/runs'),
   run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
   events: (id: string) => request<EventItem[]>(`/api/runs/${encodeURIComponent(id)}/events`),
