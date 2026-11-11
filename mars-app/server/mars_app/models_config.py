@@ -2,18 +2,18 @@
 
 Contract with the deployment line (mars-deploy/docs/models.md): the app reads and writes only that file and the env
 file(s) it lists under env_files; it never writes into mars-core/configs. API keys go only into the env file
-(owner-only permissions) and the API only ever says whether a key is set, never its value. "Test connection" runs
-mars-deploy's checks/check_models.py, which makes real requests and suggests settings from what it observes.
+(owner-only permissions) and the API only ever says whether a key is set, never its value. "Test connection" calls
+mars.api.check_models(), which shares its probes with the deployment CLI and persists capability profiles.
 """
 from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -21,14 +21,17 @@ from typing import Any
 
 import yaml
 
+from mars_app import core
+
 ROLES = ("strong", "fast", "coder")
+OPTIONAL_ROLES = ("judge",)
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
-PROVIDER_FIELDS = {"api_base", "api_key_env"}
+PROVIDER_FIELDS = {"api_base", "api_key_env", "vendor"}
 # single_user: gateways that accept only one user message (the core folds system + history into it)
 ROLE_FIELDS = {"provider", "model", "max_tokens", "timeout", "idle_timeout", "stream", "json_mode", "thinking",
-               "reasoning_effort", "extra_body", "concurrency", "single_user"}
-POSITIVE_INTS = ("max_tokens", "timeout", "idle_timeout", "concurrency")
+               "reasoning_effort", "extra_body", "concurrency", "single_user", "context_length", "tier"}
+POSITIVE_INTS = ("max_tokens", "timeout", "idle_timeout", "concurrency", "context_length")
 BACKUPS_KEPT = 5
 HEADER = "# 由 mars-app 模型连接配置页保存；上一版本备份在同目录 *.bak-<时间>。字段说明见 mars-deploy/docs/models.md。\n"
 
@@ -50,7 +53,7 @@ def env_paths(cfg: dict[str, Any], path: Path) -> list[Path]:
 
 
 def read_env(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines, parsed the way mars-core's load_env_files does (quotes stripped, comments skipped)."""
+    """KEY=VALUE lines, parsed the way mars-core's read_env_files does (quotes stripped, comments skipped)."""
     values: dict[str, str] = {}
     if not path.is_file():
         return values
@@ -64,7 +67,7 @@ def read_env(path: Path) -> dict[str, str]:
 
 def key_status(cfg: dict[str, Any], path: Path) -> dict[str, dict[str, Any]]:
     """Per api_key_env: whether it is set and where. The process environment wins over the file in the core
-    (load_env_files uses setdefault), so both are reported. Values are never returned."""
+    so both are reported. Values are never returned."""
     files = [(p, read_env(p)) for p in env_paths(cfg, path)]
     status = {}
     for provider in (cfg.get("providers") or {}).values():
@@ -86,10 +89,17 @@ def view(core_root: Path) -> dict[str, Any]:
         error = None
     except (OSError, ValueError, yaml.YAMLError) as exc:
         cfg, error = {}, f"{type(exc).__name__}: {exc}"
-    return {"editable": editable, "path": str(source), "exists": source.exists(), "error": error,
+    profiles = {"profiles": {}, "same_vendor": False}
+    if cfg and error is None and (core_root / "mars/api.py").is_file():
+        try:
+            profiles = core.load(core_root).model_profiles(source)
+        except (OSError, ValueError, core.CoreUnavailable) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+    return {"editable": editable, "path": str(source), "exists": source.exists(), "error": error, **profiles,
             "env_files": [str(p) for p in env_paths(cfg, source)] if cfg else [],
             "providers": cfg.get("providers") or {}, "roles": cfg.get("roles") or {},
             "fallbacks": cfg.get("fallbacks") or {}, "retries": cfg.get("retries"),
+            "retry_window_minutes": cfg.get("retry_window_minutes", 30),
             "keys": key_status(cfg, source) if cfg else {}}
 
 
@@ -112,6 +122,9 @@ def merge(original: dict[str, Any], edited: dict[str, Any]) -> dict[str, Any]:
     merged["fallbacks"] = {k: v for k, v in (edited.get("fallbacks") or {}).items() if v}
     if edited.get("retries") is not None:
         merged["retries"] = edited["retries"]
+    if edited.get("retry_window_minutes") is not None:
+        merged["retry_window_minutes"] = edited["retry_window_minutes"]
+        merged.pop("retries", None)
     return merged
 
 
@@ -141,7 +154,11 @@ def validate(cfg: dict[str, Any]) -> list[str]:
         for key in ("max_tokens", "timeout"):
             if key not in r:
                 problems.append(f"{name}：缺少 {key}")
-        for key in ("stream", "json_mode", "thinking", "single_user"):
+        if "stream" in r and not (isinstance(r["stream"], bool) or r["stream"] == "auto"):
+            problems.append(f"{name}：stream 只能是 auto / true / false 或不设置")
+        if r.get("tier", "auto") not in ("auto", "strong", "weak"):
+            problems.append(f"{name}：tier 只能是 auto / strong / weak")
+        for key in ("json_mode", "thinking", "single_user"):
             if key in r and not isinstance(r[key], bool):
                 problems.append(f"{name}：{key} 只能是 true / false 或不设置")
         if "extra_body" in r and not isinstance(r["extra_body"], dict):
@@ -152,6 +169,9 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     retries = cfg.get("retries")
     if retries is not None and (isinstance(retries, bool) or not isinstance(retries, int) or not 0 <= retries <= 10):
         problems.append("重试次数必须是 0–10 的整数")
+    window = cfg.get("retry_window_minutes", 30)
+    if isinstance(window, bool) or not isinstance(window, (int, float)) or not math.isfinite(window) or window < 0:
+        problems.append("retry_window_minutes 必须是非负数")
     return problems
 
 
@@ -209,7 +229,7 @@ def set_key(path: Path, cfg: dict[str, Any], name: str, value: str) -> dict[str,
 
 
 class CheckRunner:
-    """Runs check_models.py in the background (up to 12 short real requests per role, possibly taking minutes)."""
+    """Runs the core facade's health check in a background thread."""
 
     def __init__(self, core_root: Path, deploy_root: Path, out_dir: Path) -> None:
         self.core_root, self.deploy_root, self.out_dir = core_root, deploy_root, out_dir
@@ -220,18 +240,14 @@ class CheckRunner:
     def script(self) -> Path:
         return self.deploy_root / "checks/check_models.py"
 
-    def python(self) -> str:
-        """The core's environment (check_models imports mars.llm and litellm); in a deployment the app shares it."""
-        for candidate in (self.core_root / ".venv/bin/python", self.core_root / ".venv/Scripts/python.exe"):
-            if candidate.exists():
-                return str(candidate)
-        return sys.executable
+    def available(self) -> bool:
+        return (self.core_root / "mars/api.py").is_file()
 
     def start(self, role: str, skip_thinking: bool) -> str:
-        if role not in ROLES:
+        if role not in (*ROLES, *OPTIONAL_ROLES):
             raise ValueError(f"未知角色 {role}")
-        if not self.script.is_file():
-            raise ValueError(f"找不到连接检查脚本 {self.script}（由 mars-deploy 提供）")
+        if not self.available():
+            raise ValueError("找不到模型检查内核")
         with self._lock:
             if any(c["role"] == role and c["status"] == "running" for c in self._checks.values()):
                 raise RuntimeError(f"{role} 的检查正在进行")
@@ -244,21 +260,13 @@ class CheckRunner:
     def _run(self, cid: str) -> None:
         check = self._checks[cid]
         out = self.out_dir / cid
-        command = [self.python(), str(self.script), "--role", check["role"], "--out", str(out)]
-        if check["skip_thinking"]:
-            command.append("--skip-thinking")
-        env = {**os.environ, "MARS_CORE_ROOT": str(self.core_root), "PYTHONUTF8": "1"}
         try:
-            result = subprocess.run(command, cwd=self.deploy_root, env=env, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=3600)
-            reports = sorted(out.glob("models-*.json"))
-            if reports:
-                check["report"] = json.loads(reports[-1].read_text(encoding="utf-8")).get(check["role"])
-            check["passed"] = result.returncode == 0
-            check["status"] = "done" if reports else "failed"
-            if not reports:
-                check["error"] = (result.stderr or result.stdout).strip()[-1500:] or f"退出码 {result.returncode}"
-        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            report = core.load(self.core_root).check_models(check["role"], check["config"] or None,
+                                                          skip_thinking=check["skip_thinking"])
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "models.json").write_text(json.dumps({check["role"]: report}, ensure_ascii=False, indent=1), encoding="utf-8")
+            check.update(report=report, passed=bool(report.get("ready")), status="done")
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
             check.update(status="failed", error=f"{type(error).__name__}: {error}"[:800])
         check["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
 

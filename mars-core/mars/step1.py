@@ -189,7 +189,10 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
     if run.has(target):
         return run.load(target)
     verified_cards = [c for c in cards if c.get("verified")]
-    directions = analysis.directions[: int(run.contract["budget"]["proposers"])]
+    count = int(run.contract["budget"]["proposers"])
+    weak = run.llm.profile("strong")["tier"] == "weak"
+    directions = ([analysis.directions[i % len(analysis.directions)] for i in range(count)] if weak else
+                  analysis.directions[:count])
     context = _common_context(run)
 
     def one(index_direction: tuple[int, Any]) -> dict[str, Any]:
@@ -204,8 +207,11 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         return {"proposal": proposal.model_dump(), "kb_context": [c["id"] for c in excerpts],
                 "precheck": _check_proposal(proposal, run, valid)}
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        proposals = list(pool.map(one, enumerate(directions)))
+    if weak:
+        proposals = [one(item) for item in enumerate(directions)]
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            proposals = list(pool.map(one, enumerate(directions)))
     run.save(target, proposals)
     run.event("step1", f"{len(proposals)} 个独立提案完成", ids=[p["proposal"]["id"] for p in proposals])
     return proposals
@@ -244,7 +250,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         prompt = render("critique", **context, proposal=proposal, role=role, previous=previous or "（第一轮，无）",
                         peer=peer or {}, others=[{"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                                                  for o in current.values() if o["id"] != proposal["id"]])
-        result = run.llm.structured("strong", [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
+        reviewer = "judge" if role == "reviewer" and "judge" in run.llm.roles else "strong"
+        result = run.llm.structured(reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
 
@@ -317,7 +324,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                 "rebuttals": r["rebuttals"]} for r in revised]
     scores: dict[str, list[float]] = {p["id"]: [] for p in proposals}
     judgements = {}
-    for role in ("strong", "fast"):
+    for role in (("judge",) if "judge" in run.llm.roles else ("strong", "fast")):
         result = run.llm.structured(role, [{"role": "user", "content": render(
             "judge", **context, proposals=proposals, debates=debates)}], Judgement, tag=f"step1.judge.{role}")
         judgements[role] = result.model_dump()

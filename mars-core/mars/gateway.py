@@ -1,36 +1,26 @@
-"""Loopback LiteLLM proxy for the coding agent: the agent only receives a short-lived local token.
-
-The upstream API key stays in this process's environment (referenced as os.environ/NAME in the proxy config);
-it is never written into the coding agent's configuration.
-"""
+"""Loopback OpenAI-compatible gateway sharing the core model entry point and local-only agent token."""
 from __future__ import annotations
 
-import os
+import json
+import queue
 import secrets
-import socket
-import subprocess
-import sys
+import threading
 import time
-import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
-import yaml
-
-from mars.llm import LLM, ROOT, thinking_params
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+from mars.llm import LLM, ModelStopped, safe_error
 
 
 class LocalGateway:
     def __init__(self, llm: LLM, role: str, root: Path) -> None:
         self.llm, self.role, self.root = llm, role, root
         self.token = "sk-mars-" + secrets.token_urlsafe(24)
-        self.port = _free_port()
-        self.process: subprocess.Popen[bytes] | None = None
+        self.port = 0
+        self.server: ThreadingHTTPServer | None = None
+        self.thread: threading.Thread | None = None
+        self.stopped = threading.Event()
 
     @property
     def endpoint(self) -> str:
@@ -40,47 +30,125 @@ class LocalGateway:
     def model(self) -> str:
         return str(self.llm.roles[self.role]["model"])
 
-    def start(self, wait_seconds: float = 90) -> None:
-        spec = self.llm.roles[self.role]
-        provider = self.llm.providers[spec["provider"]]
-        self.llm.deployment(self.role)  # fails early if the credential variable is missing
+    def start(self) -> None:
+        self.llm.deployment(self.role)
         self.root.mkdir(parents=True, exist_ok=True)
-        upstream, settings = "openai/" + self.model, {"num_retries": self.llm.retries, "drop_params": True}
-        if spec.get("stream") is False:  # upstream answers only non-streaming requests; CodingAgent streams (mars/nostream.py)
-            upstream = "mars-nostream/" + self.model
-            settings["custom_provider_map"] = [{"provider": "mars-nostream", "custom_handler": "mars.nostream.handler"}]
-        config = {"model_list": [{"model_name": self.model, "litellm_params": {
-                      "model": upstream, "api_base": provider["api_base"],
-                      "api_key": "os.environ/" + provider["api_key_env"], "timeout": spec["timeout"],
-                      **thinking_params(spec)}}],
-                  "litellm_settings": settings}
-        path = self.root / "gateway.yaml"
-        path.write_text(yaml.safe_dump(config), encoding="utf-8")
-        env = {**os.environ, "LITELLM_MASTER_KEY": self.token, "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-               "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))}
-        log = (self.root / "gateway.log").open("ab")
-        # python -m instead of the venv's console script: works on Windows (Scripts/litellm.exe) and macOS alike
-        self.process = subprocess.Popen([sys.executable, "-m", "litellm.proxy.proxy_cli", "--config", str(path),
-                                         "--host", "127.0.0.1", "--port", str(self.port)], env=env, stdout=log, stderr=log)
-        deadline = time.monotonic() + wait_seconds
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                raise RuntimeError(f"LiteLLM 网关启动失败，见 {self.root / 'gateway.log'}")
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health/liveliness", timeout=2):
+        gateway = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                with (gateway.root / "gateway.log").open("a", encoding="utf-8") as log:
+                    log.write(format % args + "\n")
+
+            def authorized(self) -> bool:
+                return secrets.compare_digest(self.headers.get("Authorization", ""), "Bearer " + gateway.token)
+
+            def reply(self, status: int, data: dict[str, Any]) -> None:
+                body = json.dumps(data, ensure_ascii=False).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                if self.path == "/health/liveliness":
+                    self.reply(200, {"status": "ok"})
+                elif not self.authorized():
+                    self.reply(401, {"error": {"message": "invalid local token"}})
+                elif self.path == "/v1/models":
+                    self.reply(200, {"object": "list", "data": [{"id": gateway.model, "object": "model", "owned_by": "mars"}]})
+                else:
+                    self.reply(404, {"error": {"message": "unknown endpoint"}})
+
+            def do_POST(self) -> None:
+                if not self.authorized():
+                    self.reply(401, {"error": {"message": "invalid local token"}})
                     return
-            except OSError:
-                time.sleep(1)
-        self.stop()
-        raise RuntimeError("LiteLLM 网关在限定时间内未就绪")
+                if self.path != "/v1/chat/completions":
+                    self.reply(404, {"error": {"message": "unknown endpoint"}})
+                    return
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                    messages = body.pop("messages")
+                    streaming = body.pop("stream", False)
+                    model = body.pop("model", gateway.model)
+                    if model != gateway.model:
+                        self.reply(404, {"error": {"message": "unknown model"}})
+                        return
+                    if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) and "role" in m for m in messages):
+                        raise ValueError("messages must be a nonempty list of role messages")
+                    if not isinstance(streaming, bool):
+                        raise ValueError("stream must be a boolean")
+                    body.pop("stream_options", None)
+                except (ValueError, KeyError, TypeError) as error:
+                    self.reply(400, {"error": {"message": str(error)}})
+                    return
+                results: queue.Queue[Any] = queue.Queue()
+                cancelled = threading.Event()
+
+                def call() -> None:
+                    try:
+                        results.put(gateway.llm.chat(gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body))
+                    except Exception as error:
+                        results.put(error)
+
+                threading.Thread(target=call, daemon=True, name="coding-model").start()
+                try:
+                    if streaming:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
+                    while True:
+                        if gateway.stopped.is_set():
+                            cancelled.set()
+                            raise ModelStopped("gateway stopped")
+                        try:
+                            result = results.get(timeout=1)
+                            break
+                        except queue.Empty:
+                            if streaming:
+                                self.wfile.write(b": waiting\n\n")
+                                self.wfile.flush()
+                    if isinstance(result, Exception):
+                        raise result
+                    result = {**result, "id": "mars-" + secrets.token_hex(8), "model": gateway.model,
+                              "object": "chat.completion", "created": int(time.time())}
+                    if not streaming:
+                        self.reply(200, result)
+                        return
+                    choice = result["choices"][0]
+                    delta = dict(choice["message"])
+                    if delta.get("tool_calls"):
+                        delta["tool_calls"] = [{**call, "index": i} for i, call in enumerate(delta["tool_calls"])]
+                    chunk = {**result, "object": "chat.completion.chunk", "choices": [
+                        {"index": 0, "delta": delta, "finish_reason": choice.get("finish_reason")}]}
+                    self.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    cancelled.set()
+                except Exception as error:
+                    data = {"error": {"message": safe_error(error, gateway.llm.deployment(gateway.role))}}
+                    if streaming:
+                        self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+                    else:
+                        self.reply(503, data)
+                finally:
+                    cancelled.set()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True, name="coding-gateway")
+        self.thread.start()
 
     def stop(self) -> None:
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(10)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
+        self.stopped.set()
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+        if self.thread:
+            self.thread.join(timeout=5)
 
     def __enter__(self) -> "LocalGateway":
         self.start()
