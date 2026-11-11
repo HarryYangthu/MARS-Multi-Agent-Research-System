@@ -217,52 +217,87 @@ def _similarity(a: dict[str, Any], b: dict[str, Any]) -> float:
     return len(ta & tb) / max(1, len(ta | tb))
 
 
+def _settled(critiques: list[dict[str, Any]]) -> bool:
+    """No critic raised a fatal or major issue: one more revision handles the minor ones, then the debate ends."""
+    return not any(i["severity"] in ("fatal", "major") for c in critiques for i in c["issues"])
+
+
 def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Critique → rebuttal and revision, repeated: each round the reviewer and a peer question the current version
+    (seeing the earlier issues and rebuttals), until no fatal/major issue is left or budget.debate_rounds is used up."""
     target = f"{_dir(round_)}/debate.json"
     if run.has(target):
         return run.load(target)
     context = _common_context(run)
     verified_cards = [c for c in cards if c.get("verified")]
-    items = [p["proposal"] for p in proposals]
+    valid = {c["id"] for c in verified_cards} | {c["id"] for c in run.kb.chunks}
+    rounds = max(1, int(run.contract["budget"].get("debate_rounds", 3)))
+    current = {p["proposal"]["id"]: p["proposal"] for p in proposals}
+    ids = list(current)
+    history: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
+    open_ids = list(ids)
 
     def critique(pair: tuple[dict[str, Any], str, dict[str, Any] | None]) -> dict[str, Any]:
         proposal, role, peer = pair
-        prompt = render("critique", **context, proposal=proposal, role=role,
+        previous = [{"round": h["round"], "issues": [i for c in h["critiques"] for i in c["issues"]], "rebuttals": h["rebuttals"]}
+                    for h in history[proposal["id"]]]
+        prompt = render("critique", **context, proposal=proposal, role=role, previous=previous or "（第一轮，无）",
                         peer=peer or {}, others=[{"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
-                                                 for o in items if o["id"] != proposal["id"]])
+                                                 for o in current.values() if o["id"] != proposal["id"]])
         result = run.llm.structured("strong", [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
 
-    pairs = []
-    for index, proposal in enumerate(items):
-        peer = items[(index + 1) % len(items)] if len(items) > 1 else None
-        pairs.append((proposal, "reviewer", None))
-        if peer is not None:
-            pairs.append((proposal, "peer", peer))
-    if run.has(f"{_dir(round_)}/critiques.json"):
-        critiques = run.load(f"{_dir(round_)}/critiques.json")
-    else:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            critiques = list(pool.map(critique, pairs))
-        run.save(f"{_dir(round_)}/critiques.json", critiques)
-        run.event("step1", f"辩论第 1 轮：{len(critiques)} 份质询（审稿人 + 同行）")
-
-    def revise(proposal: dict[str, Any]) -> dict[str, Any]:
-        mine = [c for c in critiques if c["proposal_id"] == proposal["id"]]
-        prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=verified_cards)
+    def revise(item: tuple[dict[str, Any], list[dict[str, Any]]]) -> dict[str, Any]:
+        proposal, mine = item
+        prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=verified_cards,
+                        previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
         revision = run.llm.structured("strong", [{"role": "user", "content": prompt}], Revision, tag="step1.revise")
         revised = revision.proposal
         revised.id, revised.direction_id = proposal["id"], proposal["direction_id"]
         normalize_overrides(revised, run)
-        valid = {c["id"] for c in verified_cards} | {c["id"] for c in run.kb.chunks}
-        return {"original": proposal, "critiques": mine, "rebuttals": [r.model_dump() for r in revision.rebuttals],
-                "proposal": revised.model_dump(), "precheck": _check_proposal(revised, run, valid)}
+        return {"rebuttals": [r.model_dump() for r in revision.rebuttals], "proposal": revised.model_dump()}
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        revised = list(pool.map(revise, items))
+    for k in range(1, rounds + 1):
+        if not open_ids:
+            break
+        suffix = "" if k == 1 else f"_r{k}"  # round 1 keeps the original file name; saved rounds are replayed on resume
+        if run.has(f"{_dir(round_)}/critiques{suffix}.json"):
+            critiques = run.load(f"{_dir(round_)}/critiques{suffix}.json")
+        else:
+            pairs = []
+            for pid in open_ids:
+                peer = current[ids[(ids.index(pid) + 1) % len(ids)]] if len(ids) > 1 else None
+                pairs.append((current[pid], "reviewer", None))
+                if peer is not None:
+                    pairs.append((current[pid], "peer", peer))
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                critiques = list(pool.map(critique, pairs))
+            run.save(f"{_dir(round_)}/critiques{suffix}.json", critiques)
+            run.event("step1", f"辩论第 {k} 轮：{len(critiques)} 份质询（审稿人 + 同行），{len(open_ids)} 个提案在辩论")
+        mine = {pid: [c for c in critiques if c["proposal_id"] == pid] for pid in open_ids}
+        if run.has(f"{_dir(round_)}/revisions{suffix}.json"):
+            revisions = run.load(f"{_dir(round_)}/revisions{suffix}.json")
+        else:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                revisions = dict(zip(open_ids, pool.map(revise, [(current[pid], mine[pid]) for pid in open_ids])))
+            run.save(f"{_dir(round_)}/revisions{suffix}.json", revisions)
+        for pid in open_ids:
+            history[pid].append({"round": k, "proposal_before": current[pid], "critiques": mine[pid],
+                                 "rebuttals": revisions[pid]["rebuttals"], "settled": _settled(mine[pid])})
+            current[pid] = revisions[pid]["proposal"]
+        settled = [pid for pid in open_ids if history[pid][-1]["settled"]]
+        open_ids = [pid for pid in open_ids if pid not in settled]
+        run.event("step1", f"答辩与修订第 {k} 轮完成" + (f"：{settled} 已无致命/重要问题，结束辩论" if settled else ""))
+    revised = []
+    for p in proposals:
+        pid, last = p["proposal"]["id"], history[p["proposal"]["id"]][-1]
+        revised.append({"original": p["proposal"], "critiques": last["critiques"], "rebuttals": last["rebuttals"],
+                        "proposal": current[pid], "precheck": _check_proposal(Proposal.model_validate(current[pid]), run, valid),
+                        "settled": last["settled"], "debate_rounds": history[pid]})
     run.save(target, revised)
-    run.event("step1", "提案者完成答辩与修订", precheck={r["proposal"]["id"]: r["precheck"] for r in revised})
+    run.event("step1", "提案者完成答辩与修订", precheck={r["proposal"]["id"]: r["precheck"] for r in revised},
+              rounds={r["proposal"]["id"]: len(r["debate_rounds"]) for r in revised})
     return revised
 
 

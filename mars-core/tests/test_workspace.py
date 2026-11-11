@@ -177,3 +177,42 @@ def test_prepare_run_rejects_undeclared_metrics_and_checks(toy: Path) -> None:
         (toy / "tasks/bad.yaml").write_text(yaml.safe_dump({**task, "targets": targets}, allow_unicode=True), encoding="utf-8")
         with pytest.raises(ValueError, match=message):
             project.prepare_run(toy / "runs/bad", toy / "tasks/bad.yaml", toy)
+
+
+def test_debate_repeats_until_no_fatal_or_major_issue(toy: Path, monkeypatch) -> None:
+    from mars import step1
+    from mars.run import Run
+    from mars.schemas import Critique, Revision
+    run = Run.open(toy / "runs/demo", toy / "tasks/research.yaml", project_root=toy)
+    run.contract["budget"]["debate_rounds"] = 3
+    monkeypatch.setattr(step1, "_common_context", lambda run: {})
+    monkeypatch.setattr(step1, "_check_proposal", lambda proposal, run, valid: [])
+
+    def proposal(pid: str, version: int) -> dict:
+        return {"id": pid, "title": f"{pid} v{version}", "direction_id": "D1", "one_sentence": "s", "mechanism_hypothesis": "h",
+                "changes": [{"module": "forward", "change": "c"}], "removed_or_shrunk": "r", "added_capability": "a",
+                "resource_estimate": "e", "constraints_argument": "c", "evidence": [{"id": "E00", "how_used": "u"}] * 2,
+                "history_relation": "h", "expected_effect": "e", "falsification": "f", "implementation_spec": "i"}
+
+    prompts = []
+
+    def answer(role, messages, schema, tag=""):
+        text = messages[0]["content"]
+        prompts.append((tag, text))
+        if schema is Critique:  # P1 v0 has a fatal issue, fixed in v1; P2 is clean from the start
+            fatal = '"title": "P1 v0"' in text.split("# 待质询的方案")[1].split("# 前几轮")[0]
+            return Critique(proposal_id="", strengths=[], verdict="revise" if fatal else "accept",
+                            issues=[{"severity": "fatal" if fatal else "minor", "criterion": "c", "issue": "i", "required_fix": "f"}])
+        title = text.split("# 你的原方案")[1].split('"title": "')[1].split('"')[0]
+        pid, version = title.split(" v")[0], int(title.split(" v")[1])
+        return Revision(rebuttals=[{"issue": "i", "response": f"已改 {pid} v{version}"}], proposal=proposal(pid, version + 1))
+    monkeypatch.setattr(run.llm, "structured", answer)
+    debated = step1.debate(run, 0, [{"proposal": proposal("P1", 0)}, {"proposal": proposal("P2", 0)}], [])
+    p1, p2 = debated
+    assert [len(p1["debate_rounds"]), len(p2["debate_rounds"])] == [2, 1]
+    assert p1["proposal"]["title"] == "P1 v2" and p2["proposal"]["title"] == "P2 v1"
+    assert p1["original"]["title"] == "P1 v0" and p1["settled"] and p1["debate_rounds"][0]["critiques"][0]["issues"][0]["severity"] == "fatal"
+    assert (run.run_dir / "step1/r0/critiques.json").exists() and (run.run_dir / "step1/r0/critiques_r2.json").exists()
+    assert not (run.run_dir / "step1/r0/critiques_r3.json").exists()
+    second = [t for tag, t in prompts if tag.startswith("step1.critique") and '"title": "P1 v1"' in t.split("# 前几轮")[0]]
+    assert second and all("已改 P1 v0" in t for t in second)  # round 2 critics check the earlier rebuttals

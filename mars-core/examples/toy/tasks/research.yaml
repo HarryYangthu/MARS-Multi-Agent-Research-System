@@ -12,6 +12,7 @@ budget:
   proposers: 3
   routes: 2
   research_sources: 6
+  debate_rounds: 2
   repair_turns: 2
   codingagent_minutes: 10
   max_iterations_per_route: 3
