@@ -435,7 +435,7 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
     state = derive_state(phase, bool(status.get("running")), events)
     state = {"running": "running", "waiting_model": "running", "awaiting_approval": "waiting_approval",
              "interrupted": "stopped", "completed": "finished"}.get(status.get("task_state"), state)
-    return {"id": run_dir.name, **{k: status.get(k) for k in ("frontier", "result_level", "controls")},
+    return {"id": run_dir.name, **{k: status.get(k) for k in ("frontier", "frontier_view", "result_level", "controls", "goal_progress", "result_summary")},
             "task_state": status.get("task_state"), "task_error": status.get("task_error"),
             "title": spec.get("title", ""), "task_id": spec.get("id", ""), "state": state,
             "kind": status.get("kind", "rsi"), "alerts": alerts(state, status.get("health")),

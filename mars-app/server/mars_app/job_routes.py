@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from mars_app.presentation import task_view
 
 
 def preferences(path: Path) -> dict[str, bool]:
@@ -75,7 +76,8 @@ def routes(api: Callable[[], Any], path: Path) -> APIRouter:
 
     @router.get("/jobs/{job_id}")
     def detail(job_id: str):
-        return api().job_detail(job_id)
+        scoped = api()
+        return task_view(scoped, scoped.job_detail(job_id))
 
     @router.post("/jobs/{job_id}/resume")
     def resume(job_id: str, body: ResumeBody | None = None):

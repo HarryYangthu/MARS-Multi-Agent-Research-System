@@ -12,9 +12,15 @@ export function flatten(value: Record<string, unknown>, prefix = ''): Record<str
 }
 export function tableRows(experiments: Experiment[], candidates: Candidate[]): TableRow[] {
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  return experiments.map((row) => ({ ...flatten(row as unknown as Record<string, unknown>), id: row.id,
+  return experiments.map(({ display: _display, ...row }) => ({ ...flatten(row as unknown as Record<string, unknown>), id: row.id,
     family: byId.get(row.candidate_id)?.family ?? '', frontier: Boolean(byId.get(row.candidate_id)?.frontier) }));
 }
+
+export function formatNumber(value: unknown): string {
+  return typeof value === 'number' ? Number.isFinite(value) ? Number(value.toPrecision(4)).toString() : '—' : value == null ? '—' : String(value);
+}
+export function shortId(value: string): string { return value.slice(0, 8); }
+export function startTime(value: string | null | undefined): string { return value ? value.slice(5, 16) : '—'; }
 export function tableColumns(rows: TableRow[]): string[] {
   return [...new Set(rows.flatMap((row) => Object.keys(row)))];
 }

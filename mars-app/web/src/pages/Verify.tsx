@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifySummary } from '../api';
-import { ErrorNote, datasetNames, datasetOrder, num } from '../components/ui';
+import { ErrorNote, Identifier, errorText, datasetNames, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
@@ -10,6 +10,7 @@ import { StepsInput } from '../components/StepsInput';
 import { missingModels } from '../modelStatus';
 import { checkLines, metricLabel } from '../metrics';
 
+const CODE_STATUS: Record<string, string> = { completed: '完成', failed: '失败', stopped: '已停止', timeout: '超时', error: '错误' };
 
 function Verdict({ ok }: { ok: boolean | null | undefined }) {
   const t = useT();
@@ -54,7 +55,7 @@ export function VerifyList() {
             <tbody>
               {items.map((v) => (
                 <tr key={v.id} className="clickable" onClick={() => (window.location.hash = `#/verify/${v.id}`)}>
-                  <td><strong>{v.title}</strong><div className="muted small mono">{v.run_id}</div>{v.error && <div className="tone-bad-text small">{v.error}</div>}</td>
+                  <td><strong>{v.title}</strong><Identifier value={v.run_id} />{v.error && <div className="tone-bad-text small">{errorText(v.error)}</div>}</td>
                   <td><TaskBadge state={v.state} /></td>
                   <td className="small">{datasetNames(v.datasets)} · {v.steps ? t('{n} 步', { n: v.steps }) : t('完整预算')}</td>
                   <td>{v.stage === 'done' ? <Verdict ok={v.all_ok} /> : <span className="muted">—</span>}</td>
@@ -145,7 +146,7 @@ export function VerifyNew() {
             {t('在哪个版本上实现')}
             <select value={parent} onChange={(e) => setParent(e.target.value)}>
               <option value="mars/base">{t('基线')}</option>
-              {Object.entries(groupBy(meta.parents, (p) => p.run_id ?? '')).map(([run, items]) => <optgroup key={run} label={run}>
+              {Object.entries(groupBy(meta.parents, (p) => p.run_id ?? '')).map(([run, items]) => <optgroup key={run} label={items[0]?.run_title ?? t('研究')}>
                 {items.map((p) => <option key={p.branch} value={p.branch}>{p.route} · {t('第 {k} 轮', { k: p.iteration })} · {short(p.change, 24)}</option>)}
               </optgroup>)}
             </select>
@@ -292,8 +293,8 @@ export function VerifyView({ id }: { id: string }) {
             <span>{job.steps ? t('{n} 步', { n: job.steps }) : t('完整预算')}</span>
             <span>{t('种子')} {job.seed}</span>
             {job.environment && <span>{t(job.environment === 'local' ? '本地' : '远程 GPU')}</span>}
-            <span>{job.parent === 'mars/base' ? t('基于基线') : <span className="mono">{job.parent}</span>}</span>
-            <a className="mono" href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.run_id}</a>
+            <span>{job.parent === 'mars/base' ? t('基于基线') : <>{t('候选')}<Identifier value={job.parent} /></>}</span>
+            <a className="mono" href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.title || t('研究')}</a>
           </div>
         </div>
         <div className="actions">
@@ -304,7 +305,7 @@ export function VerifyView({ id }: { id: string }) {
         </div>
       </div>
       {error && <ErrorNote error={error} />}
-      {job.error && <div className={`alert ${job.stage === 'interrupted' ? 'alert-warn' : 'alert-error'}`}>{job.error}</div>}
+      {job.error && <div className={`alert ${job.stage === 'interrupted' ? 'alert-warn' : 'alert-error'}`}>{errorText(job.error)}</div>}
       <ol className="stages">
         {steps.map(([label, active, done]) => (
           <li key={label} className={done ? 'done' : active ? 'active' : ''}>{t(label)}{active && job.running ? '…' : ''}</li>
@@ -330,14 +331,14 @@ export function VerifyView({ id }: { id: string }) {
             <span className={`badge ${impl.ok ? 'tone-good' : 'tone-bad'}`}>{impl.ok ? t('通过检查') : t('未通过检查')}</span>
           </div>
           <dl className="proposal-fields">
-            <dt>{t('分支')}</dt><dd className="mono">{impl.branch ?? '—'} {impl.commit ? `@ ${impl.commit.slice(0, 10)}` : ''}</dd>
+            <dt>{t('分支')}</dt><dd>{impl.branch ? <Identifier value={impl.branch} /> : '—'}{impl.commit && <Identifier value={impl.commit} />}</dd>
             <dt>{t('改动文件')}</dt><dd className="mono">{impl.changed_files?.join('\n') || '—'}</dd>
             <dt>{t('范围检查')}</dt><dd>{impl.violations?.length ? impl.violations.join('；') : t('通过')}</dd>
             <dt>{t('项目检查')}</dt>
             <dd>{Object.entries(impl.checks ?? {}).map(([name, r]) => <div key={name}>{name}：{r.ok === false ? t('未通过') : t('通过')}</div>)}{Object.keys(impl.checks ?? {}).length === 0 ? '—' : null}</dd>
             <dt>{t('检查门槛')}</dt>
-            <dd>{checkLines(impl.gates).map((c) => <div key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</div>)}{checkLines(impl.gates).length === 0 ? '—' : null}</dd>
-            <dt>{t('编码轮次')}</dt><dd>{impl.turns.map((x) => t('第 {n} 轮 {s}', { n: x.turn + 1, s: x.status }) + (x.seconds ? t('（{m} 分）', { m: Math.round(x.seconds / 60) }) : '')).join(' → ') || '—'}</dd>
+            <dd>{checkLines(impl.gates, cmp?.metrics).map((c) => <div key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</div>)}{checkLines(impl.gates).length === 0 ? '—' : null}</dd>
+            <dt>{t('编码轮次')}</dt><dd>{impl.turns.map((x) => t('第 {n} 轮 {s}', { n: x.turn + 1, s: t(CODE_STATUS[x.status] ?? x.status) }) + (x.seconds ? t('（{m} 分）', { m: Math.round(x.seconds / 60) }) : '')).join(' → ') || '—'}</dd>
           </dl>
           {impl.summary && (
             <details><summary>{t('编码 Agent 的总结')}</summary><pre className="code-block">{impl.summary}</pre></details>

@@ -187,7 +187,7 @@ def test_partial_revision_preserves_original_fields(memory_run, monkeypatch):
     def answer(run, role, messages, schema, **kwargs):
         if schema is Critique:
             return Critique(proposal_id='P00', strengths=[], issues=[], verdict='accept')
-        return Revision(rebuttals=[], proposal={'implementation_spec': 'A precise local change'})
+        return Revision(rebuttals=[], edits=[{'field': 'implementation_spec', 'old': p['implementation_spec'], 'new': 'A precise local change'}])
     monkeypatch.setattr(step1, 'structured', answer)
     result = step1.debate(run, 0, [{'proposal': p}], [])
     revised = result[0]['proposal']

@@ -1,7 +1,20 @@
-import type { Candidate } from './api';
+import type { Candidate, GoalProgress } from './api';
 import type { ChartData } from './workbench';
 
-export function researchCharts(frontier: Candidate[], t: (text: string) => string) {
+export function researchCharts(frontier: Candidate[], t: (text: string) => string, progressRows?: GoalProgress[]) {
+  if (progressRows?.length) {
+    const progress: ChartData = { title: t('目标进度'), type: 'bar', series: progressRows.map((row) => ({
+      label: `${row.label} (${row.dataset})`, x: [t('基线'), t('当前最好'), t('可接受值'), t('期望值')],
+      y: [row.baseline, row.value, row.acceptable, row.expected], source: { table: row.key } })), x: { type: 'category' } };
+    const objective = progressRows[0], second = progressRows[1] ?? objective;
+    const measured = (candidate: Candidate, row: GoalProgress) => candidate.display?.objectives.find((g) => g.key === row.key && g.dataset === row.dataset)?.value ?? null;
+    const multiple = progressRows.length > 1;
+    const tradeoff: ChartData = { title: t('折中前沿'), type: 'scatter', series: [{ label: t('折中前沿'),
+      x: frontier.map((c) => multiple ? measured(c, objective) ?? '' : c.display?.label ?? c.family), y: frontier.map((c) => measured(c, second)),
+      frontier: frontier.map(() => true), source: { table: objective.key } }],
+      x: { type: multiple ? 'value' : 'category', label: multiple ? `${objective.label} (${objective.dataset})` : t('候选') }, y: { label: `${second.label} (${second.dataset})` } };
+    return { progress, frontier: tradeoff };
+  }
   const objectives = frontier[0]?.details.gates?.filter((gate) => gate.acceptable !== undefined) ?? [];
   const value = (candidate: Candidate, index: number): number | null => {
     const gate = candidate.details.gates?.filter((item) => item.acceptable !== undefined)[index];

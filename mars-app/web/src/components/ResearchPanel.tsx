@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { api, type RunDetail } from '../api';
-import { ErrorNote } from './ui';
+import { api, type RunDetail, type GoalProgress, type ResearchContract } from '../api';
+import { ErrorNote, Identifier } from './ui';
+import { formatNumber } from '../experimentTable';
 import { useT } from '../prefs';
 import { useProjects } from '../projects';
+import { ContractCard } from './ResearchContract';
 
 export function parseResearchBudget(text: string): Record<string, number | null> {
   return Object.fromEntries(text.split(',').map((entry) => {
@@ -39,11 +41,12 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   const levels = { expected: '达到期望', acceptable: '落在可接受范围', not_reached: '未达到' };
   const nodes: Record<string, string> = { contract: '研究约定确认', conclusion: '最终结论确认', verify: '全预算复验确认', paused: '家族已暂停' };
   const pending = run.pending_node;
+  const frontier = run.frontier_view ?? run.frontier;
   return <section className="card stack">
     {error && <ErrorNote error={error} />}
     <div className="section-head">
       <strong>{run.result_level ? t(levels[run.result_level]) : t('研究')}</strong>
-      {current?.connected && <div className="actions">
+      {current?.connected && run.state !== 'finished' && run.task_state !== 'completed' && <div className="actions">
         <select aria-label={t('审批方式')} disabled={busy} value={run.approval_mode ?? 'key'} onChange={(e) => act(() => api.researchControl(run.id, { action: 'mode', mode: e.target.value, timeout_hours: timeout ? Number(timeout) : null }))}>
           <option value="key">{t('关键节点审批')}</option><option value="step">{t('逐步审批')}</option><option value="ai">{t('AI 接管')}</option>
         </select>
@@ -52,12 +55,14 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
     </div>
     {pending && pending.kind !== 'proposals' && <div className="stack">
       <h3>{t(nodes[pending.kind] ?? pending.kind)}</h3>
-      {pending.kind === 'contract' && <pre className="code-block">{JSON.stringify(pending.payload.contract, null, 2)}</pre>}
-      {pending.kind === 'verify' && <strong className="mono">{String(pending.payload.candidate ?? '')}</strong>}
+      {pending.kind === 'contract' && <ContractCard contract={pending.payload.contract as ResearchContract} onChange={() => {}} disabled />}
+      {pending.kind === 'verify' && <div>{t('候选')}<Identifier value={String(pending.payload.candidate ?? '')} /></div>}
       {current?.connected && <button className="primary" disabled={busy} onClick={() => act(() => api.approveNode(run.id, pending.id))}>{t('确认')}</button>}
     </div>}
-    {Boolean(run.frontier?.length) && <div className="table-wrap"><table><thead><tr><th>{t('折中前沿')}</th><th>{t('家族')}</th><th>{t('阶段')}</th><th>{t('目标值')}</th></tr></thead>
-      <tbody>{run.frontier?.map((c) => <tr key={c.id} title={c.card}><td className="mono">{c.id}</td><td>{c.family}</td><td>{t(({ screen: '筛选', verify: '复验', confirm: '确认' } as Record<string, string>)[c.stage] ?? c.stage)}</td><td>{c.details.gates?.map((g) => `${g.metric ?? `${g.check}.${g.field}`} ${g.values.join(' / ')}`).join(' · ') ?? c.details.vector?.join(' / ')}</td></tr>)}</tbody></table></div>}
+    {Boolean(frontier?.length) && <div className="table-wrap"><table><thead><tr><th>{t('折中前沿')}</th><th>{t('阶段')}</th><th>{t('实测')}</th><th>{t('硬约束')}</th></tr></thead>
+      <tbody>{frontier?.map((c) => <tr key={c.id} title={c.card}><td><strong>{t({ zh: c.display?.label ?? c.family, en: c.display?.label_en ?? c.family })}</strong><Identifier value={c.id} /></td><td>{t(({ screen: '筛选', verify: '复验', confirm: '确认' } as Record<string, string>)[c.stage] ?? c.stage)}</td>
+        <td>{c.display?.objectives.map((g) => <div key={`${g.key}:${g.dataset}`}>{g.label} ({g.dataset}) · {formatNumber(g.value)}{g.change_percent != null && <span className="metric-change"> · {g.change_percent < 0 ? '↓' : '↑'}{Math.abs(g.change_percent).toFixed(0)}%</span>}</div>)}</td>
+        <td>{c.display?.constraints.map((g) => <div key={g.key}>{g.label} {g.values.map(formatNumber).join(' / ')}{g.max != null && ` ≤ ${formatNumber(g.max)}`}{g.min != null && ` ≥ ${formatNumber(g.min)}`}</div>)}</td></tr>)}</tbody></table></div>}
     {run.review_correlation && <span>Spearman {run.review_correlation.spearman?.toFixed(3) ?? '—'} · n={run.review_correlation.samples}</span>}
     {run.controls?.suggestions?.map((s, i) => <div className="note" key={i}>{t(s.text)}</div>)}
     {current?.connected && run.state !== 'finished' && <details><summary>{t('介入')}</summary><div className="form">
@@ -69,4 +74,10 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
       <div className="actions"><button disabled={busy || (action === 'pause' && !family)} onClick={submit}>{t('应用')}</button>{action === 'pause' && <button disabled={busy || !family} onClick={() => act(() => api.researchControl(run.id, { action, family, paused: false }))}>{t('恢复家族')}</button>}</div>
     </div></details>}
   </section>;
+}
+
+export function GoalTable({ rows }: { rows: GoalProgress[] }) {
+  const t = useT();
+  return <div className="table-wrap goal-table"><table><thead><tr>{['目标', '数据集', '基线', '当前最好', '可接受值', '期望值'].map((label) => <th key={label}>{t(label)}</th>)}</tr></thead>
+    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset}`}><th>{row.label}</th><td>{row.dataset}</td><td>{formatNumber(row.baseline)}</td><td className="metric-best">{formatNumber(row.value)}</td><td>{formatNumber(row.acceptable)}</td><td>{formatNumber(row.expected)}</td></tr>)}</tbody></table></div>;
 }

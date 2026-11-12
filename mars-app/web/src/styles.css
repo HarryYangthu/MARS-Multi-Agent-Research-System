@@ -642,3 +642,27 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .report-editor { min-width: 0; }
 .report-preview { padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 .report-source { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+/* Measured results keep a compact reading rhythm across the workbench. */
+.task-identity { display: grid; gap: 7px; min-width: 0; }
+.task-identity > strong { font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.task-identity .actions { gap: 10px; }
+.result-summary { font-size: 13px; line-height: 1.65; color: var(--text); font-variant-numeric: tabular-nums; }
+.result-expected { color: var(--good); background: var(--good-bg); }
+.result-acceptable { color: var(--warn); background: var(--warn-bg); }
+.result-not_reached { color: var(--muted); background: var(--surface); }
+.metric-best, .metric-change { color: var(--good); font-variant-numeric: tabular-nums; }
+.goal-table { border: 1px solid var(--border); border-radius: 10px; }
+.goal-table td, .goal-table th { padding: 10px 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.identifier { font-weight: 400; max-width: 100%; }
+.identifier summary { cursor: pointer; padding: 3px 0; }
+.identifier code { overflow-wrap: anywhere; font-size: 11px; }
+.side-run strong { font-size: 13px; line-height: 1.5; font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.side-run .badge { justify-self: start; font-size: 10px; }
+.run-card { gap: 10px; }
+.overview-block { gap: 14px; }
+.overview-block > h2 { font-size: 15px; }
+.experiments-page td, .experiments-page th { font-variant-numeric: tabular-nums; }
+.statistics-summary { font-variant-numeric: tabular-nums; font-weight: 500; margin: 0; }
+.tool-values > div { padding: 4px 0; }
+.command-collapsed { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%; border: 0; border-bottom: 1px solid var(--border); padding: 9px 14px; text-align: left; }
+.command-collapsed > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

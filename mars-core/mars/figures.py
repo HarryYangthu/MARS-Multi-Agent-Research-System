@@ -18,6 +18,21 @@ TYPES = {'line', 'scatter', 'bar', 'heatmap', 'box', 'lineage'}
 OPS = {'select', 'filter', 'diff', 'smooth', 'psd', 'xcorr', 'coherence', 'corr', 'corr_matrix', 'aggregate'}
 
 
+def source_label(source: dict, project_root) -> str:
+    if 'table' in source:
+        key = source['table'].split('.')[-1]
+        import yaml
+        path = Scope(Path(project_root)).path('.mars/project.yaml')
+        spec = yaml.safe_load(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        meta = (spec or {}).get('metrics', {}).get('fields', {}).get(key, {})
+        name = meta.get('label', key)
+        dataset = source.get('filter', {}).get('dataset')
+        return f'{name}({dataset})' if dataset else name
+    row = Store(project_root).rows(id=source['experiment'])
+    dataset = row[0]['dataset'] if row else ''
+    return f"{source['experiment'][:8]} · {source['series']} ({dataset})"
+
+
 def _json(value):
     if isinstance(value, np.ndarray):
         return _json(value.tolist())
@@ -334,6 +349,23 @@ def prepare(spec: dict, project_root) -> dict:
         raise ValueError('Every series requires a structured source')
     if spec['type'] in {'heatmap', 'lineage'} and len(spec['series']) != 1:
         raise ValueError('Heatmap and lineage descriptions require one source')
+    spec = {**spec, 'series': [dict(s) for s in spec['series']], 'x': dict(spec.get('x') or {}), 'y': dict(spec.get('y') or {})}
+    for entry in spec['series']:
+        source = entry['source']
+        if entry.get('label') in (source.get('table'), source.get('experiment'), 'correlation'):
+            entry['label'] = '' if entry.get('label') == 'correlation' else source_label(source, project_root)
+        corr = next((op for op in entry.get('transform', []) if op.get('op') == 'corr' and op.get('source')), None)
+        if corr:
+            a, b = source_label(source, project_root), source_label(corr['source'], project_root)
+            old = f"{source.get('table')} × {corr['source'].get('table')}"
+            if spec.get('title') == old:
+                spec['title'] = f'{a} × {b}'
+            spec['x']['label'], spec['y']['label'] = a, b
+        else:
+            for axis in ('x', 'y'):
+                raw = spec[axis].get('label', '')
+                if raw.startswith(('metrics.', 'checks.', 'derived.')):
+                    spec[axis]['label'] = source_label({'table': raw}, project_root)
     if spec['type'] == 'lineage':
         rows = table(project_root)
         filters = spec['series'][0]['source'].get('filter', {})
@@ -345,7 +377,8 @@ def prepare(spec: dict, project_root) -> dict:
                 if parent not in selected:
                     selected.add(parent)
                     pending.append(parent)
-        return {**spec, 'nodes': [{'id': cid, 'label': cid, 'frontier': bool(nodes.get(cid, {}).get('frontier')),
+        from mars.presentation import candidate_label
+        return {**spec, 'nodes': [{'id': cid, 'label': candidate_label(nodes[cid]) if cid in nodes else '基线' if cid.startswith('baseline:') else cid[:8], 'frontier': bool(nodes.get(cid, {}).get('frontier')),
                                   'family': nodes.get(cid, {}).get('family', '')} for cid in sorted(selected) if cid],
                 'links': [{'source': parent, 'target': cid} for cid in sorted(selected)
                           for parent in nodes.get(cid, {}).get('parents', [])]}
@@ -362,6 +395,8 @@ def prepare(spec: dict, project_root) -> dict:
                 references.extend(op['other'].get('ids', [source['experiment']] if 'experiment' in source else []))
             operations.append(op)
         data = transform(raw, operations)
+        if 'ids' in data and list(data.get('x', [])) == data['ids']:
+            data['x'] = [eid[:8] for eid in data['ids']]
         if spec['type'] == 'heatmap' and 'z' not in data:
             raise ValueError('Heatmaps require a correlation matrix')
         if spec['type'] == 'box':
@@ -440,9 +475,9 @@ def correlate(columns: list[str] | None = None, sources: list[dict] | None = Non
                 'transform': [{'op': 'corr_matrix'}], 'label': 'Pearson'}], 'x': {}, 'y': {}}
         return {'figures': [spec], 'statistics': prepare(spec, project_root)['series'][0]['statistics']}
     a, b = sources
-    label = lambda source: source.get('table') or f'{source["experiment"]}/{source["series"]}'
+    label = lambda source: source_label(source, project_root)
     spec = {'title': f'{label(a)} × {label(b)}', 'type': 'scatter', 'series': [{'source': a,
-            'transform': [{'op': 'corr', 'source': b}], 'label': 'correlation'}], 'x': {'label': label(a)}, 'y': {'label': label(b)}}
+            'transform': [{'op': 'corr', 'source': b}], 'label': ''}], 'x': {'label': label(a)}, 'y': {'label': label(b)}}
     stats = prepare(spec, project_root)['series'][0]['statistics']
     figures = [spec]
     if 'experiment' in a and 'experiment' in b:

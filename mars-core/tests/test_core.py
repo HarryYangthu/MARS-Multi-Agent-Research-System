@@ -291,7 +291,16 @@ def test_non_streaming_gateway_returning_sse_text(monkeypatch) -> None:
     def post(url, json, timeout, headers):
         sent.update(url=url, body=json, headers=headers)
         return Reply()
-    monkeypatch.setattr(nostream.httpx, "post", post)
+    from contextlib import contextmanager
+    @contextmanager
+    def stream(method, url, json, timeout, headers):
+        assert method == 'POST'
+        assert timeout.read == 5
+        reply = post(url, json, timeout, headers)
+        reply.iter_bytes = lambda: iter([reply.text.encode('utf-8')])
+        reply.is_closed = True
+        yield reply
+    monkeypatch.setattr(nostream.httpx, "stream", stream)
     result = nostream.complete("https://gw/v1/", "sk-secret-123", {"model": "glm", "messages": [], "stream": True,
                                                        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}, 5)
     assert sent["url"] == "https://gw/v1/chat/completions" and sent["body"]["stream"] is False

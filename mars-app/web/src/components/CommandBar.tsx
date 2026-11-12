@@ -4,18 +4,18 @@ import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { ChartView } from './ChartView';
 import { ContractCard } from './ResearchContract';
-import { ErrorNote } from './ui';
+import { ErrorNote, errorText } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
 import { api, type Artifact, type Task } from '../api';
 import { workbench } from '../workbench';
-import { TaskBadge, TaskFailure } from './TaskBadge';
+import { TaskBadge, TaskIdentity, TaskFailure } from './TaskBadge';
 import { usePreparedChart } from '../usePreparedChart';
 import type { ChartSpec } from '../workbench';
 
 function ToolFigure({ id, spec }: { id: string; spec: ChartSpec }) {
   const { data, error } = usePreparedChart(spec);
   return <div className="stack">{error && <ErrorNote error={error} />}{data && <ChartView data={data} height={280} />}
-    <a href={`#/figures/${id}`}>{spec.title || id}</a></div>;
+    <a href={`#/figures/${id}`}>{data?.title || spec.title}</a></div>;
 }
 
 function AnalysisArtifacts({ files }: { files: string[] }) {
@@ -46,27 +46,35 @@ export function useCommandObjects(ids: string[]) {
 
 export function EstimateValue({ value }: { value: number | Estimate }) {
   const t = useT();
-  if (typeof value === 'number') return <span>{value}</span>;
+  if (typeof value === 'number') return <span>{Number(value.toPrecision(4)).toString()}</span>;
   return <dl className="kv estimate-value">
-    {Object.entries(value).filter(([key]) => !['basis', 'assumptions', 'range'].includes(key)).map(([key, val]) => <div key={key}><dt>{key}</dt><dd>{JSON.stringify(val)}</dd></div>)}
-    <div><dt>{t('依据')}</dt><dd>{value.basis}</dd></div><div><dt>{t('假设')}</dt><dd>{value.assumptions.join(' · ') || '—'}</dd></div><div><dt>{t('范围')}</dt><dd>{JSON.stringify(value.range)}</dd></div>
+    {Object.entries(value).filter(([key]) => !['basis', 'assumptions', 'range', 'display'].includes(key)).map(([key, val]) => <div key={key}><dt>{t(key === 'value' ? '数值' : key.replaceAll('_', ' '))}</dt><dd><ToolOutput value={val} /></dd></div>)}
+    <div><dt>{t('依据')}</dt><dd>{value.basis}</dd></div><div><dt>{t('假设')}</dt><dd>{value.assumptions.join(' · ') || '—'}</dd></div><div><dt>{t('范围')}</dt><dd>{Array.isArray(value.range) ? `[${value.range.map((item) => typeof item === 'number' ? Number(item.toPrecision(4)).toString() : String(item)).join(',')}]` : <ToolOutput value={value.range} />}</dd></div>
   </dl>;
 }
 export function ToolOutput({ value }: { value: unknown }) {
+  const t = useT();
   if (value == null) return null;
+  if (typeof value === 'boolean') return <span>{t(value ? '通过' : '未通过')}</span>;
   if (Array.isArray(value)) return <div className="stack">{value.map((item, i) => <ToolOutput key={i} value={item} />)}</div>;
-  if (typeof value !== 'object') return <span>{String(value)}</span>;
+  if (typeof value !== 'object') return <span>{typeof value === 'number' ? Number(value.toPrecision(4)).toString() : String(value)}</span>;
   const obj = value as Record<string, unknown>;
+  if (obj.statistics) {
+    const display = obj.display as { summary?: import('../prefs').Label } | undefined;
+    const stats = obj.statistics as { n?: number; pearson?: number; spearman?: number };
+    return <div className="stack correlation-result"><p className="statistics-summary">{display?.summary ? t(display.summary) : `${stats.n ?? '—'} ${t('对样本')} · Pearson ${stats.pearson?.toFixed(3) ?? '—'} · Spearman ${stats.spearman?.toFixed(3) ?? '—'}`}</p><ToolOutput value={obj.saved_figures} /></div>;
+  }
   if (obj.artifact_dir && Array.isArray(obj.files)) return <AnalysisArtifacts files={obj.files as string[]} />;
   if ('basis' in obj && 'assumptions' in obj && 'range' in obj) return <EstimateValue value={obj as Estimate} />;
-  if (obj.report_id) return <div className="actions"><a href={`#/reports/${obj.report_id}`}>{String(obj.report_id)}</a><a download href={reports.exportUrl(String(obj.report_id), String(obj.format))}>{String(obj.format)}</a></div>;
+  if (obj.report_id) return <div className="actions"><a href={`#/reports/${obj.report_id}`}>{t('报告')}</a><a download href={reports.exportUrl(String(obj.report_id), String(obj.format))}>{String(obj.format).toUpperCase()}</a></div>;
   if (obj.id && obj.spec) return <ToolFigure key={String(obj.id)} id={String(obj.id)} spec={obj.spec as ChartSpec} />;
-  if (obj.id && obj.metrics) return <article className="card"><a href={`#/experiments?id=${encodeURIComponent(String(obj.id))}`}>{String(obj.id)}</a><ToolOutput value={obj.metrics} /></article>;
+  if (obj.id && obj.metrics) return <article className="card"><a href={`#/experiments?id=${encodeURIComponent(String(obj.id))}`}>{String(obj.id).slice(0, 8)}</a><ToolOutput value={obj.metrics} /></article>;
   if (obj.action) {
     const args = obj.args as { text?: string; title?: string; experiments?: string[] } | undefined;
-    return <div className="stack">{args?.text || args?.title}<div className="actions">{args?.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id}</a>)}</div>{obj.figure_id ? <a href={`#/figures/${obj.figure_id}`}>{String(obj.figure_id)}</a> : null}<ToolOutput value={obj.output} /></div>;
+    return <div className="stack">{args?.text || args?.title}<div className="actions">{args?.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div>{obj.figure_id ? <a href={`#/figures/${obj.figure_id}`}>{t('图表')}</a> : null}<ToolOutput value={obj.output} /></div>;
   }
-  return <div className="stack">{Object.entries(obj).filter(([key]) => !['spec', 'data', 'figures', 'path', 'log_path', 'artifact_dir'].includes(key)).map(([key, item]) => <div key={key}><strong>{key}</strong><ToolOutput value={item} /></div>)}</div>;
+  const labels: Record<string, string> = { ok: '状态', passed: '通过', result: '结果', output: '结果', metrics: '指标', checks: '检查', cells: '评测结果', datasets: '数据集', seed: '种子', steps: '评测步数', evaluations: '评测次数', summary: '摘要', title: '标题', error: '错误', files: '文件', saved_figures: '图表', path: '路径' };
+  return <dl className="kv tool-values">{Object.entries(obj).filter(([key]) => !['spec', 'data', 'figures', 'path', 'log_path', 'artifact_dir', 'display', 'job_id', 'task_id', 'candidate_id', 'run_id', 'id'].includes(key)).map(([key, item]) => <div key={key}><dt>{t(labels[key] ?? key.split('.').at(-1)!.replaceAll('_', ' '))}</dt><dd><ToolOutput value={typeof item === 'boolean' ? t(item ? '通过' : '未通过') : key === 'error' && typeof item === 'string' ? errorText(item) : item} /></dd></div>)}</dl>;
 }
 
 export function CommandApproval({ id, result, onDone }: { id: string; result: CommandResult; onDone: () => void }) {
@@ -119,6 +127,7 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
   const [choices, setChoices] = useState<Record<number, string>>({});
   const [task, setTask] = useState<Task | null>(null);
   const alive = useRef(true);
+  useEffect(() => { setExpanded(false); setHistoryOpen(false); setError(''); }, [page, objectId]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     setTask(null);
@@ -160,23 +169,23 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
           <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>{t('确认开始')}</button></>}
         {result.action === 'task' && result.confirmation?.consumes_compute && !confirmed && <TaskConfirmation plan={result.confirmation} onConfirm={confirm} disabled={busy} />}
         {result.action === 'figure' && result.data && <><ChartView data={result.data} height={280} /><a className="button" href={`#/figures/${result.figure_id}`}>{t('存入图表页')} ✓</a></>}
-        {result.action === 'answer' && <><p>{result.args.text}</p><div className="actions">{result.args.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id}</a>)}</div>
+        {result.action === 'answer' && <><p>{result.args.text}</p><div className="actions">{result.args.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div>
           {result.args.resolutions?.map((item, i) => <label key={JSON.stringify(item.path)}>{item.name}<select value={choices[i] ?? ''} onChange={(e) => setChoices((old) => ({ ...old, [i]: e.target.value }))}><option value="">—</option>{item.choices.map((c, j) => <option key={j} value={c.value}>{c.name}</option>)}</select></label>)}
           {result.args.resolutions && <button type="button" disabled={busy || result.args.resolutions.some((_, i) => choices[i] === undefined)} onClick={() => act(async () => {
             const value = await commands.resolve(result.job_id, result.args.resolutions!.map((item, i) => ({ path: item.path, value: choices[i] })));
             if (alive.current) { setResult(value); setChoices({}); }
           })}>{t('确认选择')}</button>}</>}
         {result.output && <ToolOutput value={result.output} />}
-        {task && <><TaskBadge state={task.state} error={task.error} /><TaskFailure task={task} /></>}
+        {task && <><TaskIdentity task={task} /><TaskBadge state={task.state} error={task.error} /><TaskFailure task={task} /></>}
         {confirmed && <a href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')} →</a>}
       </>}
       {historyOpen && <div className="stack">{history.map((record) => <div className="stack" key={record.id}><div className="section-head"><button className="link-button" onClick={() => { setResult(record.result ? { ...record.result, job_id: record.id } : null); setExpanded(true); setConfirmed(record.command.confirmed); }}>{record.command.text}</button><a href={`#/jobs/${record.id}`}><TaskBadge state={record.state} error={record.error} /></a></div><TaskFailure task={record} /></div>)}</div>}
     </div>}
+    {result && !expanded && <button className="command-collapsed" type="button" onClick={() => setExpanded(true)}><span>{task?.title || t('指令结果')}</span><span className="small muted">{task?.result_summary || t('展开')} ↑</span></button>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void issue(); }}>
       <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>{t('指令记录')}</button>
       <input aria-label={t('输入指令')} placeholder={t('输入指令')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy || current?.demo} />
       <button type="submit" className="primary" disabled={busy || !text.trim() || current?.demo}>{t(busy ? '正在生成…' : '发送')}</button>
-      {result && !expanded && <button type="button" onClick={() => setExpanded(true)}>{t('结果')}</button>}
     </form>
   </section>;
 }

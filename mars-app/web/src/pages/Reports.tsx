@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { reports, type PreparedReport, type ReportBlock, type ReportSpec } from '../commandClient';
 import { workbench, type Experiment, type FigureItem } from '../workbench';
-import { flatten } from '../experimentTable';
+import { flatten, formatNumber, shortId } from '../experimentTable';
 import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { ErrorNote, Splitter, useSplit } from '../components/ui';
@@ -15,9 +15,9 @@ export function ReportPreview({ report }: { report: PreparedReport }) {
     {block.type === 'text' && <p style={{ whiteSpace: 'pre-wrap' }}>{block.text}</p>}
     {block.type === 'figure' && block.data && <ChartView data={block.data} onExperiment={(id) => { location.hash = `#/experiments?id=${encodeURIComponent(id)}`; }} />}
     {block.type === 'number' && block.value !== undefined && <EstimateValue value={block.value} />}
-    {block.type === 'table' && <div className="table-wrap"><table><thead><tr>{block.columns?.map((c) => <th key={c}>{c}</th>)}</tr></thead><tbody>{block.rows?.map((row, j) => <tr key={j}>{row.map((value, k) => <td key={k}>{String(value ?? '—')}</td>)}</tr>)}</tbody></table></div>}
+    {block.type === 'table' && <div className="table-wrap"><table><thead><tr>{block.columns?.map((c, k) => <th key={c}>{t(block.display_columns?.[k] ?? c)}</th>)}</tr></thead><tbody>{block.rows?.map((row, j) => <tr key={j}>{row.map((value, k) => <td key={k}>{block.display_rows?.[j]?.[k] ? t(block.display_rows[j][k]) : formatNumber(value)}</td>)}</tr>)}</tbody></table></div>}
     {block.type !== 'number' && block.estimates?.map((value, i) => <EstimateValue key={i} value={value} />)}
-    {block.sources && <details><summary>{t('数据来源')} · {block.sources.length}</summary>{block.sources.map((source) => <div key={source.experiment} className="report-source"><a href={`#/experiments?id=${encodeURIComponent(source.experiment)}`}>{source.experiment}</a><span className="mono small">{source.config}</span>{source.external_import ? <span className="tag">{t('外部导入')}</span> : null}</div>)}</details>}
+    {block.sources && <details><summary>{t('数据来源')} · {block.sources.length}</summary>{block.sources.map((source) => <div key={source.experiment} className="report-source"><a href={`#/experiments?id=${encodeURIComponent(source.experiment)}`}>{shortId(source.experiment)}</a><span className="mono small">{source.config}</span>{source.external_import ? <span className="tag">{t('外部导入')}</span> : null}</div>)}</details>}
   </section>)}</article>;
 }
 
@@ -50,7 +50,9 @@ export function Reports({ id }: { id?: string }) {
     }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [id]);
-  const columns = useMemo(() => [...new Set(experiments.flatMap((row) => Object.keys(flatten(row as unknown as Record<string, unknown>))))], [experiments]);
+  const columns = useMemo(() => [...new Set(experiments.flatMap(({ display: _display, ...row }) => Object.keys(flatten(row as unknown as Record<string, unknown>))))], [experiments]);
+  const labels = Object.assign({}, ...experiments.map((row) => row.display?.columns ?? {}));
+  const label = (key: string) => t(labels[key] ?? ({ created: '时间', seed: '种子', dataset: '数据集' } as Record<string, string>)[key] ?? key.split('.').at(-1)!.replaceAll('_', ' '));
   const edit = (value: ReportSpec) => { setSpec(value); setSaved(undefined); setPreview(null); };
   const update = (i: number, block: ReportBlock) => edit({ ...spec, blocks: spec.blocks.map((b, j) => i === j ? block : b) });
   const persist = async () => {
@@ -73,10 +75,10 @@ export function Reports({ id }: { id?: string }) {
           <div className="actions"><button type="button" disabled={i === 0} aria-label={t('上移')} onClick={() => { const blocks = [...spec.blocks]; [blocks[i - 1], blocks[i]] = [blocks[i], blocks[i - 1]]; edit({ ...spec, blocks }); }}>↑</button><button type="button" aria-label={t('删除内容块')} onClick={() => edit({ ...spec, blocks: spec.blocks.filter((_, j) => j !== i) })}>×</button></div></div>
           {block.type === 'text' && <label>{t('文字')}<textarea rows={4} value={block.text ?? ''} onChange={(e) => update(i, { ...block, text: e.target.value })} /></label>}
           {block.type === 'figure' && <label>{t('图表')}<select value={block.figure ?? ''} onChange={(e) => update(i, { ...block, figure: e.target.value })}><option value="">—</option>{figures.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}</select></label>}
-          {block.type === 'number' && <><label>{t('实验')}<select value={block.experiment ?? ''} onChange={(e) => update(i, { ...block, experiment: e.target.value, metric: undefined, field: undefined })}><option value="">—</option>{experiments.map((row) => <option key={row.id} value={row.id}>{row.id} · {row.dataset}</option>)}</select></label>
-            <label>{t('指标')}<select value={block.metric ?? ''} onChange={(e) => update(i, { ...block, metric: e.target.value })}><option value="">—</option>{Object.keys(experiments.find((row) => row.id === block.experiment)?.metrics ?? {}).map((key) => <option key={key}>{key}</option>)}</select></label></>}
-          {block.type === 'table' && <><label>{t('实验')}<select multiple value={(block.query?.filters?.id as string[]) ?? []} onChange={(e) => update(i, { ...block, query: { filters: { id: Array.from(e.target.selectedOptions, (o) => o.value) } } })}>{experiments.map((row) => <option key={row.id} value={row.id}>{row.id} · {row.dataset}</option>)}</select></label>
-            <label>{t('列')}<select multiple value={block.columns ?? []} onChange={(e) => update(i, { ...block, columns: Array.from(e.target.selectedOptions, (o) => o.value) })}>{columns.map((c) => <option key={c}>{c}</option>)}</select></label></>}
+          {block.type === 'number' && <><label>{t('实验')}<select value={block.experiment ?? ''} onChange={(e) => update(i, { ...block, experiment: e.target.value, metric: undefined, field: undefined })}><option value="">—</option>{experiments.map((row) => <option key={row.id} value={row.id}>{row.display?.label || shortId(row.id)} · {row.display?.metrics}</option>)}</select></label>
+            <label>{t('指标')}<select value={block.metric ?? ''} onChange={(e) => update(i, { ...block, metric: e.target.value })}><option value="">—</option>{Object.keys(experiments.find((row) => row.id === block.experiment)?.metrics ?? {}).map((key) => <option key={key} value={key}>{label(`metrics.${key}`)}</option>)}</select></label></>}
+          {block.type === 'table' && <><label>{t('实验')}<select multiple value={(block.query?.filters?.id as string[]) ?? []} onChange={(e) => update(i, { ...block, query: { filters: { id: Array.from(e.target.selectedOptions, (o) => o.value) } } })}>{experiments.map((row) => <option key={row.id} value={row.id}>{row.display?.label || shortId(row.id)} · {row.display?.metrics}</option>)}</select></label>
+            <label>{t('列')}<select multiple value={block.columns ?? []} onChange={(e) => update(i, { ...block, columns: Array.from(e.target.selectedOptions, (o) => o.value) })}>{columns.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select></label></>}
         </div>)}
         <div className="actions"><button type="button" onClick={() => edit({ ...spec, blocks: [...spec.blocks, { type: 'text', text: '' }] })}>+ {t('内容块')}</button><button type="button" className="primary" disabled={!spec.title.trim() || !spec.blocks.length} onClick={persist}>{t('保存并预览')}</button></div>
       </fieldset>

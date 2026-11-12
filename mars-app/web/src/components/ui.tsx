@@ -93,12 +93,12 @@ export function scoreText(value: number | string | null | undefined): string {
   return typeof value === 'number' ? num(value) : value || '—';
 }
 
-export function num(value: number | null | undefined, digits = 2): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—';
+export function num(value: number | null | undefined, digits = 4): string {
+  return typeof value === 'number' && Number.isFinite(value) ? Number(value.toPrecision(Math.max(1, digits))).toString() : '—';
 }
 
 export function signed(value: number | null | undefined, digits = 3): string {
-  return typeof value === 'number' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(digits)}` : '—';
+  return typeof value === 'number' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${num(value, digits)}` : '—';
 }
 
 /** Numerically named datasets in numeric order, other names after. */
@@ -119,8 +119,19 @@ export function pair(value: Pair | undefined, digits = 2, sign = false): string 
   return keys.map((d) => (sign ? signed(value[d], digits) : num(value[d], digits))).join(' / ') || '—';
 }
 
+export function errorText(error: string): string {
+  return error.replace(/^(?:[\w.]+(?:Error|Exception|Stopped|Unavailable):\s*)+/, '');
+}
+
 export function ErrorNote({ error }: { error: string }) {
-  return <div className="note note-error">{error}</div>;
+  return <div className="note note-error">{errorText(error)}</div>;
+}
+
+export function Identifier({ value }: { value: string }) {
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+  return <details className="identifier small muted"><summary>{t('标识')}</summary><div className="actions"><code>{value}</code>
+    <button type="button" onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))}>{t(copied ? '已复制' : '复制')}</button></div></details>;
 }
 
 function storedWidth(key: string, fallback: number): number {

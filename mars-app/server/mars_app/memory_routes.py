@@ -3,6 +3,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
+from mars_app.presentation import output_view, task_view, experiment
 
 
 class AskRequest(BaseModel):
@@ -32,15 +33,15 @@ def routes(api: Callable) -> APIRouter:
 
     @router.post('/api/commands')
     def command(body: AskRequest):
-        return api().command(body.text, body.context)
+        return output_view(api().command(body.text, body.context))
 
     @router.post('/api/commands/{id}/confirm')
     def confirm_command(id: str, body: CommandConfirm):
-        return api().confirm_command(id, **body.model_dump())
+        return output_view(api().confirm_command(id, **body.model_dump()))
 
     @router.post('/api/commands/{id}/resolve')
     def resolve_command(id: str, selections: list[dict[str, Any]]):
-        return api().resolve_command(id, selections)
+        return output_view(api().resolve_command(id, selections))
 
     @router.get('/api/commands')
     def commands():
@@ -50,7 +51,7 @@ def routes(api: Callable) -> APIRouter:
             result = job.get('result')
             if response and not (isinstance(result, dict) and result.get('action')):
                 job['result'] = {**response, 'output': result}
-        return records
+        return [task_view(api(), job) for job in records]
 
     @router.post("/api/director/confirm")
     def confirm(body: ConfirmRequest):
@@ -70,7 +71,9 @@ def routes(api: Callable) -> APIRouter:
 
     @router.get("/api/insights/{id}/evidence")
     def evidence(id: str):
-        return api().insight_evidence(id)
+        scoped = api()
+        metrics = (scoped.inspect_project().get('binding') or {}).get('metrics') or {}
+        return [experiment(row, metrics) for row in scoped.insight_evidence(id)]
 
     @router.get("/api/calls/{id}/context")
     def context(id: str):

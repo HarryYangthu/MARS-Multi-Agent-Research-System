@@ -59,7 +59,15 @@ def routes(api: Callable[[], Any]) -> APIRouter:
 
     @router.get('/figures')
     def listing():
-        return api().figures()
+        scoped = api()
+        rows = scoped.figures()
+        for row in rows:
+            if any(prefix in row['title'] for prefix in ('metrics.', 'checks.', 'derived.')):
+                try:
+                    row['title'] = scoped.figure_data(scoped.figure(row['id']))['title']
+                except (OSError, ValueError):
+                    pass
+        return rows
 
     @router.post('/figures')
     def save(body: FigureBody):

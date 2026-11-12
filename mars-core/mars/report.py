@@ -8,23 +8,36 @@ from typing import Any
 
 from mars.run import Run
 from mars.objectives import LEVELS
+from mars.presentation import measured_summary, number
 
 
-def _fmt(value: Any, digits: int = 3) -> str:
-    return f"{value:.{digits}f}" if isinstance(value, (int, float)) else ("—" if value is None else str(value))
+def _fmt(value: Any, digits: int = 4) -> str:
+    return f"{value:.{digits}g}" if isinstance(value, (int, float)) else ("—" if value is None else str(value))
 
 
 def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
     lines = [f"# MARS 运行报告：{run.contract['title']}", "",
              f"- 运行目录 `{run.run_dir}`", f"- 结果 **{LEVELS.get(outcome, outcome)}**", ""]
     if run.has("step2/frontier.json"):
-        summary = run.load("step2/frontier.json")
+        summary = measured_summary(run.run_dir, run.load("step2/frontier.json"))
         for key, title in (("frontier", "折中前沿"), ("closest", "最接近硬约束的候选")):
-            lines += [f"## {title}", "", "| 候选 | 家族 | 阶段 | 目标值 | 超出幅度 | 提交 |", "|---|---|---|---|---|---|"]
-            lines += [f"| {c['id']} | {c['family']} | {c['stage']} | " +
-                      ", ".join(f"{g.get('metric', g.get('field'))} {g['values']}" for g in c['details'].get('gates', [])) +
-                      f" | {_fmt(c['details'].get('violation'))} | {c['commit_hash'][:10]} |"
-                      for c in summary[key]] + [""]
+            if not summary[key]:
+                continue
+            columns = list(dict.fromkeys((g['key'], g['label'], g['dataset']) for c in summary[key] for g in c['display']['objectives']))
+            headers = ['候选', '阶段', *(f'{label} ({dataset})' for _, label, dataset in columns), '硬约束']
+            lines += [f"## {title}", "", '| ' + ' | '.join(headers) + ' |', '|' + '---|' * len(headers)]
+            for c in summary[key]:
+                values = []
+                for metric, _, dataset in columns:
+                    row = next((g for g in c['display']['objectives'] if (g['key'], g['dataset']) == (metric, dataset)), {})
+                    pct = row.get('change_percent')
+                    values.append(number(row.get('value')) + (f"（{'↓' if pct < 0 else '↑'}{abs(pct):.0f}%）" if pct is not None else ''))
+                constraints = '；'.join(g['label'] + ' ' + '/'.join(map(number, g['values'])) +
+                    ''.join(f" {'≤' if bound == 'max' else '≥'} {number(g[bound])}" for bound in ('max', 'min') if bound in g)
+                    for g in c['display']['constraints'])
+                stage = {'screen': '筛选', 'verify': '复验', 'confirm': '确认'}.get(c['stage'], c['stage'])
+                lines.append('| ' + ' | '.join([c['display']['label'], stage, *values, constraints or '—']) + ' |')
+            lines += ['', '百分比为相对同预算基线的实测变化。', '']
     rounds = sorted(p.name for p in (run.run_dir / "step1").glob("r*") if p.is_dir())
     for name in rounds:
         base = f"step1/{name}"

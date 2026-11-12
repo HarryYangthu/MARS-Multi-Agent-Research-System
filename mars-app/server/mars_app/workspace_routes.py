@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from mars_app import library, projects
+from mars_app.presentation import artifact
 from mars_app.artifacts import RUN_ID
 from mars_app.launcher import validate_contract
 
@@ -56,7 +57,8 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
             old = cache.get(key)
             if old and not refresh and time.monotonic() - old[0] < 30:
                 return old[1]
-            found = library.index(Path(project["runs_dir"]), Path(project["reports_dir"]))
+            root = Path(project['runs_dir'])
+            found = [artifact(row, root) for row in library.index(root, Path(project["reports_dir"]))]
             if len(cache) > 8:
                 cache.clear()
             cache[key] = (time.monotonic(), found)

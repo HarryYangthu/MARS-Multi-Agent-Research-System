@@ -6,7 +6,7 @@ import {
   type RunDetail, type RouteNote, type Step1Round,
 } from '../api';
 import {
-  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
+  AlertList, ErrorNote, Identifier, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
   datasetsLabel, eventText } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
@@ -20,7 +20,7 @@ import { ApprovalWorkbench } from './ApprovalWorkbench';
 import { readLocal, useProjects, visitKey, writeLocal, type Visit } from '../projects';
 import { markSeen } from '../activity';
 import { MetricTable } from '../components/Metrics';
-import { checkLines, failedChecks, verifyGap } from '../metrics';
+import { checkLines, failedChecks, metricLabel, verifyGap } from '../metrics';
 
 type Tab = 'progress' | 'replay' | 'followups' | 'events' | 'report' | 'contract' | 'log';
 const TABS: [Tab, string][] = [['progress', '进展'], ['replay', '进化回放'], ['followups', '补充实验'], ['events', '事件'], ['report', '报告'], ['contract', '研究约定'], ['log', '运行日志']];
@@ -130,7 +130,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       <div className="wb-head">
         <div>
           <div className="wb-meta">
-            <strong className="mono" style={{ color: 'var(--text)' }}>{run.id}</strong>
+            <Identifier value={run.id} />
             <KindBadge kind={run.kind} /> {run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}{!current?.connected && <span className="tag">{t('只读')}</span>}
             <span>{t('开始于 {ts}', { ts: run.started ?? '—' })} · {t('{n} 条事件', { n: run.events })}</span>
           </div>
@@ -196,7 +196,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
               {viewerTab === 'eval' && <EvalView runId={run.id} route={route.id} it={it} stage={stage} setStage={setStage} metrics={run.metrics} />}
               {viewerTab === 'code' && <CodeView runId={run.id} route={route.id} it={it} />}
               {viewerTab === 'coding' && <CodingView runId={run.id} route={route.id} it={it} />}
-              {viewerTab === 'record' && <RecordView runId={run.id} route={route.id} it={it} />}
+              {viewerTab === 'record' && <RecordView runId={run.id} route={route.id} it={it} metrics={run.metrics} />}
             </>
           )}
         </div>
@@ -303,7 +303,7 @@ type Mark = 'good' | 'bad' | 'info' | 'none';
 interface Step { key: string; name: string; detail: string; meta: string; mark: Mark; tab: ViewerTab; stage?: 'verify' | 'screen'; skipped?: boolean; glyph?: string }
 const ORDER = ['implementation', 'checks', 'prequick', 'screen', 'verify', 'decision'];
 
-function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>): Step[] {
+function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>, metrics: RunDetail['metrics']): Step[] {
   const stop = it.stopped_at ? ORDER.indexOf(it.stopped_at) : -1;
   const ran = (key: string) => stop < 0 || ORDER.indexOf(key) <= stop;
   const failedAt = (key: string) => it.stopped_at === key;
@@ -316,7 +316,7 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>): 
     meta: t('查看改动'), mark: impl.ok === false || failedAt('implementation') ? 'bad' : impl.ok ? 'good' : 'info',
   });
   const gates = it.check_gates?.gates ?? [];
-  const failed = failedChecks(it.check_gates);
+  const failed = failedChecks(it.check_gates, metrics);
   list.push({
     key: 'checks', name: t('检查'), tab: 'record', skipped: !ran('checks') || gates.length === 0,
     detail: gates.length === 0 ? t('未进行') : failed.length ? t('未通过：{f}', { f: failed.join('、') }) : t('{n} 项门槛通过', { n: gates.length }),
@@ -326,7 +326,7 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>): 
   const pqRan = pq.passed !== null && pq.passed !== undefined;
   list.push({
     key: 'prequick', name: t('起步检查'), tab: 'record', skipped: !pqRan && !failedAt('prequick'),
-    detail: !pqRan ? t('未进行') : (pq.gates ?? []).map((g) => `${g.metric} ${num(g.value, 4)}`).join(' · ') || (pq.passed ? t('通过') : t('未通过')),
+    detail: !pqRan ? t('未进行') : (pq.gates ?? []).map((g) => `${metricLabel(metrics, g.metric)} ${num(g.value, 4)}`).join(' · ') || (pq.passed ? t('通过') : t('未通过')),
     meta: '', mark: failedAt('prequick') || pq.passed === false ? 'bad' : pqRan ? 'good' : 'none',
   });
   const screened = Object.keys(it.screen ?? {}).length > 0;
@@ -361,7 +361,7 @@ function StepLog({ run, route, it, viewerTab, stage, pick }: {
 }) {
   const t = useT();
   const running = run.state === 'running' && route.running_iteration === it.iteration;
-  const list = steps(it, run.state === 'running', t);
+  const list = steps(it, run.state === 'running', t, run.metrics);
   const base = it.parent_iteration === null ? null : it.parent_iteration === 0 ? t('从基线起步') : t('基于第 {k} 轮', { k: it.parent_iteration });
   return (
     <section className="stack" style={{ gap: 8 }}>
@@ -639,7 +639,7 @@ function CodingView({ runId, route, it }: { runId: string; route: string; it: It
   );
 }
 
-function RecordView({ runId, route, it }: { runId: string; route: string; it: IterationRow }) {
+function RecordView({ runId, route, it, metrics }: { runId: string; route: string; it: IterationRow; metrics: RunDetail['metrics'] }) {
   const t = useT();
   const { data, error } = useFetch<Record<string, unknown>>(() => api.record(runId, route, it.iteration), [runId, route, it.iteration]);
   const decision = (data?.decision ?? {}) as Record<string, unknown>;
@@ -655,10 +655,10 @@ function RecordView({ runId, route, it }: { runId: string; route: string; it: It
       <dl className="kv">
         <dt>{t('分支')}</dt><dd className="mono">{it.branch ?? '—'}</dd>
         <dt>{t('提交')}</dt><dd className="mono">{it.commit?.slice(0, 10) ?? '—'}</dd>
-        <dt>{t('起步检查')}</dt><dd>{it.prequick?.metrics ? Object.entries(it.prequick.metrics).map(([k, v]) => `${k} ${num(v, 4)}`).join(' · ') : '—'}</dd>
+        <dt>{t('起步检查')}</dt><dd>{it.prequick?.metrics ? Object.entries(it.prequick.metrics).map(([k, v]) => `${metricLabel(metrics, k)} ${num(v, 4)}`).join(' · ') : '—'}</dd>
       </dl>
-      {checkLines(it.check_gates).length > 0 && (<><h3>{t('检查门槛')}</h3>
-        <ul className="prose">{checkLines(it.check_gates).map((c) => <li key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</li>)}</ul></>)}
+      {checkLines(it.check_gates, metrics).length > 0 && (<><h3>{t('检查门槛')}</h3>
+        <ul className="prose">{checkLines(it.check_gates, metrics).map((c) => <li key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</li>)}</ul></>)}
       {error && <ErrorNote error={error} />}
       <ContextManifest runId={runId} family={route} iteration={it.iteration} />
       {data && (

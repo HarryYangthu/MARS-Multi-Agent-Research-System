@@ -1,3 +1,8 @@
+import type { Label } from './prefs';
+export interface GoalProgress {
+  key: string; label: string; dataset: string; value: number | null; baseline: number | null;
+  expected: number | null; acceptable: number | null; better: string; change_percent: number | null;
+}
 export interface ResearchContract {
   title: string; objective: string; constraints: string[];
   targets: { gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number; relative?: boolean }[]; checks?: Record<string, unknown>[] };
@@ -15,6 +20,7 @@ export interface DoctorReport {
   checks: { name: string; ok: boolean; detail: string; fix: string; seconds: number }[];
 }
 export interface Task {
+  title?: string; kind_label?: Label; duration_seconds?: number; result_summary?: string; error_message?: string;
   id: string; kind: string; state: TaskState; running: boolean; params: Record<string, unknown>;
   current_step: string | null; completed_steps: string[]; error: string | null; result_level: string | null;
   stage_seconds?: Record<string, number>; startup_seconds?: number;
@@ -41,6 +47,8 @@ export interface RunAlert {
 }
 
 export interface RunSummary {
+  frontier_view?: Candidate[];
+  goal_progress?: GoalProgress[]; result_summary?: string;
   frontier?: Candidate[];
   result_level?: 'expected' | 'acceptable' | 'not_reached';
   controls?: { approval_timeout_hours?: number | null; families?: Record<string, boolean>; suggestions?: { kind: string; text: string }[] };
@@ -71,7 +79,7 @@ export interface MetricsDecl { primary: string | null; fields: Record<string, Me
 
 /** A contract gate on a check's output, as the core judged it. */
 export interface CheckGate { check: string; field: string; max?: number; min?: number; stop?: boolean; values: unknown[]; ok: boolean }
-export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; problems: string[] }
+export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; problems: string[]; columns?: Record<string, Label> }
 export interface CheckGates { all?: boolean | null; stop?: boolean | null; gates: CheckGate[] }
 
 /** One dataset at one stage (screen or verify): metrics, the baseline's, and how much worse (negative = better). */
@@ -131,6 +139,7 @@ export interface CodingSummary {
 }
 
 export interface CoreJob {
+  title?: string;
   kind: 'train' | 'codingagent' | string;
   run_id: string;
   route: string;
@@ -151,7 +160,7 @@ export interface Jobs {
   core_error: string | null;
   max_parallel: number;
   usage: { input_tokens: number; output_tokens: number; cached_tokens: number; known_calls: number; unknown_calls: number };
-  recent: { run_id: string; route: string; iteration: number; stage: string; passed: boolean; modified: number }[];
+  recent: { run_id: string; title?: string; route: string; iteration: number; stage: string; passed: boolean; modified: number }[];
 }
 
 export interface Route {
@@ -203,6 +212,7 @@ export interface RunDetail extends Omit<RunSummary, 'routes'> {
 }
 
 export interface Candidate {
+  display?: { label: string; label_en?: string; objectives: GoalProgress[]; constraints: { key: string; label: string; values: number[]; min?: number; max?: number }[] };
   id: string; family: string; stage: string; card: string;
   details: { vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number; relative?: boolean }[] };
 }
@@ -286,6 +296,7 @@ export interface Project {
 export interface FolderEntries { path: string; parent: string; entries: { name: string; path: string; directory: boolean }[] }
 export interface PreflightCheck { key: string; title: string; status: 'pass' | 'warn' | 'error'; detail: string }
 export interface Artifact {
+  run_title?: string;
   id: string; kind: 'fig' | 'code' | 'report' | 'record'; title: string; run_id: string;
   route: string | null; iteration: number | null; step1_round?: string | null; source: string; path: string; relative_path: string;
   size: number | null; modified: number; extension: string; virtual: boolean; commit?: string;
@@ -313,6 +324,7 @@ export interface SearchKey {
 }
 
 export interface HpoCandidate {
+  run_title?: string; label?: Label;
   run_id: string;
   route: string;
   iteration: number;
@@ -448,7 +460,7 @@ export interface VerifyMeta {
   templates: { name: string; title: string }[];
   datasets: string[];
   max_parallel: number;
-  parents: { branch: string; label: string; change: string; run_id?: string; route?: string; iteration?: number }[];
+  parents: { branch: string; label: Label; run_title?: string; change: string; run_id?: string; route?: string; iteration?: number }[];
 }
 
 export interface ModelProvider {

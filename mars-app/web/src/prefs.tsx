@@ -73,9 +73,12 @@ const missing = new Set<string>();
  * `t('共 {n} 轮', { n })` reads naturally at the call site. Unknown text falls back to the original: model output,
  * file names and core error messages pass through unchanged.
  */
-export function useT(): (zh: string, params?: Params) => string {
+export type Label = string | { zh: string; en: string };
+export function useT(): (zh: Label, params?: Params) => string {
   const { lang } = usePrefs();
-  return useCallback((zh: string, params?: Params) => {
+  return useCallback((value: Label, params?: Params) => {
+    if (typeof value === 'object') return fill(value[lang], params);
+    const zh = value;
     if (lang === 'zh') return fill(zh, params);
     const en = EN[zh];
     if (en === undefined && import.meta.env.DEV && !missing.has(zh)) {

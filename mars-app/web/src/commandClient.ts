@@ -26,7 +26,8 @@ export interface ReportBlock {
   query?: { filters?: Record<string, unknown>; limit?: number }; columns?: string[];
 }
 export interface ReportSpec { title: string; blocks: ReportBlock[]; template?: string }
-export interface PreparedBlock extends ReportBlock { value?: number | Estimate; estimates?: Estimate[]; data?: ChartData; rows?: unknown[][]; sources?: ReportSource[] }
+export interface PreparedBlock extends ReportBlock { value?: number | Estimate; estimates?: Estimate[]; data?: ChartData; rows?: unknown[][]; sources?: ReportSource[];
+  display_columns?: import('./prefs').Label[]; display_rows?: import('./prefs').Label[][] }
 export interface PreparedReport { title: string; blocks: PreparedBlock[] }
 export const reports = {
   list: () => request<{ id: string; title: string }[]>('/api/reports'),

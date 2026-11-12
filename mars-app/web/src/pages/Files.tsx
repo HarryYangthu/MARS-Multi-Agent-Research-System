@@ -50,14 +50,14 @@ export function Files() {
         {t(name)} <span className="muted">{items?.filter((item) => id === 'all' || item.kind === id).length ?? 0}</span>
       </button>)}</div><div className="actions">
       <select aria-label={t('筛选运行')} value={run} onChange={(e) => { setRun(e.target.value); setSelected(''); }}><option value="all">{t('全部运行')}</option>
-        {[...new Set(items?.map((item) => item.run_id).filter(Boolean))].map((id) => <option key={id}>{id}</option>)}</select>
+        {[...new Set(items?.map((item) => item.run_id).filter(Boolean))].map((id) => <option key={id} value={id}>{items?.find((item) => item.run_id === id)?.run_title || t('研究')}</option>)}</select>
       <input type="search" aria-label={t('搜索产物')} placeholder={t('搜索产物')} value={search} onChange={(e) => setSearch(e.target.value)} />
     </div></div>
     {items === null && !error && <p className="muted">{t('正在读取…')}</p>}
     {items && <div className="library-layout" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${viewer.width}px` }}>
       <div className="artifact-tree" aria-label={t('产物列表')}>
         {groups.map(([runId, group]) => <details key={runId || 'reports'} className="lib-group" open={narrowed || groups.length === 1}>
-          <summary><span className="mono">{runId || t('项目报告')}</span><span className="muted small">{group.count}</span></summary>
+          <summary><span className="mono">{(items?.find((item) => item.run_id === runId)?.run_title || t('项目报告'))}</span><span className="muted small">{group.count}</span></summary>
           {group.general.map((item) => <Row key={item.id} item={item} selected={current?.id === item.id} onPick={setSelected} />)}
           {group.step1.length > 0 && <details className="lib-group nested" open={narrowed}>
             <summary>Step1<span className="muted small">{group.step1.length}</span></summary>

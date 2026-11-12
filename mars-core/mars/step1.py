@@ -181,13 +181,23 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
 
 
 def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[str]:
+    from mars.store import Store
+    store = Store(run.kernel.scope.root)
+    materials = {key for key in valid_ids if key.startswith('K')}
+    for insight in store.rows('insights', limit=10000):
+        if not insight['disabled'] and insight['status'] != 'refuted':
+            materials.update((insight['id'], 'insight:' + insight['id']))
+    for record in store.rows(limit=10000):
+        if record['status'] == 'completed' and not record['external_import']:
+            materials.update((record['id'], 'experiment:' + record['id'], 'record:' + record['id']))
+    valid_ids = valid_ids | materials
     problems = []
     unknown = [e.id for e in proposal.evidence if e.id not in valid_ids]
     if unknown:
         problems.append(f"引用了不存在的证据：{unknown}")
     if not any(e.id.startswith("E") for e in proposal.evidence):
         problems.append("没有引用任何文献证据卡")
-    if not any(e.id.startswith("K") for e in proposal.evidence):
+    if not any(e.id in materials for e in proposal.evidence):
         problems.append("没有引用任何项目知识/历史实验")
     return problems
 
@@ -268,7 +278,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         prompt = render("critique", **context, proposal=proposal, role=role, previous=previous or "（第一轮，无）",
                         peer=peer or {}, others=[{"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                                                  for o in current.values() if o["id"] != proposal["id"]])
-        reviewer = "judge" if role == "reviewer" and "judge" in run.llm.roles else "strong"
+        reviewer = ("judge" if "judge" in run.llm.roles else "strong") if role == "reviewer" else "fast"
         result = structured(run, reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
@@ -277,9 +287,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         proposal, mine = item
         prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=[],
                         previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
-        revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision, tag="step1.revise")
-        revised = Proposal.model_validate({**proposal, **revision.proposal.model_dump(exclude_unset=True, exclude_none=True)})
-        revised.id, revised.direction_id = proposal["id"], proposal["direction_id"]
+        revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise")
+        revised = revision.apply(proposal)
         normalize_overrides(revised, run)
         return {"rebuttals": [r.model_dump() for r in revision.rebuttals], "proposal": revised.model_dump()}
 

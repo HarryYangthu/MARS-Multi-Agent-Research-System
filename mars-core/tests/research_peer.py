@@ -81,9 +81,8 @@ class ResearchPeer(Upstream):
             value = self.proposal(prompt)
         elif title == 'Critique':
             value.update(issues=[], verdict='accept')
-        elif title == 'Revision':
-            original = json.JSONDecoder().raw_decode(prompt.split('# 你的原方案\n', 1)[1].lstrip())[0]
-            value.update(proposal=original, rebuttals=[])
+        elif title == 'CheckedRevision':
+            value.update(edits=[], rebuttals=[])
         elif title == 'Judgement':
             ids = sorted(set(re.findall(r'"id": "(P\d+)"', prompt)))
             score = value['scores'][0]

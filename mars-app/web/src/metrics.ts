@@ -21,16 +21,16 @@ export function verifyGap(it: IterationRow): Pair {
   }));
 }
 
-export function failedChecks(gates: CheckGates | null | undefined): string[] {
-  return (gates?.gates ?? []).filter((g) => !g.ok).map((g) => `${g.check}.${g.field}`);
+export function failedChecks(gates: CheckGates | null | undefined, metrics?: MetricsDecl): string[] {
+  return (gates?.gates ?? []).filter((g) => !g.ok).map((g) => metricLabel(metrics, g.field.split('.').at(-1)));
 }
 
 /** "check.field = values (≤ max)" for every check gate. */
-export function checkLines(gates: CheckGates | null | undefined): { text: string; ok: boolean }[] {
+export function checkLines(gates: CheckGates | null | undefined, metrics?: MetricsDecl): { text: string; ok: boolean }[] {
   return (gates?.gates ?? []).map((g) => {
     const bounds = [g.max !== undefined ? `≤ ${g.max}` : '', g.min !== undefined ? `≥ ${g.min}` : ''].filter(Boolean).join('，');
     const values = g.values.map((v) => (typeof v === 'number' ? Number(v.toPrecision(4)) : String(v))).join(' / ') || '—';
-    return { text: `${g.check}.${g.field} = ${values}（${bounds}）`, ok: g.ok };
+    return { text: `${metricLabel(metrics, g.field.split('.').at(-1))} = ${values}（${bounds}）`, ok: g.ok };
   });
 }
 

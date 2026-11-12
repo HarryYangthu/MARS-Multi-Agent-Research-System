@@ -261,13 +261,15 @@ def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *
     if not coding and not request.get("fixed_only"):
         entries.extend(request.get("entries", []))
     budget = llm.context_budget(role)
+    def message_tokens(text):
+        return call_tokens(dump({'role': 'user', 'content': text})) + 16
     reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
-    minimum = sum(call_tokens(e.render(e.forms()[-1][1])) for e in entries if e.required or e.kind in FIXED)
+    minimum = sum(message_tokens(e.render(e.forms()[-1][1])) for e in entries if e.required or e.kind in FIXED)
     if run is not None and not coding and reserve + minimum > budget:
         messages, panels = _sections(messages, directory, root)
         entries.extend(panels)
         reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
-    result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=call_tokens)
+    result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
     result['accounting'] = 'local_token_estimate_with_utf8_floor'
     # Keep JSON schema last (and native tool protocol messages in their original order).
     packed = list(messages)

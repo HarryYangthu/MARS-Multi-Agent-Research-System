@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from mars.llm import LLM
+from mars.llm import LLM, extract_json
 
 
 def schema_value(schema: dict, definitions: dict | None = None, name: str = "") -> Any:
@@ -139,6 +139,10 @@ class Upstream(AbstractContextManager):
         finish = "stop"
         if schema:
             answer = schema_value(schema)
+            if 'edits' in answer and '# 你的原方案' in prompt:
+                original = extract_json(prompt.split('# 你的原方案', 1)[1])
+                old = original['implementation_spec']
+                answer['edits'] = [{'field': 'implementation_spec', 'old': old, 'new': old + ' Local fixture revision.'}]
             if self.force_hpo and "option" in answer:
                 answer["option"] = "hpo"
             elif self.choice and "option" in answer:

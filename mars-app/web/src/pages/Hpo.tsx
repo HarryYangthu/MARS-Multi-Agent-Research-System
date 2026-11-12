@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoSummary, type SearchKey } from '../api';
-import { ErrorNote, datasetNames, datasetOrder, num } from '../components/ui';
+import { ErrorNote, Identifier, errorText, datasetNames, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
@@ -11,7 +11,7 @@ import { StepsInput } from '../components/StepsInput';
 const TRIAL_LABEL: Record<string, string> = { complete: '完成', fail: '失败', running: '训练中', interrupted: '中断', waiting: '排队', pruned: '剪枝' };
 
 function value(v: unknown): string {
-  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : Math.abs(v) < 1e-3 || Math.abs(v) >= 1e4 ? v.toExponential(2) : String(+v.toPrecision(4));
+  if (typeof v === 'number') return num(v);
   return String(v);
 }
 
@@ -20,7 +20,7 @@ function delta(v: number | null | undefined): string {
 }
 
 /** The study's objective: the project's primary metric and its direction. */
-const objective = (spec: HpoSpec) => `${spec.metric ?? '—'}（${spec.direction === 'maximize' ? '越高越好' : '越低越好'}）`;
+const objective = (spec: HpoSpec, t: ReturnType<typeof useT>) => `${spec.metric ?? '—'} (${t(spec.direction === 'maximize' ? '越高越好' : '越低越好')})`;
 
 function paramsText(params: Record<string, unknown>): string {
   return Object.entries(params).map(([k, v]) => `${k}=${value(v)}`).join('  ');
@@ -60,7 +60,7 @@ export function HpoList() {
             <tbody>
               {items.map((s) => (
                 <tr key={s.id} className="clickable" onClick={() => (window.location.hash = `#/hpo/${s.id}`)}>
-                  <td><strong>{s.spec.title || s.id}</strong><div className="muted small mono">{s.id}</div></td>
+                  <td><strong>{s.spec.title || t('超参寻优')}</strong><Identifier value={s.id} /></td>
                   <td>{s.spec.target.label || s.spec.target.kind}<div className="muted small">{datasetNames(s.spec.datasets)} · {s.spec.steps ? t('{n} 步', { n: s.spec.steps }) : t('完整预算')}</div></td>
                   <td><TaskBadge state={s.state} /></td>
                   <td className="num">{s.counts.complete + s.counts.fail} / {s.spec.n_trials}{s.counts.fail > 0 && <span className="muted">{t('（失败 {n}）', { n: s.counts.fail })}</span>}</td>
@@ -129,7 +129,7 @@ export function HpoNew() {
   const unused = keys.filter((k) => !rows.some((r) => r.key === k.key));
 
   const submit = async () => {
-    const label = target === 'baseline' ? t('基线') : candidate ? `${candidate.run_id} · ${candidate.route} ${t('第 {k} 轮', { k: candidate.iteration })}` : target;
+    const label = target === 'baseline' ? t('基线') : candidate ? t(candidate.label ?? candidate.run_title ?? '候选') : target;
     const message = t('寻优 · {e} 次评测 · {d} · {s}？', { e: evaluations, d: datasetNames(datasets), s: steps ? t('{n} 步', { n: steps }) : t('完整预算') });
     if (!(await confirm(message))) return;
     setBusy(true);
@@ -162,7 +162,7 @@ export function HpoNew() {
           {t('评测对象')}
           <select value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="baseline">{t('基线')}</option>
-            {Object.entries(byRun(meta.candidates)).map(([run, items]) => <optgroup key={run} label={run}>
+            {Object.entries(byRun(meta.candidates)).map(([run, items]) => <optgroup key={run} label={items[0]?.run_title ?? t('研究')}>
               {items.map((c) => <option key={c.dir} value={c.dir} title={c.change}>{c.route} · {t('第 {k} 轮', { k: c.iteration })} · {short(c.change, 24)}</option>)}
             </optgroup>)}
           </select>
@@ -304,7 +304,7 @@ export function HpoView({ id }: { id: string }) {
       <a className="back" href="#/hpo">{t('← 全部寻优')}</a>
       <div className="page-head">
         <div>
-          <h1>{spec.title || id}</h1>
+          <h1>{spec.title || t('超参寻优')}</h1><Identifier value={id} />
           <div className="wb-meta">
             <TaskBadge state={study.state} />
             <span>{spec.target.label}</span>
@@ -330,8 +330,8 @@ export function HpoView({ id }: { id: string }) {
         <div className="card stat">
           <span className="muted small">{t('默认配置参照')}</span>
           <strong>{reference !== null ? num(reference, 4) : '—'}</strong>
-          <span className="muted small">{objective(spec)}</span>
-          {study.reference?.error && <span className="small tone-bad-text">{t('参照评测失败：{e}', { e: study.reference.error })}</span>}
+          <span className="muted small">{objective(spec, t)}</span>
+          {study.reference?.error && <span className="small tone-bad-text">{t('参照评测失败：{e}', { e: errorText(study.reference.error) })}</span>}
         </div>
         <div className="card stat">
           <span className="muted small">{t('目前最好')}</span>
@@ -364,13 +364,13 @@ export function HpoView({ id }: { id: string }) {
               return (
                 <tr key={trial.number} className={study.best?.number === trial.number ? 'best-row' : ''}>
                   <td className="num">{trial.number + 1}</td>
-                  <td>{TRIAL_LABEL[trial.state] ? t(TRIAL_LABEL[trial.state]) : trial.state}{trial.error && <div className="tone-bad-text small">{trial.error}</div>}</td>
+                  <td>{TRIAL_LABEL[trial.state] ? t(TRIAL_LABEL[trial.state]) : trial.state}{trial.error && <div className="tone-bad-text small">{errorText(trial.error)}</div>}</td>
                   <td className="mono small">{paramsText(trial.params)}</td>
                   <td className="num">{trial.value !== null ? num(trial.value, 4) : '—'}</td>
                   <td className="num">{trial.value !== null && reference !== null ? delta(trial.value - reference) : '—'}</td>
                   {spec.datasets.length > 1 && [...spec.datasets].sort(datasetOrder).map((d) => <td key={d} className="num">{num(trial.datasets[d]?.metrics?.[spec.metric ?? ''], 4)}</td>)}
                   <td className="num">{trial.seconds !== null ? t('{m} 分', { m: Math.round(trial.seconds / 60) }) : '—'}</td>
-                  <td className="small">{first?.executed_on ?? '—'}</td>
+                  <td className="small">{t(first?.executed_on === 'local' ? '本地' : first?.executed_on === 'remote' ? '远程 GPU' : first?.executed_on ?? '—')}</td>
                 </tr>
               );
             })}

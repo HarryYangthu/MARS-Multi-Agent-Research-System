@@ -21,6 +21,8 @@ import { Batch } from './pages/Batch';
 import { TaskFrame } from './components/TaskFrame';
 import { CommandBar, CommandProvider } from './components/CommandBar';
 import { Reports } from './pages/Reports';
+import { ResultLevel } from './components/TaskBadge';
+import { startTime } from './experimentTable';
 
 type Route =
   | { page: 'list' }
@@ -156,7 +158,7 @@ function Workspace() {
   );
 }
 
-function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
+export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
   const t = useT();
   const { theme, setTheme, lang, setLang } = usePrefs();
   useAlertNotifications();
@@ -181,7 +183,7 @@ function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
   const runLink = (run: RunSummary, note: string) => (
     <a key={run.id} className={run.id === currentRun ? 'side-run active' : 'side-run'} href={`#/runs/${encodeURIComponent(run.id)}`}
       aria-current={run.id === currentRun ? 'page' : undefined}>
-      <span className="mono">{run.id}</span>
+      <strong>{run.title || t('研究')}</strong><span className="small muted">{startTime(run.started)}</span><ResultLevel level={run.result_level} />
       {note && <span className="small">{note}</span>}
     </a>
   );
@@ -253,7 +255,7 @@ function BackLink({ route }: { route: Route }) {
   return parent ? <a className="back-link" href={parent[0]}>← {t(parent[1])}</a> : null;
 }
 
-function SettingsHome() {
+export function SettingsHome() {
   const t = useT();
   const notifications = useNotificationPermission();
   const { current } = useProjects();
@@ -269,8 +271,8 @@ function SettingsHome() {
     <Doctor />
     <div className="card section-head"><strong>{t('系统通知')}</strong>
       {notifications.permission === 'default' && <button onClick={notifications.request}>{t('开启系统通知')}</button>}
-      {notifications.permission === 'granted' && <span>{t('系统通知已开启')}</span>}
-      {notifications.permission === 'denied' && <span>{t('系统通知被浏览器禁止')}</span>}
+      {notifications.permission === 'granted' && <span className="badge tone-good">{t('已开启')}</span>}
+      {notifications.permission === 'denied' && <div className="actions" aria-label={t('系统通知被浏览器禁止')}><span className="badge tone-muted">{t('已禁止')}</span>{notifications.canRequest && <button onClick={notifications.request}>{t('重新申请')}</button>}</div>}
       {notifications.permission === 'unsupported' && <span>{t('不可用')}</span>}
     </div>
     {!current?.demo && <label className="card inline"><input type="checkbox" checked={autoResume === true} disabled={autoResume === null || saving}

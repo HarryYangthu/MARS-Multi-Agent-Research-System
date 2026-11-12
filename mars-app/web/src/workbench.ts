@@ -1,6 +1,8 @@
 import { projectUrl, request, type Task } from './api';
+import type { Label } from './prefs';
 
 export interface Experiment {
+  display?: { label: string; short_id: string; candidate: Label; metrics: string; cells: Record<string, string | Label>; columns: Record<string, Label> };
   id: string; source: string; task_id: string; candidate_id: string; dataset: string; seed: number | null;
   metrics: Record<string, number | null>; checks: Record<string, unknown>; budget: Record<string, unknown>;
   created: number; status: string; external_import: number; artifact_dir: string; details: Record<string, unknown>;

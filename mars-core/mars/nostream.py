@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 import time
 from typing import Any, Iterable
 
@@ -69,14 +71,84 @@ def read_stream(chunks: Iterable[Any], timeout: float, started: float) -> tuple[
     return assemble(map(record, chunks)), first, count
 
 
-def complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
+    """Bound wall time even before headers or while a gateway sends only heartbeats."""
+    output, stopped, connection = queue.Queue(), threading.Event(), []
+    started = time.monotonic()
+    headers_ready = object()
+
+    def receive():
+        try:
+            limits = httpx.Timeout(timeout, read=min(timeout, idle_timeout))
+            with httpx.stream("POST", api_base.rstrip("/") + "/chat/completions", json=body, timeout=limits,
+                              headers={"Authorization": f"Bearer {api_key}"}) as response:
+                connection.append(response)
+                output.put(headers_ready)
+                if response.status_code >= 400:
+                    raise UpstreamHTTPError(response.status_code, response.read().decode("utf-8", "replace"))
+                for chunk in response.iter_bytes():
+                    if stopped.is_set():
+                        return
+                    output.put(chunk)
+            output.put(None)
+        except Exception as error:
+            output.put(error)
+
+    threading.Thread(target=receive, daemon=True).start()
+    reading = False
+    try:
+        while True:
+            remaining = timeout - (time.monotonic() - started)
+            if reading:
+                remaining = min(remaining, idle_timeout - (time.monotonic() - activity[0]))
+            if remaining <= 0:
+                raise TimeoutError("model total or idle timeout exceeded")
+            try:
+                item = output.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError("model total or idle timeout exceeded") from None
+            if isinstance(item, Exception):
+                raise item
+            if item is headers_ready:
+                activity[0], reading = time.monotonic(), True
+                continue
+            if item is None:
+                return
+            yield item
+    finally:
+        stopped.set()
+        if connection and not connection[0].is_closed:
+            threading.Thread(target=connection[0].close, daemon=True).start()
+
+
+def complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
+             idle_timeout: float | None = None) -> dict[str, Any]:
     body = {**{k: v for k, v in body.items() if k not in ("stream", "stream_options", "extra_body")},
             **(body.get("extra_body") or {}), "stream": False}
-    response = httpx.post(api_base.rstrip("/") + "/chat/completions", json=body, timeout=timeout,
-                          headers={"Authorization": f"Bearer {api_key}"})
-    if response.status_code >= 400:
-        raise UpstreamHTTPError(response.status_code, response.text)
-    return parse_body(response.text)
+    activity, parts, pending, sse = [time.monotonic()], [], b"", None
+    for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout or timeout, activity):
+        parts.append(chunk)
+        if sse is None:
+            prefix = b''.join(parts).lstrip()
+            if prefix:
+                sse = prefix[:1] in (b'd', b'e', b':')
+        if sse:
+            pending += chunk
+            while b'\n' in pending:
+                line, pending = pending.split(b'\n', 1)
+                if line.strip().startswith(b'data:'):
+                    payload = line.strip()[5:].strip()
+                    if payload and payload != b'[DONE]' and _has_content(json.loads(payload)):
+                        activity[0] = time.monotonic()
+        elif chunk.strip():
+            activity[0] = time.monotonic()
+    return parse_body(b"".join(parts).decode("utf-8"))
+
+
+def _has_content(row):
+    return any(any((choice.get('delta') or choice.get('message') or {}).get(key)
+                   for key in ('content', 'reasoning_content', 'reasoning', 'tool_calls'))
+               for choice in row.get('choices') or [])
 
 
 def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
@@ -84,24 +156,25 @@ def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: 
     body = {**{k: v for k, v in body.items() if k != "extra_body"}, **(body.get("extra_body") or {}),
             "stream": True, "stream_options": {"include_usage": True}}
     started = time.monotonic()
-    limits = httpx.Timeout(timeout, read=min(timeout, idle_timeout))
-    with httpx.stream("POST", api_base.rstrip("/") + "/chat/completions", json=body, timeout=limits,
-                      headers={"Authorization": f"Bearer {api_key}"}) as response:
-        if response.status_code >= 400:
-            raise UpstreamHTTPError(response.status_code, response.read().decode("utf-8", "replace"))
+    activity = [started]
 
-        def chunks() -> Iterable[dict[str, Any]]:
-            for line in response.iter_lines():
-                if time.monotonic() - started > timeout:
-                    raise TimeoutError(f"exceeded total budget {timeout}s")
-                line = line.strip()
+    def chunks() -> Iterable[dict[str, Any]]:
+        pending = b""
+        for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
+            pending += chunk
+            while b"\n" in pending:
+                raw, pending = pending.split(b"\n", 1)
+                line = raw.decode("utf-8").strip()
                 if line.startswith("data:"):
                     payload = line[5:].strip()
                     if payload == "[DONE]":
                         return
                     if payload:
-                        yield json.loads(payload)
+                        row = json.loads(payload)
+                        if _has_content(row):
+                            activity[0] = time.monotonic()
+                        yield row
                 elif line and not line.startswith(("event:", ":", "id:", "retry:")):
                     raise ValueError(f"invalid SSE line: {line[:300]}")
 
-        return read_stream(chunks(), timeout, started)
+    return read_stream(chunks(), timeout, started)

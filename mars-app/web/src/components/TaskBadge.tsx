@@ -7,6 +7,22 @@ export const TASK_LABEL: Record<TaskState, string> = {
   running: '运行中', waiting_model: '等待模型', awaiting_approval: '等你确认', interrupted: '已中断可继续', completed: '完成',
 };
 
+export function ResultLevel({ level }: { level?: string | null }) {
+  const t = useT();
+  const labels: Record<string, string> = { expected: '达到期望', acceptable: '可接受', not_reached: '未达到' };
+  return level && labels[level] ? <span className={`badge result-${level}`}>{t(labels[level])}</span> : null;
+}
+
+export function TaskIdentity({ task }: { task: Task }) {
+  const t = useT();
+  const seconds = task.duration_seconds;
+  return <div className="task-identity"><strong>{t(task.title || String(task.params.title || t('任务')))}</strong>
+    <div className="actions small muted">{task.kind_label && <span>{t(task.kind_label)}</span>}
+      {seconds != null && <span>{seconds >= 60 ? `${(seconds / 60).toFixed(1)} ${t('分钟')}` : `${seconds.toFixed(0)} ${t('秒')}`}</span>}
+      <ResultLevel level={task.result_level} /></div>
+    {task.result_summary && <span className="result-summary">{task.result_summary}</span>}</div>;
+}
+
 export function TaskBadge({ state, error }: { state: TaskState; error?: string | null }) {
   const t = useT();
   const tone = state === 'completed' ? 'state-finished' : state === 'running' ? 'state-running' : 'state-waiting_approval';
@@ -18,7 +34,8 @@ export function TaskFailure({ task }: { task: Task & { command?: { text?: string
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   if (!['interrupted', 'completed'].includes(task.state) || !task.error) return null;
-  return <div className="stack"><ErrorNote error={task.error.split('\n')[0]} />{error && <ErrorNote error={error} />}
+  const message = task.error_message || task.error.split('\n')[0].replace(/^(?:[\w.]+(?:Error|Exception|Stopped|Unavailable):\s*)+/, '');
+  return <div className="stack"><ErrorNote error={message} />{error && <ErrorNote error={error} />}
     <button type="button" disabled={busy} onClick={async () => {
       setBusy(true); setError('');
       try {

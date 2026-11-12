@@ -30,7 +30,7 @@ export function useNotificationPermission() {
     if (!supported) return;
     setPermission(await Notification.requestPermission());
   }, []);
-  return { permission, request };
+  return { permission, request, canRequest: supported && typeof Notification.requestPermission === 'function' };
 }
 
 /** Watch run alerts and notify once for newly observed errors. */
@@ -56,7 +56,7 @@ export function useAlertNotifications() {
             seen.add(key);
             // Alerts already present when the page opens are visible as banners; only new ones notify.
             if (!first.current && supported && Notification.permission === 'granted') {
-              const note = new Notification(`MARS · ${run.id}`, { body: alert.title, tag: key });
+              const note = new Notification(`MARS · ${run.title}`, { body: alert.title, tag: key });
               note.onclick = () => {
                 window.focus();
                 window.location.hash = `#/runs/${encodeURIComponent(run.id)}`;

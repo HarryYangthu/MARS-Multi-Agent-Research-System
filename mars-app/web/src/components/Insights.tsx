@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Insight } from '../api';
 import { useT } from '../prefs';
-import { ErrorNote, Splitter, useSplit } from './ui';
+import { ErrorNote, Identifier, Splitter, useSplit } from './ui';
 
 const STATUS = { valid: '有效', pending_review: '待复核', refuted: '已否定' } as const;
 
@@ -53,11 +53,11 @@ export function InsightEditor({ item, onSave }: { item: Insight; onSave: (value:
     <label>{t('正文')}<textarea maxLength={200} rows={5} value={body} onChange={(e) => setBody(e.target.value)} /></label>
     <label>{t('适用范围')}<select value={scope === '*' ? 'project' : 'family'} onChange={(e) => setScope(e.target.value === 'project' ? '*' : '')}><option value="project">{t('全项目')}</option><option value="family">{t('家族')}</option></select></label>
     {scope !== '*' && <label>{t('家族')}<input value={scope} onChange={(e) => setScope(e.target.value)} /></label>}
-    <dl className="kv"><dt>{t('状态')}</dt><dd>{t(STATUS[item.status])}</dd><dt>{t('实验条件')}</dt><dd className="mono">{item.conditions}</dd>
-      <dt>{t('来源')}</dt><dd>{item.source}</dd><dt>{t('用户编辑')}</dt><dd>{t(item.user_edited ? '是' : '否')}</dd></dl>
+    <dl className="kv"><dt>{t('状态')}</dt><dd>{t(STATUS[item.status])}</dd><dt>{t('实验条件')}</dt><dd><Identifier value={item.conditions} /></dd>
+      <dt>{t('来源')}</dt><dd>{t(({ model: '模型', distill: '经验提炼', research: '自主研究', user: '用户' } as Record<string, string>)[item.source] ?? '经验提炼')}</dd><dt>{t('用户编辑')}</dt><dd>{t(item.user_edited ? '是' : '否')}</dd></dl>
     <div className="actions"><button type="button" disabled={busy || !body.trim() || !scope.trim()} onClick={() => save({ body, scope })}>{t('保存')}</button>
       <button type="button" disabled={busy} onClick={() => save({ disabled: !item.disabled })}>{t(item.disabled ? '启用' : '停用')}</button>
       <button type="button" onClick={showEvidence}>{t('查看证据')}</button></div>
-    {evidence && <div className="stack">{evidence.map((row) => <details key={String(row.id)} open><summary className="mono">{String(row.id)}</summary><pre className="code-block">{JSON.stringify(row, null, 2)}</pre></details>)}</div>}
+    {evidence && <div className="stack">{evidence.map((row) => <div key={String(row.id)} className="card"><a href={`#/experiments?id=${encodeURIComponent(String(row.id))}`}>{String(row.id).slice(0, 8)} · {String(row.dataset ?? '—')}</a><p>{String((row.display as { metrics?: string } | undefined)?.metrics ?? '')}</p></div>)}</div>}
   </div>;
 }

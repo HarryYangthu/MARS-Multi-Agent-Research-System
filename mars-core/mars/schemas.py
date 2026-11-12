@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Module = str  # the part of the system a change touches, in the project's own terms (e.g. model, loss, training)
 
@@ -115,20 +116,44 @@ class Rebuttal(BaseModel):
     response: str
 
 
-def _optional(field):
-    value = copy.deepcopy(field)
-    value.default = None
-    value.default_factory = None
-    return field.annotation | None, value
-
-
-ProposalPatch = create_model("ProposalPatch", __config__=ConfigDict(extra="forbid"), **{
-    name: _optional(field) for name, field in Proposal.model_fields.items()})
+class ProposalEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    field: Literal['implementation_spec', 'mechanism_hypothesis', 'changes', 'removed_or_shrunk', 'added_capability',
+                   'resource_estimate', 'constraints_argument', 'evidence', 'history_relation', 'expected_effect',
+                   'falsification', 'training_overrides', 'diagnostics', 'one_sentence', 'title']
+    old: Any = Field(description='Exact unique substring for text; the existing JSON value for arrays/objects')
+    new: Any = Field(description='Replacement substring or JSON value; only the actual change')
 
 
 class Revision(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     rebuttals: list[Rebuttal]
-    proposal: ProposalPatch = Field(description="Only changed fields; omitted fields retain the original value")
+    edits: list[ProposalEdit] = Field(description='Surgical replacements; unchanged fields and identifiers are never output')
+
+    def apply(self, proposal: dict) -> Proposal:
+        result = copy.deepcopy(proposal)
+        for edit in self.edits:
+            value = result.get(edit.field)
+            if isinstance(value, str):
+                if not isinstance(edit.old, str) or not edit.old or value.count(edit.old) != 1 or not isinstance(edit.new, str):
+                    raise ValueError(f'{edit.field}: old 必须是当前原文中唯一的非空片段，new 必须是文本')
+                result[edit.field] = value.replace(edit.old, edit.new, 1)
+            else:
+                old = json.loads(edit.old) if isinstance(edit.old, str) else edit.old
+                new = json.loads(edit.new) if isinstance(edit.new, str) else edit.new
+                if value != old:
+                    raise ValueError(f'{edit.field}: old 与当前字段不匹配')
+                result[edit.field] = new
+        return Proposal.model_validate(result)
+
+    @classmethod
+    def for_proposal(cls, proposal: dict):
+        class CheckedRevision(cls):
+            @model_validator(mode='after')
+            def check_edits(self):
+                self.apply(proposal)
+                return self
+        return CheckedRevision
 
 
 class Score(BaseModel):

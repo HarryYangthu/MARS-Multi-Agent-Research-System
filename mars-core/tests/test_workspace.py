@@ -210,7 +210,8 @@ def test_debate_repeats_until_no_fatal_or_major_issue(toy: Path, monkeypatch) ->
                             issues=[{"severity": "fatal" if fatal else "minor", "criterion": "c", "issue": "i", "required_fix": "f"}])
         title = text.split("# 你的原方案")[1].split('"title": "')[1].split('"')[0]
         pid, version = title.split(" v")[0], int(title.split(" v")[1])
-        return Revision(rebuttals=[{"issue": "i", "response": f"已改 {pid} v{version}"}], proposal=proposal(pid, version + 1))
+        return Revision(rebuttals=[{"issue": "i", "response": f"已改 {pid} v{version}"}],
+                        edits=[{'field': 'title', 'old': title, 'new': proposal(pid, version + 1)['title']}])
     monkeypatch.setattr(run.llm, "structured", answer)
     debated = step1.debate(run, 0, [{"proposal": proposal("P1", 0)}, {"proposal": proposal("P2", 0)}], [])
     p1, p2 = debated

@@ -2,6 +2,7 @@
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from mars_app.presentation import report_view
 
 
 MEDIA_TYPES = {'md': 'text/markdown; charset=utf-8',
@@ -28,7 +29,9 @@ def routes(api):
 
     @router.post('/prepare')
     def prepare(body: ReportBody):
-        return api().report_data(body.spec)
+        scoped = api()
+        metrics = (scoped.inspect_project().get('binding') or {}).get('metrics') or {}
+        return report_view(scoped.report_data(body.spec), metrics)
 
     @router.post('')
     def save(body: ReportBody):

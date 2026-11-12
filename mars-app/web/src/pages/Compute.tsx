@@ -83,13 +83,13 @@ export function Compute() {
                         <td className="mono small">{job.target ?? '—'}</td>
                         <td>{job.kind === 'codingagent' ? '—' : progress(job)}</td>
                         <td className="num">{since(job.started)}</td>
-                        <td><a href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.run_id}</a></td>
+                        <td><a href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.title || t('研究')}</a></td>
                       </tr>
                     ))}
                     {jobs.app.filter(() => filter !== 'codingagent').map((job) => (
                       <tr key={`a${job.id}`}>
                         <td><span className="badge tone-muted">{t(KIND[job.kind] ?? job.kind)}</span></td>
-                        <td>{job.title || job.id}</td>
+                        <td>{job.title || t('任务')}</td>
                         <td className="muted">—</td>
                         <td>{job.counts ? t('完成 {c} · 失败 {f} · 进行中 {r}', { c: job.counts.complete ?? 0, f: job.counts.fail ?? 0, r: job.counts.running ?? 0 }) : <TaskBadge state={job.state} />}</td>
                         <td className="num">—</td>
@@ -102,7 +102,7 @@ export function Compute() {
             )}
           </div>
           <div className="card"><h2>{t('最近完成')}</h2>{!jobs.recent?.length && <p className="muted">{t('暂无训练记录')}</p>}{jobs.recent?.map((row, i) => <a className="run-row" key={`${row.run_id}:${row.route}:${row.iteration}:${row.stage}:${i}`} href={`#/runs/${encodeURIComponent(row.run_id)}?route=${encodeURIComponent(row.route)}&iteration=${row.iteration}`}>
-            <span className={`badge tone-${row.passed ? 'good' : 'bad'}`}>{t(row.passed ? '✓ 通过' : '✕ 未通过')}</span><span className="mono">{row.route} · {t('第 {k} 轮', { k: row.iteration })}</span><span className="small">{t(STAGE[row.stage] ?? row.stage)}</span><span className="muted small ellipsis">{row.run_id}</span>
+            <span className={`badge tone-${row.passed ? 'good' : 'bad'}`}>{t(row.passed ? '✓ 通过' : '✕ 未通过')}</span><span className="mono">{row.route} · {t('第 {k} 轮', { k: row.iteration })}</span><span className="small">{t(STAGE[row.stage] ?? row.stage)}</span><span className="muted small ellipsis">{row.title || t('研究')}</span>
           </a>)}</div>
         </>
       )}

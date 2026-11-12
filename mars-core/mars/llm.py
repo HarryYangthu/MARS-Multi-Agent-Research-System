@@ -122,7 +122,8 @@ def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream:
         data, first, _ = stream_complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
                                          float(spec.get("idle_timeout", 180)))
     else:
-        data = complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]))
+        data = complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
+                        float(spec.get("idle_timeout", 180)))
         first = None  # the first token is unobservable in a buffered response
     try:
         choice = data["choices"][0]
@@ -344,6 +345,8 @@ class LLM:
         deadline = time.monotonic() + 60 * window_minutes
         attempt = 0
         while True:
+            if getattr(self, 'before_call', None):
+                self.before_call()
             self._sleep(0)
             try:
                 while not self._slots[role].acquire(timeout=0.25):

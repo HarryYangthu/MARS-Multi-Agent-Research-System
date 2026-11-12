@@ -445,7 +445,11 @@ def events(run_id: str, since: int = 0, *, project_root: str | Path | None = Non
 def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     """phase: starting / step1 / awaiting_approval / step2 / finished; `running` says whether a process is executing it."""
     if _is_job(run_id, project_root):
-        return jobs.status(run_id, project_root=project_root)
+        data = jobs.status(run_id, project_root=project_root)
+        research = data.get('params', {}).get('run_id')
+        if research and (_run_path(research, project_root) / 'contract.yaml').is_file():
+            data['approval_mode'] = research_state(research, project_root=project_root)['approval_mode']
+        return data
     run = _run_path(run_id, project_root)
     if not (run / "contract.yaml").is_file():
         raise ValueError(f"此项目中不存在运行 {run_id}")
@@ -502,6 +506,10 @@ def research_state(run_id: str, *, project_root: str | Path | None = None) -> di
     contract = yaml.safe_load((path / "contract.yaml").read_text(encoding="utf-8")) or {}
     controls = read(path)
     summary = read(path, "result.json") or read(path, "step2/frontier.json")
+    from mars.presentation import measured_summary
+    view = measured_summary(path, summary)
+    summary = {**summary, 'frontier_view': view['frontier'], 'closest_view': view['closest'],
+               'goal_progress': view['goal_progress'], 'result_summary': view['result_summary']}
     link = path / 'job_id'
     auto = jobs.status(link.read_text(encoding='utf-8').strip(), project_root=project_root)['params'].get('auto_approve', False) if link.is_file() else False
     return {**summary, "pending_node": read(path, "pending.json") or None, "controls": controls,

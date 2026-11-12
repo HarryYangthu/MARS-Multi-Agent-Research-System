@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes, memory_routes, figure_routes, report_routes
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
+from mars_app import presentation
 
 settings = Settings.from_env()
 launcher = Launcher(settings)
@@ -208,7 +209,8 @@ def _candidates(api: Any) -> list[dict[str, Any]]:
             for it in route.get("iterations", []):
                 # only candidates the coding agent produced (an iteration that stopped at implementation has no model)
                 if it.get("candidate_dir") and it.get("stopped_at") != "implementation":
-                    found.append({"run_id": path.name, "route": route.get("route"), "iteration": it.get("iteration"),
+                    title = artifacts.contract(path).get('title') or '研究'
+                    found.append({"run_id": path.name, 'run_title': title, 'label': {'zh': f"{title} · {route.get('route')} · 第 {it.get('iteration')} 轮", 'en': f"{title} · {route.get('route')} · Round {it.get('iteration')}"}, "route": route.get("route"), "iteration": it.get("iteration"),
                                   "dir": it["candidate_dir"], "branch": it.get("branch"), "change": it.get("change", ""),
                                   "stopped_at": it.get("stopped_at"),
                                   "screen": {d: (x or {}).get("worse_by") for d, x in (it.get("screen") or {}).items()}})
@@ -430,7 +432,9 @@ def iteration_coding(run_id: str, route_id: str, iteration: int) -> dict[str, An
 def experiments(limit: int = 500, offset: int = 0, source: str | None = None, task_id: str | None = None,
                 candidate_id: str | None = None, dataset: str | None = None, status: str | None = None):
     filters = {k: v for k, v in locals().items() if k not in {'limit', 'offset'} and v is not None}
-    return _api_for(_project_root()).experiments(limit=limit, offset=offset, **filters)
+    rows = _api_for(_project_root()).experiments(limit=limit, offset=offset, **filters)
+    metrics = declaration()['metrics']
+    return [presentation.experiment(row, metrics) for row in rows]
 
 
 @app.get('/api/experiments/{id}')
@@ -438,7 +442,7 @@ def experiment(id: str):
     result = _api_for(_project_root()).experiment(id)
     if result is None:
         raise HTTPException(404, '实验不存在')
-    return result
+    return presentation.experiment(result, declaration()['metrics'])
 
 
 @app.get('/api/archive/{table}')
@@ -497,11 +501,14 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
         core_jobs, core_error = [], str(error)
     else:
         core_error = None
-    tasks = api.list()
-    app_jobs = [{"kind": task["kind"], "id": task["id"], "title": task["params"].get("title", ""),
+    tasks = [presentation.task_view(api, row) for row in api.list()]
+    titles = {path.name: artifacts.contract(path).get('title') or '研究' for path in _runs_root().glob('*') if artifacts.is_run_dir(path)}
+    core_jobs = [{**job, 'title': titles.get(job.get('run_id'), '研究')} for job in core_jobs]
+    app_jobs = [{"kind": task["kind"], "id": task["id"], "title": task['title'],
                  "state": task["state"], "run_id": task["params"].get("run_id")} for task in tasks if task["state"] in ("running", "waiting_model")]
-    return {"tasks": tasks, "core": core_jobs, "app": app_jobs, "core_error": core_error, "max_parallel": gpu.MAX_PARALLEL,
-            **library.compute_summary(_runs_root())}
+    usage = library.compute_summary(_runs_root())
+    usage['recent'] = [{**row, 'title': titles.get(row['run_id'], '研究')} for row in usage.get('recent', [])]
+    return {"tasks": tasks, "core": core_jobs, "app": app_jobs, "core_error": core_error, "max_parallel": gpu.MAX_PARALLEL, **usage}
 
 
 @app.get("/api/execution-environments")
@@ -720,7 +727,7 @@ def verify_meta() -> dict[str, Any]:
     api = _api()
     return {"templates": [{"name": t["name"], "title": t["title"]} for t in launcher.templates(_tasks_dir())],
             "datasets": api.search_space().get("datasets", []), "max_parallel": gpu.MAX_PARALLEL,
-            "parents": [{"branch": c["branch"], "label": f"{c['run_id']} · {c['route']} 第 {c['iteration']} 轮", "change": c["change"],
+            "parents": [{"branch": c["branch"], 'run_title': c['run_title'], "label": c['label'], "change": c["change"],
                          "run_id": c["run_id"], "route": c["route"], "iteration": c["iteration"]}
                         for c in _candidates(api) if c.get("branch")]}
 
@@ -887,7 +894,8 @@ def declaration() -> dict[str, Any]:
         return {"ready": False, "metrics": {"primary": None, "fields": {}}, "checks": [], "datasets": [], "problems": ["请先新建或打开一个项目文件夹"]}
     found = _api_for(root).inspect_project()  # Scoped passes project_root
     binding = found.get("binding") or {}
-    return {"ready": bool(found["ready"].get("local")), "metrics": binding.get("metrics") or {"primary": None, "fields": {}},
+    metrics = binding.get("metrics") or {"primary": None, "fields": {}}
+    return {"ready": bool(found["ready"].get("local")), "metrics": metrics, 'columns': presentation.columns(metrics),
             "checks": binding.get("checks") or [], "datasets": [d["id"] for d in binding.get("datasets") or []],
             "problems": [c["message"] for c in found["checks"] if c["status"] == "fail" and "local" in c["required_for"]]}
 

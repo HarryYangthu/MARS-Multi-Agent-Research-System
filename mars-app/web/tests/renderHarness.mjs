@@ -1,0 +1,81 @@
+import { createRequire } from 'node:module';
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import vm from 'node:vm';
+import ts from 'typescript';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+const require = createRequire(import.meta.url);
+export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {} } = {}) {
+  const cache = new Map(), states = [], deps = [], effects = [];
+  let cursor = 0, rendering = false;
+  const initial = (v) => typeof v === 'function' ? v() : v;
+  const hooks = { ...React,
+    useState(v) { if (!rendering) return [initial(v), () => {}]; const i = cursor++; if (!(i in states)) states[i] = initial(v);
+      return [states[i], (value) => { states[i] = typeof value === 'function' ? value(states[i]) : value; }]; },
+    useRef(v) { return hooks.useState({ current: v })[0]; }, useMemo(fn) { return fn(); }, useCallback(fn) { return fn; },
+    useContext(context) { return context._currentValue; },
+    useEffect(fn, next) { if (!rendering) return; const i = cursor++;
+      if (!next || !deps[i] || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; effects.push(fn); } },
+  };
+  const load = (path) => {
+    if (!existsSync(path)) path = existsSync(path + '.tsx') ? path + '.tsx' : path + '.ts';
+    if (cache.has(path)) return cache.get(path);
+    const exports = {}; cache.set(path, exports);
+    const code = ts.transpileModule(readFileSync(path, 'utf8').replaceAll('import.meta.env.DEV', 'false'), { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+    } }).outputText;
+    const env = loadEnv();
+    vm.runInNewContext(code, { exports, require: (name) => {
+      if (name === 'react') return hooks;
+      if (/\/prefs$/.test(name)) return { useT: () => t, usePrefs: () => ({ lang, theme: 'light', setLang() {}, setTheme() {} }) };
+      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects: [], select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '' };
+      if (/\/api$/.test(name)) return { api, projectUrl: (s) => s };
+      if (/\/workbench$/.test(name)) return { workbench };
+      if (/\/commandClient$/.test(name)) return { reports, commands: api.commands ?? {} };
+      if (/\/activity$/.test(name)) return { useInbox: () => ({ items: [], dismiss() {} }), markSeen() {}, needsAttention: () => false };
+      if (/\/notify$/.test(name)) return { useAlertNotifications() {}, useNotificationPermission: () => ({ permission: 'denied', canRequest: true, request() {}, ...notifications }) };
+      if (/\/ExecutionEnvironment$/.test(name)) return { useExecutionEnvironment: () => ({ ready: true, environment: 'local', options: [] }), ExecutionEnvironmentPicker: () => null };
+      if (/\/Confirm$/.test(name)) return { useConfirm: () => async () => true };
+      if (name === 'react-markdown') return { __esModule: true, default: ({ children }) => React.createElement('div', null, children) };
+      if (name === 'remark-gfm' || name.endsWith('.css')) return {};
+      if (name.startsWith('.')) return load(resolve(dirname(path), name));
+      return require(name);
+    }, ...env });
+    return exports;
+  };
+  const en = load(resolve('src/en.ts')).EN;
+  const t = (key, params = {}) => {
+    const value = typeof key === 'object' ? key[lang] : lang === 'en' ? en[key] ?? key : key;
+    return String(value).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '—');
+  };
+  function loadEnv() {
+    const storage = { getItem: () => null, setItem() {} };
+    const win = { location: { hash: '' }, localStorage: storage, innerWidth: 1600, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+    return { window: win, location: win.location, localStorage: storage, innerWidth: 1600, navigator: { clipboard: { writeText: async () => {} } },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, URLSearchParams, EventSource: class { close() {} },
+      console, document: { documentElement: { lang } } };
+  }
+  return { load: (path) => load(resolve('src', path)), t,
+    async mount(component, props = {}) {
+      let tree;
+      const draw = () => { cursor = 0; rendering = true; tree = component(props); rendering = false; return tree; };
+      draw();
+      for (let i = 0; i < 5; i++) { effects.splice(0).forEach((fn) => fn()); await new Promise(setImmediate); draw(); }
+      return { get tree() { return tree; }, html: () => renderToStaticMarkup(tree), async update(next = props) { props = next; draw(); effects.splice(0).forEach((fn) => fn()); await new Promise(setImmediate); draw(); return tree; } };
+    },
+  };
+}
+export const nodes = (node) => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
+export function visibleText(html) {
+  const details = [], parts = [];
+  for (const token of html.match(/<[^>]+>|[^<]+/g) ?? []) {
+    if (/^<details\b/.test(token)) details.push({ open: /\bopen(?:=|\s|>)/.test(token), summary: false });
+    else if (/^<\/details/.test(token)) details.pop();
+    else if (/^<summary\b/.test(token) && details.length) details.at(-1).summary = true;
+    else if (/^<\/summary/.test(token) && details.length) details.at(-1).summary = false;
+    else if (!token.startsWith('<') && details.every((item) => item.open || item.summary)) parts.push(token);
+  }
+  return parts.join(' ').replace(/\s+/g, ' ');
+}

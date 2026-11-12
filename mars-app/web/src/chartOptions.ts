@@ -2,11 +2,12 @@ import type { ChartData } from './workbench';
 
 /** Presentation only. All transforms, statistics and box quantiles come from the kernel. */
 export function chartOptions(data: ChartData, text: (key: string) => string = (x) => x): Record<string, unknown> {
+  const numeric = (value: unknown) => typeof value === 'number' ? Number(value.toPrecision(4)).toString() : String(value ?? '—');
   const base = {
     animation: false, backgroundColor: 'transparent', aria: { enabled: true },
-    tooltip: { trigger: 'item', confine: true, renderMode: 'richText' },
+    tooltip: { trigger: 'item', confine: true, renderMode: 'richText', valueFormatter: numeric },
     toolbox: { feature: { restore: { title: text('重置') }, saveAsImage: { type: 'svg', title: text('下载') } } },
-    legend: { type: 'scroll', top: 25 }, grid: { left: 72, right: 40, top: 70, bottom: 80, containLabel: true },
+    legend: { show: data.series.some((s) => s.label && s.label !== 'correlation'), type: 'scroll', top: 25 }, grid: { left: 72, right: 40, top: 70, bottom: 80, containLabel: true },
     color: ['#397dc5', '#d17b40', '#7b69b4', '#189a76', '#c95775'],
   };
   if (data.type === 'lineage') return { ...base, series: [{ type: 'graph', layout: 'force', roam: true,
@@ -23,8 +24,8 @@ export function chartOptions(data: ChartData, text: (key: string) => string = (x
   const categories = data.type === 'box' ? data.series.map((s) => s.label) : [...new Set(data.series.flatMap((s) => s.x))];
   const time = data.x?.type === 'time';
   const xAxis = { type: category ? 'category' : time ? 'time' : data.x?.scale === 'log' ? 'log' : 'value', name: data.x?.label ?? '',
-    nameLocation: 'middle', nameGap: 40, axisLabel: { hideOverlap: true }, ...(time ? { min: 'dataMin', max: 'dataMax' } : {}), ...(category ? { data: categories } : {}) };
-  const yAxis = { type: data.y?.scale === 'log' ? 'log' : 'value', name: data.y?.label ?? '', scale: true };
+    nameLocation: 'middle', nameGap: 40, axisLabel: { hideOverlap: true, ...(!category && !time ? { formatter: numeric } : {}) }, ...(time ? { min: 'dataMin', max: 'dataMax' } : {}), ...(category ? { data: categories } : {}) };
+  const yAxis = { type: data.y?.scale === 'log' ? 'log' : 'value', name: data.y?.label ?? '', scale: true, axisLabel: { formatter: numeric } };
   const series = data.type === 'box' ? [{ type: 'boxplot', data: data.series.map((s) => s.box) }] : data.series.map((s) => ({
     type: data.type, name: s.label, showSymbol: false, connectNulls: false,
     data: category ? categories.map((x) => { const i = s.x.indexOf(x); return i < 0 ? null : s.y[i]; }) : s.x.map((x, i) => ({
