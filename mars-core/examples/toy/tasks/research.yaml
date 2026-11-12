@@ -15,7 +15,7 @@ budget:
   debate_rounds: 2
   repair_turns: 2
   codingagent_minutes: 10
-  step1_minutes: 15
+  step1_minutes: 45
   max_iterations_per_route: 3
   max_step1_rounds: 1
   prequick: {dataset: clean, steps: 200, gates: [{metric: val_mse, max: 1.0}]}

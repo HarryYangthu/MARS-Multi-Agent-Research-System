@@ -98,9 +98,8 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
     reading = False
     try:
         while True:
-            remaining = timeout - (time.monotonic() - started)
-            if reading:
-                remaining = min(remaining, idle_timeout - (time.monotonic() - activity[0]))
+            idle = idle_timeout if reading else max(.25, idle_timeout)
+            remaining = min(timeout - (time.monotonic() - started), idle - (time.monotonic() - activity[0]))
             if remaining <= 0:
                 raise TimeoutError("model total or idle timeout exceeded")
             try:

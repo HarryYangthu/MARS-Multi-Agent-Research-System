@@ -12,9 +12,12 @@ from typing import Any
 
 from mars.context import Entry, structured
 from mars.knowledge import KnowledgeBase, tokenize
-from mars.research import load_sources, quote_found
+from mars.research import quote_found
 from mars.run import Run, render
 from mars.schemas import Critique, EvidenceCard, Judgement, ProblemAnalysis, Proposal, Revision, Screening
+from mars.control import StageBudgetExhausted
+from mars.llm import ModelStopped, ModelUnavailable, StructuredOutputError
+from mars.recovery import attempt, degraded, optional, transient
 
 CRITERIA = ("innovation", "evidence", "constraints_feasible", "mechanism_clarity", "history_distinct")
 
@@ -76,7 +79,10 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
     run.save(f"{_dir(round_)}/analysis_kb_context.json", excerpts)
     prompt = render("analyze", **_common_context(run), kb_excerpts=excerpts,
                     feedback=feedback or "（第一轮，无）")
-    analysis = structured(run, "strong", [{"role": "user", "content": prompt}], ProblemAnalysis, tag="step1.analyze", query=goal(run))
+    analysis = optional(run, 'step1.analyze', lambda: structured(run, "strong", [{"role": "user", "content": prompt}],
+        ProblemAnalysis, tag="step1.analyze", query=goal(run)), lambda: ProblemAnalysis.model_validate({
+            'bottlenecks': [], 'knowledge_gaps': [], 'directions': [{'id': 'D0', 'name': goal(run),
+            'hypothesis_seed': '依据项目代码与已有资料提出满足研究约定的一项最小改动'}]}), '问题分析未完成，依据研究约定和项目资料继续')
     valid = {c["id"] for c in excerpts}
     for lesson in analysis.history_lessons:
         lesson.kb_ids = [i for i in lesson.kb_ids if i in valid]
@@ -121,22 +127,27 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         sources = run.load(f"{_dir(round_)}/sources.json")
         library_log = run.load(f"{_dir(round_)}/search_log.json") if run.has(f"{_dir(round_)}/search_log.json") else []
     else:
-        result = registry.run('search_papers', {'paper_queries': paper_queries, 'web_queries': web_queries, 'cache_dir': cache_dir})
+        result = optional(run, 'step1.search', lambda: registry.run('search_papers',
+            {'paper_queries': paper_queries, 'web_queries': web_queries, 'cache_dir': cache_dir}),
+            lambda: {'sources': [], 'log': []}, '外部检索不可用，改用项目资料与本地知识库')
         sources, library_log = result['sources'], result['log']
         run.save(f"{_dir(round_)}/sources.json", sources)
         run.save(f"{_dir(round_)}/search_log.json", library_log)
         engines = sorted({e["engine"] for e in library_log if e.get("hits")})
         failed = sum(1 for e in library_log if "error" in e)
-        if not engines and load_sources().get("on_unavailable") == "fail":
-            raise RuntimeError("所有调研来源都不可用（见 search_log.json），sources.yaml 要求 on_unavailable: fail")
         run.event("step1", f"检索完成：{len(paper_queries)} 条论文查询、{len(web_queries)} 条网页查询，去重后 {len(sources)} 个来源"
                            f"（有结果的引擎 {engines}，失败请求 {failed}）")
+    if not sources:
+        run.save(f'{_dir(round_)}/research_status.json', {'local_only': True, 'reason': '外部来源不可用或无结果，仅使用项目资料与本地知识库'})
+        run.event('step1', '外部来源不可用或无结果，仅使用项目资料与本地知识库', status='degraded')
     listing = [{"id": s["id"], "source": s["source"], "year": s["year"], "title": s["title"],
                 "abstract": ""} for s in sources]
     limit = int(run.contract["budget"]["research_sources"])
-    screening = Screening.model_validate(_cached(run, f"{_dir(round_)}/screen.json", lambda: structured(run, "fast", [{"role": "user", "content": render(
+    screening = Screening.model_validate(_cached(run, f"{_dir(round_)}/screen.json", lambda: optional(run, 'step1.screen', lambda: structured(run, "fast", [{"role": "user", "content": render(
         "screen", problem=goal(run), questions=[q.model_dump() for q in questions], sources=listing, limit=str(limit))}],
-        Screening, tag="step1.screen", query=goal(run), entries=[Entry("source:" + s["id"], "literature", json.dumps(s, ensure_ascii=False), card=s.get("abstract", ""), index=s["title"], source=s.get("url", "")) for s in sources])))
+        Screening, tag="step1.screen", query=goal(run), entries=[Entry("source:" + s["id"], "literature", json.dumps(s, ensure_ascii=False), card=s.get("abstract", ""), index=s["title"], source=s.get("url", "")) for s in sources]),
+        lambda: Screening(selected=[{'source_id': s['id'], 'question_id': questions[i % len(questions)].id if questions else '',
+            'reason': '采用检索顺序'} for i, s in enumerate(sources[:limit])]), '来源筛选未完成，按检索顺序保留来源')))
     by_id = {s["id"]: s for s in sources}
     chosen = pick_sources(screening.selected, set(by_id), limit)
     run.save(f"{_dir(round_)}/screening.json", {**screening.model_dump(), "limit": limit,
@@ -148,7 +159,9 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
 
     def read(selection: Any) -> dict[str, Any]:
         source = by_id[selection.source_id]
-        fetched = registry.run('read_pdf', {'source': source, 'cache_dir': cache_dir})
+        fetched = optional(run, 'step1.fetch.' + source['id'], lambda: registry.run('read_pdf',
+            {'source': source, 'cache_dir': cache_dir}), lambda: {'text': source.get('abstract', ''), 'source': {}, 'log': []},
+            '此来源正文读取失败，使用已有摘要')
         text = fetched['text']
         source.update(fetched['source'])
         library_log.extend(fetched['log'])
@@ -162,7 +175,10 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
                 url=source.get("url", ""), text="")}], EvidenceCard, tag="step1.card", query=question_text.get(selection.question_id, ""),
                 entries=[Entry("reading:" + c["id"], "literature", c["text"], card=c["title"], index=c["title"] or c["id"],
                                source=str(source_path.relative_to(run.kernel.scope.root))) for c in chunks])
-        except RuntimeError as error:
+        except (RuntimeError, ValueError, OSError) as error:
+            if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
+                raise
+            degraded(run, 'step1.card.' + source['id'], error, '此来源证据卡未完成，跳过此来源')
             return {"source_id": source["id"], "error": str(error)[:300], "verified": False}
         return {**card.model_dump(), "source_id": source["id"], "title": source["title"], "url": source.get("url", ""),
                 "question_id": selection.question_id, "full_text": source.get("full_text", False),
@@ -176,6 +192,9 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
     run.save(f"{_dir(round_)}/research_log.json", library_log)
     run.save(target, cards)
     verified = sum(1 for c in cards if c.get("verified"))
+    if not verified:
+        run.save(f'{_dir(round_)}/research_status.json', {'local_only': True, 'reason': '外部资料没有可核验的证据卡，仅使用项目资料与本地知识库'})
+        run.event('step1', '外部资料没有可核验的证据卡，仅使用项目资料与本地知识库', status='degraded')
     run.event("step1", f"精读 {len(cards)} 个来源，{verified} 张证据卡的原文引用核验通过")
     return cards
 
@@ -195,10 +214,6 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
     unknown = [e.id for e in proposal.evidence if e.id not in valid_ids]
     if unknown:
         problems.append(f"引用了不存在的证据：{unknown}")
-    if not any(e.id.startswith("E") for e in proposal.evidence):
-        problems.append("没有引用任何文献证据卡")
-    if not any(e.id in materials for e in proposal.evidence):
-        problems.append("没有引用任何项目知识/历史实验")
     return problems
 
 
@@ -216,8 +231,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
     verified_cards = [c for c in cards if c.get("verified")]
     count = int(run.contract["budget"]["proposers"])
     weak = run.llm.profile("strong")["tier"] == "weak"
-    directions = ([analysis.directions[i % len(analysis.directions)] for i in range(count)] if weak else
-                  analysis.directions[:count])
+    directions = [analysis.directions[i % len(analysis.directions)] for i in range(count)]
     context = _common_context(run)
 
     def one(index_direction: tuple[int, Any]) -> dict[str, Any]:
@@ -228,18 +242,31 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         proposal = structured(run, "strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.propose", draft=True, query=direction.name + " " + direction.hypothesis_seed)
         proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
         normalize_overrides(proposal, run)
+        if not proposal.evidence:
+            run.event('step1', f'{proposal.id} 未列出引用，作为待实测假设继续，不视为已有证据支持', status='degraded')
+        elif not any(e.id.startswith('E') for e in proposal.evidence):
+            run.event('step1', f'{proposal.id} 未引用外部文献证据，仅依据项目资料提出假设，后续以实测判断', status='degraded')
         valid = {c["id"] for c in verified_cards} | {c["id"] for c in excerpts} | {c["id"] for c in run.kb.chunks}
         return {"proposal": proposal.model_dump(), "kb_context": [c["id"] for c in excerpts],
                 "precheck": _check_proposal(proposal, run, valid)}
 
     def saved(item):
-        return _cached(run, f"{_dir(round_)}/parts/proposal-{item[0]}.json", lambda: one(item))
+        try:
+            return _cached(run, f"{_dir(round_)}/parts/proposal-{item[0]}.json", lambda: attempt(run, 'step1.propose', lambda: one(item)))
+        except (RuntimeError, ValueError, OSError) as error:
+            if not transient(error) and not isinstance(error, (StageBudgetExhausted, ValueError)):
+                raise
+            degraded(run, f'step1.propose.{item[0]}', error, '此提案未完成，跳过此提案')
+            return None
 
     if weak:
         proposals = [saved(item) for item in enumerate(directions)]
     else:
         with ThreadPoolExecutor(max_workers=4) as pool:
             proposals = list(pool.map(saved, enumerate(directions)))
+    proposals = [p for p in proposals if p]
+    if not proposals:
+        raise RuntimeError('所有提案均未完成，尚无可安全执行的方案；请检查模型连接或调整研究约定后从检查点继续')
     run.save(target, proposals)
     run.event("step1", f"{len(proposals)} 个独立提案完成", ids=[p["proposal"]["id"] for p in proposals])
     return proposals
@@ -253,7 +280,8 @@ def _similarity(a: dict[str, Any], b: dict[str, Any]) -> float:
 
 def _settled(critiques: list[dict[str, Any]]) -> bool:
     """No critic raised a fatal or major issue: one more revision handles the minor ones, then the debate ends."""
-    return not any(i["severity"] in ("fatal", "major") for c in critiques for i in c["issues"])
+    return bool(critiques) and not any(c.get('status') == 'skipped' for c in critiques) and not any(
+        i["severity"] in ("fatal", "major") for c in critiques for i in c["issues"])
 
 
 def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -279,18 +307,50 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         peer=peer or {}, others=[{"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                                                  for o in current.values() if o["id"] != proposal["id"]])
         reviewer = ("judge" if "judge" in run.llm.roles else "strong") if role == "reviewer" else "fast"
-        result = structured(run, reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
+        result = optional(run, f'step1.critique.{proposal["id"]}.{role}', lambda: structured(run, reviewer,
+            [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}"), lambda: None, '此提案的补充质询未完成，继续评审')
+        if result is None:
+            return {'role': role, 'proposal_id': proposal['id'], 'strengths': [], 'issues': [], 'verdict': 'revise', 'status': 'skipped'}
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
 
     def revise(item: tuple[dict[str, Any], list[dict[str, Any]]]) -> dict[str, Any]:
         proposal, mine = item
+        def checked(value):
+            added = set(value.training_overrides) - set(proposal.get('training_overrides', {})) - set(run.kernel.cfg['editable_config_keys'])
+            problems = set(_check_proposal(value, run, valid)) - set(_check_proposal(Proposal.model_validate(proposal), run, valid))
+            if added or problems:
+                raise StructuredOutputError('step1.revise', f'修订引入无效字段：training_overrides={sorted(added)}，证据问题={sorted(problems)}')
+            return normalize_overrides(value, run)
         prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=[],
                         previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
-        revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise")
-        revised = revision.apply(proposal)
+        try:
+            revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise")
+            revised = checked(revision.apply(proposal))
+            rebuttals = [r.model_dump() for r in revision.rebuttals]
+            status = 'revised' if revision.edits else 'unchanged'
+        except (RuntimeError, ValueError, OSError) as error:
+            if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
+                raise
+            replacement = None
+            if not isinstance(error, StageBudgetExhausted):
+                degraded(run, f'step1.patch.{proposal["id"]}', error, '局部补丁未采纳，尝试整字段替换')
+                correction = ('局部补丁无法应用，请只返回 fields（需修改字段的完整新值）与 rebuttals，不要输出 old。'
+                    '未修改字段不要输出。具体错误：' + str(error) + '\n当前全部原文：' + json.dumps(proposal, ensure_ascii=False))
+                def replace():
+                    result = structured(run, 'strong', [{'role': 'user', 'content': prompt}, {'role': 'user', 'content': correction}],
+                        Revision.replacement_schema(proposal), tag='step1.revise.replace')
+                    checked(Proposal.model_validate({**proposal, **result.fields}))
+                    return result
+                replacement = optional(run, f'step1.replace.{proposal["id"]}', replace, lambda: None, '此提案未修订，保留原方案继续评审')
+            if replacement is None:
+                degraded(run, f'step1.revise.{proposal["id"]}', error, '此提案未修订，保留原方案继续评审')
+                return {'proposal': proposal, 'rebuttals': [], 'revision_status': 'unrevised', 'reason': '修订未采纳，保留原方案', 'details': str(error)}
+            revised = Proposal.model_validate({**proposal, **replacement.fields})
+            rebuttals = [r.model_dump() for r in replacement.rebuttals]
+            status = 'field_replacement'
         normalize_overrides(revised, run)
-        return {"rebuttals": [r.model_dump() for r in revision.rebuttals], "proposal": revised.model_dump()}
+        return {"rebuttals": rebuttals, "proposal": revised.model_dump(), 'revision_status': status}
 
     for k in range(1, rounds + 1):
         if not open_ids:
@@ -321,17 +381,22 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             run.save(f"{_dir(round_)}/revisions{suffix}.json", revisions)
         for pid in open_ids:
             history[pid].append({"round": k, "proposal_before": current[pid], "critiques": mine[pid],
-                                 "rebuttals": revisions[pid]["rebuttals"], "settled": _settled(mine[pid])})
+                                 "rebuttals": revisions[pid]["rebuttals"], "settled": _settled(mine[pid]),
+                                 'revision_status': revisions[pid].get('revision_status', 'revised'),
+                                 'reason': revisions[pid].get('reason', '')})
             current[pid] = revisions[pid]["proposal"]
         settled = [pid for pid in open_ids if history[pid][-1]["settled"]]
         open_ids = [pid for pid in open_ids if pid not in settled]
         run.event("step1", f"答辩与修订第 {k} 轮完成" + (f"：{settled} 已无致命/重要问题，结束辩论" if settled else ""))
+        if run.budget.step1_exhausted():
+            run.event('step1', '因时长预算提前收尾，跳过后续辩论轮次')
+            break
     revised = []
     for p in proposals:
         pid, last = p["proposal"]["id"], history[p["proposal"]["id"]][-1]
         revised.append({"original": p["proposal"], "critiques": last["critiques"], "rebuttals": last["rebuttals"],
                         "proposal": current[pid], "precheck": _check_proposal(Proposal.model_validate(current[pid]), run, valid),
-                        "settled": last["settled"], "debate_rounds": history[pid]})
+                        "settled": last["settled"], "debate_rounds": history[pid], 'revision_status': last['revision_status'], 'revision_reason': last['reason']})
     run.save(target, revised)
     run.event("step1", "提案者完成答辩与修订", precheck={r["proposal"]["id"]: r["precheck"] for r in revised},
               rounds={r["proposal"]["id"]: len(r["debate_rounds"]) for r in revised})
@@ -340,8 +405,6 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
 
 def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str, Any]]:
     target = f"{_dir(round_)}/ranking.json"
-    if run.has(target):
-        return run.load(target)
     context = _common_context(run)
     valid = {c["id"] for c in run.load(f"{_dir(round_)}/cards.json") if c.get("verified")} | {c["id"] for c in run.kb.chunks}
     if run.has(f"{_dir(round_)}/analysis_kb_context.json"):
@@ -350,11 +413,18 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         proposal = normalize_overrides(Proposal.model_validate(item["proposal"]), run)
         item["proposal"], item["precheck"] = proposal.model_dump(), _check_proposal(proposal, run, valid)
     run.save(f"{_dir(round_)}/judged_proposals.json", revised)
+    if run.has(target):
+        ranking = run.load(target)
+        for row in ranking:
+            item = next(p for p in revised if p['proposal']['id'] == row['id'])
+            row['precheck'] = item['precheck']
+        ranking.sort(key=lambda row: (bool(row['precheck']), -row['score']))
+        run.save(target, ranking)
+        return ranking
     proposals = [r["proposal"] for r in revised]
     debates = [{"id": r["proposal"]["id"], "unresolved_fatal": [i["issue"] for c in r["critiques"] for i in c["issues"]
                                                                if i["severity"] == "fatal"],
                 "rebuttals": r["rebuttals"]} for r in revised]
-    scores: dict[str, list[float]] = {p["id"]: [] for p in proposals}
     judgements = run.load(f"{_dir(round_)}/judgements.json") if run.has(f"{_dir(round_)}/judgements.json") else {}
     full_prompt = render("judge", **context, proposals=proposals, debates=debates)
     panels = [Entry(f"judge:{p['id']}", "current_evidence", json.dumps({"proposal": p, "debate": d}, ensure_ascii=False),
@@ -373,13 +443,24 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                         judgements[role] = Judgement.model_validate(extract_json(call['output'])).model_dump()
                     except (ValueError, KeyError):
                         continue
-        result = Judgement.model_validate(judgements[role]) if role in judgements else structured(run, role,
-            [{"role": "user", "content": render("judge", **context,
-                proposals=[{"id": p['id'], "entry": f"judge:{p['id']}"} for p in proposals], debates="见对应方案上下文条目")}],
-            Judgement, tag=f"step1.judge.{role}", entries=panels)
+        try:
+            result = Judgement.model_validate(judgements[role]) if role in judgements else attempt(run, f'step1.judge.{role}', lambda: structured(run, role,
+                [{"role": "user", "content": render("judge", **context,
+                    proposals=[{"id": p['id'], "entry": f"judge:{p['id']}"} for p in proposals], debates="见对应方案上下文条目")}],
+                Judgement, tag=f"step1.judge.{role}", entries=panels))
+        except (StructuredOutputError, ModelUnavailable, StageBudgetExhausted) as error:
+            degraded(run, f'step1.judge.{role}', error, '此评审未完成，使用已有分数；无分数时按预检和原顺序排序')
+            result = Judgement(scores=[])
         judgements[role] = result.model_dump()
         run.save(f"{_dir(round_)}/judgements.json", judgements)
-        for score in result.scores:
+    return rank(run, round_, revised, judgements)
+
+
+def rank(run, round_, revised, judgements):
+    """Deterministic closeout also works with a partially saved reviewer panel."""
+    scores = {item['proposal']['id']: [] for item in revised}
+    for value in judgements.values():
+        for score in Judgement.model_validate(value).scores:
             if score.proposal_id in scores:
                 scores[score.proposal_id].append(sum(getattr(score, c) for c in CRITERIA) / len(CRITERIA))
     ranking = []
@@ -387,7 +468,8 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         pid = item["proposal"]["id"]
         values = scores.get(pid) or [0.0]
         ranking.append({"id": pid, "title": item["proposal"]["title"], "score": round(sum(values) / len(values), 2),
-                        "judge_scores": values, "precheck": item["precheck"]})
+                        "judge_scores": values, "precheck": item["precheck"], 'ranking_status': 'reviewed' if scores.get(pid) else 'default_order',
+                        'revision_status': item.get('revision_status', 'unchanged')})
     ranking.sort(key=lambda r: (bool(r["precheck"]), -r["score"]))
     for i, a in enumerate(ranking):
         for b in ranking[:i]:
@@ -396,7 +478,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
             if _similarity(pa, pb) > 0.55:
                 a["duplicate_of"] = b["id"]
     run.save(f"{_dir(round_)}/judgements.json", judgements)
-    run.save(target, ranking)
+    run.save(f'{_dir(round_)}/ranking.json', ranking)
     run.event("step1", "评审排序完成", ranking=[(r["id"], r["score"], len(r["precheck"])) for r in ranking])
     return ranking
 

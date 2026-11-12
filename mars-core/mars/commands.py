@@ -56,9 +56,15 @@ def plan(kind: str, params: dict, project_root) -> dict:
     durations = [row.get('details.elapsed_seconds') for row in rows if not row['external_import'] and row['status'] == 'completed']
     durations = [v for v in durations if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float('inf')]
     median = statistics.median(durations) if durations else None
+    estimated = median * count if median is not None and count is not None else None
+    if operation in {'research', 'refine', 'survey'}:
+        completed = [j for j in jobs.list(project_root=project_root) if j['kind'] == operation and j['state'] == 'completed' and not j.get('error')]
+        measured = [j['elapsed_seconds'] for j in completed if j.get('elapsed_seconds', 0) > 0]
+        if measured:
+            estimated = statistics.median(measured)
     return {'kind': kind, 'params': params, 'operation': operation, 'consumes_compute': compute,
             'evaluations': count, 'datasets': datasets, 'median_seconds': median,
-            'estimated_seconds': median * count if median is not None and count is not None else None}
+            'estimated_seconds': estimated}
 
 
 def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dict:

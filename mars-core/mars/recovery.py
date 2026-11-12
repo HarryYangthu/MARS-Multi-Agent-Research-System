@@ -1,0 +1,83 @@
+"""Bounded recovery at saved research boundaries; cancellation is never retried."""
+from __future__ import annotations
+
+import re
+import time
+
+from langgraph.errors import GraphBubbleUp
+
+from mars.llm import ModelConfigurationError, ModelStopped, ModelUnavailable, StructuredOutputError
+
+RETRY_DEFAULTS = {"step_retries": 2, "step_retry_seconds": 1800, "retry_backoff_seconds": 2,
+                  "format_repairs": 2, "auto_resume_attempts": 2}
+
+
+def transient(error) -> bool:
+    if isinstance(error, (ModelStopped, ModelConfigurationError, GraphBubbleUp)):
+        return False
+    return isinstance(error, (StructuredOutputError, ModelUnavailable, TimeoutError, ConnectionError)) or bool(
+        re.search(r"timeout|timed out|connection|empty|format|validation|json|429|50[234]|格式|空响应|超时|超过.*秒", str(error), re.I))
+
+
+def explain(error, step='') -> str:
+    stage = '提案调研' if 'step1' in step else '候选实现或评测' if step in ('evolve', 'verify') else '当前步骤'
+    text = str(error)
+    if text.endswith('All search trials failed'):
+        return '本次寻优未得到有效评测，已保留失败记录；请检查评测命令后继续。All search trials failed'
+    if '基线' in text:
+        return text.splitlines()[0][:350] + '；请检查数据集与评测命令后从检查点继续。'
+    if '尚无' in text or '所有提案' in text:
+        return text.splitlines()[0][:500]
+    cause = '模型回复无法读取' if isinstance(error, StructuredOutputError) else '模型配置不可用' if isinstance(error, ModelConfigurationError) else '服务暂时不可用' if transient(error) else '处理失败：' + text.splitlines()[0][:200]
+    return f'{stage}{cause}，已保存完成的结果；请查看详情，修复后从检查点继续。'
+
+
+def limits(run) -> dict:
+    from mars.control import read
+    return {**RETRY_DEFAULTS, **run.contract.get("budget", {}), **read(run.run_dir).get("budget", {})}
+
+
+def detail(run, error) -> str:
+    return run.llm._error("strong", error) if hasattr(run.llm, "_error") else f"{type(error).__name__}: {error}"
+
+
+def degraded(run, tag, error, action) -> None:
+    from mars.control import edit
+    item = {"step": tag, "status": "degraded", "reason": action, "details": detail(run, error)}
+    with edit(run.run_dir, "degradations.json") as data:
+        data[tag] = item
+    run.event("recovery", action, **item)
+
+
+def attempt(run, tag, call):
+    """Only repeat operations with durable receipts or without side effects."""
+    config, started = limits(run), time.monotonic()
+    previous = getattr(run.llm._local, 'recovery_deadline', float('inf'))
+    run.llm._local.recovery_deadline = min(previous, started + float(config['step_retry_seconds']))
+    try:
+        for index in range(int(config["step_retries"]) + 1):
+            try:
+                return call()
+            except Exception as error:
+                remaining = run.llm._local.recovery_deadline - time.monotonic()
+                if not transient(error) or index >= config["step_retries"] or remaining <= 0:
+                    raise
+                run.event("recovery", "短暂故障，正在重试当前步骤", step=tag, attempt=index + 1, details=detail(run, error))
+                delay = min(remaining, float(config["retry_backoff_seconds"]) * 2 ** index, 30)
+                if hasattr(run.llm, "_sleep"):
+                    run.llm._sleep(delay)
+                else:
+                    time.sleep(delay)
+    finally:
+        run.llm._local.recovery_deadline = previous
+
+
+def optional(run, tag, call, fallback, reason):
+    from mars.control import StageBudgetExhausted
+    try:
+        return attempt(run, tag, call)
+    except (RuntimeError, ValueError, OSError) as error:
+        if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
+            raise
+        degraded(run, tag, error, reason)
+        return fallback()

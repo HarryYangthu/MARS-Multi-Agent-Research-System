@@ -303,8 +303,10 @@ def structured(run, role, messages, schema, *, tag, query="", family="", parent=
         llm._local.context_request = request
         if draft and run.contract.get("context", {}).get("draft_then_expand", llm.profile(role)["tier"] == "weak"):
             llm._local.context_request = {**request, "fixed_only": True}
-            outline = llm.structured(role, [{"role": "user", "content": "仅依据固定上下文，为下面的任务写不超过 5 行的草稿：\n" + query}],
-                                     Outline, tag=tag + ".draft")
+            from mars.recovery import optional
+            outline = optional(run, tag + '.draft', lambda: llm.structured(role,
+                [{"role": "user", "content": "仅依据固定上下文，为下面的任务写不超过 5 行的草稿：\n" + query}],
+                Outline, tag=tag + ".draft"), lambda: Outline.model_construct(plan=query), '补充草稿未完成，直接处理原任务')
             llm._local.context_request = {**request, "query": outline.plan}
             messages = [*messages, {"role": "user", "content": "展开草稿：\n" + outline.plan}]
         return llm.structured(role, messages, schema, tag=tag)

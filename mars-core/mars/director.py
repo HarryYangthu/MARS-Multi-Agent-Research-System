@@ -18,13 +18,14 @@ from mars.osutil import lock, unlock
 from mars.project import RUN_ID, Scope
 from mars.store import Store
 from mars.tools import arguments, catalog, schema as object_schema
+from mars.recovery import RETRY_DEFAULTS
 
 ACTIONS = ("research", "task", "figure", "answer")
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
 DEFAULT_BUDGET = {"proposers": 3, "routes": 2, "research_sources": 6, "debate_rounds": 2, "repair_turns": 2,
-                  "codingagent_minutes": 10, "step1_minutes": 15, "max_iterations_per_route": 10, "max_step1_rounds": 3,
+                  "codingagent_minutes": 10, "step1_minutes": 45, "max_iterations_per_route": 10, "max_step1_rounds": 3, **RETRY_DEFAULTS,
                   "screen": {"steps": 500, "seeds": [1, 2, 3], "margin_floor": 0}, "verify": {"steps": 0, "seed": 1}}
 GATE_SCHEMA = object_schema({**{key: {'type': 'string', 'minLength': 1} for key in ('metric', 'check', 'field')},
     **{key: {'type': 'number'} for key in ('max_worse', 'max', 'min', 'baseline')},
@@ -149,7 +150,7 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     if not limits:
         budget["hours"] = 24
     if any(not finite(v) or v <= 0 for v in limits.values()) or any(
-            not finite(v) or v < 0 or v == 0 and k != "repair_turns"
+            not finite(v) or v < 0 or v == 0 and k not in ("repair_turns", *RETRY_DEFAULTS)
             for k, v in budget.items() if k in DEFAULT_BUDGET and k not in ("screen", "verify")):
         raise ValueError("预算必须是正数")
     spec["budget"] = {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
@@ -228,6 +229,14 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     tools = tools if tools is not None else catalog(project_root=root)
     tools = [{k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item} for item in tools]
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
+    def parsed(role, messages, schema, *, tag):
+        from mars.llm import StructuredOutputError
+        try:
+            return llm.structured(role, messages, schema, tag=tag)
+        except StructuredOutputError:
+            if 'option' in schema.model_fields:
+                return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
+            return Result(action='answer', args={'text': '本次意图解析未完成，请明确研究目标或要查看的结果后重试。', 'experiments': []})
     llm.project_root, llm.task_id = root, "director"
     Store(root)
     from mars.context import Entry, dump
@@ -284,7 +293,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     messages = [{"role": "user", "content": prompt}]
     if llm.profile("strong")["tier"] == "weak":
         selection = create_model("DirectorChoice", option=(Literal[ACTIONS], ...), reason=(str, ...))
-        picked = llm.structured("strong", [{"role": "user", "content":
+        picked = parsed("strong", [{"role": "user", "content":
             '只做路由，后续程序执行任务和图表。绘图选 figure，报告或调用分析工具选 task。'
             '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
             '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n' + json.dumps({"input": text,
@@ -326,7 +335,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             value = None
             try:
                 with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
-                    value = llm.structured("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
+                    value = parsed("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
                     result = validate_result(root, value, registry=tools)
                 break
             except (ValueError, KeyError, TypeError, OSError) as error:

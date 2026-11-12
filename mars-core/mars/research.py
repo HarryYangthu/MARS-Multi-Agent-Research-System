@@ -100,8 +100,9 @@ def web(query: str, limit: int = 5, attempts: int = 3) -> list[dict[str, Any]]:
             return [{"source": "web", "title": r.get("title", ""), "abstract": r.get("body", ""), "year": "",
                      "url": r.get("href", ""), "pdf_url": ""} for r in results]
         except Exception:  # noqa: BLE001 - ddgs raises on blocked/empty pages; retry with backoff
+            if attempt == attempts - 1:
+                raise
             time.sleep(2 * (attempt + 1))
-    return []
 
 
 def json_api(query: str, limit: int = 6, *, url: str, items: str, fields: dict[str, str], source: str) -> list[dict[str, Any]]:
@@ -137,19 +138,27 @@ class Library:
         return found
 
     def search(self, paper_queries: list[str], web_queries: list[str]) -> list[dict[str, Any]]:
+        failures = {}
         def run(name: str, fn: Any, query: str) -> list[dict[str, Any]]:
             try:
                 found = fn(query)
+                failures[name] = 0
                 self.log.append({"engine": name, "query": query, "hits": len(found)})
                 return [{**item, "query": query} for item in found]
             except Exception as error:  # noqa: BLE001 - one engine failing must not stop research
-                self.log.append({"engine": name, "query": query, "error": f"{type(error).__name__}: {error}"[:300]})
+                failures[name] = failures.get(name, 0) + 1
+                code = getattr(error, 'code', None)
+                self.log.append({"engine": name, "query": query, "error": f"{type(error).__name__}: {error}"[:300],
+                                 'cause': 'rate_limit' if code == 429 else 'unreachable' if code is None else 'http_error'})
                 return []
 
         def engine_queue(engine: tuple[str, bool, Any]) -> list[dict[str, Any]]:  # one engine at a time, politely spaced
             name, is_web, fn = engine
             found = []
             for query in web_queries if is_web else paper_queries:
+                if failures.get(name, 0) >= int(self.sources.get('max_failed_queries', 1)):
+                    self.log.append({'engine': name, 'query': query, 'skipped': True, 'reason': '该引擎连续失败，本次检索停用'})
+                    continue
                 found += run(name, fn, query)
                 time.sleep(1.0)
             return found

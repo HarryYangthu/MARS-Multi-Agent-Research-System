@@ -124,11 +124,33 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     approval = job.get("approve") if job.get("approve") is not None else params.get("approve")
     payload = Command(resume=approval) if approval else None
     jobs.update(current_step="research")
-    outcome = _invoke(run_dir, payload, Path(project), initial=initial)
-    state = api.status(params["run_id"], project_root=project)
     from mars.control import mode, read
+    from mars.recovery import RETRY_DEFAULTS, transient
     import yaml
     contract = yaml.safe_load((run_dir / "contract.yaml").read_text(encoding="utf-8"))
+
+    def invoke(value, initial=None):
+        while True:
+            try:
+                return _invoke(run_dir, value, Path(project), initial=initial)
+            except Exception as error:
+                controls = read(run_dir)
+                unattended = mode(contract, controls, params.get('auto_approve', False)) == 'ai' or bool(
+                    controls.get('approval_timeout_hours', contract.get('approval_timeout_hours')))
+                current = jobs.status(jobs.current_directory().name, project_root=project)
+                used = current.get('auto_resumes', 0)
+                limit = {**RETRY_DEFAULTS, **contract.get('budget', {}), **controls.get('budget', {})}['auto_resume_attempts']
+                if not unattended or not transient(error) or used >= limit:
+                    raise
+                jobs.update(auto_resumes=used + 1, recovery_reason='短暂故障，正在从检查点自动继续', error_details=str(error))
+                jobs.set_state('running')
+                jobs.cancelled.wait(min(30, 2 ** used))
+                if jobs.cancelled.is_set():
+                    raise jobs.Stopped()
+                value = None
+
+    outcome = invoke(payload, initial=initial)
+    state = api.status(params["run_id"], project_root=project)
     while state["phase"] == "awaiting_approval":
         controls, pending = read(run_dir), read(run_dir, "pending.json")
         timeout = controls.get("approval_timeout_hours", contract.get("approval_timeout_hours"))
@@ -145,7 +167,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
             raise jobs.Stopped()
         answer = controls.get("answers", {}).get(pending["id"])
         jobs.set_state("running")
-        outcome = _invoke(run_dir, Command(resume=answer) if answer is not None else None, Path(project))
+        outcome = invoke(Command(resume=answer) if answer is not None else None)
         state = api.status(params["run_id"], project_root=project)
     if state["phase"] == "awaiting_approval":
         jobs.set_state("awaiting_approval")
@@ -221,7 +243,10 @@ def main(job_dir: str) -> None:
             jobs.set_state("interrupted", reason=str(error).strip().splitlines()[0][:2000] if str(error).strip() else None)
         except Exception as error:
             traceback.print_exc()
-            jobs.set_state("interrupted", reason=f"{type(error).__name__}: {error}".splitlines()[0][:2000])
+            current = jobs.status(data['id'], project_root=data['project_root'])
+            from mars.recovery import explain
+            jobs.update(error_details=traceback.format_exc())
+            jobs.set_state("interrupted", reason=explain(error, current.get('current_step', '')))
         finally:
             stopped.set()
             thread.join(timeout=2)
