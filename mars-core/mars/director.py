@@ -65,7 +65,7 @@ def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
     measured = [row for row in rows if row['status'] == 'completed' and not row['external_import']]
     def reference(row, column):
         return {'id': row['id'], 'value': row[column], 'seed': row.get('seed'), 'steps': row.get('budget.steps'),
-                'conditions': row.get('conditions'),
+                'conditions': row.get('conditions'), 'candidate': row.get('candidate'),
                 'overrides': {key.removeprefix('details.overrides.'): value for key, value in row.items()
                               if key.startswith('details.overrides.')}}
     for dataset in sorted({row['dataset'] for row in measured}):
@@ -210,14 +210,23 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     if not text.strip():
         raise ValueError("指令不能为空")
     context = context or {}
+    from mars.plot_request import interpret
+    plotted = interpret(root, text, context, llm)
+    if plotted is not None:
+        _history(root, text, context, plotted)
+        return plotted
     from mars import figures
     selected = context.get('selected', [])
     rows = figures.table(root)
+    from mars.presentation import candidate_reference
+    candidate_names = {row['candidate_id']: candidate_reference(root / 'runs', row['candidate_id'])
+                       for row in rows if row.get('candidate_id')}
+    rows = [{**row, 'candidate': candidate_names.get(row.get('candidate_id'))} for row in rows]
     decl = declaration(root)
     chosen = [row for row in rows if row['id'] in selected] or rows[-10:]
     summaries = experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
     context = {**context, 'columns': sorted({key for row in rows for key in row}),
-               'experiments': [{k: v for k, v in row.items() if k in ('id', 'candidate_id', 'dataset', 'seed', 'status', 'source', 'external_import')
+               'experiments': [{k: v for k, v in row.items() if k in ('id', 'candidate', 'dataset', 'seed', 'status', 'source', 'external_import')
                                or k.startswith(('metrics.', 'derived.', 'checks.', 'budget.', 'details.overrides.'))} for row in chosen],
                'experiment_summary': {'groups': len(summaries), 'scope': '全部已完成的项目内部实测，按数据集与指标分组'},
                'figures': figures.listing(root),
@@ -240,7 +249,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     entries += [Entry('director:task:' + kind, 'project_material', dump(spec),
         card=dump(spec), index=kind) for kind, spec in SCHEMAS.items()]
     entries += [Entry(f'director:summary:{index}', 'current_evidence', dump(item), card=dump(item),
-        index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value')} for bound in ('min', 'max')}}),
+        index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')}}),
         strength=3) for index, item in enumerate(summaries)]
     prompt = ("把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
               "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode)。"
@@ -269,6 +278,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "md/docx/pptx/xlsx 报告均使用登记工具 report，params={name:report,args:{spec:{title,blocks:[...]},out_path:runs/reports/文件名.格式}}。"
               "图块引用 context.figures 的真实 id，表块 query.filters 用实验字段筛选，columns 用已有列名。\n"
               "answer: args={text:文字,experiments:[引用的实验id]}。名字对不上就回答列出候选，不猜。"
+              "正文用 Markdown，引用候选必须用上下文 candidate 显示名，不输出内部候选 id；实验 id 只放 experiments 出处列表。"
               "实验预算中的 steps=0 表示完整预算。external_import 标记外部导入记录。"
               "director:summary 条目是全量已完成内部实测的逐数据集统计，experiments 是选中或最近记录。"
               "回答全项目最优或范围时依据全量统计，配置取 overrides；比较时说明种子和训练步数。"
@@ -304,7 +314,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         for key in ('experiments', 'figures', 'raw_series', 'columns'):
             values = data['context'].pop(key, [])
             if values:
-                index = [{k: item[k] for k in ('id', 'experiment', 'name', 'dataset') if k in item}
+                index = [{k: item[k] for k in ('id', 'experiment', 'name', 'dataset', 'candidate') if k in item}
                          if isinstance(item, dict) else item for item in values]
                 entries.append(Entry('director:page:' + key, 'current_evidence', dump({key: values}),
                     card=dump({key: values[-2:]}), index=dump({key: index}), strength=4))
@@ -346,6 +356,14 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     finally:
         if local is not None:
             local.context_request = previous
+    if result['action'] == 'answer':
+        for identifier, name in candidate_names.items():
+            result['args']['text'] = result['args']['text'].replace(identifier, name)
+    _history(root, text, context, result)
+    return result
+
+
+def _history(root, text, context, result):
     path = root / "runs/director.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="utf-8") as handle:
@@ -354,7 +372,6 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             handle.write(json.dumps({"ts": time.time(), "text": text, "context": context, "result": result}, ensure_ascii=False) + "\n")
         finally:
             unlock(handle)
-    return result
 
 
 def confirm(project_root, name: str, contract: dict) -> dict:

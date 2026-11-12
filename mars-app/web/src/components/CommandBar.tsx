@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { commands, reports, type CommandRecord, type CommandResult, type Estimate, type TaskPlan } from '../commandClient';
 import { useProjects } from '../projects';
 import { useT } from '../prefs';
@@ -11,10 +13,13 @@ import { workbench } from '../workbench';
 import { TaskBadge, TaskIdentity, TaskFailure } from './TaskBadge';
 import { usePreparedChart } from '../usePreparedChart';
 import type { ChartSpec } from '../workbench';
+import { OperationProgress } from './OperationProgress';
+import { taskStepLabel } from '../experimentTable';
 
 function ToolFigure({ id, spec }: { id: string; spec: ChartSpec }) {
-  const { data, error } = usePreparedChart(spec);
-  return <div className="stack">{error && <ErrorNote error={error} />}{data && <ChartView data={data} height={280} />}
+  const { data, error, loading } = usePreparedChart(spec);
+  return <div className="stack">{error && <ErrorNote error={error} />}{data && <ChartView data={data} figureId={id} height={280} />}
+    {loading && <OperationProgress title={spec.title} stage="取数" />}
     <a href={`#/figures/${id}`}>{data?.title || spec.title}</a></div>;
 }
 
@@ -71,10 +76,14 @@ export function ToolOutput({ value }: { value: unknown }) {
   if (obj.id && obj.metrics) return <article className="card"><a href={`#/experiments?id=${encodeURIComponent(String(obj.id))}`}>{String(obj.id).slice(0, 8)}</a><ToolOutput value={obj.metrics} /></article>;
   if (obj.action) {
     const args = obj.args as { text?: string; title?: string; experiments?: string[] } | undefined;
-    return <div className="stack">{args?.text || args?.title}<div className="actions">{args?.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div>{obj.figure_id ? <a href={`#/figures/${obj.figure_id}`}>{t('图表')}</a> : null}<ToolOutput value={obj.output} /></div>;
+    return <div className="stack"><AnswerText text={args?.text || args?.title || ''} /><div className="actions">{args?.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div>{obj.figure_id ? <a href={`#/figures/${obj.figure_id}`}>{t('图表')}</a> : null}<ToolOutput value={obj.output} /></div>;
   }
   const labels: Record<string, string> = { ok: '状态', passed: '通过', result: '结果', output: '结果', metrics: '指标', checks: '检查', cells: '评测结果', datasets: '数据集', seed: '种子', steps: '评测步数', evaluations: '评测次数', summary: '摘要', title: '标题', error: '错误', files: '文件', saved_figures: '图表', path: '路径' };
   return <dl className="kv tool-values">{Object.entries(obj).filter(([key]) => !['spec', 'data', 'figures', 'path', 'log_path', 'artifact_dir', 'display', 'job_id', 'task_id', 'candidate_id', 'run_id', 'id'].includes(key)).map(([key, item]) => <div key={key}><dt>{t(labels[key] ?? key.split('.').at(-1)!.replaceAll('_', ' '))}</dt><dd><ToolOutput value={typeof item === 'boolean' ? t(item ? '通过' : '未通过') : key === 'error' && typeof item === 'string' ? errorText(item) : item} /></dd></div>)}</dl>;
+}
+
+function AnswerText({ text }: { text: string }) {
+  return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div>;
 }
 
 export function CommandApproval({ id, result, onDone }: { id: string; result: CommandResult; onDone: () => void }) {
@@ -126,6 +135,9 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
   const [name, setName] = useState('');
   const [choices, setChoices] = useState<Record<number, string>>({});
   const [task, setTask] = useState<Task | null>(null);
+  const [instruction, setInstruction] = useState('');
+  const [pending, setPending] = useState<{ text: string; started: number; task?: CommandRecord } | null>(null);
+  const cancelled = useRef(false);
   const alive = useRef(true);
   useEffect(() => { setExpanded(false); setHistoryOpen(false); setError(''); }, [page, objectId]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -147,29 +159,44 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
   const act = async (work: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await work(); } catch (e) { if (alive.current) setError((e as Error).message); }
+    try { await work(); } catch (e) { if (alive.current) setError(t((e as Error).message)); }
     finally { if (alive.current) setBusy(false); }
   };
   const issue = () => act(async () => {
-    const value = await commands.issue(text, { page, selected, ...(objectId ? { object: objectId } : {}) });
-    if (alive.current) { setResult(value); setExpanded(true); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); }
+    const original = text;
+    cancelled.current = false;
+    setPending({ text: original, started: Date.now() }); setInstruction(original); setResult(null); setExpanded(true);
+    try {
+      const value = await commands.issue(original, { page, selected, ...(objectId ? { object: objectId } : {}) }, {
+        onTask: (task) => { if (alive.current) setPending((old) => old ? { ...old, task } : old); },
+        cancelled: () => !alive.current || cancelled.current,
+      });
+      if (alive.current) { setResult(value); setExpanded(true); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); }
+    } finally { if (alive.current) setPending(null); }
   });
+  const cancel = async () => {
+    if (!pending?.task) return;
+    try { await workbench.stop(pending.task.id); cancelled.current = true; }
+    catch (e) { setError((e as Error).message); }
+  };
   const confirm = () => act(async () => {
     if (!result) return;
     await commands.confirm(result.job_id, result.action === 'research' ? { contract: result.args, name, environment: execution.environment } : {});
     if (alive.current) setConfirmed(true);
   });
   return <section className="command-bar" aria-label={t('指令栏')}>
-    {(expanded || historyOpen || error) && <div className="command-output stack" aria-live="polite">
+    {(expanded || historyOpen || error || pending) && <div className="command-output stack" aria-live="polite">
       {error && <ErrorNote error={error} />}
+      {pending && <OperationProgress title={pending.text} started={pending.started} stage={pending.task?.state === 'waiting_model' ? '等待模型' : taskStepLabel(pending.task?.current_step || 'interpret', t)} onCancel={pending.task ? () => void cancel() : undefined} />}
+      {expanded && !pending && instruction && <strong>{instruction}</strong>}
       {expanded && result && <>
-        <div className="section-head"><a href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('步骤')}</a><button type="button" aria-label={t('收起')} onClick={() => setExpanded(false)}>×</button></div>
+        <div className="section-head"><a href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')}</a><button type="button" aria-label={t('收起')} onClick={() => setExpanded(false)}>×</button></div>
         {result.action === 'research' && !confirmed && <><ContractCard contract={result.args} onChange={(args) => setResult({ ...result, args })} disabled={busy} />
           <label>{t('运行 id')}<input value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
           <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>{t('确认开始')}</button></>}
         {result.action === 'task' && result.confirmation?.consumes_compute && !confirmed && <TaskConfirmation plan={result.confirmation} onConfirm={confirm} disabled={busy} />}
-        {result.action === 'figure' && result.data && <><ChartView data={result.data} height={280} /><a className="button" href={`#/figures/${result.figure_id}`}>{t('存入图表页')} ✓</a></>}
-        {result.action === 'answer' && <><p>{result.args.text}</p><div className="actions">{result.args.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div>
+        {result.action === 'figure' && result.data && <><ChartView data={result.data} figureId={result.figure_id} height={280} /><a className="button" href={`#/figures/${result.figure_id}`}>{t('存入图表页')} ✓</a></>}
+        {result.action === 'answer' && <><AnswerText text={result.args.text ?? ''} /><div className="actions">{result.args.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div>
           {result.args.resolutions?.map((item, i) => <label key={JSON.stringify(item.path)}>{item.name}<select value={choices[i] ?? ''} onChange={(e) => setChoices((old) => ({ ...old, [i]: e.target.value }))}><option value="">—</option>{item.choices.map((c, j) => <option key={j} value={c.value}>{c.name}</option>)}</select></label>)}
           {result.args.resolutions && <button type="button" disabled={busy || result.args.resolutions.some((_, i) => choices[i] === undefined)} onClick={() => act(async () => {
             const value = await commands.resolve(result.job_id, result.args.resolutions!.map((item, i) => ({ path: item.path, value: choices[i] })));
@@ -179,7 +206,7 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
         {task && <><TaskIdentity task={task} /><TaskBadge state={task.state} error={task.error} /><TaskFailure task={task} /></>}
         {confirmed && <a href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')} →</a>}
       </>}
-      {historyOpen && <div className="stack">{history.map((record) => <div className="stack" key={record.id}><div className="section-head"><button className="link-button" onClick={() => { setResult(record.result ? { ...record.result, job_id: record.id } : null); setExpanded(true); setConfirmed(record.command.confirmed); }}>{record.command.text}</button><a href={`#/jobs/${record.id}`}><TaskBadge state={record.state} error={record.error} /></a></div><TaskFailure task={record} /></div>)}</div>}
+      {historyOpen && <div className="stack">{history.map((record) => <div className="stack" key={record.id}><div className="section-head"><button className="link-button" onClick={() => { setInstruction(record.command.text); setResult(record.result ? { ...record.result, job_id: record.id } : null); setExpanded(true); setConfirmed(record.command.confirmed); }}>{record.command.text}</button><a href={`#/jobs/${record.id}`}><TaskBadge state={record.state} error={record.error} /></a></div><TaskFailure task={record} /></div>)}</div>}
     </div>}
     {result && !expanded && <button className="command-collapsed" type="button" onClick={() => setExpanded(true)}><span>{task?.title || t('指令结果')}</span><span className="small muted">{task?.result_summary || t('展开')} ↑</span></button>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void issue(); }}>

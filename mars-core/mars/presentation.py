@@ -29,6 +29,25 @@ def candidate_label(candidate: dict) -> str:
     return f"{candidate.get('family') or '候选'} · 第 {iteration} 轮" if iteration else candidate.get('family') or '候选'
 
 
+def candidate_reference(runs: Path, identifier: str) -> str:
+    if identifier == 'baseline' or identifier.startswith('baseline:'):
+        return '基线'
+    match = re.fullmatch(r'(.+)-([A-Za-z]+\d+)-i(\d+)', identifier or '')
+    if not match:
+        return identifier
+    run_id, family, iteration = match.groups()
+    path = runs / run_id / 'events.jsonl'
+    if not path.resolve().is_relative_to(runs.resolve()):
+        return identifier
+    try:
+        with path.open(encoding='utf-8') as handle:
+            started = json.loads(next(handle)).get('ts', '')
+    except (OSError, ValueError, StopIteration):
+        started = ''
+    when = started[11:16] if len(started) >= 16 else run_id[9:11] + ':' + run_id[11:13]
+    return f'{family} · 第 {iteration} 轮 · {when} 那次研究'
+
+
 def measured_summary(root: Path, summary: dict) -> dict:
     cfg = read(root, 'execution.json').get('binding', {}).get('config', {})
     fields = cfg.get('metrics', {}).get('fields', {})
@@ -67,9 +86,10 @@ def measured_summary(root: Path, summary: dict) -> dict:
                         acceptable = base + (1 if lower else -1) * acceptable * scale if numeric(acceptable) else None
                     row = {'key': key, 'label': label, 'dataset': dataset, 'value': value, 'baseline': base,
                            'change_percent': (value - base) / abs(base) * 100 if numeric(value) and numeric(base) and base else None,
-                           'expected': expected, 'acceptable': acceptable, 'better': 'lower' if lower else 'higher'}
+                           'expected': expected, 'acceptable': acceptable, 'better': 'lower' if lower else 'higher',
+                           'baseline_only': gate.get('max_worse') == 0 and gate.get('acceptable') in (None, 0)}
                     objectives.append(row)
-                    if group == 'frontier' and numeric(value):
+                    if group == 'frontier' and details.get('feasible') is not False and numeric(value):
                         identity = (key, dataset)
                         previous = progress.get(identity)
                         if previous is None or (value < previous['value'] if lower else value > previous['value']):

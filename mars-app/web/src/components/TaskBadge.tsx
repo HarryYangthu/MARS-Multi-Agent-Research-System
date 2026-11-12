@@ -19,7 +19,7 @@ export function TaskIdentity({ task }: { task: Task }) {
   return <div className="task-identity"><strong>{t(task.title || String(task.params.title || t('任务')))}</strong>
     <div className="actions small muted">{task.kind_label && <span>{t(task.kind_label)}</span>}
       {seconds != null && <span>{seconds >= 60 ? `${(seconds / 60).toFixed(1)} ${t('分钟')}` : `${seconds.toFixed(0)} ${t('秒')}`}</span>}
-      <ResultLevel level={task.result_level} /></div>
+      <ResultLevel level={task.state === 'completed' && !task.error ? task.result_level : null} /></div>
     {task.result_summary && <span className="result-summary">{task.result_summary}</span>}</div>;
 }
 

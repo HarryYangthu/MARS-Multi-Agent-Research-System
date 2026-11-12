@@ -8,6 +8,7 @@ import { ErrorNote, Identifier, Splitter, useSplit } from '../components/ui';
 import { useCommandObjects } from '../components/CommandBar';
 import { ChartView } from '../components/ChartView';
 import { usePreparedChart } from '../usePreparedChart';
+import { OperationProgress } from '../components/OperationProgress';
 
 export const PRESETS = [['spectrum', '频谱'], ['metrics', '多实验指标对比'], ['performance_resource', '性能对资源散点'], ['training', '训练曲线叠图'], ['lineage', '进化谱系']] as const;
 
@@ -18,6 +19,7 @@ export function Experiments() {
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [columnLabels, setColumnLabels] = useState<NonNullable<import('../api').Declaration['columns']>>({});
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [available, setAvailable] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   useCommandObjects(selected);
@@ -31,18 +33,19 @@ export function Experiments() {
   const [focus, setFocus] = useState(() => new URLSearchParams(location.hash.split('?')[1]).get('id') ?? '');
   const [compare, setCompare] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState('');
   const [x, setX] = useState('');
   const [y, setY] = useState('');
   const viewport = useRef<HTMLDivElement>(null);
   const detail = useSplit('mars.experiments.detail', 320, 240, () => Math.max(240, innerWidth - 800), 'after');
   const reload = async () => {
-    const [rows, catalog] = await Promise.all([workbench.experiments(), workbench.candidates()]);
-    setExperiments(rows); setCandidates(catalog);
+    const [rows, catalog, presets] = await Promise.all([workbench.experiments(), workbench.candidates(), workbench.presets()]);
+    setExperiments(rows); setCandidates(catalog); setAvailable(presets);
   };
   useEffect(() => {
     let alive = true;
-    const load = () => Promise.all([workbench.experiments(), workbench.candidates()]).then(([rows, catalog]) => {
-      if (alive) { setExperiments(rows); setCandidates(catalog); setError(''); }
+    const load = () => Promise.all([workbench.experiments(), workbench.candidates(), workbench.presets()]).then(([rows, catalog, presets]) => {
+      if (alive) { setExperiments(rows); setCandidates(catalog); setAvailable(presets); setError(''); }
     }, (e: Error) => alive && setError(e.message));
     load(); const timer = setInterval(load, 5000);
     return () => { alive = false; clearInterval(timer); };
@@ -67,7 +70,7 @@ export function Experiments() {
   const focused = experiments.find((row) => row.id === focus);
   const toggle = (id: string) => setSelected((old) => old.includes(id) ? old.filter((item) => item !== id) : [...old, id]);
   const generate = async (kind: string) => {
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setOperation(t(PRESETS.find(([value]) => value === kind)?.[1] ?? kind));
     try {
       const primary = y || numeric[0];
       const spec = await workbench.preset(kind, selected, x || numeric.find((c) => c.startsWith('checks.')) || numeric.find((c) => c !== primary), primary);
@@ -97,7 +100,8 @@ export function Experiments() {
       <input aria-label={t('筛选值')} value={filter.value} onChange={(e) => setFilters((old) => old.map((f, i) => i === index ? { ...f, value: e.target.value } : f))} />
       <button aria-label={t('删除筛选')} onClick={() => setFilters((old) => old.filter((_, i) => i !== index))}>×</button>
     </div>)}<button onClick={() => setFilters((old) => [...old, { column: columns[0] ?? 'id', op: 'contains', value: '' }])}>+ {t('添加筛选')}</button></div>
-    <div className="actions figure-shortcuts"><a className="button primary" aria-disabled={!selected.length} href={selected.length ? `#/figures?experiments=${encodeURIComponent(selected.join(','))}` : undefined}>{t('用选中的实验画图')} · {selected.length}</a>{PRESETS.map(([kind, label]) => <button key={kind} disabled={!selected.length || busy || current?.demo} onClick={() => generate(kind)}>{t(label)}</button>)}
+    {busy && <OperationProgress title={operation} stage="生成图" />}
+    <div className="actions figure-shortcuts"><a className="button primary" aria-disabled={!selected.length} href={selected.length ? `#/figures?experiments=${encodeURIComponent(selected.join(','))}` : undefined}>{t('用选中的实验画图')} · {selected.length}</a>{PRESETS.filter(([kind]) => available.includes(kind)).map(([kind, label]) => <button key={kind} disabled={!selected.length || busy || current?.demo} onClick={() => generate(kind)}>{t(label)}</button>)}
       <label>X <select aria-label="X" value={x} onChange={(e) => setX(e.target.value)}><option value="">—</option>{numeric.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select></label>
       <label>Y <select aria-label="Y" value={y} onChange={(e) => setY(e.target.value)}><option value="">—</option>{numeric.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select></label>
     </div>
@@ -117,15 +121,17 @@ export function Experiments() {
         <a className="button" href={`#/figures?experiments=${encodeURIComponent(focused.id)}`}>{t('新建图表')}</a>{focused.task_id && <a href={`#/jobs/${encodeURIComponent(focused.task_id)}`}>{t('任务详情')}</a>}
       </div> : t('选择实验')}</aside>
     </div>
-    {compare && <div className="card stack"><h2>{t('对比')}</h2><div className="table-wrap"><table><thead><tr><th>{t('指标')}</th>{selectedRows.map((row) => <th key={row.id}>{shortId(row.id)}</th>)}</tr></thead><tbody>{numeric.map((column) => <tr key={column}><th>{label(column)}</th>{selectedRows.map((row) => <td key={row.id}>{cell(row.id, column, row[column])}</td>)}</tr>)}</tbody></table></div><ComparisonCharts ids={selected} /></div>}
+    {compare && <div className="card stack"><h2>{t('对比')}</h2><div className="table-wrap"><table><thead><tr><th>{t('指标')}</th>{selectedRows.map((row) => <th key={row.id}>{shortId(row.id)}</th>)}</tr></thead><tbody>{numeric.map((column) => <tr key={column}><th>{label(column)}</th>{selectedRows.map((row) => <td key={row.id}>{cell(row.id, column, row[column])}</td>)}</tr>)}</tbody></table></div><ComparisonCharts ids={selected} available={available} /></div>}
   </section>;
 }
 
-function ComparisonCharts({ ids }: { ids: string[] }) {
+function ComparisonCharts({ ids, available }: { ids: string[]; available: string[] }) {
   const t = useT();
   const [kind, setKind] = useState('training');
   const { data, error, setSpec } = usePreparedChart();
   const [failure, setFailure] = useState('');
-  useEffect(() => { let alive = true; workbench.preset(kind, ids).then((spec) => { if (alive) { setSpec(spec); setFailure(''); } }, (e: Error) => alive && (setFailure(e.message), setSpec(null))); return () => { alive = false; }; }, [kind, ids, setSpec]);
-  return <div className="stack"><div className="pills">{[['training', '训练曲线叠图'], ['spectrum', '频谱']].map(([value, label]) => <button key={value} className={kind === value ? 'on' : ''} onClick={() => setKind(value)}>{t(label)}</button>)}</div>{(error || failure) && <ErrorNote error={error || failure} />}{data && <ChartView data={data} />}</div>;
+  const choices = PRESETS.filter(([value]) => ['training', 'spectrum', 'metrics'].includes(value) && available.includes(value));
+  const active = choices.some(([value]) => value === kind) ? kind : choices[0]?.[0];
+  useEffect(() => { let alive = true; if (active) workbench.preset(active, ids).then((spec) => { if (alive) { setSpec(spec); setFailure(''); } }, (e: Error) => alive && (setFailure(e.message), setSpec(null))); else setSpec(null); return () => { alive = false; }; }, [active, ids, setSpec]);
+  return <div className="stack"><div className="pills">{choices.map(([value, label]) => <button key={value} className={active === value ? 'on' : ''} onClick={() => setKind(value)}>{t(label)}</button>)}</div>{(error || failure) && <ErrorNote error={error || failure} />}{data && <ChartView data={data} />}</div>;
 }

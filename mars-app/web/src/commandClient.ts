@@ -13,8 +13,21 @@ export interface CommandResult {
 }
 export interface CommandRecord extends Task { command: { text: string; confirmed: boolean }; result?: CommandResult }
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export async function issueCommand(text: string, context: Record<string, unknown>, progress?: { onTask: (task: CommandRecord) => void; cancelled: () => boolean }): Promise<CommandResult> {
+  const path = projectUrl('/api/commands');
+  const receipt = await post<{ job_id: string }>(path, { text, context, background: true });
+  const taskPath = path.replace('/api/commands', `/api/jobs/${encodeURIComponent(receipt.job_id)}`);
+  while (!progress?.cancelled()) {
+    const task = await request<CommandRecord>(taskPath);
+    progress?.onTask(task);
+    if (task.state === 'interrupted') throw new Error(task.error_message || task.error || '已取消');
+    if (task.result?.action && ['completed', 'awaiting_approval'].includes(task.state)) return { ...task.result, job_id: receipt.job_id };
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('已取消');
+}
 export const commands = {
-  issue: (text: string, context: Record<string, unknown>) => post<CommandResult>('/api/commands', { text, context }),
+  issue: issueCommand,
   confirm: (id: string, body: { contract?: ResearchContract; name?: string; environment?: string } = {}) => post<CommandRecord>(`/api/commands/${encodeURIComponent(id)}/confirm`, body),
   resolve: (id: string, choices: { path: (string | number)[]; value: string }[]) => post<CommandResult>(`/api/commands/${encodeURIComponent(id)}/resolve`, choices),
   history: () => request<CommandRecord[]>('/api/commands'),

@@ -153,6 +153,9 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
 
 
 def execute(data: dict[str, Any]) -> dict[str, Any]:
+    if data.get('command') and not data['command'].get('confirmed') and data['current_step'] == 'interpret':
+        from mars.commands import issue
+        return issue(data['project_root'], data['command']['text'], data['command'].get('context'), job_id=data['id'])
     from mars.tools import Registry
     with Registry(data['project_root']):
         result = _execute(data)
@@ -181,6 +184,8 @@ def main(job_dir: str) -> None:
     path = Path(job_dir).resolve()
     with jobs.edit(path) as saved:
         data = dict(saved)
+    if data.get('stop_requested'):
+        return
     if path != jobs.directory(data["id"], data["project_root"]).resolve():
         raise ValueError("任务目录与所属项目不一致")
     os.environ["MARS_JOB_DIR"] = str(path)
@@ -213,7 +218,8 @@ def main(job_dir: str) -> None:
             if result.get('ok') is False:
                 raise RuntimeError(result.get('error') or 'Task execution failed')
             current = jobs.status(data["id"], project_root=data["project_root"])
-            if current["state"] != "awaiting_approval":
+            finished_command = data.get('command') and current['state'] == 'completed'
+            if current["state"] != "awaiting_approval" and not finished_command:
                 jobs.step("finish", lambda: result)
                 # Section 4.2 can supply this field in the result without changing the task layer.
                 jobs.set_state("completed", result_level=result.get("result_level"))

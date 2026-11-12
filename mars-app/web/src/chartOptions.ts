@@ -1,6 +1,19 @@
 import type { ChartData } from './workbench';
 
-/** Presentation only. All transforms, statistics and box quantiles come from the kernel. */
+function logCoordinates(values: unknown[], enabled: boolean) {
+  const finite = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const low = enabled && finite.length ? Math.floor(Math.log10(finite.reduce((a, b) => Math.min(a, b)))) * Math.LN10 : 0;
+  const span = enabled && finite.length ? Math.log(finite.reduce((a, b) => Math.max(a, b))) - low : 0;
+  // ECharts 5 rounds tiny log ticks to zero. Shift log coordinates above one;
+  // compress extreme spans to keep finite observations finite in the renderer.
+  const stretch = Math.max(1, span / 500);
+  return {
+    forward: (v: unknown) => enabled && typeof v === 'number' ? Math.exp((Math.log(v) - low) / stretch) : v,
+    inverse: (v: unknown) => enabled && typeof v === 'number' ? Math.exp(Math.log(v) * stretch + low) : v,
+  };
+}
+
+/** Presentation only. Analyses, statistics and box quantiles come from the kernel. */
 export function chartOptions(data: ChartData, text: (key: string) => string = (x) => x): Record<string, unknown> {
   const numeric = (value: unknown) => typeof value === 'number' ? Number(value.toPrecision(4)).toString() : String(value ?? '—');
   const base = {
@@ -23,15 +36,21 @@ export function chartOptions(data: ChartData, text: (key: string) => string = (x
   const category = data.type === 'bar' || data.type === 'box' || data.x?.type === 'category' || data.series.some((s) => typeof s.x[0] === 'string');
   const categories = data.type === 'box' ? data.series.map((s) => s.label) : [...new Set(data.series.flatMap((s) => s.x))];
   const time = data.x?.type === 'time';
+  const xlog = !category && !time && data.x?.scale === 'log', ylog = data.y?.scale === 'log';
+  const xc = logCoordinates(data.series.flatMap((s) => s.x), xlog), yc = logCoordinates(data.series.flatMap((s) => s.y), ylog);
   const xAxis = { type: category ? 'category' : time ? 'time' : data.x?.scale === 'log' ? 'log' : 'value', name: data.x?.label ?? '',
-    nameLocation: 'middle', nameGap: 40, axisLabel: { hideOverlap: true, ...(!category && !time ? { formatter: numeric } : {}) }, ...(time ? { min: 'dataMin', max: 'dataMax' } : {}), ...(category ? { data: categories } : {}) };
-  const yAxis = { type: data.y?.scale === 'log' ? 'log' : 'value', name: data.y?.label ?? '', scale: true, axisLabel: { formatter: numeric } };
-  const series = data.type === 'box' ? [{ type: 'boxplot', data: data.series.map((s) => s.box) }] : data.series.map((s) => ({
+    nameLocation: 'middle', nameGap: 40, axisLabel: { hideOverlap: true, ...(!category && !time ? { formatter: (v: unknown) => numeric(xc.inverse(v)) } : {}) }, ...(time || xlog ? { min: 'dataMin', max: 'dataMax' } : {}), ...(xlog ? { splitNumber: 12 } : {}), ...(category ? { data: categories } : {}) };
+  const yAxis = { type: ylog ? 'log' : 'value', name: data.y?.label ?? '', scale: true, axisLabel: { formatter: (v: unknown) => numeric(yc.inverse(v)) }, ...(ylog ? { min: 'dataMin', max: 'dataMax', splitNumber: 12 } : {}) };
+  const series = data.type === 'box' ? [{ type: 'boxplot', data: data.series.map((s) => s.box?.map(yc.forward)) }] : data.series.map((s) => ({
     type: data.type, name: s.label, showSymbol: false, connectNulls: false,
-    data: category ? categories.map((x) => { const i = s.x.indexOf(x); return i < 0 ? null : s.y[i]; }) : s.x.map((x, i) => ({
-      value: [time && typeof x === 'number' ? x * 1000 : x, s.y[i]], experiment: s.ids?.[i] ?? ('experiment' in s.source ? s.source.experiment : undefined),
+    data: category ? categories.map((x) => { const i = s.x.indexOf(x); return i < 0 ? null : ylog ? { value: yc.forward(s.y[i]), rawValue: s.y[i] } : s.y[i]; }) : s.x.map((x, i) => ({
+      value: [time && typeof x === 'number' ? x * 1000 : xc.forward(x), yc.forward(s.y[i])], rawValue: [x, s.y[i]], experiment: s.ids?.[i] ?? ('experiment' in s.source ? s.source.experiment : undefined),
       ...(data.type === 'scatter' ? { symbolSize: s.frontier?.[i] ? 15 : 8, itemStyle: { color: s.frontier?.[i] ? '#139c70' : '#5986c9', borderWidth: s.frontier?.[i] ? 2 : 0 } } : {}),
     })),
   }));
-  return { ...base, xAxis, yAxis, series, dataZoom: [{ type: 'inside', filterMode: 'none' }, { type: 'slider', bottom: 10, filterMode: 'none' }] };
+  const tooltip = xlog || ylog ? { ...base.tooltip, formatter: (item: { name?: string; seriesName?: string; dataIndex: number; data?: { rawValue?: unknown }; value: unknown }) => {
+    const raw = data.type === 'box' ? data.series[item.dataIndex]?.box : item.data?.rawValue ?? item.value;
+    return `${item.seriesName || item.name || ''}\n${(Array.isArray(raw) ? raw : [raw]).map(numeric).join(' · ')}`;
+  } } : base.tooltip;
+  return { ...base, tooltip, xAxis, yAxis, series, dataZoom: [{ type: 'inside', filterMode: 'none' }, { type: 'slider', bottom: 10, filterMode: 'none', ...(xlog ? { labelFormatter: (v: unknown) => numeric(xc.inverse(v)) } : {}) }] };
 }

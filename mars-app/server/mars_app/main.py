@@ -36,7 +36,7 @@ project_store = projects.ProjectStore(settings.data_dir, settings.core_root)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 DEV_PORTS = {"5180"}  # the Vite dev server proxies /api here
-READ_POSTS = {'/api/figures/prepare', '/api/figures/preset', '/api/figures/correlate', '/api/experiments/export', '/api/reports/prepare'}
+READ_POSTS = {'/api/figures/prepare', '/api/figures/axes', '/api/figures/preset', '/api/figures/correlate', '/api/experiments/export', '/api/reports/prepare'}
 
 
 def same_origin(origin: str | None, host: str | None) -> bool:
@@ -501,7 +501,7 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
         core_jobs, core_error = [], str(error)
     else:
         core_error = None
-    tasks = [presentation.task_view(api, row) for row in api.list()]
+    tasks = presentation.task_groups([presentation.task_view(api, row) for row in api.list()])
     titles = {path.name: artifacts.contract(path).get('title') or '研究' for path in _runs_root().glob('*') if artifacts.is_run_dir(path)}
     core_jobs = [{**job, 'title': titles.get(job.get('run_id'), '研究')} for job in core_jobs]
     app_jobs = [{"kind": task["kind"], "id": task["id"], "title": task['title'],

@@ -5,6 +5,7 @@ import asyncio
 import importlib.metadata
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,22 @@ import time
 from pathlib import Path
 
 from mars import jobs
+
+LABELS = {'Python / dependencies': 'Python / 依赖', 'Model configuration': '模型配置',
+          'System sandbox': '系统沙箱', 'Coding agent': '编码代理',
+          'Project / code / data': '项目 / 代码 / 数据', 'Project smoke': '评测冒烟'}
+ROLE_LABELS = {'strong': '强模型', 'fast': '快模型', 'coder': '编码模型', 'judge': '评审模型'}
+
+
+def failure(error: Exception) -> str:
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f'检查超过 {error.timeout:g} 秒仍未完成；请检查依赖安装与子进程启动环境后重试'
+    if isinstance(error, subprocess.CalledProcessError):
+        detail = error.stderr or error.stdout or ''
+        if isinstance(detail, bytes):
+            detail = detail.decode('utf-8', errors='replace')
+        return '检查子进程失败：' + (detail.strip().splitlines() or [f'退出码 {error.returncode}'])[-1]
+    return str(error).splitlines()[0][:600] or type(error).__name__
 
 
 def report_path() -> Path:
@@ -27,8 +44,11 @@ def diagnose(project_root=None) -> dict:
             detail = action()
             item = {'ok': True, 'detail': str(detail)}
         except Exception as error:
-            item = {'ok': False, 'detail': str(error).splitlines()[0][:600] or type(error).__name__}
-        checks.append({'name': name, 'fix': fix, 'seconds': round(time.monotonic() - started, 3), **item})
+            item = {'ok': False, 'detail': failure(error)}
+        role = name.removeprefix('Model ')
+        zh = LABELS.get(name, ROLE_LABELS.get(role, '模型 ' + role))
+        checks.append({'name': name, 'label': {'zh': zh, 'en': name}, 'fix': fix,
+                       'seconds': round(time.monotonic() - started, 3), **item})
 
     def python():
         if sys.version_info < (3, 11):
@@ -36,7 +56,9 @@ def diagnose(project_root=None) -> dict:
         result = subprocess.run([sys.executable, '-c', 'import mars, yaml, langgraph.checkpoint.sqlite, litellm, mcp, optuna, typer, pydantic, httpx, ddgs, fitz, trafilatura, numpy, matplotlib'],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         if result.returncode:
-            raise RuntimeError((result.stderr.strip().splitlines() or ['Python 子进程无法导入依赖'])[-1])
+            detail = (result.stderr.strip().splitlines() or ['未返回错误详情'])[-1]
+            missing = re.search(r"No module named ['\"]([^'\"]+)", detail)
+            raise RuntimeError('缺少 Python 依赖：' + missing[1] if missing else 'Python 依赖导入失败：' + detail)
         return f'Python {sys.version.split()[0]} · mars-core {importlib.metadata.version("mars-core")}'
 
     check('Python / dependencies', python, '使用安装目录的 Python 重新安装依赖；macOS 请检查隐藏的 .pth 文件或使用 bin/mars')

@@ -1,5 +1,14 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '理解指令': 'Understanding instruction', '取数': 'Fetching data', '生成图': 'Generating chart', '生成报告': 'Generating report',
+  '已用时': 'Elapsed', '横轴刻度': 'X axis scale', '纵轴刻度': 'Y axis scale', '纵轴': 'Y axis', '线性': 'Linear', '已取消': 'Cancelled',
+  '此轴不可使用对数刻度': 'This axis does not support a log scale',
+  "不差于基线": "No worse than baseline",
+  "提问": "Question",
+  "强模型": "Strong model",
+  "快模型": "Fast model",
+  "编码模型": "Coding model",
+  "评审模型": "Review model",
   '一键体检': 'Check all roles',
   '请先体检': 'Run model checks',
   '系统通知': 'System notifications',

@@ -435,7 +435,11 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
     state = derive_state(phase, bool(status.get("running")), events)
     state = {"running": "running", "waiting_model": "running", "awaiting_approval": "waiting_approval",
              "interrupted": "stopped", "completed": "finished"}.get(status.get("task_state"), state)
-    return {"id": run_dir.name, **{k: status.get(k) for k in ("frontier", "frontier_view", "result_level", "controls", "goal_progress", "result_summary")},
+    if not status.get('task_state') and not status.get('running') and not status.get('pending_node') and (run_dir / 'result.json').is_file():
+        state = 'finished'
+    level = status.get('result_level') if state == 'finished' and not status.get('task_error') else None
+    return {"id": run_dir.name, **{k: status.get(k) for k in ("frontier", "frontier_view", "controls", "goal_progress", "result_summary")},
+            "result_level": level,
             "task_state": status.get("task_state"), "task_error": status.get("task_error"),
             "title": spec.get("title", ""), "task_id": spec.get("id", ""), "state": state,
             "kind": status.get("kind", "rsi"), "alerts": alerts(state, status.get("health")),
@@ -459,7 +463,7 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
             route["status"] = "paused" if paused else "active"
         selected = recommended_iteration([route], spec)
         route["recommended_iteration"] = selected["iteration"] if selected else None
-    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "result_level", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir), "routes": found,
+    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir), "routes": found,
             "recommended": recommended_iteration(found, spec),
             "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
             "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,

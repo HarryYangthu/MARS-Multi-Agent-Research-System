@@ -86,6 +86,26 @@ def _numeric(value) -> bool:
     return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def axes(data: dict) -> dict:
+    """One scale policy for prepared charts, overview charts and offline exports."""
+    result = {}
+    for axis in ('x', 'y'):
+        config = dict(data.get(axis) or {})
+        values = [v for s in data.get('series', []) for v in s.get(axis, []) if v is not None]
+        categorical = data.get('type') in {'heatmap', 'lineage'} or config.get('type') in {'category', 'time'} or (
+            axis == 'x' and data.get('type') in {'bar', 'box'})
+        numeric = not categorical and bool(values) and all(_numeric(v) for v in values)
+        positive = numeric and min(values) > 0
+        requested = config.get('scale')
+        if requested not in (None, 'auto', 'linear', 'log'):
+            raise ValueError('Axis scale must be auto, linear or log')
+        # Difference of logs avoids overflow for otherwise finite observations.
+        automatic = positive and math.log10(max(values)) - math.log10(min(values)) > 3
+        scale = 'log' if positive and (requested == 'log' or requested in (None, 'auto') and automatic) else 'linear'
+        result[axis] = {**config, 'scale': scale, 'numeric': numeric, 'log_allowed': bool(positive)}
+    return result
+
+
 def manifest(experiment: str, project_root) -> list[dict]:
     from mars import api
     file = api.experiment_data(experiment, project_root=project_root)
@@ -395,6 +415,8 @@ def prepare(spec: dict, project_root) -> dict:
                 references.extend(op['other'].get('ids', [source['experiment']] if 'experiment' in source else []))
             operations.append(op)
         data = transform(raw, operations)
+        if spec['type'] == 'line' and all(_numeric(v) for v in data['x']):
+            data = _json(_slice(data, np.argsort(data['x'], kind='stable')))
         if 'ids' in data and list(data.get('x', [])) == data['ids']:
             data['x'] = [eid[:8] for eid in data['ids']]
         if spec['type'] == 'heatmap' and 'z' not in data:
@@ -408,7 +430,8 @@ def prepare(spec: dict, project_root) -> dict:
         references = [*data['ids'], *data.get('other_ids', [])] if 'ids' in data else references
         prepared.append({**data, 'label': entry.get('label', ''), 'source': entry['source'],
                          'source_experiments': sorted(set(references))})
-    return {**spec, 'series': prepared}
+    data = {**spec, 'series': prepared}
+    return {**data, **axes(data)}
 
 
 def _path(identifier, project_root, suffix='.json') -> Path:
@@ -501,11 +524,12 @@ def preset(kind: str, experiments: list[str], project_root, x: str | None = None
         for row in rows:
             choices = [s for s in manifest(row['id'], project_root) if s.get('kind') in
                        ({'spectrum', 'timeseries'} if kind == 'spectrum' else {'curve'})]
-            if len(choices) != 1:
-                raise ValueError(f'Select an explicit series for {row["id"]}: {[s["name"] for s in choices]}')
-            selected = choices[0]
-            series.append({'source': {'experiment': row['id'], 'series': selected['name']}, 'label': row['id'],
-                           'transform': [{'op': 'psd'}] if kind == 'spectrum' and selected.get('kind') != 'spectrum' else []})
+            for selected in choices:
+                series.append({'source': {'experiment': row['id'], 'series': selected['name']},
+                               'label': source_label({'experiment': row['id'], 'series': selected['name']}, project_root),
+                               'transform': [{'op': 'psd'}] if kind == 'spectrum' and selected.get('kind') != 'spectrum' else []})
+        if not series:
+            raise ValueError('No available series for selected experiments')
         chart = 'line'
     elif kind == 'metrics':
         series = [{'source': {'table': c, 'filter': filters}, 'label': c} for c in
@@ -523,6 +547,24 @@ def preset(kind: str, experiments: list[str], project_root, x: str | None = None
         raise ValueError('Unknown figure preset')
     return {'title': kind, 'type': chart, 'series': series, 'x': {'type': xtype, **({'field': x, 'label': x} if x else {})},
             'y': {'label': y} if y else {}}
+
+
+def available_presets(project_root) -> list[str]:
+    rows = table(project_root)
+    available = set()
+    if any(any(k.startswith('metrics.') and _numeric(v) for k, v in r.items()) for r in rows):
+        available.add('metrics')
+    if any(sum(k.startswith(('metrics.', 'checks.', 'derived.')) and _numeric(v) for k, v in r.items()) >= 2 for r in rows):
+        available.add('performance_resource')
+    if any(r.get('candidate_id') for r in rows):
+        available.add('lineage')
+    for row in rows:
+        for entry in manifest(row['id'], project_root):
+            if entry.get('kind') in {'spectrum', 'timeseries'}:
+                available.add('spectrum')
+            if entry.get('kind') == 'curve':
+                available.add('training')
+    return sorted(available)
 
 
 def csv_data(spec: dict, project_root) -> str:

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, openStartedRun, type ResearchContract } from '../api';
 import { readLocal, useProjects, writeLocal } from '../projects';
 import { useT } from '../prefs';
-import { ErrorNote } from './ui';
+import { ErrorNote, OperationProgress } from './ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from './ExecutionEnvironment';
 
 export function researchBudgetValue(budget: Record<string, unknown> | undefined, key: string): number {
@@ -56,6 +56,7 @@ export function ResearchForm() {
   return <div className="card form">
     <h2>{t('新建研究')}</h2>
     {error && <ErrorNote error={error} />}
+    {busy && <OperationProgress title={text} stage={contract ? '正在提交…' : '理解指令'} />}
     <label>{t('研究目标')}<textarea rows={5} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
     <button type="button" disabled={busy || !text.trim()} onClick={ask}>{t(busy ? '正在生成…' : '生成约定草稿')}</button>
     {contract && <>

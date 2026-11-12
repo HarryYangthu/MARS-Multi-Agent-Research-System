@@ -62,6 +62,7 @@ def plan(kind: str, params: dict, project_root) -> dict:
 
 
 def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dict:
+    jobs.update(current_step='fetch_data')
     spec = copy.deepcopy(spec)
     for selection in selections or []:
         node = spec
@@ -69,7 +70,10 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
             node = node[key]
         node[selection['path'][-1]] = selection['value']
     unresolved = []
+    columns = {key for row in figures.table(root) for key in row}
     def column(name, path):
+        if name in columns:
+            return name
         choices = [c for c in figures.resolve(name, root) if 'table' in c['source']]
         exact = [c for c in choices if c['exact']]
         if len(exact) == 1:
@@ -86,7 +90,10 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
                 if node.get('columns'):
                     node['columns'] = [column(v, [*path, 'columns', i]) for i, v in enumerate(node['columns'])]
             if 'experiment' in node and 'series' in node:
-                choices = [c for c in figures.resolve(node['series'], root) if c['source'].get('experiment') == node['experiment']]
+                choices = [{'source': {'series': entry['name']}, 'exact': True} for entry in figures.manifest(node['experiment'], root)
+                           if node['series'] in (entry['name'], entry.get('label'))]
+                if not choices:
+                    choices = [c for c in figures.resolve(node['series'], root) if c['source'].get('experiment') == node['experiment']]
                 exact = [c for c in choices if c['exact']]
                 if len(exact) == 1:
                     node['series'] = exact[0]['source']['series']
@@ -101,6 +108,7 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
     if unresolved:
         return {'action': 'answer', 'args': {'text': '请选择字段', 'experiments': [], 'figure': spec, 'resolutions': unresolved}}
     saved = figures.save(spec, root)
+    jobs.update(current_step='generate_chart')
     path = figures.render(spec, root, root / f"runs/figures/{saved['id']}.png")
     return {'action': 'figure', 'args': spec, 'figure_id': saved['id'], 'path': str(path), 'data': figures.prepare(spec, root)}
 
@@ -110,18 +118,33 @@ def _record(root, job_id, **fields):
         data.update(fields)
 
 
-def issue(project_root, text: str, context: dict | None = None, *, job_id: str | None = None) -> dict:
+def issue(project_root, text: str, context: dict | None = None, *, job_id: str | None = None, background: bool = False) -> dict:
     from mars import api
     root = Scope(project_root).root
     if not text.strip():
         raise ValueError('指令不能为空')
     job_id = job_id or jobs.submit('tool', {'title': text}, project_root=root, launch=False)
     command = {'text': text, 'context': context or {}, 'confirmed': False}
-    _record(root, job_id, command=command, current_step='interpret', error=None, state='awaiting_approval')
+    path = jobs.directory(job_id, root)
+    in_worker = jobs.current_directory() == path
+    _record(root, job_id, command=command, current_step='interpret', error=None,
+            state='running' if in_worker else 'awaiting_approval')
+    if background:
+        with jobs.control(path), jobs.edit(path) as data:
+            jobs._launch(path, data)
+        return {'job_id': job_id, 'state': 'running'}
     try:
-        response = api.ask(root, text, context)
-        if response['action'] == 'figure' or response['action'] == 'answer' and response['args'].get('figure'):
-            response = _figure(response['args'] if response['action'] == 'figure' else response['args']['figure'], root)
+        started = time.monotonic()
+        try:
+            response = api.ask(root, text, context)
+            if response['action'] == 'figure' or response['action'] == 'answer' and response['args'].get('figure'):
+                response = _figure(response['args'] if response['action'] == 'figure' else response['args']['figure'], root)
+        finally:
+            if in_worker:
+                jobs.update()
+            else:
+                with jobs.edit(path) as data:
+                    data['elapsed_seconds'] = data.get('elapsed_seconds', 0) + time.monotonic() - started
         if response['action'] == 'task':
             card = plan(response['args']['kind'], response['args']['params'], root)
             response['confirmation'] = card
@@ -130,12 +153,19 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
             if card['kind'] in {'research', 'verify', 'survey', 'refine'}:
                 params.setdefault('run_id', f"{card['kind']}-{job_id[4:]}")
             _record(root, job_id, kind=card['kind'], params=params, result=response, command=command,
-                    completed_steps=['interpret'], current_step='confirm')
+                    completed_steps=['interpret'], current_step='confirm',
+                    state='awaiting_approval' if card['consumes_compute'] else 'running' if in_worker else 'awaiting_approval')
             if not card['consumes_compute']:
                 command.update(confirmed=True, response=copy.deepcopy(response))
                 _record(root, job_id, command=command)
-                jobs.resume(job_id, project_root=root)
+                if in_worker:
+                    from mars.worker import execute
+                    response['output'] = execute(jobs.status(job_id, project_root=root))
+                else:
+                    jobs.resume(job_id, project_root=root)
                 while True:
+                    if in_worker:
+                        break
                     done = jobs.status(job_id, project_root=root)
                     if done['state'] == 'completed':
                         if done.get('error'): raise RuntimeError(done['error'])

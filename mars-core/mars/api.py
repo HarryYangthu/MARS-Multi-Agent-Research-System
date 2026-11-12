@@ -16,12 +16,12 @@ from mars.osutil import alive, lock, unlock
 from mars.project import ExecutionContext, Scope, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 6  # Adds shared installation diagnostics and source preparation.
+API_VERSION = 7  # Adds background commands and shared chart axes/preset availability.
 
 
-def command(text: str, context: dict | None = None, *, project_root=None) -> dict:
+def command(text: str, context: dict | None = None, *, background: bool = False, project_root=None) -> dict:
     from mars.commands import issue
-    return issue(_scope(project_root).root, text, context)
+    return issue(_scope(project_root).root, text, context, background=background)
 
 
 def confirm_command(job_id: str, *, contract=None, name=None, environment=None, project_root=None) -> dict:
@@ -792,6 +792,16 @@ def save_figure(spec: dict, id: str | None = None, *, project_root: str | Path |
 def figure_data(spec: dict, *, project_root: str | Path | None = None) -> dict:
     from mars.figures import prepare
     return prepare(spec, _scope(project_root).root)
+
+
+def figure_axes(data: dict, *, project_root=None) -> dict:
+    from mars.figures import axes
+    return axes(data)
+
+
+def figure_presets(*, project_root=None) -> builtins.list[str]:
+    from mars.figures import available_presets
+    return available_presets(_scope(project_root).root)
 
 
 def figure_export(id: str, format: str, *, project_root: str | Path | None = None) -> str:

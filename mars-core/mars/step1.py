@@ -279,7 +279,11 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         peer=peer or {}, others=[{"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                                                  for o in current.values() if o["id"] != proposal["id"]])
         reviewer = ("judge" if "judge" in run.llm.roles else "strong") if role == "reviewer" else "fast"
-        result = structured(run, reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
+        try:
+            result = structured(run, reviewer, [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}")
+        except RuntimeError as error:  # a missing critique only weakens the debate; never stop the study for it
+            run.event("step1", f"提案 {proposal['id']} 的一份质询未能生成合格输出，已跳过", error=str(error)[:300])
+            return None
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
 
@@ -287,7 +291,11 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         proposal, mine = item
         prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=[],
                         previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
-        revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise")
+        try:
+            revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise")
+        except RuntimeError as error:  # one proposal's unusable revision must not stop the study: keep it unrevised
+            run.event("step1", f"提案 {proposal['id']} 的答辩修订未能生成合格输出，保留原提案继续", error=str(error)[:300])
+            return {"rebuttals": [], "proposal": proposal}
         revised = revision.apply(proposal)
         normalize_overrides(revised, run)
         return {"rebuttals": [r.model_dump() for r in revision.rebuttals], "proposal": revised.model_dump()}
@@ -308,6 +316,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             with ThreadPoolExecutor(max_workers=3) as pool:
                 critiques = list(pool.map(lambda pair: _cached(run,
                     f"{_dir(round_)}/parts/critique-{pair[0]['id']}-{pair[1]}-{k}.json", lambda: critique(pair)), pairs))
+                critiques = [c for c in critiques if c]
             run.save(f"{_dir(round_)}/critiques{suffix}.json", critiques)
             run.event("step1", f"辩论第 {k} 轮：{len(critiques)} 份质询（审稿人 + 同行），{len(open_ids)} 个提案在辩论")
         mine = {pid: [c for c in critiques if c["proposal_id"] == pid] for pid in open_ids}

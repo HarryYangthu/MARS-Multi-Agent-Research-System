@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type CoreJob, type Jobs } from '../api';
-import { ErrorNote } from '../components/ui';
+import { ErrorNote, OperationProgress } from '../components/ui';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
 
@@ -52,6 +52,7 @@ export function Compute() {
         </button>
       </div>
       {error && <ErrorNote error={error} />}
+      {remoteBusy && <OperationProgress title={t('读取远程训练进度')} stage="取数" />}
       {jobs?.core_error && <ErrorNote error={jobs.core_error} />}
       {jobs && (
         <>
