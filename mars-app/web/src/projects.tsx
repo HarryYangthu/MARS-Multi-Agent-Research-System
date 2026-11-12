@@ -8,29 +8,35 @@ export function writeLocal(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be disabled */ }
 }
 interface ProjectsContext {
-  current: Project | null; projects: Project[]; defaultParent: string; error: string;
+  current: Project | null; projects: Project[]; defaultParent: string; error: string; loading: boolean;
   select: (id: string) => void; reload: (selectId?: string) => Promise<void>;
 }
 const Context = createContext<ProjectsContext | null>(null);
+
+export function projectSelection(projects: Project[], preferred: string): string {
+  return projects.find((project) => project.id === preferred)?.id ?? projects[0]?.id ?? '';
+}
 
 export function ProjectProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentId, setCurrentId] = useState('');
   const [defaultParent, setParent] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
   const reload = useCallback(async (selectId?: string) => {
     try {
       const found = await api.projects();
       // First start of a fresh install (only the default workspace and the demo): open the demo's real results.
       const demo = found.projects.length === 2 ? found.projects.find((p) => p.demo)?.id : undefined;
       const bundled = found.projects.find((p) => p.preferred)?.id;
-      const fallback = bundled ?? demo ?? 'current';
+      const fallback = bundled ?? demo ?? found.projects[0]?.id ?? '';
       const preferred = selectId ?? readLocal<string>('mars.project', fallback);
-      const id = found.projects.some((p) => p.id === preferred) ? preferred : fallback;
+      const id = projectSelection(found.projects, preferred);
       setApiProject(id);
       setProjects(found.projects); setParent(found.default_parent); setCurrentId(id); setError('');
       writeLocal('mars.project', id);
     } catch (e) { setError((e as Error).message); }
+    finally { setLoading(false); }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
   const select = (id: string) => {
@@ -41,7 +47,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const found = projects.find((p) => p.id === currentId) ?? null;
   // The demo project is read-only: everything that starts or changes work treats it as not connected.
   const current = found?.demo ? { ...found, connected: false } : found;
-  return <Context.Provider value={{ current, projects, defaultParent, error, select, reload }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ current, projects, defaultParent, error, loading, select, reload }}>{children}</Context.Provider>;
 }
 export function useProjects() {
   const context = useContext(Context);

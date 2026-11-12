@@ -77,7 +77,22 @@ def test_explicit_limits_absolute_check_fields_and_acceptable_are_preserved(proj
 @pytest.mark.parametrize("kind", ["research", "verify", "batch", "hpo", "survey", "analyze", "refine", "tool"])
 def test_all_eight_task_kinds_are_plans_and_registry_is_injected(project, kind):
     registry = lambda: [{"name": "project_measure", "description": "Declared project function", "parameters": {"type": "object"}, "execute": lambda: None}]
-    model = Model([{"action": "task", "args": {"kind": kind, "params": {"name": "project_measure", "args": {"value": 2}}}}])
+    task = project / 'tasks/selected.yaml'
+    task.parent.mkdir()
+    task.write_text('objective: selected operation\n')
+    cfg = yaml.safe_load((project / '.mars/project.yaml').read_text())
+    cfg.update(datasets=[{'name': 'sample'}], editable_config_keys=['rate'])
+    (project / '.mars/project.yaml').write_text(yaml.safe_dump(cfg))
+    params = {
+        'research': {'task': str(task)}, 'verify': {'task': str(task)}, 'survey': {'task': str(task)},
+        'refine': {'task': str(task), 'proposal': 'selected change'},
+        'batch': {'configs': [{'baseline': True}], 'datasets': ['sample']},
+        'hpo': {'target': {'kind': 'baseline'}, 'datasets': ['sample'], 'metric': 'score',
+                'params': [{'key': 'rate', 'type': 'float', 'mode': 'range', 'low': .01, 'high': .1}]},
+        'analyze': {'name': 'project_measure', 'args': {'value': 2}},
+        'tool': {'name': 'project_measure', 'args': {'value': 2}},
+    }[kind]
+    model = Model([{"action": "task", "args": {"kind": kind, "params": params}}])
     result = ask(project, "run the selected operation", {"selected": ["e1"]}, llm=model, registry=registry)
     assert result["args"]["kind"] == kind
     assert "project_measure" in model.calls[0][1][0]["content"]

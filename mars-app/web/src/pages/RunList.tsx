@@ -45,15 +45,16 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
       {tasks.filter((task) => task.state === 'awaiting_approval' && !task.params.run_id).map((task) => <TaskRow key={task.id} task={task} />)}
       {runs?.flatMap((run) => (run.controls?.suggestions ?? []).map((suggestion, i) => <a className="card" key={`${run.id}:suggestion:${i}`} href={`#/runs/${encodeURIComponent(run.id)}`}>{run.title || run.id} · {t(suggestion.text)}</a>))}
       {items.map((item) => <div className="card section-head" key={item.key}><a href={`#/runs/${encodeURIComponent(item.run.id)}`}>{item.run.title || item.run.id} · {t(item.kind === 'approval' ? '待确认' : item.kind === 'result' ? '新结果' : '异常')}</a><button aria-label={t('标记已处理')} onClick={() => dismiss(item.key)}>✓</button></div>)}
-      {!items.length && !tasks.some((task) => ['interrupted', 'awaiting_approval'].includes(task.state)) && <span className="muted">{t('暂无待处理事项')}</span>}</section>
+      {!items.length && !tasks.some((task) => ['interrupted', 'awaiting_approval'].includes(task.state) || task.error) && <span className="muted">{t('暂无待处理事项')}</span>}</section>
     <section className="stack overview-block"><div className="section-head"><h2>{t('最近结果')}</h2><a href="#/experiments">{t('实验')} →</a></div>
+      {tasks.filter((task) => task.state === 'completed').slice(0, 8).map((task) => <div key={task.id}><TaskRow task={task} />{task.error && <ErrorNote error={task.error.split('\n')[0]} />}</div>)}
       <div className="table-wrap card"><table><thead><tr><th>{t('实验')}</th><th>{t('数据集')}</th><th>{t('状态')}</th><th>{primary || t('指标')}</th></tr></thead><tbody>{experiments.slice(-8).reverse().map((row) => <tr key={row.id}><td><a href={`#/experiments?id=${encodeURIComponent(row.id)}`}>{row.id}</a>{row.external_import ? <span className="tag">{t('外部导入')}</span> : null}</td><td>{row.dataset}</td><td>{t(row.status)}</td><td>{primary ? row.metrics[primary] ?? '—' : Object.entries(row.metrics).map(([key, value]) => `${key}: ${value ?? '—'}`).join(' · ')}</td></tr>)}</tbody></table></div>
     </section>
   </section>;
 }
 
 function TaskRow({ task }: { task: Task }) {
-  return <a className="card section-head" href={taskHref(task)}><strong>{String(task.params.title || task.id)}</strong><TaskBadge state={task.state} /></a>;
+  return <a className="card section-head" href={taskHref(task)}><strong>{String(task.params.title || task.id)}</strong><TaskBadge state={task.state} error={task.error} /></a>;
 }
 
 export function ResearchList({ runs, error }: { runs: RunSummary[] | null; error: string }) {

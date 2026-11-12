@@ -142,7 +142,8 @@ def prepare(spec: dict, project_root) -> dict:
         elif kind == 'figure':
             description = figures.load(block['figure'], project_root)
             data = figures.prepare(description, project_root)
-            ids = [eid for series in data['series'] for eid in series.get('ids', [series['source'].get('experiment')]) if eid]
+            ids = [eid for series in data['series'] for eid in series.get('source_experiments', [
+                *series.get('ids', [series['source'].get('experiment')]), *series.get('other_ids', [])]) if eid]
             if not ids: raise ValueError('图表没有可追溯的实验')
             item.update(spec=description, data=data, sources=sources(ids))
         elif kind == 'table':

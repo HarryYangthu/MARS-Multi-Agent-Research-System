@@ -61,7 +61,8 @@ def call(spec: dict, *, stream: bool, extra_body: dict | None = None, use_spec_t
                 "tokens_per_second": round(usage["completion_tokens"] / max(seconds - (first or 0), 0.001), 2)
                 if usage.get("completion_tokens") is not None else None}
     except Exception as error:
-        return {**metadata, "ok": False, "seconds": round(time.monotonic() - started, 3), "error": safe_error(error, spec)}
+        return {**metadata, "ok": False, "seconds": round(time.monotonic() - started, 3),
+                "status_code": getattr(error, "status_code", None), "error": safe_error(error, spec)}
 
 
 def select_transport(result: dict, preference: str = "auto") -> str | None:
@@ -189,15 +190,24 @@ def probe_context(spec: dict, streaming: bool) -> tuple[int, list[dict]]:
         middle = (low + high) // 2
         length = buckets[middle]
         # Repeated ASCII word pieces avoid large vocabulary differences. Output headroom is included.
-        prompt = "Context capacity probe. Ignore the padding and reply pong.\n" + " x" * (length - 512)
-        result = call({**spec, "max_tokens": 128}, stream=streaming, messages=[{"role": "user", "content": prompt}])
+        prompt = "Context capacity probe. Ignore the padding and reply pong.\n" + " x" * (length - 4096 - 256)
+        result = call({**spec, "max_tokens": 4096}, stream=streaming, allow_incomplete=True,
+                      messages=[{"role": "user", "content": prompt}])
         result["bucket"] = length
-        result["ok"] = bool(result["ok"] and strip_thinking(result.get("content", "")).strip().lower() == "pong")
+        # Accepting the request establishes capacity, even when reasoning exhausts its output allowance.
+        exceeded = result.get("status_code") in (400, 413, 422) and any(marker in result.get("error", "").lower()
+            for marker in ("maximum context length", "context_length_exceeded", "context window", "too many tokens",
+                           "input is too long", "上下文超", "上下文长度"))
+        result["capacity"] = "supported" if result["ok"] else "exceeded" if exceeded else "unknown"
         rows.append(result)
         if result["ok"]:
             supported, low = length, middle + 1
-        else:
+        elif exceeded:
             high = middle - 1
+        else:
+            raise RuntimeError("上下文探测未完成，请重试体检：" + result.get("error", "未知上游错误"))
+    if not supported:
+        raise RuntimeError("模型未通过 8k 上下文探测，请核对服务的上下文限制")
     return supported, rows
 
 

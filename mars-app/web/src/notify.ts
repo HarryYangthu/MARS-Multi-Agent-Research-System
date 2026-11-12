@@ -22,14 +22,20 @@ function saveSeen(seen: Set<string>) {
 
 const supported = typeof window !== 'undefined' && 'Notification' in window;
 
-/**
- * Watches all runs while any workbench tab is open: shows the number of runs needing attention in the tab title and
- * raises a system notification for each error/warning alert that appeared after the page was opened.
- */
-export function useAlertNotifications() {
+export function useNotificationPermission() {
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(
     supported ? Notification.permission : 'unsupported',
   );
+  const request = useCallback(async () => {
+    if (!supported) return;
+    setPermission(await Notification.requestPermission());
+  }, []);
+  return { permission, request };
+}
+
+/** Watch run alerts and notify once for newly observed errors. */
+export function useAlertNotifications() {
+  const notifications = useNotificationPermission();
   const first = useRef(true);
 
   useEffect(() => {
@@ -73,10 +79,5 @@ export function useAlertNotifications() {
     };
   }, []);
 
-  const request = useCallback(async () => {
-    if (!supported) return;
-    setPermission(await Notification.requestPermission());
-  }, []);
-
-  return { permission, request };
+  return notifications;
 }

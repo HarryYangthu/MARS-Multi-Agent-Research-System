@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Task } from '../api';
 import { useT } from '../prefs';
 import { ErrorNote } from './ui';
-import { TaskBadge, taskHref } from './TaskBadge';
+import { TaskBadge, TaskFailure, taskHref } from './TaskBadge';
 
 export function TaskInbox({ filter, onCount }: { filter: string; onCount: (count: number) => void }) {
   const t = useT();
@@ -12,7 +12,7 @@ export function TaskInbox({ filter, onCount }: { filter: string; onCount: (count
   useEffect(() => {
     let alive = true;
     const load = () => api.jobs().then((data) => {
-      if (alive) { setTasks(data.tasks.filter((task) => task.state === 'interrupted')); setError(''); }
+      if (alive) { setTasks(data.tasks.filter((task) => task.state === 'interrupted' || task.state === 'completed' && task.error)); setError(''); }
     }, (e: Error) => { if (alive) setError(e.message); });
     load();
     const timer = window.setInterval(load, 10000);
@@ -24,7 +24,8 @@ export function TaskInbox({ filter, onCount }: { filter: string; onCount: (count
     {error && <ErrorNote error={error} />}
     {tasks.map((task) => <div className="inbox-row" key={task.id}>
       <a href={taskHref(task)}>{String(task.params.title || task.id)}</a>
-      <TaskBadge state={task.state} />
+      <TaskBadge state={task.state} error={task.error} />
+      <TaskFailure task={task} />
       {task.state === 'interrupted' && <button disabled={busy !== null} onClick={async () => {
         setBusy(task.id);
         try {

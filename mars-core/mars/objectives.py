@@ -37,6 +37,8 @@ def validate(targets: dict, cfg: dict) -> None:
             bounds = ["max_worse"]
         if not bounds or any(not numeric(gate.get(name, 0.0)) for name in bounds):
             raise ValueError("门槛需要有限的 min、max 或 max_worse")
+        if 'relative' in gate and (type(gate['relative']) is not bool or gate['relative'] and (bounds != ['max_worse'] or 'metric' not in gate)):
+            raise ValueError('百分比目标需要 metric 和 max_worse')
         if "acceptable" in gate:
             if len(bounds) != 1 or not numeric(gate["acceptable"]):
                 raise ValueError("目标需要一个期望边界和有限的 acceptable")
@@ -57,6 +59,10 @@ def assess(targets: dict, metrics: dict, results: dict, checks: dict, baseline: 
                       if numeric(item.get("metrics", {}).get(gate["metric"])) and d in baseline
                       and numeric(baseline[d].get("metrics", {}).get(gate["metric"])) else None
                       for d, item in results.items() if isinstance(item, dict)]
+            if gate.get('relative'):
+                values = [value / abs(baseline[d]['metrics'][gate['metric']])
+                          if numeric(value) and baseline[d]['metrics'][gate['metric']] != 0 else None
+                          for value, (d, item) in zip(values, ((d, item) for d, item in results.items() if isinstance(item, dict)))]
         valid = bool(values) and all(numeric(v) for v in values)
         expected = valid and all(all(v >= gate[name] if name == "min" else v <= gate.get(name, 0.0)
                                     for name in bounds) for v in values)

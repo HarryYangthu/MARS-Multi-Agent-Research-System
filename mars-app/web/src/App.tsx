@@ -12,7 +12,7 @@ import { NewProject, ProjectSwitch } from './pages/Projects';
 import { useProjects } from './projects';
 import { needsAttention, useInbox } from './activity';
 import { ErrorNote, Splitter, useSplit, eventText } from './components/ui';
-import { useAlertNotifications } from './notify';
+import { useAlertNotifications, useNotificationPermission } from './notify';
 import { usePrefs, useT, type Theme } from './prefs';
 import { Experiments } from './pages/Experiments';
 import { Figures } from './pages/Figures';
@@ -78,17 +78,18 @@ function parse(hash: string): Route {
 }
 
 export function App() {
-  const { current, error } = useProjects();
+  const { current, loading } = useProjects();
   const t = useT();
-  if (!current) return <div className="page">{error ? <ErrorNote error={error} /> : t('正在打开项目…')}</div>;
-  return <CommandProvider key={current.id}><Workspace /></CommandProvider>;
+  if (loading) return <div className="page">{t('正在打开项目…')}</div>;
+  return <CommandProvider key={current?.id ?? 'empty'}><Workspace /></CommandProvider>;
 }
 
 function Workspace() {
+  const t = useT();
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [runsError, setRunsError] = useState('');
-  const { current } = useProjects();
+  const { current, error } = useProjects();
   const sidebar = useSplit('mars.sidebar', 248, 190, () => Math.min(420, window.innerWidth - 640), 'before');
 
   useEffect(() => {
@@ -98,13 +99,20 @@ function Workspace() {
   }, []);
 
   const loadRuns = useCallback(() => {
+    if (!current) return;
     api.runs().then((items) => (setRuns(items), setRunsError('')), (e: Error) => setRunsError(e.message));
-  }, []);
+  }, [current?.id]);
   useEffect(() => {
     loadRuns();
     const timer = window.setInterval(loadRuns, 10000);
     return () => window.clearInterval(timer);
   }, [loadRuns]);
+
+  if (!current) return <main className="page stack">
+    <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a></nav>
+    {error && <ErrorNote error={error} />}
+    {route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}
+  </main>;
 
   return (
     <div className={sidebar.dragging ? 'app dragging' : 'app'} style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
@@ -150,7 +158,7 @@ function Workspace() {
 function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
   const t = useT();
   const { theme, setTheme, lang, setLang } = usePrefs();
-  const notifications = useAlertNotifications();
+  useAlertNotifications();
   const { current, projects, select } = useProjects();
   const inbox = useInbox(runs);
   const creating = route.page === 'project-new';
@@ -225,15 +233,6 @@ function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
           <button type="button" className={lang === 'zh' ? 'on' : ''} aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>中文</button>
           <button type="button" className={lang === 'en' ? 'on' : ''} aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
         </div>
-        <div className="small">
-          {notifications.permission === 'default' && (
-            <button onClick={notifications.request} title={t('启用通知')}>
-              {t('开启系统通知')}
-            </button>
-          )}
-          {notifications.permission === 'granted' && <span className="muted">{t('系统通知已开启')}</span>}
-          {notifications.permission === 'denied' && <span className="muted">{t('系统通知被浏览器禁止')}</span>}
-        </div>
       </div>
     </aside>
   );
@@ -255,6 +254,7 @@ function BackLink({ route }: { route: Route }) {
 
 function SettingsHome() {
   const t = useT();
+  const notifications = useNotificationPermission();
   const { current } = useProjects();
   const [autoResume, setAutoResume] = useState<boolean | null>(null);
   const [error, setError] = useState('');
@@ -265,6 +265,12 @@ function SettingsHome() {
     <a className="card run-card" href="#/models"><h2>{t('模型连接')}</h2></a>
     <a className="card run-card" href="#/compute"><h2>{t('算力')}</h2></a>
   </div>
+    <div className="card section-head"><strong>{t('系统通知')}</strong>
+      {notifications.permission === 'default' && <button onClick={notifications.request}>{t('开启系统通知')}</button>}
+      {notifications.permission === 'granted' && <span>{t('系统通知已开启')}</span>}
+      {notifications.permission === 'denied' && <span>{t('系统通知被浏览器禁止')}</span>}
+      {notifications.permission === 'unsupported' && <span>{t('不可用')}</span>}
+    </div>
     {!current?.demo && <label className="card inline"><input type="checkbox" checked={autoResume === true} disabled={autoResume === null || saving}
       onChange={async (event) => {
         const value = event.target.checked;

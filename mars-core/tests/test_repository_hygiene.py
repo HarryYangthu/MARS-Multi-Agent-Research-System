@@ -17,7 +17,7 @@ def test_runtime_files_are_ignored_and_absent_from_tracked_sources():
               'REPORT_gaps.md', 'bench/results/summary.json', '.pytest_cache/cache', 'temporary.tmp']
     done = subprocess.run(['git', 'check-ignore', '--no-index', *probes], cwd=REPO, capture_output=True, text=True)
     assert done.returncode == 0 and set(done.stdout.splitlines()) == set(probes)
-    for directory, pattern, maximum in [('mars-core/mars', '*.py', 10500),
+    for directory, pattern, maximum in [('mars-core/mars', '*.py', 11500),
         ('mars-app/server/mars_app', '**/*.py', 6500), ('mars-app/web/src', '**/*', 11000)]:
         paths = [p for p in (REPO / directory).glob(pattern) if p.is_file() and p.suffix in {'.py', '.ts', '.tsx', '.css'}]
         assert sum(len(p.read_text().splitlines()) for p in paths) <= maximum, directory

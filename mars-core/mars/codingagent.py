@@ -354,6 +354,9 @@ class CodingAgentSession:
             else:
                 self._log("event", message)
                 await self.events.put(message)
+        for future in self.pending.values():
+            if not future.done():
+                future.set_exception(RuntimeError(f"编码代理已退出，请检查 ZCode 安装和系统沙箱权限。日志：{self.log_path}"))
         await self.events.put({"method": "mars/processExited", "params": {}})
 
     async def _drain_stderr(self) -> None:

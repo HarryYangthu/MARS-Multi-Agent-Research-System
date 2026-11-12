@@ -145,7 +145,10 @@ def check_models(role: str, config_path: str | Path | None = None, *, skip_think
     """Run the full six-probe matrix and capability measurements for one configured role."""
     from mars.llm import LLM
     from mars.modelcheck import probe_role
-    return probe_role(LLM(config_path=Path(config_path) if config_path else None), role, skip_thinking)
+    llm = LLM(config_path=Path(config_path) if config_path else None)
+    if role == 'all':
+        return {name: probe_role(llm, name, skip_thinking) for name in llm.roles}
+    return probe_role(llm, role, skip_thinking)
 
 
 def inspect_project(project_root: str | Path) -> dict[str, Any]:
@@ -265,6 +268,8 @@ def _is_job(identifier: str, project_root: str | Path | None) -> bool:
 
 def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None) -> str:
     """Submit one detached task in the selected project."""
+    from mars.task_schema import parse
+    params = parse(kind, params, project_root)
     return jobs.submit(kind, params, project_root=project_root)
 
 
@@ -449,7 +454,7 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
         result.update(job_id=job["id"], task_state=job["state"], task_error=job.get("error"))
     result.update(research_state(run_id, project_root=project_root))
-    if phase == "awaiting_approval" and latest:
+    if phase == "awaiting_approval" and latest and (latest / 'ranking.json').is_file():
         result["pending_approval"] = json.loads((latest / "ranking.json").read_text(encoding="utf-8"))
     result["project_root"] = str(_scope(project_root).root)
     snapshot = run / "execution.json"
@@ -560,6 +565,10 @@ def _wake_research(run_id, project_root):
     link = path / "job_id"
     if link.is_file():
         data = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
+        deadline = time.monotonic() + 10
+        while data['state'] == 'awaiting_approval' and data.get('running') and time.monotonic() < deadline:
+            time.sleep(.05)
+            data = jobs.status(link.read_text(encoding='utf-8'), project_root=project_root)
         if data["state"] == "awaiting_approval" and not data.get("running"):
             resume(run_id, project_root=project_root)
 

@@ -6,7 +6,17 @@ import { ChartView } from './ChartView';
 import { ContractCard } from './ResearchContract';
 import { ErrorNote } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
-import { api, type Artifact } from '../api';
+import { api, type Artifact, type Task } from '../api';
+import { workbench } from '../workbench';
+import { TaskBadge, TaskFailure } from './TaskBadge';
+import { usePreparedChart } from '../usePreparedChart';
+import type { ChartSpec } from '../workbench';
+
+function ToolFigure({ id, spec }: { id: string; spec: ChartSpec }) {
+  const { data, error } = usePreparedChart(spec);
+  return <div className="stack">{error && <ErrorNote error={error} />}{data && <ChartView data={data} height={280} />}
+    <a href={`#/figures/${id}`}>{spec.title || id}</a></div>;
+}
 
 function AnalysisArtifacts({ files }: { files: string[] }) {
   const [items, setItems] = useState<Artifact[]>([]);
@@ -50,7 +60,7 @@ export function ToolOutput({ value }: { value: unknown }) {
   if (obj.artifact_dir && Array.isArray(obj.files)) return <AnalysisArtifacts files={obj.files as string[]} />;
   if ('basis' in obj && 'assumptions' in obj && 'range' in obj) return <EstimateValue value={obj as Estimate} />;
   if (obj.report_id) return <div className="actions"><a href={`#/reports/${obj.report_id}`}>{String(obj.report_id)}</a><a download href={reports.exportUrl(String(obj.report_id), String(obj.format))}>{String(obj.format)}</a></div>;
-  if (obj.id && obj.spec) return <a href={`#/figures/${obj.id}`}>{String((obj.spec as { title?: string }).title || obj.id)}</a>;
+  if (obj.id && obj.spec) return <ToolFigure key={String(obj.id)} id={String(obj.id)} spec={obj.spec as ChartSpec} />;
   if (obj.id && obj.metrics) return <article className="card"><a href={`#/experiments?id=${encodeURIComponent(String(obj.id))}`}>{String(obj.id)}</a><ToolOutput value={obj.metrics} /></article>;
   if (obj.action) {
     const args = obj.args as { text?: string; title?: string; experiments?: string[] } | undefined;
@@ -107,8 +117,17 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
   const [confirmed, setConfirmed] = useState(false);
   const [name, setName] = useState('');
   const [choices, setChoices] = useState<Record<number, string>>({});
+  const [task, setTask] = useState<Task | null>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => {
+    setTask(null);
+    if (!result?.job_id) return;
+    let active = true;
+    const load = () => workbench.job(result.job_id).then((value) => { if (active) setTask(value); }, () => {});
+    load(); const timer = window.setInterval(load, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [result?.job_id, confirmed]);
   useEffect(() => {
     if (!historyOpen) return;
     let live = true;
@@ -148,9 +167,10 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
             if (alive.current) { setResult(value); setChoices({}); }
           })}>{t('确认选择')}</button>}</>}
         {result.output && <ToolOutput value={result.output} />}
+        {task && <><TaskBadge state={task.state} error={task.error} /><TaskFailure task={task} /></>}
         {confirmed && <a href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')} →</a>}
       </>}
-      {historyOpen && <div className="stack">{history.map((record) => <div className="section-head" key={record.id}><button className="link-button" onClick={() => { setResult(record.result ? { ...record.result, job_id: record.id } : null); setExpanded(true); setConfirmed(record.command.confirmed); }}>{record.command.text}</button><a href={`#/jobs/${record.id}`}>{t(record.state)} · {t(record.current_step || '步骤')}</a></div>)}</div>}
+      {historyOpen && <div className="stack">{history.map((record) => <div className="stack" key={record.id}><div className="section-head"><button className="link-button" onClick={() => { setResult(record.result ? { ...record.result, job_id: record.id } : null); setExpanded(true); setConfirmed(record.command.confirmed); }}>{record.command.text}</button><a href={`#/jobs/${record.id}`}><TaskBadge state={record.state} error={record.error} /></a></div><TaskFailure task={record} /></div>)}</div>}
     </div>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void issue(); }}>
       <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>{t('指令记录')}</button>

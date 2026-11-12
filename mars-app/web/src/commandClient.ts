@@ -1,4 +1,4 @@
-import { projectUrl, request, type ResearchContract } from './api';
+import { projectUrl, request, type ResearchContract, type Task } from './api';
 import type { ChartData, ChartSpec } from './workbench';
 
 export interface TaskPlan {
@@ -11,7 +11,7 @@ export interface CommandResult {
   args: ResearchContract & { text?: string; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
   confirmation?: TaskPlan; figure_id?: string; data?: ChartData; output?: Record<string, unknown>;
 }
-export interface CommandRecord { id: string; command: { text: string; confirmed: boolean }; result?: CommandResult; state: string; current_step: string; completed_steps: string[]; error?: string }
+export interface CommandRecord extends Task { command: { text: string; confirmed: boolean }; result?: CommandResult }
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const commands = {
   issue: (text: string, context: Record<string, unknown>) => post<CommandResult>('/api/commands', { text, context }),

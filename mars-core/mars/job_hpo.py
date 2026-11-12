@@ -125,5 +125,6 @@ def run(spec: dict[str, Any], project: str) -> dict[str, Any]:
     result = view(path, spec)
     if not result["counts"]["complete"] and result["counts"]["fail"]:
         jobs.update(result=result)
-        raise RuntimeError("All search trials failed")
+        reason = next((trial['error'] for trial in result['trials'] if trial.get('error')), 'Evaluation failed')
+        raise RuntimeError(str(reason).splitlines()[0] + '。All search trials failed')
     return result

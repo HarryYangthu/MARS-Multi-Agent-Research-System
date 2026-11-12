@@ -147,8 +147,6 @@ def compute_summary(runs: Path) -> dict[str, Any]:
     if not runs.is_dir():
         return {"usage": usage, "recent": recent}
     for run in runs.iterdir():
-        if not artifacts.is_run_dir(run):
-            continue
         calls = run / "llm_calls.jsonl"
         if calls.is_file():
             for line in calls.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -165,6 +163,8 @@ def compute_summary(runs: Path) -> dict[str, Any]:
                         value = call.get(key)
                         if isinstance(value, int):
                             usage[key] += value
+        if not artifacts.is_run_dir(run):
+            continue
         for path in (run / "step2").glob("*/i*/record.json"):
             row = artifacts._json(path, {}) or {}
             evidence = row.get("evidence") or {}

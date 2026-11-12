@@ -96,8 +96,18 @@ def _source(source: dict, project_root, x: dict | None = None) -> dict:
             rows = [r for r in rows if _numeric(r.get(column)) and (not xfield or r.get(xfield) is not None)]
         if not rows:
             raise ValueError(f'No numeric observations for {column}')
+        join_keys = None
+        if source.get('join'):
+            fields = source['join'] if isinstance(source['join'], list) else [
+                'candidate_id', 'seed', 'budget.steps', 'conditions',
+                *sorted({key for row in rows for key in row if key.startswith('details.overrides.')})]
+            if not fields or not all(isinstance(field, str) for field in fields):
+                raise ValueError('Pairing requires configuration and seed fields')
+            keyed = {json.dumps([row.get(field) for field in fields], sort_keys=True): row for row in rows}
+            join_keys, rows = list(keyed), list(keyed.values())
         return {'x': [r[xfield] if xfield else r['id'] for r in rows], 'y': [r.get(column) for r in rows],
                 'ids': [r['id'] for r in rows], 'frontier': [r['frontier'] for r in rows],
+                **({'join_keys': join_keys} if join_keys is not None else {}),
                 **({'matrix': [[r[c] if _numeric(r.get(c)) else np.nan for c in columns] for r in rows], 'columns': columns} if columns else {})}
     eid, name = source.get('experiment'), source.get('series')
     options = manifest(eid, project_root)
@@ -167,9 +177,15 @@ def _aligned(data, other):
     if other is None:
         raise ValueError('A second source is required')
     if data.get('ids') is not None and other.get('ids') is not None:
-        lookup = dict(zip(other['ids'], other['y']))
-        indices = [i for i, eid in enumerate(data['ids']) if eid in lookup]
-        return indices, np.asarray([lookup[data['ids'][i]] for i in indices])
+        if bool(data.get('join_keys')) != bool(other.get('join_keys')):
+            raise ValueError('Both sources must use the same pairing fields')
+        keys, other_keys = data.get('join_keys', data['ids']), other.get('join_keys', other['ids'])
+        lookup = dict(zip(other_keys, zip(other['y'], other['ids'])))
+        indices = [i for i, key in enumerate(keys) if key in lookup]
+        data['other_ids'] = [lookup[key][1] if key in lookup else None for key in keys]
+        if not indices and data.get('join_keys'):
+            raise ValueError('No matched experiments for the requested configuration and seeds')
+        return indices, np.asarray([lookup[keys[i]][0] for i in indices])
     if not np.array_equal(data['x'], other['x']):
         raise ValueError('Sequence axes must match; select aligned samples explicitly')
     if data.get('fs') and other.get('fs') and data['fs'] != other['fs']:
@@ -178,7 +194,7 @@ def _aligned(data, other):
 
 
 def _slice(data, indices):
-    for field in ('x', 'y', 'ids', 'frontier', 'matrix'):
+    for field in ('x', 'y', 'ids', 'other_ids', 'join_keys', 'frontier', 'matrix'):
         if field in data:
             data[field] = np.asarray(data[field])[indices]
     return data
@@ -336,11 +352,14 @@ def prepare(spec: dict, project_root) -> dict:
     prepared = []
     for entry in spec['series']:
         raw = _source(entry['source'], project_root, spec.get('x'))
+        references = [*raw.get('ids', []), *([entry['source']['experiment']] if 'experiment' in entry['source'] else [])]
         operations = []
         for operation in entry.get('transform', []):
             op = dict(operation)
             if 'source' in op:
-                op['other'] = _source(op.pop('source'), project_root)
+                source = op.pop('source')
+                op['other'] = _source(source, project_root)
+                references.extend(op['other'].get('ids', [source['experiment']] if 'experiment' in source else []))
             operations.append(op)
         data = transform(raw, operations)
         if spec['type'] == 'heatmap' and 'z' not in data:
@@ -351,7 +370,9 @@ def prepare(spec: dict, project_root) -> dict:
             if not len(samples):
                 raise ValueError('Box plots require finite samples')
             data['box'] = np.quantile(samples, [0, .25, .5, .75, 1]).tolist()
-        prepared.append({**data, 'label': entry.get('label', ''), 'source': entry['source']})
+        references = [*data['ids'], *data.get('other_ids', [])] if 'ids' in data else references
+        prepared.append({**data, 'label': entry.get('label', ''), 'source': entry['source'],
+                         'source_experiments': sorted(set(references))})
     return {**spec, 'series': prepared}
 
 

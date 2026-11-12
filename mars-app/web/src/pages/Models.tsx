@@ -15,7 +15,7 @@ const tri = (v: unknown): Tri => (v === true ? 'true' : v === false ? 'false' : 
 const fromTri = (v: Tri): boolean | null => (v === 'true' ? true : v === 'false' ? false : null);
 const str = (v: unknown) => (v === undefined || v === null ? '' : String(v));
 
-function toRoleForm(role: ModelRole): RoleForm {
+export function toRoleForm(role: ModelRole): RoleForm {
   return {
     provider: str(role.provider), model: str(role.model), max_tokens: str(role.max_tokens), timeout: str(role.timeout),
     idle_timeout: str(role.idle_timeout), concurrency: str(role.concurrency), stream: tri(role.stream) || 'auto',
@@ -99,23 +99,14 @@ export function Models() {
   const polls = useRef<Record<string, number>>({});
 
   const load = (v: ModelsView) => {
-    const usedKeys = new Set<string>();
-    let changed = false;
-    const connections = Object.entries(v.roles).map(([name, role]) => {
-      const original = v.providers[role.provider ?? ''];
-      const key = original?.api_key_env ?? '';
-      const independentKey = usedKeys.has(key) ? `MARS_${name.toUpperCase()}_API_KEY` : key;
-      usedKeys.add(independentKey);
-      changed ||= role.provider !== name || independentKey !== key;
-      return { name, api_base: str(original?.api_base), api_key_env: independentKey, vendor: str(original?.vendor) };
-    });
     setView(v);
-    setProviders(connections);
-    setRoles(Object.fromEntries(Object.entries(v.roles).map(([name, role]) => [name, toRoleForm({ ...role, provider: name })])));
+    setProviders(Object.entries(v.providers).map(([name, provider]) => ({ name, api_base: str(provider.api_base),
+      api_key_env: str(provider.api_key_env), vendor: str(provider.vendor) })));
+    setRoles(Object.fromEntries(Object.entries(v.roles).map(([name, role]) => [name, toRoleForm(role)])));
     setFallbacks(v.fallbacks);
     setWindowMinutes(str(v.retry_window_minutes ?? 30));
     setChecks(v.checks);
-    setDirty(changed);
+    setDirty(false);
   };
 
   useEffect(() => {
@@ -163,18 +154,14 @@ export function Models() {
     setError('');
     try {
       const { id } = await api.modelsCheck(role, Boolean(skipThinking[role]));
-      const poll = async () => {
-        try {
-          const result = await api.modelsCheckStatus(id);
-          setChecks((c) => ({ ...c, [role]: result }));
-          if (result.status !== 'running') {
-            window.clearInterval(polls.current[role]);
-            if (result.report?.profile) setView((v) => v && ({ ...v, profiles: { ...v.profiles, [role]: result.report!.profile! } }));
-          }
-        } catch (e) { window.clearInterval(polls.current[role]); setError((e as Error).message); }
-      };
-      polls.current[role] = window.setInterval(poll, 3000);
-      await poll();
+      let result = await api.modelsCheckStatus(id);
+      setChecks((c) => ({ ...c, [role]: result }));
+      while (result.status === 'running') {
+        await new Promise<void>((resolve) => { polls.current[role] = window.setTimeout(resolve, 3000); });
+        result = await api.modelsCheckStatus(id);
+        setChecks((c) => ({ ...c, [role]: result }));
+      }
+      setView(await api.models());
     } catch (e) { setError((e as Error).message); }
   };
 
@@ -182,6 +169,12 @@ export function Models() {
     <div className="page-head">
       <div><h1>{t('模型连接')}</h1><p className="muted small mono">{view.path}{readOnly ? t('（只读）') : ''}</p></div>
       {!readOnly && <div className="actions">
+        <button disabled={busy || Object.values(checks).some((c) => c.status === 'running')} onClick={async () => {
+          if (dirty) { setError(t('请先保存当前的地址、模型和 Key，再测试连接。')); return; }
+          setBusy(true);
+          try { for (const role of Object.keys(roles)) await check(role); }
+          finally { setBusy(false); }
+        }}>{t('一键体检')}</button>
         {!roles.judge && <button onClick={addJudge}>{t('添加评审模型')}</button>}
         <button className="primary" disabled={busy || !dirty} onClick={save}>{t(busy ? '正在保存…' : '保存配置')}</button>
       </div>}
@@ -191,14 +184,14 @@ export function Models() {
     {(view.error || error) && <ErrorNote error={error || view.error!} />}
     {notice && <div className="alert alert-info">{notice}</div>}
     {Object.entries(roles).map(([name, form]) => {
-      const index = providers.findIndex((p) => p.name === name);
+      const index = providers.findIndex((p) => p.name === form.provider);
       const provider = providers[index];
       const key = provider?.api_key_env ?? '';
       const profile = view.profiles?.[name];
       const tier = form.tier === 'auto' ? profile?.automatic_tier : form.tier;
       return <div key={name} className="card">
         <div className="run-card-head"><h2>{name === 'coder' ? 'coding' : name}</h2>
-          <span>{tier ? t(tier === 'strong' ? '强档' : '弱档') : t('未检测')}</span>
+          <span>{tier ? t(tier === 'strong' ? '强档' : '弱档') : t('请先体检')}</span>
           {name === 'judge' && !readOnly && <button onClick={() => {
             setRoles((rs) => Object.fromEntries(Object.entries(rs).filter(([role]) => role !== 'judge')));
             setProviders((ps) => ps.filter((p) => p.name !== 'judge'));

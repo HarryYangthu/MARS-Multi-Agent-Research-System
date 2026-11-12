@@ -309,7 +309,7 @@ def jobs_stop(ctx: typer.Context, job_id: str):
 
 
 @command(models_app, 'check')
-def models_check(ctx: typer.Context, role: str = 'strong', config: Path = None):
+def models_check(ctx: typer.Context, role: str = 'all', config: Path = None):
     _confirm(ctx, {'operation': 'models check', 'role': role, 'evaluations': None, 'datasets': [], 'estimated_seconds': None, 'consumes_compute': True})
     _emit(ctx, api.check_models(role, config))
 
@@ -349,8 +349,10 @@ def evaluate(ctx: typer.Context, candidate_dir: Path, dataset: str = typer.Optio
 @command(app, 'refine')
 def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(...), run_id: str = '', auto_approve: bool = False):
     """旧名别名（保留一个版本）；提交方案完善。"""
-    _confirm(ctx, api.task_plan('refine', {'task': str(_given(ctx, task))}, project_root=ctx.obj['project_root']))
-    _emit(ctx, api.start_refine(_given(ctx, task), _given(ctx, proposal), run_id, auto_approve,
+    proposal_path = _given(ctx, proposal)
+    _confirm(ctx, api.task_plan('refine', {'task': str(_given(ctx, task)), 'proposal': proposal_path.read_text(encoding='utf-8')},
+                               project_root=ctx.obj['project_root']))
+    _emit(ctx, api.start_refine(_given(ctx, task), proposal_path, run_id, auto_approve,
                               ctx.obj['environment'], project_root=ctx.obj['project_root']))
 
 

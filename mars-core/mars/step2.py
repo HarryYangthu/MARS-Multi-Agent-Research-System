@@ -363,7 +363,8 @@ class Evolver:
             if gate.get("metric") != self.primary:
                 continue
             if "max_worse" in gate or not any(name in gate for name in ("min", "max")):
-                bounds.append(float(gate.get("acceptable", gate.get("max_worse", 0.0))))
+                scale = abs(screen['baseline_metrics'][self.primary]) if gate.get('relative') else 1
+                bounds.append(float(gate.get("acceptable", gate.get("max_worse", 0.0))) * scale)
             else:
                 for name in ("min", "max"):
                     if name in gate:
@@ -672,7 +673,12 @@ class Evolver:
     def margins(self) -> list[float]:
         baseline = self.baseline("screen")
         objectives = [g for g in contract_gates(self.targets, self.primary) if "acceptable" in g] or [{"metric": self.primary}]
-        return [max((x.get("metric_margins", {}).get(g.get("metric"), 0) for x in baseline.values()), default=0) for g in objectives]
+        def margin(gate, row):
+            value = row.get('metric_margins', {}).get(gate.get('metric'), 0)
+            if gate.get('relative'):
+                value /= max(abs(row['metrics'].get(gate['metric'], 0)), 1e-12)
+            return value
+        return [max((margin(gate, row) for row in baseline.values()), default=0) for gate in objectives]
 
     def round(self, routes: list[dict[str, Any]], number: int = 1) -> list[dict[str, Any]]:
         routes = copy.deepcopy(routes)

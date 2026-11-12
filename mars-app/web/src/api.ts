@@ -1,6 +1,6 @@
 export interface ResearchContract {
   title: string; objective: string; constraints: string[];
-  targets: { gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number }[]; checks?: Record<string, unknown>[] };
+  targets: { gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number; relative?: boolean }[]; checks?: Record<string, unknown>[] };
   budget: Record<string, unknown> & { hours?: number; evaluations?: number; tokens?: number };
   approval_mode: 'key_nodes' | 'stepwise' | 'ai_takeover' | 'key' | 'step' | 'ai';
   approval_timeout_hours?: number;
@@ -199,7 +199,7 @@ export interface RunDetail extends Omit<RunSummary, 'routes'> {
 
 export interface Candidate {
   id: string; family: string; stage: string; card: string;
-  details: { vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number }[] };
+  details: { vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number; relative?: boolean }[] };
 }
 
 export interface Followup {
@@ -526,7 +526,7 @@ export interface ModelProfile {
   context_length: number;
   context_budget_ratio: number;
   tier: 'strong' | 'weak';
-  automatic_tier: 'strong' | 'weak';
+  automatic_tier: 'strong' | 'weak' | null;
   transport?: 'stream' | 'nonstream' | null;
   available?: boolean;
   error?: string | null;

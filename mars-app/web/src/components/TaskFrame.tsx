@@ -6,13 +6,13 @@ import { useT } from '../prefs';
 import { ErrorNote, Splitter, useSplit } from './ui';
 import { CommandApproval, ToolOutput } from './CommandBar';
 import type { CommandResult } from '../commandClient';
-import { TaskBadge } from './TaskBadge';
+import { TaskBadge, TaskFailure } from './TaskBadge';
 import { taskStepLabel, taskStepRows } from '../experimentTable';
 
 export function TaskFrame({ id, children }: { id: string; children?: ReactNode }) {
   const t = useT();
   const { current } = useProjects();
-  const [task, setTask] = useState<(Task & { result?: Record<string, unknown>; command?: { confirmed: boolean } }) | null>(null);
+  const [task, setTask] = useState<(Task & { result?: Record<string, unknown>; command?: { confirmed: boolean; text?: string } }) | null>(null);
   const [rows, setRows] = useState<Experiment[]>([]);
   const [error, setError] = useState('');
   const [step, setStep] = useState('');
@@ -39,8 +39,8 @@ export function TaskFrame({ id, children }: { id: string; children?: ReactNode }
   return <div className="task-frame" style={{ gridTemplateColumns: `${left.width}px 6px minmax(280px, 1fr) 6px ${right.width}px` }}>
     <aside className="task-steps card stack"><a href="#/experiments">← {t('实验')}</a><h2>{t('步骤')}</h2>{steps.map((name) => <button className={selected === name ? 'on' : ''} key={name} onClick={() => setStep(name)}>{task?.completed_steps.includes(name) ? '✓ ' : '● '}{taskStepLabel(name, t)}</button>)}</aside>
     <Splitter dragging={left.dragging} handle={left.handle} label="侧边栏宽度" />
-    <section className="stack task-center">{children && currentStep ? children : <><div className="section-head"><h1>{String(task?.params.title || id)}</h1>{task && <TaskBadge state={task.state} />}</div>
-      {error && <ErrorNote error={error} />}{task?.error && <ErrorNote error={task.error} />}
+    <section className="stack task-center">{task && <TaskFailure task={task} />}{children && currentStep ? children : <><div className="section-head"><h1>{String(task?.params.title || id)}</h1>{task && <TaskBadge state={task.state} error={task.error} />}</div>
+      {error && <ErrorNote error={error} />}{task?.error && task.state !== 'completed' && <ErrorNote error={task.error} />}
       {task?.command && !task.command.confirmed && ['awaiting_approval', 'interrupted'].includes(task.state) && task.result && !current?.demo
         ? <CommandApproval key={id} id={id} result={task.result as unknown as CommandResult} onDone={() => workbench.job(id).then(setTask, (e: Error) => setError(e.message))} />
         : task?.result && (['tool', 'analyze'].includes(task.kind) || 'action' in task.result) && <ToolOutput value={task.result} />}

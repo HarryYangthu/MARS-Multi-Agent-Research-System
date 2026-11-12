@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, TypeVar
 
 import yaml
@@ -30,6 +31,13 @@ class ModelStopped(InterruptedError):
 
 class ModelUnavailable(RuntimeError):
     pass
+
+
+class ModelReplyError(RuntimeError):
+    """A complete transport response whose answer needs a bounded output repair."""
+    def __init__(self, message: str, response: dict | None = None):
+        super().__init__(message)
+        self.response = response or {}
 
 
 def read_env_files(paths: list[Path]) -> dict[str, str]:
@@ -70,10 +78,15 @@ def thinking_params(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def extract_json(text: str) -> Any:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object found in model output")
-    return json.loads(text[start:end + 1])
+    decoder = json.JSONDecoder()
+    text = strip_thinking(text)
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _ = decoder.raw_decode(text[match.start():])
+            return value
+        except ValueError:
+            continue
+    raise ValueError("模型回复缺少完整的 JSON 对象")
 
 
 def safe_error(error: object, spec: dict[str, Any]) -> str:
@@ -111,7 +124,7 @@ def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream:
         choice = data["choices"][0]
         message = choice["message"]
         if choice.get("finish_reason") in ("length", "content_filter") and not allow_incomplete:
-            raise RuntimeError(f"incomplete model reply: finish_reason={choice['finish_reason']}")
+            raise ModelReplyError(f"incomplete model reply: finish_reason={choice['finish_reason']}", data)
         if not (message.get("content") or message.get("tool_calls") or
                 (allow_incomplete and (message.get("reasoning_content") or message.get("reasoning")))):
             raise ValueError("empty model output")
@@ -185,6 +198,19 @@ class LLM:
     def context_budget(self, role: str) -> int:
         return context_budget(self.profile(role))
 
+    @contextmanager
+    def output_repair(self, role: str):
+        """Retry invalid structured output without a provider's optional JSON-mode rewriting."""
+        previous = getattr(self._local, 'prompt_json', False)
+        self._local.prompt_json = True
+        try:
+            yield
+            if self.roles[role].get('json_mode', True) and self.profile(role).get('json_mode') is not False:
+                self.profiles.update(self.roles[role], {'json_mode': False})
+                self._event('json_mode_changed', role=role, json_mode=False)
+        finally:
+            self._local.prompt_json = previous
+
     @property
     def waiting_seconds(self) -> float:
         with self._state_lock:
@@ -256,7 +282,10 @@ class LLM:
                   **params: Any) -> tuple[dict[str, Any], float | None, float]:
         spec = self.deployment(role)
         started = time.monotonic()
-        if not spec.get("json_mode", True):
+        profile = self.profile(role)
+        params['max_tokens'] = min(int(params.get('max_tokens') or spec.get('max_tokens', 4096)),
+                                  max(1, profile['context_length'] - self.context_budget(role)))
+        if not spec.get("json_mode", True) or profile.get('json_mode') is False or getattr(self._local, 'prompt_json', False):
             params.pop("response_format", None)
         streaming = self.transport(role, timeout_seconds=timeout_seconds)
         if timeout_seconds is not None:
@@ -307,6 +336,8 @@ class LLM:
             except ModelStopped:
                 raise
             except ModelUnavailable:
+                raise
+            except ModelReplyError:
                 raise
             except Exception as error:
                 self._event("model_retry", role=role, tag=tag, attempt=attempt,
@@ -385,6 +416,10 @@ class LLM:
                         window_minutes=self.retry_window_minutes if current == role else 0, **params)
                 except ModelStopped:
                     raise
+                except ModelReplyError as error:
+                    self._log({'ts': time.time(), 'tag': tag, 'role': current, 'model': self.roles[current]['model'],
+                               'ok': False, 'error': self._error(current, error), **token_usage(error.response.get('usage'))})
+                    raise
                 except Exception as error:
                     self._log({"ts": time.time(), "tag": tag, "role": current, "ok": False,
                                "model": self.roles[current]["model"], "error": self._error(current, error)})
@@ -427,18 +462,27 @@ class LLM:
         return self._structured(role, messages, schema, tag=tag, repairs=repairs)
 
     def _structured(self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str, repairs: int) -> Schema:
-        instruction = ("只输出一个 JSON 对象，不要输出其他文字。JSON 必须符合下面的 JSON Schema：\n"
+        instruction = ("只输出一个 JSON 对象，不要输出其他文字。思考与字段表述保持简洁，优先完成所有必填字段。JSON 必须符合下面的 JSON Schema：\n"
                        + json.dumps(schema.model_json_schema(), ensure_ascii=False))
         messages = [*messages, {"role": "user", "content": instruction}]
-        content = self.text(role, messages, json_mode=True, tag=tag)
+        output_limit = int(self.roles[role].get('max_tokens', 4096))
         for attempt in range(repairs + 1):
+            content = ''
             try:
-                return schema.model_validate(extract_json(content))
+                with self.output_repair(role) if attempt else nullcontext():
+                    content = self.text(role, messages, json_mode=True, tag=tag if attempt == 0 else tag + ':repair',
+                                        max_tokens=output_limit)
+                    return schema.model_validate(extract_json(content))
+            except ModelReplyError as error:
+                failure = error
             except (ValueError, ValidationError) as error:
-                if attempt == repairs:
-                    raise RuntimeError(f"{tag}: 模型输出在 {repairs} 次修复后仍不符合格式：{error}") from error
-                messages = [*messages, {"role": "assistant", "content": content},
-                            {"role": "user", "content": f"上面的输出不符合要求：{str(error)[:1500]}\n"
-                             "思考请简洁（输出长度有上限，过长的思考会截断正文），只输出修正后的完整 JSON。"}]
-                content = self.text(role, messages, json_mode=True, tag=tag + ":repair")
+                if not content:
+                    raise
+                failure = error
+            if attempt == repairs:
+                raise RuntimeError(f"{tag}: 模型输出在 {repairs} 次修复后仍不符合格式：{failure}") from failure
+            output_limit = min(max(8192, output_limit * 2), max(1024, self.profile(role)['context_length'] - self.context_budget(role)))
+            messages = [*messages, *([{"role": "assistant", "content": content}] if content else []),
+                        {"role": "user", "content": f"上面的输出不符合要求：{str(failure)[:1500]}\n"
+                         "思考请简洁（输出长度有上限，过长的思考会截断正文），只输出修正后的完整 JSON。"}]
         raise AssertionError("unreachable")

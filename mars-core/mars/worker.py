@@ -44,7 +44,8 @@ def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
     result = {"implementation": implementation, "results": {}, "metrics": kernel.metrics}
     jobs.update(result=result)
     if not implementation.get("ok"):
-        raise RuntimeError("Implementation checks failed")
+        reason = next((turn['error'] for turn in reversed(implementation.get('turns', [])) if turn.get('error')), 'Implementation checks failed')
+        raise RuntimeError(str(reason).splitlines()[0])
     if params.get("implementation_only"):
         return result
     kernel.ensure_base()
@@ -57,7 +58,7 @@ def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
                 request = {"candidate_dir": directory, "dataset": dataset, "steps": int(params["steps"]),
                            "seed": int(seed), "baseline": role == "baseline", "details": True,
                            "environment": params.get("environment")}
-                evaluation = jobs.step(name, lambda: params.get("legacy_results", {}).get(dataset, {}).get(role)
+                evaluation = jobs.step(name, lambda: (params.get("legacy_results") or {}).get(dataset, {}).get(role)
                                        or jobs.evaluate_step(name, request, project))
                 evaluation = jobs.archive_evaluation(name, evaluation, request, project)
                 pair[role] = evaluation
@@ -73,20 +74,23 @@ def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
 
 def batch(params: dict[str, Any], project: str) -> dict[str, Any]:
     # The matrix UI can supply explicit cells, or datasets × configs × seeds.
+    from mars.task_schema import parse
+    params = parse('batch', params, project, resolve=True)
     cells = params.get("cells")
     if cells is None:
-        cells = [{**config, "dataset": dataset, "seed": seed, "steps": params.get("steps", 0)}
+        cells = [{"steps": params.get("steps", 0), **config, "dataset": dataset, "seed": seed}
                  for config in params["configs"] for dataset in params["datasets"] for seed in params.get("seeds", [2026])]
     results = []
     for index, cell in enumerate(cells):
         name = f"cell/{index}"
-        request = {**cell, "stage": name}
+        request = {"environment": params.get("environment"), **cell, "stage": name}
         value = jobs.step(name, lambda: jobs.evaluate_step(name, request, project))
         value = jobs.archive_evaluation(name, value, request, project)
         results.append(value)
         jobs.update(result={"cells": results})
     if any(not value.get("ok") for value in results):
-        raise RuntimeError("One or more batch evaluations failed")
+        reason = next((str(value.get('error') or 'Evaluation failed').splitlines()[0] for value in results if not value.get('ok')))
+        raise RuntimeError("One or more batch evaluations failed: " + reason)
     return {"cells": results}
 
 
@@ -155,7 +159,9 @@ def execute(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _execute(data: dict[str, Any]) -> dict[str, Any]:
-    params, project, kind = data["params"], data["project_root"], data["kind"]
+    from mars.task_schema import parse
+    project, kind = data["project_root"], data["kind"]
+    params = parse(kind, data["params"], project, resolve=True)
     if kind in ("research", "refine", "survey"):
         return research(params, project, kind)
     if kind == "verify":

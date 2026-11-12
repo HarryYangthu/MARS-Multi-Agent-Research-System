@@ -1,5 +1,8 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '一键体检': 'Check all roles',
+  '请先体检': 'Run model checks',
+  '系统通知': 'System notifications',
   '操作': 'Action',
   '实测': 'Measured',
   '解析指令': 'Interpret command',

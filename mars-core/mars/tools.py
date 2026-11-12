@@ -38,7 +38,10 @@ def arguments(parameters: dict[str, Any], args: dict[str, Any]) -> dict[str, Any
     try:
         validators.validator_for(parameters)(parameters).validate(result)
     except ValidationError as error:
-        raise ValueError(f'工具参数无效：{error.message}') from None
+        path = '.'.join(map(str, error.absolute_path))
+        allowed = sorted(error.schema.get('properties', {})) if isinstance(error.schema, dict) and error.validator == 'additionalProperties' else []
+        hint = f'。可用字段 {allowed}' if allowed else ''
+        raise ValueError(f'工具参数无效（{path or "参数"}）：{error.message}{hint}') from None
     return result
 
 
@@ -136,7 +139,13 @@ class Registry:
         if name not in self.tools:
             raise ValueError(f'工具未登记：{name}')
         tool = self.tools[name]
-        return tool.execute(arguments(tool.parameters, args))
+        if name in ('plot', 'report') and isinstance(args, dict) and isinstance(args.get('out_path'), str):
+            self.scope.path(args['out_path'])
+        args = arguments(tool.parameters, args)
+        if name in ('batch', 'hpo', 'evaluate'):
+            from mars.task_schema import evaluation, parse
+            args = evaluation(args, self.scope.root, resolve=True) if name == 'evaluate' else parse(name, args, self.scope.root, resolve=True)
+        return tool.execute(args)
 
     def __enter__(self) -> 'Registry':
         from mars.mcp_tools import Connection, event, server_specs
@@ -207,6 +216,7 @@ class Registry:
         return {'result': result, 'artifact_dir': output.relative_to(self.scope.root).as_posix(), 'log_path': str(log)}
 
     def _builtins(self) -> None:
+        from mars.task_schema import BATCH, EVALUATION, HPO
         string, obj = {'type': 'string'}, {'type': 'object'}
         strings = {'type': 'array', 'items': string}
         integer = lambda default, minimum=0: {'type': 'integer', 'minimum': minimum, 'default': default}
@@ -217,19 +227,9 @@ class Registry:
         add('read_pdf', '读取项目 PDF 或已检索来源的正文。', {**schema({'path': string, 'source': obj,
             'max_chars': {'type': 'integer', 'minimum': 1}, 'cache_dir': string}), 'oneOf': [{'required': ['path']}, {'required': ['source']}]},
             False, 'mars.research.Library.fetch', self._read)
-        add('evaluate', '按项目声明评测一个已提交的候选。', schema({'candidate_dir': string, 'dataset': string,
-            'steps': integer(0), 'seed': integer(2026), 'baseline': {'type': 'boolean', 'default': False},
-            'overrides': obj, 'details': {'type': 'boolean'}, 'environment': {'enum': ['local', 'remote']}},
-            ('candidate_dir', 'dataset')), True, 'mars.api.evaluate', self._evaluate)
-        batch = schema({'cells': {'type': 'array', 'items': obj, 'minItems': 1}, 'configs': {'type': 'array', 'items': obj, 'minItems': 1},
-            'datasets': {**strings, 'minItems': 1}, 'seeds': {'type': 'array', 'items': {'type': 'integer'}, 'minItems': 1},
-            'steps': integer(0)})
-        batch['oneOf'] = [{'required': ['cells']}, {'required': ['configs', 'datasets']}]
-        add('batch', '运行配置、数据集和种子组成的批量评测。', batch, True, 'mars.worker.batch')
-        add('hpo', '按项目搜索空间运行超参数寻优。', schema({'target': schema({'kind': {'enum': ['baseline', 'candidate']},
-            'dir': string}, ('kind', 'dir')), 'datasets': {**strings, 'minItems': 1}, 'steps': integer(0), 'seed': integer(2026),
-            'n_trials': integer(1, 1), 'parallel': integer(1, 1), 'metric': string, 'direction': {'enum': ['minimize', 'maximize']},
-            'title': string, 'params': {'type': 'array', 'items': obj, 'minItems': 1}}, ('target', 'datasets', 'metric', 'params')), True, 'mars.job_hpo.run')
+        add('evaluate', '按项目声明评测基线或已提交的候选。', EVALUATION, True, 'mars.api.evaluate', self._evaluate)
+        add('batch', '运行配置、数据集和种子组成的批量评测。', BATCH, True, 'mars.worker.batch')
+        add('hpo', '按项目搜索空间运行超参数寻优。', HPO, True, 'mars.job_hpo.run')
         filters = schema({key: string for key in ('id', 'source', 'task_id', 'candidate_id', 'dataset', 'status', 'conditions')})
         add('experiments', '按实验档案字段查询本项目的实测和外部记录。', schema({'filters': {**filters, 'default': {}},
             'limit': {**integer(500, 1), 'maximum': 10000}, 'offset': integer(0)}), False, 'mars.store.Store.rows', self._experiments)
@@ -237,13 +237,17 @@ class Registry:
             False, 'mars.knowledge.KnowledgeBase.search', self._knowledge)
         add('plot', '按图表描述渲染项目图像。', schema({'spec': obj, 'out_path': string}, ('spec',)),
             False, 'mars.figures.render', self._plot)
-        add('correlate', '按描述分析实验列或原始序列的相关性。', schema({'spec': {**obj, 'description':
-            '{columns:[实验表列名], filters:{}} 或 {sources:[{experiment:id,series:name},...]}，至少两个量。'}}, ('spec',)), False, 'mars.figures.correlate', self._correlate)
+        correlation = schema({'columns': {**strings, 'minItems': 2},
+            'sources': {'type': 'array', 'items': obj, 'minItems': 2}, 'filters': obj})
+        correlation['anyOf'] = [{'required': ['columns']}, {'required': ['sources']}]
+        add('correlate', '分析两列或原始序列的相关性。跨数据集可用 sources=[{table:列名,filter:{dataset:名称},join:true},...] 按配置与种子配对。',
+            schema({'spec': correlation}, ('spec',)), False, 'mars.figures.correlate', self._correlate)
         add('analysis_script', '在只读 runs 数据的沙箱执行 Python 分析，保存脚本、图片、数据及可选派生列。',
             schema({'script': {**string, 'minLength': 1}, 'experiments': {**strings, 'minItems': 1, 'uniqueItems': True}},
                    ('script', 'experiments')), False, 'mars.tools.Registry._analysis', self._analysis)
-        add('report', '按来源块生成项目报告。', schema({'spec': {**obj, 'description':
-            '{title,blocks:[{type:text,text}|{type:figure,figure:已保存图表id}|{type:table,query:{filters:{}},columns:[]}|{type:number,experiment:id,metric:指标名}],template?:templates/文件名}。'}, 'out_path': string}, ('spec', 'out_path')),
+        add('report', '生成 Markdown(md)、Word(docx)、PowerPoint(pptx)、Excel(xlsx)报告，格式由 out_path 后缀决定。', schema({'spec': {**obj, 'description':
+            '{title,blocks:[{type:text,text}|{type:figure,figure:已保存图表id}|{type:table,query:{filters:{}},columns:[]}|{type:number,experiment:id,metric:指标名}],template?:templates/文件名}。'},
+            'out_path': {**string, 'pattern': r'\.(md|docx|pptx|xlsx)$'}}, ('spec', 'out_path')),
             False, 'mars.report.generate', self._report)
 
     def _report(self, args: dict) -> dict:
@@ -313,7 +317,10 @@ runpy.run_path("analysis.py", init_globals={{
                 jobs._terminate(process.pid, force=True)
                 process.wait()
         if process.returncode:
-            raise RuntimeError(f'分析脚本退出码 {process.returncode}：{output / "log.txt"}')
+            failure = (output / 'log.txt').read_text(encoding='utf-8')[:500]
+            if 'sandbox_apply' in failure or 'Operation not permitted' in failure:
+                raise RuntimeError(f'分析脚本的系统沙箱不可用，请在允许启动沙箱的环境重试。日志：{output / "log.txt"}')
+            raise RuntimeError(f'分析脚本执行失败（退出码 {process.returncode}）：{failure.splitlines()[-1:] or "无错误输出"}。日志：{output / "log.txt"}')
         files = [p for p in output.rglob('*') if p.is_file()]
         if any(p.is_symlink() or not p.resolve().is_relative_to(output) for p in output.rglob('*')):
             raise ValueError('分析产物不能包含链接或越界路径')

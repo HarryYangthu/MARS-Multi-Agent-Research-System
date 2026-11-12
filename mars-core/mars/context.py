@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
+import hashlib
+import os
+import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +30,33 @@ def dump(value: Any) -> str:
 def tokens(text: str) -> int:
     # A byte upper bound avoids downloading tokenizers and undercounting mixed-language prompts.
     return len(text.encode("utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _encoding():
+    """Reuse a verified local vocabulary without downloading resources on an offline installation."""
+    cache_dir = os.environ.get('TIKTOKEN_CACHE_DIR', os.environ.get('DATA_GYM_CACHE_DIR', str(Path(tempfile.gettempdir()) / 'data-gym-cache')))
+    if not cache_dir:
+        return None
+    url = 'https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken'
+    path = Path(cache_dir) / hashlib.sha1(url.encode()).hexdigest()
+    expected = '223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7'
+    try:
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            return None
+        import tiktoken  # supplied by the existing model-client dependency
+        return tiktoken.get_encoding('cl100k_base')
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+def call_tokens(text: str) -> int:
+    if tokens(text) > 65536:
+        return tokens(text)
+    encoding = _encoding()
+    estimate = len(encoding.encode(text, disallowed_special=())) if encoding else sum(
+        (len(piece.encode('utf-8')) + 1) // 2 for piece in re.findall(r'[A-Za-z0-9_]+|[^\s]', text))
+    return max(estimate, (tokens(text) + 2) // 3)
 
 
 @dataclass(frozen=True)
@@ -50,10 +82,10 @@ class Entry:
         return f"[{LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
 
 
-def assemble(entries: list[Entry], budget: int, *, query: str = "", family: str = "", reserve: int = 0) -> dict:
+def assemble(entries: list[Entry], budget: int, *, query: str = "", family: str = "", reserve: int = 0, measure=tokens) -> dict:
     """Reserve all fixed entries first; rank optional entries, then downgrade full → card → index."""
     if budget < 1 or reserve < 0 or reserve > budget:
-        raise ValueError("当前调用超过模型上下文预算")
+        raise ValueError("当前指令或输出格式超过模型上下文预算，请缩短指令或必带 Skill，或体检并配置更大上下文的模型")
     if len({e.id for e in entries}) != len(entries) or any(e.kind not in KINDS for e in entries):
         raise ValueError("上下文条目类型或 ID 无效")
     kb = KnowledgeBase([], [{"source": e.id, "title": e.id, "text": e.full} for e in entries])
@@ -63,18 +95,18 @@ def assemble(entries: list[Entry], budget: int, *, query: str = "", family: str 
     optional = sorted((e for e in entries if e not in fixed), key=lambda e: (
         0 if e.kind == "failed_attempt" and e.family == family and family else 1,
         -scores.get(e.id, 0) * e.strength * e.recency, e.id))
-    minimum = sum(tokens(e.render(e.forms()[-1][1])) for e in fixed)
+    minimum = sum(measure(e.render(e.forms()[-1][1])) for e in fixed)
     if reserve + minimum > budget:
         raise ValueError("固定上下文超过模型预算；请缩短约定、批注或必带 Skill")
     used, selected, dropped, text = reserve, [], [], []
     for e in [*fixed, *optional]:
         is_fixed = e in fixed
         if is_fixed:
-            minimum -= tokens(e.render(e.forms()[-1][1]))
+            minimum -= measure(e.render(e.forms()[-1][1]))
         available = budget - used - minimum
         for precision, value in e.forms():
             rendered = e.render(value)
-            cost = tokens(rendered)
+            cost = measure(rendered)
             if cost <= available:
                 selected.append({"id": e.id, "kind": e.kind, "precision": precision, "tokens": cost,
                                  "source": e.source, "score": round(scores.get(e.id, 0) * e.strength * e.recency, 6)})
@@ -175,6 +207,31 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
     return entries
 
 
+def _sections(messages, directory, root):
+    """Move bulky evidence panels into the same deterministic precision ladder as project material."""
+    packed, entries = [], []
+    for number, message in enumerate(messages):
+        content = message.get('content')
+        if not isinstance(content, str):
+            packed.append(message)
+            continue
+        parts = re.split(r'(?m)^(#{1,6} [^\n]+\n)', content)
+        for index in range(1, len(parts), 2):
+            heading, body = parts[index], parts[index + 1]
+            if tokens(body) < 256 or any(word in heading.casefold() for word in (
+                    '要求', '任务', '指令', '用户', 'schema', 'requirements', 'instructions', 'task', 'user')):
+                continue
+            path = directory / 'context/raw' / (digest(body) + '.md')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding='utf-8')
+            identity = f'call-section-{number}-{index}'
+            entries.append(Entry(identity, 'current_evidence', body, card=body[:240], index=heading.strip(),
+                                 source=str(path.relative_to(root)), strength=3))
+            parts[index + 1] = f'见上下文条目 {identity}。\n'
+        packed.append({**message, 'content': ''.join(parts)})
+    return packed, entries
+
+
 def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *,
                  requested_role: str | None = None) -> tuple[list[dict], str]:
     """Final packing happens after schema instructions are attached, on every actual model call."""
@@ -202,8 +259,13 @@ def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *
     if not coding and not request.get("fixed_only"):
         entries.extend(request.get("entries", []))
     budget = llm.context_budget(role)
-    reserve = sum(tokens(dump(m)) + 16 for m in messages) + tokens(dump(params)) + 32
-    result = assemble(entries, budget, query=query, family=family, reserve=reserve)
+    reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
+    if run is not None and not coding and reserve > budget - 256:
+        messages, panels = _sections(messages, directory, root)
+        entries.extend(panels)
+        reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
+    result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=call_tokens)
+    result['accounting'] = 'local_token_estimate_with_utf8_floor'
     # Keep JSON schema last (and native tool protocol messages in their original order).
     packed = list(messages)
     if result["text"]:

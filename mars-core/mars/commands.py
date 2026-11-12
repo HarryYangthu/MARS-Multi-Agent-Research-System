@@ -17,7 +17,8 @@ def plan(kind: str, params: dict, project_root) -> dict:
     """Estimate from measured project history only; missing durations remain unknown."""
     if kind not in jobs.KINDS or not isinstance(params, dict):
         raise ValueError('无效的任务计划')
-    params = copy.deepcopy(params)
+    from mars.task_schema import parse
+    params = parse(kind, params, project_root)
     compute, operation, counted = True, kind, params
     if kind in {'tool', 'analyze'}:
         with Registry(project_root) as registry:
@@ -125,7 +126,7 @@ def issue(project_root, text: str, context: dict | None = None) -> dict:
             card = plan(response['args']['kind'], response['args']['params'], root)
             response['confirmation'] = card
             command['response'] = copy.deepcopy(response)
-            params = {**card['params'], 'title': card['params'].get('title', text)}
+            params = {**card['params'], 'title': text.strip()}
             if card['kind'] in {'research', 'verify', 'survey', 'refine'}:
                 params.setdefault('run_id', f"{card['kind']}-{job_id[4:]}")
             _record(root, job_id, kind=card['kind'], params=params, result=response, command=command,

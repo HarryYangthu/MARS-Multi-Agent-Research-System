@@ -11,12 +11,12 @@ export function researchBudgetValue(budget: Record<string, unknown> | undefined,
   return typeof value === 'number' && Number.isFinite(value) ? value : 1;
 }
 
-function ChangeInput({ value, onChange }: { value: number | undefined; onChange: (value: number | undefined) => void }) {
+function ChangeInput({ value, onChange, relative }: { value: number | undefined; onChange: (value: number | undefined) => void; relative?: boolean }) {
   const t = useT();
   const sign = value !== undefined && (value < 0 || Object.is(value, -0)) ? -1 : 1;
   return <span className="margin-input"><select aria-label={t('改善或劣化')} value={sign} onChange={(e) => onChange(Number(e.target.value) * Math.abs(value ?? 0))}>
     <option value={-1}>{t('至少要求改善')}</option><option value={1}>{t('最多允许劣化')}</option></select>
-    <input type="number" min={0} step="any" value={value === undefined ? '' : Math.abs(value)} onChange={(e) => onChange(e.target.value === '' ? undefined : sign * Math.abs(Number(e.target.value)))} /></span>;
+    <input type="number" min={0} step="any" value={value === undefined ? '' : Math.abs(value) * (relative ? 100 : 1)} onChange={(e) => onChange(e.target.value === '' ? undefined : sign * Math.abs(Number(e.target.value)) / (relative ? 100 : 1))} />{relative && '%'}</span>;
 }
 
 export function ResearchForm() {
@@ -83,8 +83,8 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
       return <div className="target-grid" key={i}>
         <label>{t('指标或检查字段')}<input value={g.metric ?? `${g.check}.${g.field}`} onChange={(e) => updateGate(i, g.check ? { metric: undefined, check: e.target.value.split('.')[0], field: e.target.value.split('.').slice(1).join('.') } : { metric: e.target.value })} /></label>
         <label>{t('方向')}<select value={g.direction ?? (bound === 'min' ? 'higher' : 'lower')} onChange={(e) => updateGate(i, { direction: e.target.value as 'lower' | 'higher' })}><option value="lower">{t('越低越好')}</option><option value="higher">{t('越高越好')}</option></select></label>
-        <label>{t('期望值')}{bound === 'max_worse' ? <ChangeInput value={g.max_worse} onChange={(value) => updateGate(i, { max_worse: value })} /> : <input type="number" step="any" value={g[bound] ?? 0} onChange={(e) => updateGate(i, { [bound]: Number(e.target.value) })} />}</label>
-        <label>{t('可接受值')}{bound === 'max_worse' ? <ChangeInput value={g.acceptable} onChange={(value) => updateGate(i, { acceptable: value })} /> : <input type="number" step="any" value={g.acceptable ?? ''} onChange={(e) => updateGate(i, { acceptable: e.target.value === '' ? undefined : Number(e.target.value) })} />}</label>
+        <label>{t('期望值')}{bound === 'max_worse' ? <ChangeInput relative={g.relative} value={g.max_worse} onChange={(value) => updateGate(i, { max_worse: value })} /> : <input type="number" step="any" value={g[bound] ?? 0} onChange={(e) => updateGate(i, { [bound]: Number(e.target.value) })} />}</label>
+        <label>{t('可接受值')}{bound === 'max_worse' ? <ChangeInput relative={g.relative} value={g.acceptable} onChange={(value) => updateGate(i, { acceptable: value })} /> : <input type="number" step="any" value={g.acceptable ?? ''} onChange={(e) => updateGate(i, { acceptable: e.target.value === '' ? undefined : Number(e.target.value) })} />}</label>
         <button type="button" onClick={() => patch({ targets: { ...contract.targets, gates: gates.filter((_, n) => n !== i) } })}>{t('移除门槛')}</button>
       </div>;
     })}

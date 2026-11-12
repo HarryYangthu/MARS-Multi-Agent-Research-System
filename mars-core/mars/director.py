@@ -5,6 +5,7 @@ import copy
 import json
 import math
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,7 +17,7 @@ from mars.llm import LLM
 from mars.osutil import lock, unlock
 from mars.project import RUN_ID, Scope
 from mars.store import Store
-from mars.tools import catalog
+from mars.tools import arguments, catalog, schema as object_schema
 
 ACTIONS = ("research", "task", "figure", "answer")
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
@@ -25,16 +26,58 @@ TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence",
 DEFAULT_BUDGET = {"proposers": 3, "routes": 2, "research_sources": 6, "debate_rounds": 2, "repair_turns": 2,
                   "codingagent_minutes": 10, "max_iterations_per_route": 10, "max_step1_rounds": 3,
                   "screen": {"steps": 500, "seeds": [1, 2, 3], "margin_floor": 0}, "verify": {"steps": 0, "seed": 1}}
+GATE_SCHEMA = object_schema({**{key: {'type': 'string', 'minLength': 1} for key in ('metric', 'check', 'field')},
+    **{key: {'type': 'number'} for key in ('max_worse', 'max', 'min', 'baseline')},
+    'acceptable': {'type': ['number', 'null', 'string'], 'description': '有限数值，未指定时留 null'},
+    'goal': {'type': 'boolean'}, 'relative': {'type': 'boolean'}, 'stop': {'type': 'boolean'},
+    'direction': {'enum': ['lower', 'higher']}})
+GATE_SCHEMA['allOf'] = [{'anyOf': [{'required': ['metric']}, {'required': ['check', 'field']}]},
+                       {'anyOf': [{'required': [key]} for key in ('max_worse', 'max', 'min')]}]
+CONTRACT_SCHEMA = {**object_schema({'title': {'type': 'string'}, 'objective': {'type': 'string', 'minLength': 1},
+    'constraints': {'type': 'array', 'items': {'type': 'string'}},
+    'targets': {**object_schema({'gates': {'type': 'array', 'minItems': 1, 'items': GATE_SCHEMA},
+        'checks': {'type': 'array', 'items': GATE_SCHEMA}, 'datasets': {'type': 'array', 'items': {'type': 'string'}}}, ('gates',))},
+    'budget': object_schema({key: {'type': ['object', 'null']} if key == 'prequick' else
+        {'type': 'object'} if key in ('screen', 'verify') else {'type': 'number'}
+        for key in [*DEFAULT_BUDGET, 'prequick', 'hours', 'evaluations', 'tokens', 'max_rounds', 'max_families']}),
+    'approval_mode': {'enum': list(APPROVAL_MODES)}, 'human_approval': {'type': 'boolean'},
+    'approval_timeout_hours': {'type': 'number'}, 'skills': {'type': 'array', 'items': {'type': 'string'}}},
+    ('objective', 'targets')), 'additionalProperties': True}
+TASK_RESULT_SCHEMA = object_schema({'kind': {'enum': sorted(KINDS)}, 'params': {'type': 'object'}}, ('kind', 'params'))
+TASK_SHAPE = {'if': {'properties': {'action': {'const': 'task'}}}, 'then': {'properties': {'args': TASK_RESULT_SCHEMA}}}
+RESULT_SHAPES = {'allOf': [{'if': {'properties': {'action': {'const': 'research'}}},
+                          'then': {'properties': {'args': CONTRACT_SCHEMA}}}, TASK_SHAPE]}
 
 
 class Result(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=RESULT_SHAPES)
     action: Literal["research", "task", "figure", "answer"]
     args: dict[str, Any]
 
 
 def finite(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
+    """Give the director complete extrema with measured configuration references, even outside its recent window."""
+    result = []
+    measured = [row for row in rows if row['status'] == 'completed' and not row['external_import']]
+    def reference(row, column):
+        return {'id': row['id'], 'value': row[column], 'seed': row.get('seed'), 'steps': row.get('budget.steps'),
+                'conditions': row.get('conditions'),
+                'overrides': {key.removeprefix('details.overrides.'): value for key, value in row.items()
+                              if key.startswith('details.overrides.')}}
+    for dataset in sorted({row['dataset'] for row in measured}):
+        group = [row for row in measured if row['dataset'] == dataset]
+        columns = sorted({key for row in group for key in row if key.startswith('metrics.') and finite(row[key])})
+        for column in columns:
+            values = [row for row in group if finite(row.get(column))]
+            result.append({'dataset': dataset, 'metric': column,
+                           'label': fields.get(column.removeprefix('metrics.'), {}).get('label', column), 'count': len(values),
+                           'min': reference(min(values, key=lambda row: row[column]), column),
+                           'max': reference(max(values, key=lambda row: row[column]), column)})
+    return result
 
 
 def declaration(root: Path) -> dict:
@@ -44,7 +87,7 @@ def declaration(root: Path) -> dict:
 
 def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dict:
     """Use the existing gate convention: max_worse is the signed gap from the baseline (zero)."""
-    spec = copy.deepcopy(args)
+    spec = arguments(CONTRACT_SCHEMA, args)
     if not isinstance(spec.get("objective"), str) or not spec["objective"].strip():
         raise ValueError("研究目标不能为空")
     spec.setdefault("title", spec["objective"].splitlines()[0])
@@ -68,15 +111,17 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
                 gate.update(check=check, field=name[len(check) + 1:])
         check_field = bool(gate.get("check") in checks and gate.get("field"))
         if name not in fields and not check_field and not any(name.startswith(k + ".") for k in checks):
-            raise ValueError(f"未知指标或检查字段：{name}")
+            raise ValueError(f"未知指标或检查字段：{name}；可用指标 {sorted(fields)}，检查 {sorted(checks)}，检查约束写 check 和 field")
         key = next((k for k in ("max_worse", "max", "min") if k in gate), None)
         if key is None or not finite(gate[key]):
             raise ValueError("目标需要有限的 max_worse、max 或 min")
+        if 'relative' in gate and (type(gate['relative']) is not bool or gate['relative'] and (key != 'max_worse' or name not in fields)):
+            raise ValueError('百分比目标需要 metric、max_worse 和 relative=true')
         direction = gate.setdefault("direction", fields.get(name, {}).get("better", "higher" if key == "min" else "lower"))
         if direction not in ("lower", "higher"):
             raise ValueError("目标方向无效")
         if gate.get("goal", default_goals or "acceptable" in gate):
-            if gate.get("acceptable") is None:
+            if gate.get("acceptable") in (None, ''):
                 if key == "max_worse":
                     baseline = 0.0
                 else:
@@ -95,6 +140,9 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     budget = spec.get("budget") or {}
     if not isinstance(budget, dict):
         raise ValueError("预算必须是映射")
+    unknown = set(budget) - set(DEFAULT_BUDGET) - {'hours', 'evaluations', 'tokens', 'max_families', 'max_rounds', 'prequick'}
+    if unknown:
+        raise ValueError(f'未知预算字段 {sorted(unknown)}；评测次数使用 evaluations，时长使用 hours，Token 使用 tokens')
     template = root / "tasks/research.yaml"
     base = (yaml.safe_load(template.read_text()) or {}).get("budget", {}) if template.is_file() else {}
     limits = {k: v for k, v in budget.items() if k in ("hours", "evaluations", "tokens") and v is not None}
@@ -115,13 +163,14 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     return spec
 
 
-def validate_result(root: Path, value: Result) -> dict:
+def validate_result(root: Path, value: Result, registry=None) -> dict:
     args = value.args
     if value.action == "research":
         args = contract_draft(root, args)
     elif value.action == "task":
-        if set(args) != {"kind", "params"} or args["kind"] not in KINDS or not isinstance(args["params"], dict):
-            raise ValueError("任务计划需要 kind 和 params")
+        arguments(TASK_RESULT_SCHEMA, args)
+        from mars.task_schema import parse
+        parse(args['kind'], args['params'], root, registry=registry)
     elif value.action == "figure":
         if args.get("type") not in CHARTS or not isinstance(args.get("title"), str) or not isinstance(args.get("series"), list) or not args["series"]:
             raise ValueError("图表描述需要标题、图型和序列")
@@ -130,7 +179,7 @@ def validate_result(root: Path, value: Result) -> dict:
                 raise ValueError("图表序列必须是映射")
             source = series.get("source", {})
             if not isinstance(source, dict) or not ((set(source) == {"experiment", "series"} and isinstance(source["series"], str)) or
-                    ("table" in source and set(source) <= {"table", "filter", "x", "columns"} and isinstance(source["table"], str))):
+                    ("table" in source and set(source) <= {"table", "filter", "x", "columns", "join"} and isinstance(source["table"], str))):
                 raise ValueError("图表数据来源无效")
             if "experiment" in source and not Store(root).rows(id=source["experiment"]):
                 raise ValueError("引用的实验不存在")
@@ -164,9 +213,16 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     from mars import figures
     selected = context.get('selected', [])
     rows = figures.table(root)
+    decl = declaration(root)
+    chosen = [row for row in rows if row['id'] in selected] or rows[-10:]
+    summaries = experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
     context = {**context, 'columns': sorted({key for row in rows for key in row}),
-               'experiments': [row for row in rows if row['id'] in selected] or rows[-10:],
-               'raw_series': [{'experiment': row['id'], **entry} for row in rows if row['id'] in selected
+               'experiments': [{k: v for k, v in row.items() if k in ('id', 'candidate_id', 'dataset', 'seed', 'status', 'source', 'external_import')
+                               or k.startswith(('metrics.', 'derived.', 'checks.', 'budget.', 'details.overrides.'))} for row in chosen],
+               'experiment_summary': {'groups': len(summaries), 'scope': '全部已完成的项目内部实测，按数据集与指标分组'},
+               'figures': figures.listing(root),
+               'tasks': [p.relative_to(root).as_posix() for p in sorted((root / 'tasks').glob('*.yaml'))],
+               'raw_series': [{'experiment': row['id'], **entry} for row in chosen[-6:]
                               for entry in figures.manifest(row['id'], root)]}
     tools = registry() if callable(registry) else registry
     tools = tools if tools is not None else catalog(project_root=root)
@@ -174,33 +230,122 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
     llm.project_root, llm.task_id = root, "director"
     Store(root)
+    from mars.context import Entry, dump
+    from mars.task_schema import SCHEMAS
+    entries = [Entry('director:project', 'project_material', dump({k: v for k, v in decl.items() if k not in ('tools', 'mcp_servers')}),
+        card=dump({k: decl[k] for k in ('name', 'objective', 'datasets', 'metrics', 'search_space', 'editable_config_keys') if k in decl}),
+        index=dump({'datasets': [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {})}))]
+    entries += [Entry('director:tool:' + tool['name'], 'project_material', dump(tool),
+        card=dump(tool), index=tool['name'] + ' ' + tool['description']) for tool in tools]
+    entries += [Entry('director:task:' + kind, 'project_material', dump(spec),
+        card=dump(spec), index=kind) for kind, spec in SCHEMAS.items()]
+    entries += [Entry(f'director:summary:{index}', 'current_evidence', dump(item), card=dump(item),
+        index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value')} for bound in ('min', 'max')}}),
+        strength=3) for index, item in enumerate(summaries)]
     prompt = ("把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
               "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode)。"
               "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
+              "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
               "检查字段可用 check,field,max/min,acceptable,baseline；baseline 必须来自实测，缺失时先回答要求补充。"
               "未说可接受值留空由程序按基线到期望的 80% 计算，没说预算留空。"
+              "评测次数预算写 budget.evaluations，小时写 budget.hours，Token 写 budget.tokens。"
               "approval_mode: key_nodes/stepwise/ai_takeover。\n"
               "task: args={kind:任务种类,params:参数}，种类为 research/verify/batch/hpo/survey/analyze/refine/tool。\n"
               "使用登记工具时 kind=tool，params={name:登记名,args:符合该工具参数 schema 的对象}。\n"
+              "批量评测用 batch，configs=[{baseline:true,overrides:{可调键:值}}]，datasets=[已声明名称]，seeds=[整数]，steps=0 表示全预算。"
+              "指定候选用 candidate_dir；基线不需要目录。寻优用 hpo，target={kind:baseline}，params=[{key,type,mode:range,low,high,log}]，metric 为已声明指标。"
+              "用户明确发起评测时生成任务计划，缓存复用交给执行层。"
+              "单次评测用登记工具 evaluate。survey/research/refine/verify 的 task 必须引用已有约定文件，发起新研究用 research 草稿动作。\n"
+              "用户提供了具体方案并要求完善时，使用 kind=refine，params 包含 task 和保留用户方案原文的 proposal。\n"
+              "用户要求仿真验证、实现并对照评测具体方案时，使用 kind=verify，params 包含 task 和方案原文 spec。"
+              "refine 用于持续完善方案并研究演进；verify 用于实现指定方案后验证。\n"
               "figure: args={title,type,series:[{source:{experiment:id,series:name}或{table:列名,filter:{}},transform:[{op:...}],label:...}],x:{},y:{}}；"
               "type: line/scatter/bar/heatmap/box/lineage；变换: " + ",".join(sorted(TRANSFORMS)) + "。\n"
+              "两个数据集的同一指标相关性，使用登记工具 correlate，spec.sources 为两个 {table:metrics.指标,filter:{dataset:名称},join:true}。"
+              "join:true 按候选、种子、评测预算、条件和配置配对。相关性变换的第二来源写 transform=[{op:corr,source:第二来源}]。\n"
               "描述表达不了的图或派生量用 task，kind=analyze，params={name:analysis_script,args:{script:Python源码,experiments:[实验id]}}。"
               "脚本可用 RUNS_DIR、OUTPUT_DIR、EXPERIMENTS（已选完整实验记录列表），只读 runs/ 的数据，只写 OUTPUT_DIR。"
               "图片与数据写 OUTPUT_DIR；保存派生列时写 result.json={column:列名,values:{实验id:有限数值}}，之后引用 derived.列名。\n"
+              "md/docx/pptx/xlsx 报告均使用登记工具 report，params={name:report,args:{spec:{title,blocks:[...]},out_path:runs/reports/文件名.格式}}。"
+              "图块引用 context.figures 的真实 id，表块 query.filters 用实验字段筛选，columns 用已有列名。\n"
               "answer: args={text:文字,experiments:[引用的实验id]}。名字对不上就回答列出候选，不猜。"
+              "实验预算中的 steps=0 表示完整预算。external_import 标记外部导入记录。"
+              "director:summary 条目是全量已完成内部实测的逐数据集统计，experiments 是选中或最近记录。"
+              "回答全项目最优或范围时依据全量统计，配置取 overrides；比较时说明种子和训练步数。"
+              "experiment_summary.groups 是统计总组数。上下文中缺少目标统计或配置时，说明已知范围并追问所需条件。"
+              "信息不足时追问必要字段。超出工具和项目能力的要求，明确说明无法执行。回答实验结论时必须引用已有实验 id，不能编造实测。"
+              "只说优化、效果不好或再跑一下，且没有明确对象或优化方法时，先追问。"
+              "绘图请求返回 figure 或工具任务，报告请求返回 report 工具任务。程序会执行并展示产物，已有图表也用 figure 返回以便展示。"
               "页面 new-research 的目标输入产出研究约定草稿。\n" + json.dumps({"input": text, "context": context,
-                  "tools": tools, "declaration": declaration(root)}, ensure_ascii=False))
+                  "tools": tools if llm.profile('strong')['tier'] == 'strong' and llm.profile('strong').get('context_length', 131072) >= 32768
+                  else [{k: item[k] for k in ('name', 'description')} for item in tools],
+                  "datasets": [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {}),
+                  'search_space': decl.get('search_space', {})}, ensure_ascii=False))
     messages = [{"role": "user", "content": prompt}]
     if llm.profile("strong")["tier"] == "weak":
         selection = create_model("DirectorChoice", option=(Literal[ACTIONS], ...), reason=(str, ...))
         picked = llm.structured("strong", [{"role": "user", "content":
-            json.dumps({"input": text, "context": context, "options": dict(zip(ACTIONS, ("研究约定草稿", "任务计划", "图表描述", "直接回答")))}, ensure_ascii=False)}],
+            '只做路由，后续程序执行任务和图表。绘图选 figure，报告或调用分析工具选 task。'
+            '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
+            '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n' + json.dumps({"input": text,
+                "context": {k: v for k, v in context.items() if k not in ('experiments', 'figures', 'raw_series')},
+                "options": dict(zip(ACTIONS, ("研究约定草稿", "任务计划", "图表描述", "直接回答")))}, ensure_ascii=False)}],
             selection, tag="director.choice")
-        messages.append({"role": "user", "content": f"已选择 {picked.option}，理由 {picked.reason}；只生成此项的 args。"})
+        head, payload = prompt.split('{"input":', 1)
+        data = json.loads('{"input":' + payload)
+        data['context'] = {**context, 'experiments': context['experiments'][-4:],
+                           'figures': context['figures'][-6:], 'raw_series': context['raw_series'][-4:]}
+        if picked.option != 'answer':
+            data['context'].pop('experiment_summary')
+            entries = [entry for entry in entries if not entry.id.startswith('director:summary:')]
+        if picked.option in ('research', 'answer'):
+            data['tools'] = []
+            data['context'] = {k: v for k, v in data['context'].items() if k not in ('figures', 'raw_series', 'columns')}
+        for key in ('experiments', 'figures', 'raw_series', 'columns'):
+            values = data['context'].pop(key, [])
+            if values:
+                index = [{k: item[k] for k in ('id', 'experiment', 'name', 'dataset') if k in item}
+                         if isinstance(item, dict) else item for item in values]
+                entries.append(Entry('director:page:' + key, 'current_evidence', dump({key: values}),
+                    card=dump({key: values[-2:]}), index=dump({key: index}), strength=4))
+        spans = {'research': [('research:', 'task: args')], 'task': [('task: args', 'figure: args'), ('描述表达不了', 'answer: args')],
+                 'figure': [('figure: args', '描述表达不了')], 'answer': [('answer: args', None)]}
+        instructions = ''.join(head[head.index(start):head.index(end) if end else None] for start, end in spans[picked.option])
+        messages = [{'role': 'user', 'content': f'生成 action={picked.option} 的 action/args JSON。{instructions}\n' + json.dumps(data, ensure_ascii=False)}]
         schema = create_model("DirectorSelected", __base__=Result, action=(Literal[picked.option], ...))
+        if picked.option != 'research':
+            schema.model_config = {**schema.model_config, 'json_schema_extra': {'allOf': [TASK_SHAPE]} if picked.option == 'task' else {}}
     else:
         schema = Result
-    result = validate_result(root, llm.structured("strong", messages, schema, tag="director.ask"))
+    local = getattr(llm, '_local', None)
+    previous = getattr(local, 'context_request', {})
+    try:
+        if local is not None:
+            local.context_request = {'query': text, 'entries': entries}
+        for attempt in range(2):
+            value = None
+            try:
+                with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
+                    value = llm.structured("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
+                    result = validate_result(root, value, registry=tools)
+                break
+            except (ValueError, KeyError, TypeError, OSError) as error:
+                if value is None:
+                    raise
+                if attempt:
+                    raise ValueError('无法生成可执行的指令，请补充或修改参数：' + str(error)) from error
+                detail = CONTRACT_SCHEMA if value.action == 'research' else {}
+                if value.action == 'task':
+                    kind, params = value.args.get('kind'), value.args.get('params')
+                    detail = SCHEMAS.get(kind, TASK_RESULT_SCHEMA) if isinstance(kind, str) else TASK_RESULT_SCHEMA
+                    if isinstance(params, dict):
+                        detail = next((tool for tool in tools if tool['name'] == params.get('name')), detail)
+                messages = [{'role': 'user', 'content': dump({'input': text, 'previous': value.model_dump()}) +
+                    '\n参数校验失败：' + str(error) + '\n按 schema 修正，或输出 answer 追问缺少的信息。' + dump(detail)}]
+                schema = Result
+    finally:
+        if local is not None:
+            local.context_request = previous
     path = root / "runs/director.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="utf-8") as handle:

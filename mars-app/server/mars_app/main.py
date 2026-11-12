@@ -98,6 +98,11 @@ async def invalid_input(_request: Request, error: ValueError):
     return JSONResponse({"detail": str(error)}, status_code=400)
 
 
+@app.exception_handler(RuntimeError)
+async def execution_error(_request: Request, error: RuntimeError):
+    return JSONResponse({"detail": str(error)}, status_code=400)
+
+
 @app.exception_handler(OSError)
 async def file_error(_request: Request, error: OSError):
     return JSONResponse({"detail": f"无法访问文件或文件夹：{error}"}, status_code=400)

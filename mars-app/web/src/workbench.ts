@@ -7,7 +7,7 @@ export interface Experiment {
   derived?: Record<string, unknown>; derived_provenance?: Record<string, unknown>;
 }
 export interface Candidate { id: string; parents: string[]; family: string; frontier: number; summary: string }
-export type Source = { experiment: string; series: string } | { table: string; filter?: Record<string, unknown>; x?: string; columns?: string[] };
+export type Source = { experiment: string; series: string } | { table: string; filter?: Record<string, unknown>; x?: string; columns?: string[]; join?: boolean | string[] };
 export type ChartType = 'line' | 'scatter' | 'bar' | 'heatmap' | 'box' | 'lineage';
 export interface ChartSpec {
   title: string; type: ChartType;

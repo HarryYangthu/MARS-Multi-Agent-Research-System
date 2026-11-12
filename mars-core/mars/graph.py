@@ -43,6 +43,8 @@ def _run(config: RunnableConfig) -> Run:
 def guarded(function):
     def invoke(state: State, config: RunnableConfig) -> State:
         run = _run(config)
+        from mars import jobs
+        jobs.update(current_step=function.__name__.removeprefix('node_'))
         try:
             return function(state, config, run)
         except ResearchStopped as error:
