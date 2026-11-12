@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 class FigureBody(BaseModel):
     spec: dict[str, Any]
+    id: str | None = None
 
 
 class PresetBody(BaseModel):
@@ -19,6 +20,11 @@ class PresetBody(BaseModel):
     experiments: list[str]
     x: str | None = None
     y: str | None = None
+
+
+class ScaleBody(BaseModel):
+    axis: Literal['x', 'y']
+    scale: Literal['linear', 'log']
 
 
 class CorrelationBody(BaseModel):
@@ -71,11 +77,19 @@ def routes(api: Callable[[], Any]) -> APIRouter:
 
     @router.post('/figures')
     def save(body: FigureBody):
-        return api().save_figure(body.spec)
+        return api().save_figure(body.spec, id=body.id)
 
     @router.post('/figures/prepare')
     def prepare(body: FigureBody):
         return api().figure_data(body.spec)
+
+    @router.post('/figures/axes')
+    def axes(data: dict[str, Any]):
+        return api().figure_axes(data)
+
+    @router.get('/figures/presets')
+    def presets():
+        return api().figure_presets()
 
     @router.post('/figures/preset')
     def preset(body: PresetBody):
@@ -95,6 +109,15 @@ def routes(api: Callable[[], Any]) -> APIRouter:
             return api().figure(id)
         except FileNotFoundError as error:
             raise HTTPException(404, 'Figure not found') from error
+
+    @router.post('/figures/{id}/scale')
+    def scale(id: str, body: ScaleBody):
+        scoped = api()
+        spec = scoped.figure(id)
+        if body.scale == 'log' and not scoped.figure_data(spec).get(body.axis, {}).get('log_allowed'):
+            raise ValueError('此轴不可使用对数刻度')
+        spec[body.axis] = {**spec.get(body.axis, {}), 'scale': body.scale}
+        return scoped.save_figure(spec, id=id)
 
     @router.get('/figures/{id}/export/{format}')
     def export(id: str, format: Literal['png', 'svg', 'pdf', 'csv']):

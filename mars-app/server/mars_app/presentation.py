@@ -16,6 +16,7 @@ LABELS = {
     'research': ('自主研究', 'Research'), 'rsi': ('自主研究', 'Research'), 'refine': ('方案完善', 'Refinement'),
     'verify': ('仿真验证', 'Verification'), 'batch': ('批量仿真', 'Batch evaluation'), 'hpo': ('超参寻优', 'Optimization'),
     'survey': ('调研', 'Survey'), 'analyze': ('分析', 'Analysis'), 'tool': ('项目工具', 'Project tool'),
+    'answer': ('提问', 'Question'),
     'import': ('外部导入', 'Import'), 'completed': ('完成', 'Completed'), 'failed': ('失败', 'Failed'),
     'running': ('运行中', 'Running'), 'waiting_model': ('等待模型', 'Waiting for model'),
     'awaiting_approval': ('等你确认', 'Awaiting approval'), 'interrupted': ('已中断可继续', 'Interrupted · resumable'),
@@ -94,9 +95,11 @@ def task(row: dict, root: Path) -> dict:
     title = str(params.get('title') or spec.get('title') or (row.get('command') or {}).get('text') or '')
     if not title:
         title = label(row['kind'])['zh']
-    seconds = row.get('elapsed_seconds', 0)
-    return {**row, 'title': title, 'kind_label': label(row['kind']), 'duration_seconds': seconds,
-            'error_message': clean_error(row.get('error')), 'result_level': result.get('result_level') or row.get('result_level'),
+    seconds = row.get('elapsed_seconds')
+    kind = 'answer' if (row.get('result') or {}).get('action') == 'answer' else row['kind']
+    level = result.get('result_level') or summary.get('result_level') or row.get('result_level')
+    return {**row, 'title': title, 'kind_label': label(kind), 'duration_seconds': seconds,
+            'error_message': clean_error(row.get('error')), 'result_level': level if row['state'] == 'completed' and not row.get('error') else None,
             'result_summary': result.get('result_summary', '')}
 
 
@@ -109,14 +112,69 @@ def task_view(api, row: dict) -> dict:
     result = task(row, root)
     result.pop('research_view', None)
     if isinstance(result.get('result'), dict):
-        result['result'] = output_view(result['result'])
+        result['result'] = output_view(result['result'], root)
     return result
 
 
-def output_view(value):
+def task_groups(rows: list[dict]) -> list[dict]:
+    """Old resumes sometimes made a second job for one research; retain one current view."""
+    groups = {}
+    for row in rows:
+        run_id = row.get('params', {}).get('run_id')
+        key = ('research', run_id) if run_id and row['kind'] in {'research', 'refine'} else ('job', row['id'])
+        groups.setdefault(key, []).append(row)
+    result = []
+    for group in groups.values():
+        current = dict(max(group, key=lambda row: (row.get('created_at', 0), row['id'])))
+        durations = [row['duration_seconds'] for row in group if row.get('duration_seconds') is not None]
+        current['duration_seconds'] = sum(durations) if durations else None
+        result.append(current)
+    return sorted(result, key=lambda row: (row.get('created_at', 0), row['id']), reverse=True)
+
+
+def output_view(value, runs: Path | None = None):
     if not isinstance(value, dict):
         return value
     result = dict(value)
+    if value.get('action') == 'answer':
+        args = dict(value.get('args') or {})
+        def source_name(run_id):
+            path = runs / run_id
+            if not path.resolve().is_relative_to(runs.resolve()) or not path.is_dir():
+                return run_id
+            from mars_app.projects import saved_events
+            events = saved_events(path)
+            started = events[0].get('ts', '') if events else ''
+            when = started[11:16] if len(started) >= 16 else run_id[9:11] + ':' + run_id[11:13]
+            return f'{when} 那次研究'
+        def display(match):
+            identifier = match.group()
+            return candidate(identifier)['zh'] + ' · ' + source_name(identifier.rsplit('-', 2)[0])
+        text = args.get('text', '')
+        if runs:
+            text = re.sub(r'\b\d{8}-\d{6}-[\w-]+-[A-Za-z]+\d+-i\d+\b', display, text)
+        citations = [item for item in args.get('experiments', []) if re.fullmatch(r'[a-f0-9]{24,64}', item)]
+        if citations:
+            pattern = r'\[[^\]\n]*\]\([^\n)]+\)|(?<![\w/#=])`?(' + '|'.join(map(re.escape, citations)) + r')`?(?!\w)'
+            def cite(match):
+                identifier = match[1]
+                if identifier:
+                    return f'[{identifier[:8]}](#/experiments?id={identifier})'
+                title, destination = match[0].split('](', 1)
+                for identifier in citations:
+                    title = title.replace(identifier, identifier[:8])
+                return title + '](' + destination
+            text = re.sub(pattern, cite, text)
+        parts = re.split(r'(```[\s\S]*?```|`[^`\n]+`|\[[^\]\n]*\]\([^\n)]+\))', text)
+        for index in range(0, len(parts), 2):
+            if runs:
+                parts[index] = re.sub(r'\b\d{8}-\d{6}-[\w-]+\b', lambda match: source_name(match[0]), parts[index])
+            parts[index] = re.sub(r'\bdirector:summary:\d+\b', '全量实测统计', parts[index])
+            parts[index] = re.sub(r'(?<![\w/])[-+]?\d+\.\d{7,}(?:[eE][+-]?\d+)?(?!\w)',
+                                  lambda match: number(float(match[0])), parts[index])
+        text = ''.join(parts)
+        args['text'] = text
+        result['args'] = args
     stats = value.get('statistics')
     if isinstance(stats, dict) and 'n' in stats:
         coefficients = ' · '.join(f"{key.title()} {stats[key]:.3f}" if isinstance(stats.get(key), (int, float)) else f"{key.title()} —"
@@ -124,7 +182,7 @@ def output_view(value):
         result['display'] = {'summary': {'zh': f"{stats['n']} 对样本 · {coefficients}",
                                          'en': f"{stats['n']} paired samples · {coefficients}"}}
     if isinstance(value.get('output'), dict):
-        result['output'] = output_view(value['output'])
+        result['output'] = output_view(value['output'], runs)
     return result
 
 

@@ -197,7 +197,7 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
     (path / "heartbeat").touch()
     env = {**os.environ, "PYTHONUTF8": "1", "MARS_JOB_DIR": str(path),
            "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH")]))}
-    data.update(state="running", error=None, pid=None, started_at=time.time(), clock_at=time.time(),
+    data.update(state="running", error=None, pid=None, stop_requested=False, started_at=time.time(), clock_at=time.time(),
                 boot_time=time.time() - time.monotonic())
     with (path / "log.txt").open("a", encoding="utf-8") as log:
         try:
@@ -293,16 +293,18 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
         with edit(path) as latest:
             if latest["state"] != "completed":
                 _account_time(latest)
-                latest.update(state="interrupted", pid=None)
+                latest.update(state="interrupted", pid=None, stop_requested=True)
         return active
 
 
 def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
     path = directory(job_id, project_root)
     saved = status(job_id, project_root=project_root)
-    if saved.get('command') and not saved['command'].get('confirmed') and saved.get('error') and saved['current_step'] in ('interpret', 'finish'):
+    if saved.get('command') and not saved['command'].get('confirmed') and saved['state'] == 'interrupted' and (
+            saved.get('error') or saved.get('started_at')) and saved['current_step'] in ('interpret', 'fetch_data', 'generate_chart', 'finish'):
         from mars.commands import issue
-        issue(saved['project_root'], saved['command']['text'], saved['command'].get('context'), job_id=job_id)
+        issue(saved['project_root'], saved['command']['text'], saved['command'].get('context'), job_id=job_id,
+              background=bool(saved.get('started_at')))
         return
     with control(path), edit(path) as data:
         if data.get('command') and not data['command'].get('confirmed'):

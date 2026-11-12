@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, type RunDetail, type GoalProgress, type ResearchContract } from '../api';
 import { ErrorNote, Identifier } from './ui';
-import { formatNumber } from '../experimentTable';
+import { formatNumber, startTime } from '../experimentTable';
 import { useT } from '../prefs';
 import { useProjects } from '../projects';
 import { ContractCard } from './ResearchContract';
@@ -45,7 +45,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   return <section className="card stack">
     {error && <ErrorNote error={error} />}
     <div className="section-head">
-      <strong>{run.result_level ? t(levels[run.result_level]) : t('研究')}</strong>
+      <strong>{run.result_level && run.state === 'finished' && !run.task_error ? t(levels[run.result_level]) : t('研究')}</strong>
       {current?.connected && run.state !== 'finished' && run.task_state !== 'completed' && <div className="actions">
         <select aria-label={t('审批方式')} disabled={busy} value={run.approval_mode ?? 'key'} onChange={(e) => act(() => api.researchControl(run.id, { action: 'mode', mode: e.target.value, timeout_hours: timeout ? Number(timeout) : null }))}>
           <option value="key">{t('关键节点审批')}</option><option value="step">{t('逐步审批')}</option><option value="ai">{t('AI 接管')}</option>
@@ -79,5 +79,5 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
 export function GoalTable({ rows }: { rows: GoalProgress[] }) {
   const t = useT();
   return <div className="table-wrap goal-table"><table><thead><tr>{['目标', '数据集', '基线', '当前最好', '可接受值', '期望值'].map((label) => <th key={label}>{t(label)}</th>)}</tr></thead>
-    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset}`}><th>{row.label}</th><td>{row.dataset}</td><td>{formatNumber(row.baseline)}</td><td className="metric-best">{formatNumber(row.value)}</td><td>{formatNumber(row.acceptable)}</td><td>{formatNumber(row.expected)}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset}`}><th>{row.label}</th><td>{row.dataset}</td><td>{formatNumber(row.baseline)}</td><td className="metric-best">{formatNumber(row.value)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatNumber(row.acceptable)}</td><td>{row.baseline_only ? t('不差于基线') : formatNumber(row.expected)}</td></tr>)}</tbody></table></div>;
 }

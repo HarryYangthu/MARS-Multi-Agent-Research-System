@@ -4,16 +4,21 @@ import { dirname, resolve } from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 import * as React from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { renderToStaticMarkup } from 'react-dom/server';
 const require = createRequire(import.meta.url);
-export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {} } = {}) {
+export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm } = {}) {
   const cache = new Map(), states = [], deps = [], effects = [];
   let cursor = 0, rendering = false;
   const initial = (v) => typeof v === 'function' ? v() : v;
   const hooks = { ...React,
     useState(v) { if (!rendering) return [initial(v), () => {}]; const i = cursor++; if (!(i in states)) states[i] = initial(v);
       return [states[i], (value) => { states[i] = typeof value === 'function' ? value(states[i]) : value; }]; },
-    useRef(v) { return hooks.useState({ current: v })[0]; }, useMemo(fn) { return fn(); }, useCallback(fn) { return fn; },
+    useRef(v) { return hooks.useState({ current: v })[0]; }, useMemo(fn) { return fn(); },
+    useCallback(fn, next) { if (!rendering) return fn; const i = cursor++;
+      if (!deps[i] || !next || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; states[i] = fn; }
+      return states[i]; },
     useContext(context) { return context._currentValue; },
     useEffect(fn, next) { if (!rendering) return; const i = cursor++;
       if (!next || !deps[i] || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; effects.push(fn); } },
@@ -31,14 +36,15 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
       if (/\/prefs$/.test(name)) return { useT: () => t, usePrefs: () => ({ lang, theme: 'light', setLang() {}, setTheme() {} }) };
       if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects: [], select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '' };
       if (/\/api$/.test(name)) return { api, projectUrl: (s) => s };
-      if (/\/workbench$/.test(name)) return { workbench };
+      if (/\/workbench$/.test(name)) return { workbench: { presets: async () => [], ...workbench } };
       if (/\/commandClient$/.test(name)) return { reports, commands: api.commands ?? {} };
       if (/\/activity$/.test(name)) return { useInbox: () => ({ items: [], dismiss() {} }), markSeen() {}, needsAttention: () => false };
       if (/\/notify$/.test(name)) return { useAlertNotifications() {}, useNotificationPermission: () => ({ permission: 'denied', canRequest: true, request() {}, ...notifications }) };
       if (/\/ExecutionEnvironment$/.test(name)) return { useExecutionEnvironment: () => ({ ready: true, environment: 'local', options: [] }), ExecutionEnvironmentPicker: () => null };
       if (/\/Confirm$/.test(name)) return { useConfirm: () => async () => true };
-      if (name === 'react-markdown') return { __esModule: true, default: ({ children }) => React.createElement('div', null, children) };
-      if (name === 'remark-gfm' || name.endsWith('.css')) return {};
+      if (name === 'react-markdown') return { __esModule: true, default: markdown };
+      if (name === 'remark-gfm') return { __esModule: true, default: remark };
+      if (name.endsWith('.css')) return {};
       if (name.startsWith('.')) return load(resolve(dirname(path), name));
       return require(name);
     }, ...env });

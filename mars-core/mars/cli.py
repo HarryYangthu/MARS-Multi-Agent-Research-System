@@ -145,7 +145,10 @@ def doctor(ctx: typer.Context):
         _emit(ctx, result)
     else:
         for item in result['checks']:
-            typer.echo(f"{'通过' if item['ok'] else '失败'} · {item['name']} · {item['detail']}" + (f"；{item['fix']}" if not item['ok'] else ''))
+            lang = 'en' if os.environ.get('MARS_LANG') == 'en' else 'zh'
+            title = item.get('label', {}).get(lang, item['name'])
+            state = ('Passed' if item['ok'] else 'Failed') if lang == 'en' else ('通过' if item['ok'] else '失败')
+            typer.echo(f"{state} · {title} · {item['detail']}" + (f"；{item['fix']}" if not item['ok'] else ''))
     if not result['ok']:
         raise typer.Exit(1)
 

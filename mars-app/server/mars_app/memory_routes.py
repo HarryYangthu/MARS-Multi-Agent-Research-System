@@ -1,5 +1,6 @@
 """Director and project experience routes; all kernel access goes through mars.api."""
 from typing import Any, Callable
+from pathlib import Path
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -9,6 +10,7 @@ from mars_app.presentation import output_view, task_view, experiment
 class AskRequest(BaseModel):
     text: str = Field(min_length=1)
     context: dict[str, Any] = Field(default_factory=dict)
+    background: bool = False
 
 
 class ConfirmRequest(BaseModel):
@@ -27,21 +29,26 @@ class CommandConfirm(BaseModel):
 def routes(api: Callable) -> APIRouter:
     router = APIRouter()
 
+    def output(value):
+        root = getattr(api(), 'project_root', None)
+        return output_view(value, Path(root) / 'runs' if root else None)
+
     @router.post("/api/ask")
     def ask(body: AskRequest):
         return api().ask(text=body.text, context=body.context)
 
     @router.post('/api/commands')
     def command(body: AskRequest):
-        return output_view(api().command(body.text, body.context))
+        options = {'background': True} if body.background else {}
+        return output(api().command(body.text, body.context, **options))
 
     @router.post('/api/commands/{id}/confirm')
     def confirm_command(id: str, body: CommandConfirm):
-        return output_view(api().confirm_command(id, **body.model_dump()))
+        return output(api().confirm_command(id, **body.model_dump()))
 
     @router.post('/api/commands/{id}/resolve')
     def resolve_command(id: str, selections: list[dict[str, Any]]):
-        return output_view(api().resolve_command(id, selections))
+        return output(api().resolve_command(id, selections))
 
     @router.get('/api/commands')
     def commands():

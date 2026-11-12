@@ -1,11 +1,29 @@
-import type { Candidate, GoalProgress } from './api';
+import type { Candidate, GoalProgress, RunSummary } from './api';
 import type { ChartData } from './workbench';
+
+export function projectProgress(runs: RunSummary[]) {
+  const rows = new Map<string, GoalProgress>(), frontier = new Map<string, Candidate>();
+  for (const run of runs) {
+    const candidates = (run.frontier_view ?? run.frontier ?? []).filter((c) => c.details?.feasible !== false);
+    if (!candidates.length) continue;
+    for (const candidate of candidates) frontier.set(candidate.id, candidate);
+    for (const row of run.goal_progress ?? []) {
+      if (row.value == null || !Number.isFinite(row.value)) continue;
+      const key = `${row.key}:${row.dataset}`, previous = rows.get(key);
+      if (!previous || (row.better === 'higher' ? row.value > previous.value! : row.value < previous.value!)) {
+        rows.set(key, { ...row, source: { run_id: run.id, title: run.title, started: run.started } });
+      }
+    }
+  }
+  return { rows: [...rows.values()], frontier: [...frontier.values()] };
+}
 
 export function researchCharts(frontier: Candidate[], t: (text: string) => string, progressRows?: GoalProgress[]) {
   if (progressRows?.length) {
+    const baselineOnly = progressRows.every((row) => row.baseline_only);
     const progress: ChartData = { title: t('目标进度'), type: 'bar', series: progressRows.map((row) => ({
-      label: `${row.label} (${row.dataset})`, x: [t('基线'), t('当前最好'), t('可接受值'), t('期望值')],
-      y: [row.baseline, row.value, row.acceptable, row.expected], source: { table: row.key } })), x: { type: 'category' } };
+      label: `${row.label} (${row.dataset})`, x: (baselineOnly ? ['基线', '当前最好'] : ['基线', '当前最好', '可接受值', '期望值']).map((label) => t(label)),
+      y: baselineOnly ? [row.baseline, row.value] : [row.baseline, row.value, row.acceptable, row.baseline_only ? null : row.expected], source: { table: row.key } })), x: { type: 'category' } };
     const objective = progressRows[0], second = progressRows[1] ?? objective;
     const measured = (candidate: Candidate, row: GoalProgress) => candidate.display?.objectives.find((g) => g.key === row.key && g.dataset === row.dataset)?.value ?? null;
     const multiple = progressRows.length > 1;

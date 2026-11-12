@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig } from '../api';
 import { PathPicker } from '../components/PathPicker';
-import { ErrorNote } from '../components/ui';
+import { ErrorNote, OperationProgress } from '../components/ui';
 import { readLocal, useProjects, writeLocal } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
@@ -26,6 +26,7 @@ export function ProjectSwitch() {
   return <section className="stack project-switch-page">
     <div className="page-head"><div><h1>{t('项目切换')}</h1><p className="muted">{t('最近打开')}</p></div></div>
     {(error || loadError) && <ErrorNote error={error || loadError} />}
+    {busy && <OperationProgress title={path || t('打开项目')} stage="正在打开…" />}
     <div className="project-tiles">{projects.map((project) => <button type="button" key={project.id}
       className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => select(project.id)}>
       <div className="section-head"><strong>{project.name}</strong>{project.id === current?.id && <span className="badge tone-info">{t('当前')}</span>}</div>
@@ -89,6 +90,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   return <section>
     <div className="page-head"><h1>{t(editing ? '项目设置' : '新建项目')}</h1><a className="button" href="#/">{t('稍后继续')}</a></div>
     {error && <ErrorNote error={error} />}
+    {busy && <OperationProgress title={config.name || t('项目')} stage="进行中" />}
     <div className="wizard">
       <nav className="wizard-steps" aria-label={t('项目设置步骤')}>{STEPS.map((name, i) => <button type="button" key={name}
         aria-current={step === i ? 'step' : undefined} className={step === i ? 'on' : ''} onClick={() => setStep(i)}>

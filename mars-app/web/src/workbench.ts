@@ -11,11 +11,12 @@ export interface Experiment {
 export interface Candidate { id: string; parents: string[]; family: string; frontier: number; summary: string }
 export type Source = { experiment: string; series: string } | { table: string; filter?: Record<string, unknown>; x?: string; columns?: string[]; join?: boolean | string[] };
 export type ChartType = 'line' | 'scatter' | 'bar' | 'heatmap' | 'box' | 'lineage';
+export interface ChartAxis { label?: string; field?: string; type?: string; scale?: string; numeric?: boolean; log_allowed?: boolean }
 export interface ChartSpec {
   title: string; type: ChartType;
   series: { source: Source; transform?: Record<string, unknown>[]; label?: string }[];
-  x?: { label?: string; field?: string; type?: string; scale?: string };
-  y?: { label?: string; scale?: string };
+  x?: ChartAxis;
+  y?: ChartAxis;
 }
 export interface Statistics { n: number; pearson: number | null; spearman: number | null }
 export interface ChartData extends Omit<ChartSpec, 'series'> {
@@ -40,7 +41,10 @@ export const workbench = {
   figures: () => request<FigureItem[]>('/api/figures'),
   figure: (id: string) => request<ChartSpec>(`/api/figures/${encodeURIComponent(id)}`),
   prepare: (spec: ChartSpec) => post<ChartData>('/api/figures/prepare', { spec }),
-  save: (spec: ChartSpec) => post<{ id: string; spec: ChartSpec }>('/api/figures', { spec }),
+  save: (spec: ChartSpec, id?: string) => post<{ id: string; spec: ChartSpec }>('/api/figures', { spec, id }),
+  axes: (data: ChartData) => post<Pick<ChartData, 'x' | 'y'>>('/api/figures/axes', data),
+  saveScale: (id: string, axis: 'x' | 'y', scale: string) => post(`/api/figures/${encodeURIComponent(id)}/scale`, { axis, scale }),
+  presets: () => request<string[]>('/api/figures/presets'),
   preset: (kind: string, experiments: string[], x?: string, y?: string) => post<ChartSpec>('/api/figures/preset', { kind, experiments, x, y }),
   correlate: (body: { columns?: string[]; sources?: Source[]; filters?: Record<string, unknown> }) =>
     post<{ figures: ChartSpec[]; statistics: Statistics | Statistics[][] }>('/api/figures/correlate', body),

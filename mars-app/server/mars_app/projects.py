@@ -45,7 +45,13 @@ def saved_status(run: Path) -> dict[str, Any]:
     events = saved_events(run)
     pending = artifacts._json(run / "pending.json", {})
     research = artifacts._json(run / "result.json", {}) or artifacts._json(run / "step2/frontier.json", {})
+    link = run / 'job_id'
+    job_id = link.read_text(encoding='utf-8').strip() if link.is_file() else ''
+    job_path = run.parent / 'jobs' / job_id / 'job.json'
+    job = artifacts._json(job_path, {}) if job_id and job_path.resolve().is_relative_to(run.parent.resolve()) else {}
+    task_state = 'interrupted' if job.get('error') else job.get('state')
     return {**research, "pending_node": pending or None, "controls": artifacts._json(run / "control.json", {}),
+            "task_state": task_state, "task_error": job.get('error'),
             "phase": "awaiting_approval" if pending else phase, "running": False, "pid": None, "step1_round": latest.name if latest else None,
             "kind": "implement" if (run / "implement").is_dir() else "refine" if (run / "step1/r0/user_proposal.md").exists() else "rsi",
             "health": {"last_event_ts": events[-1].get("ts") if events else None},

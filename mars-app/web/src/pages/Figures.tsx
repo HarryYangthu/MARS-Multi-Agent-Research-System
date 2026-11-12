@@ -8,6 +8,7 @@ import { useT } from '../prefs';
 import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { ChartView } from '../components/ChartView';
 import { StructureView } from '../components/StructureView';
+import { OperationProgress } from '../components/OperationProgress';
 
 const TYPES: [ChartType, string][] = [['line', '折线图'], ['scatter', '散点图'], ['bar', '柱状图'], ['heatmap', '热图'], ['box', '箱线图'], ['lineage', '进化谱系']];
 const OP_LABELS: Record<string, string> = { select: '选择片段', filter: '数值筛选', diff: '序列相减', smooth: '平滑', psd: '功率谱', xcorr: '互相关', coherence: '相干谱', corr: '相关性', corr_matrix: '相关矩阵', aggregate: '聚合' };
@@ -21,7 +22,7 @@ export function Figures({ id, runs }: { id?: string; runs: RunSummary[] | null }
   const [structures, setStructures] = useState<Artifact[]>([]);
   const [structure, setStructure] = useState<Artifact | null>(null);
   const viewer = useSplit('mars.figures.viewer', 280, 220, () => Math.max(220, innerWidth - 750), 'before');
-  const { spec, setSpec, data, error: prepareError } = usePreparedChart();
+  const { spec, setSpec, data, error: prepareError, loading } = usePreparedChart();
   const refresh = () => workbench.figures().then(setItems, (e: Error) => setError(e.message));
   useEffect(() => { refresh(); api.artifacts().then((rows) => setStructures(rows.filter((row) => ['.mmd', '.mermaid', '.drawio'].includes(row.extension))), (e: Error) => setError(e.message)); }, []);
   useEffect(() => {
@@ -45,7 +46,8 @@ export function Figures({ id, runs }: { id?: string; runs: RunSummary[] | null }
       <Splitter dragging={viewer.dragging} handle={viewer.handle} label="侧边栏宽度" />
       <div className="stack figure-content">{structure ? <StructureView item={structure} /> : creating ? <FigureForm onSave={saved} /> : spec && <>
         <div className="section-head"><h2>{data?.title || spec.title}</h2><div className="actions">{id && ['png', 'svg', 'csv'].map((format) => <a className="button" download key={format} href={workbench.exportUrl(id, format)}>{format}</a>)}</div></div>
-        {data && <ChartView data={data} />}
+        {data && <ChartView data={data} figureId={id} />}
+        {loading && <OperationProgress title={spec.title} stage="取数" />}
         {data?.series.map((series, i) => series.statistics && !Array.isArray(series.statistics) ? <dl className="stats-inline" key={i}><dt>Pearson</dt><dd>{series.statistics.pearson?.toFixed(3) ?? '—'}</dd><dt>Spearman</dt><dd>{series.statistics.spearman?.toFixed(3) ?? '—'}</dd><dt>{t('样本数')}</dt><dd>{series.statistics.n}</dd></dl> : null)}
         <details><summary>{t('数据来源')}</summary>{spec.series.map((series, i) => <div className="card" key={i}>{'experiment' in series.source ? <a href={`#/experiments?id=${encodeURIComponent(series.source.experiment)}`}>{shortId(series.source.experiment)} / {series.source.series}</a> : series.source.table}</div>)}</details>
       </>}</div>
@@ -125,7 +127,8 @@ export function FigureForm({ onSave }: { onSave: (spec: ChartSpec) => Promise<vo
     </>}
     <div className="actions"><input aria-label={t('查找名称')} value={name} onChange={(e) => setName(e.target.value)} /><button type="button" onClick={() => workbench.resolve(name).then(setMatches, (e: Error) => setError(e.message))}>{t('查找名称')}</button></div>
     {matches.length > 0 && <div className="name-matches">{matches.map((match, i) => <button type="button" key={i} onClick={() => { if ('table' in match.source) { setMode('table'); setChosen((old) => [...new Set([...old, (match.source as { table: string }).table])]); } else { setMode('raw'); setRequestedSource(JSON.stringify(match.source)); setSelected((old) => [...new Set([...old, (match.source as { experiment: string }).experiment])]); } }}>{match.name}{'experiment' in match.source ? ` · ${shortId(match.source.experiment)}` : ''}</button>)}</div>}
-    <button className="primary" disabled={busy || (!sources.length && type !== 'lineage')} type="submit">{t('生成并保存')}</button>
+    {busy && <OperationProgress title={title || t('新建图表')} stage="生成图" />}
+    <button className="primary" disabled={busy || (!sources.length && type !== 'lineage')} type="submit">{t(busy ? '正在生成…' : '生成并保存')}</button>
   </form>;
 }
 

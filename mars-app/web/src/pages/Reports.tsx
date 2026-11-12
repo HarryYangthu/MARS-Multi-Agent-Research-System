@@ -6,6 +6,7 @@ import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { ChartView } from '../components/ChartView';
+import { OperationProgress } from '../components/OperationProgress';
 import { EstimateValue } from '../components/CommandBar';
 
 const EMPTY: ReportSpec = { title: '', blocks: [{ type: 'text', text: '' }] };
@@ -13,7 +14,7 @@ export function ReportPreview({ report }: { report: PreparedReport }) {
   const t = useT();
   return <article className="report-preview stack"><h2>{report.title}</h2>{report.blocks.map((block, i) => <section key={i} className="stack">
     {block.type === 'text' && <p style={{ whiteSpace: 'pre-wrap' }}>{block.text}</p>}
-    {block.type === 'figure' && block.data && <ChartView data={block.data} onExperiment={(id) => { location.hash = `#/experiments?id=${encodeURIComponent(id)}`; }} />}
+    {block.type === 'figure' && block.data && <ChartView data={block.data} figureId={block.figure} onExperiment={(id) => { location.hash = `#/experiments?id=${encodeURIComponent(id)}`; }} />}
     {block.type === 'number' && block.value !== undefined && <EstimateValue value={block.value} />}
     {block.type === 'table' && <div className="table-wrap"><table><thead><tr>{block.columns?.map((c, k) => <th key={c}>{t(block.display_columns?.[k] ?? c)}</th>)}</tr></thead><tbody>{block.rows?.map((row, j) => <tr key={j}>{row.map((value, k) => <td key={k}>{block.display_rows?.[j]?.[k] ? t(block.display_rows[j][k]) : formatNumber(value)}</td>)}</tr>)}</tbody></table></div>}
     {block.type !== 'number' && block.estimates?.map((value, i) => <EstimateValue key={i} value={value} />)}
@@ -67,6 +68,7 @@ export function Reports({ id }: { id?: string }) {
   };
   return <section className="stack"><div className="page-head"><h1>{t('图表与报告')}</h1><div className="actions"><a className="button" href="#/figures">{t('图表')}</a><a className="button" href="#/reports">+ {t('新建报告')}</a></div></div>
     {error && <ErrorNote error={error} />}
+    {busy && <OperationProgress title={spec.title || t('报告')} stage="生成报告" />}
     <div className="figures-layout" style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
       <aside className="card stack"><h2>{t('报告')}</h2>{items.map((item) => <a key={item.id} href={`#/reports/${item.id}`}>{item.title}</a>)}</aside>
       <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />

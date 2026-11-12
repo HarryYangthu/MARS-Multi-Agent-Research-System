@@ -2,6 +2,8 @@ import type { Label } from './prefs';
 export interface GoalProgress {
   key: string; label: string; dataset: string; value: number | null; baseline: number | null;
   expected: number | null; acceptable: number | null; better: string; change_percent: number | null;
+  baseline_only?: boolean;
+  source?: { run_id: string; title: string; started: string | null };
 }
 export interface ResearchContract {
   title: string; objective: string; constraints: string[];
@@ -17,7 +19,7 @@ export type DirectorResult = { action: 'research'; args: ResearchContract } | { 
 export type TaskState = 'running' | 'waiting_model' | 'awaiting_approval' | 'interrupted' | 'completed';
 export interface DoctorReport {
   ok: boolean; checked_at: number; project_root: string | null;
-  checks: { name: string; ok: boolean; detail: string; fix: string; seconds: number }[];
+  checks: { name: string; label?: Label; ok: boolean; detail: string; fix: string; seconds: number }[];
 }
 export interface Task {
   title?: string; kind_label?: Label; duration_seconds?: number; result_summary?: string; error_message?: string;
@@ -214,7 +216,7 @@ export interface RunDetail extends Omit<RunSummary, 'routes'> {
 export interface Candidate {
   display?: { label: string; label_en?: string; objectives: GoalProgress[]; constraints: { key: string; label: string; values: number[]; min?: number; max?: number }[] };
   id: string; family: string; stage: string; card: string;
-  details: { vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number; relative?: boolean }[] };
+  details: { feasible?: boolean; vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number; relative?: boolean }[] };
 }
 
 export interface Followup {

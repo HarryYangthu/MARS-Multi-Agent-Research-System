@@ -12,7 +12,7 @@ import { Files } from './pages/Files';
 import { NewProject, ProjectSwitch } from './pages/Projects';
 import { useProjects } from './projects';
 import { needsAttention, useInbox } from './activity';
-import { ErrorNote, Splitter, useSplit, eventText } from './components/ui';
+import { ErrorNote, Splitter, useSplit, eventText, errorText } from './components/ui';
 import { useAlertNotifications, useNotificationPermission } from './notify';
 import { usePrefs, useT, type Theme } from './prefs';
 import { Experiments } from './pages/Experiments';
@@ -21,7 +21,7 @@ import { Batch } from './pages/Batch';
 import { TaskFrame } from './components/TaskFrame';
 import { CommandBar, CommandProvider } from './components/CommandBar';
 import { Reports } from './pages/Reports';
-import { ResultLevel } from './components/TaskBadge';
+import { ResultLevel, TaskBadge } from './components/TaskBadge';
 import { startTime } from './experimentTable';
 
 type Route =
@@ -183,7 +183,9 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
   const runLink = (run: RunSummary, note: string) => (
     <a key={run.id} className={run.id === currentRun ? 'side-run active' : 'side-run'} href={`#/runs/${encodeURIComponent(run.id)}`}
       aria-current={run.id === currentRun ? 'page' : undefined}>
-      <strong>{run.title || t('研究')}</strong><span className="small muted">{startTime(run.started)}</span><ResultLevel level={run.result_level} />
+      <strong>{run.title || t('研究')}</strong><span className="small muted">{startTime(run.started)}</span>
+      {run.state === 'finished' && !run.task_error ? <ResultLevel level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
+      {run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}
       {note && <span className="small">{note}</span>}
     </a>
   );

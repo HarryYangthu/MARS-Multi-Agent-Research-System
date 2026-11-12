@@ -142,7 +142,7 @@ h3 { font-size: 15px; margin: 0; }
 h4 { margin: 0 0 8px; }
 
 .app { display: grid; height: 100vh; overflow: hidden; }
-.content { overflow: auto; min-width: 0; }
+.content { overflow: auto; min-width: 0; container-type: inline-size; }
 .page { max-width: 1240px; margin: 0 auto; padding: 24px 28px 64px; }
 
 .sidebar { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 10px; background: var(--surface); overflow: hidden auto; }
@@ -279,7 +279,8 @@ button.primary, .button.primary { background: var(--accent); color: var(--accent
 .stages li { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
 .stages li.done { background: var(--good-bg); color: var(--good); }
 
-.table-wrap { overflow-x: auto; margin-top: 8px; }
+.table-wrap { overflow-x: auto; margin-top: 8px; max-width: 100%; min-width: 0; }
+.table-wrap th, .table-wrap td { white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; white-space: nowrap; }
@@ -519,9 +520,9 @@ input.mid { width: 240px; }
 .approval-bottom { margin-top: auto; position: sticky; bottom: 0; z-index: 2; }
 .approval-bottom p { margin: 5px 0 8px; }
 .approval-bottom .actions { justify-content: flex-end; }
-.compare-table table { table-layout: fixed; min-width: 430px; }
+.compare-table table { table-layout: auto; min-width: 430px; }
 .compare-table th:first-child { width: 75px; }
-.compare-table th, .compare-table td { white-space: normal; overflow-wrap: anywhere; padding: 10px 8px; }
+.compare-table th, .compare-table td { padding: 10px 8px; }
 .text-button { border: 0; color: var(--accent); padding: 6px 0; background: transparent; font-size: 12px; }
 
 @media (max-width: 1200px) {
@@ -564,14 +565,15 @@ input.mid { width: 240px; }
   .wb-main { padding: 16px 12px; }
 }
 
-/* Keep the research workbench in three panes in the desktop app's narrower side panel. */
-@media (min-width: 801px) and (max-width: 1000px) {
-  .workbench { display: grid; height: 100%; min-height: 0; overflow: hidden; }
-  .workbench > .splitter { display: flex; }
-  .workbench .wb-main { overflow: auto; padding: 16px 14px 36px; }
-  .workbench .viewer { border-top: 0; min-height: 0; max-height: none; }
-  .workbench .viewer-body { overflow: auto; padding: 12px; }
-  .step-row { gap: 8px; }
+@container (max-width: 900px) {
+  .workbench, .task-frame, .figures-layout { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
+  .workbench > .splitter, .task-frame > .splitter, .figures-layout > .splitter { display: none; }
+  .workbench .wb-main { overflow: visible; }
+  .workbench .viewer { border-top: 1px solid var(--border); min-height: 400px; }
+  .workbench .viewer-body { overflow: visible; }
+  .task-frame { margin: 0; }
+  .task-center, .figure-content { padding: 16px 0; }
+  .figure-list { max-height: 260px; width: 100%; }
 }
 
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
@@ -653,6 +655,7 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .metric-best, .metric-change { color: var(--good); font-variant-numeric: tabular-nums; }
 .goal-table { border: 1px solid var(--border); border-radius: 10px; }
 .goal-table td, .goal-table th { padding: 10px 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.goal-source { display: block; margin-top: 4px; font-weight: 400; }
 .identifier { font-weight: 400; max-width: 100%; }
 .identifier summary { cursor: pointer; padding: 3px 0; }
 .identifier code { overflow-wrap: anywhere; font-size: 11px; }
