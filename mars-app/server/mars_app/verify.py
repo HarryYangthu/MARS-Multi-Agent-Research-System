@@ -112,7 +112,7 @@ class VerifyManager:
                            "evaluating" if job["implementation"] else "implementing"
         else:
             job = self.load(vid)
-            job.update(state="completed" if job["stage"] in ("done", "failed") else "interrupted", running=False)
+            job.update(state="completed" if job["stage"] == "done" else "interrupted", running=False)
         runs = Path(job["project_root"]) / "runs" if job.get("project_root") else self.runs_dir
         try:
             contract = yaml.safe_load((runs / job["run_id"] / "contract.yaml").read_text(encoding="utf-8")) or {}

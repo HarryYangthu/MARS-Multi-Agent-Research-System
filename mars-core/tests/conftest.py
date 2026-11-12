@@ -6,8 +6,18 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def configure_models(path, monkeypatch):
+    """Valid local credentials for tests which replace model calls or reuse an implementation."""
+    monkeypatch.setenv('MARS_FIXTURE_KEY', 'fixture-credential')
+    monkeypatch.setenv('MARS_HOME', str(path.parent / 'mars-home'))
+    path.write_text(yaml.safe_dump({'providers': {'local': {'api_base': 'http://127.0.0.1:9/v1', 'api_key_env': 'MARS_FIXTURE_KEY'}},
+        'roles': {role: {'provider': 'local', 'model': 'fixture', 'max_tokens': 4096, 'timeout': 1, 'stream': False}
+                  for role in ('strong', 'fast', 'coder')}}))
 
 
 def make_toy(folder: Path) -> Path:
@@ -21,7 +31,7 @@ def make_toy(folder: Path) -> Path:
 @pytest.fixture
 def toy(tmp_path: Path, monkeypatch) -> Path:
     models = tmp_path / "models.yaml"  # independent of the machine's model configuration (none on a fresh install)
-    models.write_text("providers: {}\nroles: {}\n", encoding="utf-8")
+    configure_models(models, monkeypatch)
     monkeypatch.setenv("MARS_MODELS_CONFIG", str(models))
     monkeypatch.setenv("MARS_MACHINE_CONFIG", str(tmp_path / "no-machine.yaml"))
     monkeypatch.delenv("MARS_EXECUTION_ENVIRONMENT", raising=False)

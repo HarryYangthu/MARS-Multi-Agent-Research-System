@@ -244,6 +244,16 @@ class ApprovalRequest(BaseModel):
     approval_id: str | None = None
 
 
+@app.get("/api/doctor")
+def doctor_report():
+    return _api_for(_project_root()).doctor(refresh=False)
+
+
+@app.post("/api/doctor")
+def doctor_run():
+    return _api_for(_project_root()).doctor()
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     try:

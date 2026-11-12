@@ -6,6 +6,7 @@ import { NewRun } from './pages/NewRun';
 import { HpoList, HpoView } from './pages/Hpo';
 import { VerifyList, VerifyView } from './pages/Verify';
 import { Models } from './pages/Models';
+import { Doctor } from './components/Doctor';
 import { Compute } from './pages/Compute';
 import { Files } from './pages/Files';
 import { NewProject, ProjectSwitch } from './pages/Projects';
@@ -265,6 +266,7 @@ function SettingsHome() {
     <a className="card run-card" href="#/models"><h2>{t('模型连接')}</h2></a>
     <a className="card run-card" href="#/compute"><h2>{t('算力')}</h2></a>
   </div>
+    <Doctor />
     <div className="card section-head"><strong>{t('系统通知')}</strong>
       {notifications.permission === 'default' && <button onClick={notifications.request}>{t('开启系统通知')}</button>}
       {notifications.permission === 'granted' && <span>{t('系统通知已开启')}</span>}

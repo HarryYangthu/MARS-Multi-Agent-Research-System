@@ -122,8 +122,10 @@ export function Models() {
   const updateRole = (name: string, change: Partial<RoleForm>) => { setRoles((rs) => ({ ...rs, [name]: { ...rs[name], ...change } })); touch(); };
   const updateProvider = (index: number, change: Partial<ProviderForm>) => { setProviders((ps) => ps.map((p, i) => (i === index ? { ...p, ...change } : p))); touch(); };
   const addJudge = () => {
-    setProviders((ps) => [...ps, { name: 'judge', api_base: '', api_key_env: 'MARS_JUDGE_API_KEY', vendor: '' }]);
-    setRoles((rs) => ({ ...rs, judge: toRoleForm({ provider: 'judge', model: '', max_tokens: 8000, timeout: 900 }) }));
+    let provider = 'judge';
+    while (providers.some((p) => p.name === provider)) provider += '_';
+    setProviders((ps) => [...ps, { name: provider, api_base: '', api_key_env: 'MARS_JUDGE_API_KEY', vendor: '' }]);
+    setRoles((rs) => ({ ...rs, judge: toRoleForm({ provider, model: '', max_tokens: 8000, timeout: 900 }) }));
     touch();
   };
 
@@ -194,7 +196,6 @@ export function Models() {
           <span>{tier ? t(tier === 'strong' ? '强档' : '弱档') : t('请先体检')}</span>
           {name === 'judge' && !readOnly && <button onClick={() => {
             setRoles((rs) => Object.fromEntries(Object.entries(rs).filter(([role]) => role !== 'judge')));
-            setProviders((ps) => ps.filter((p) => p.name !== 'judge'));
             setFallbacks((fs) => Object.fromEntries(Object.entries(fs).filter(([from, to]) => from !== 'judge' && to !== 'judge')));
             touch();
           }}>{t('移除')}</button>}

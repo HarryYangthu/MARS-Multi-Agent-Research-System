@@ -25,7 +25,8 @@ from job_helpers import configure, completed, finish, hpo_params, kill_worker, m
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch):
     models = tmp_path / "models.yaml"
-    models.write_text("providers: {}\nroles: {}\n")
+    from conftest import configure_models
+    configure_models(models, monkeypatch)
     monkeypatch.setenv("MARS_MODELS_CONFIG", str(models))
     monkeypatch.setenv("MARS_MACHINE_CONFIG", str(tmp_path / "no-machine.yaml"))
     monkeypatch.delenv("MARS_EXECUTION_ENVIRONMENT", raising=False)

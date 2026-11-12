@@ -18,3 +18,5 @@ bench/results/
 *.log
 *.tmp
 *.swp
+* 2
+* 2.*

@@ -16,7 +16,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import ExecutionContext, Scope, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 5  # Research controls, context, tools and the shared workbench.
+API_VERSION = 6  # Adds shared installation diagnostics and source preparation.
 
 
 def command(text: str, context: dict | None = None, *, project_root=None) -> dict:
@@ -157,6 +157,21 @@ def inspect_project(project_root: str | Path) -> dict[str, Any]:
     return {**inspect(project_root)[0], "api_version": API_VERSION}
 
 
+def prepare_project(project_root: str | Path) -> dict:
+    from mars.project import prepare_source
+    prepare_source(project_root)
+    return inspect_project(project_root)
+
+
+def doctor(*, project_root=None, refresh=True) -> dict | None:
+    from mars.doctor import diagnose, report_path
+    if refresh:
+        return diagnose(project_root)
+    path = report_path()
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return saved if saved and saved['project_root'] == (str(project_root) if project_root else None) else None
+
+
 def tool_catalog(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.tools import catalog
     return catalog(project_root=project_root)
@@ -231,10 +246,19 @@ def _kernel(project_root: str | Path | None = None, environment: str | None = No
     return Workspace(context)
 
 
-def _prepare_task(task_path: str | Path, run_id: str, project_root: str | Path | None, environment: str | None) -> Path:
+def _preflight(project_root, environment=None):
+    from mars.llm import LLM
+    from mars.project import resolve
+    prepare_project(_scope(project_root).root)
+    LLM(config_path=Path(resolve(_scope(project_root).root, environment).binding["models_config"])).preflight()
+
+
+def _prepare_task(task_path: str | Path, run_id: str, project_root: str | Path | None, environment: str | None,
+                  auto_approve: bool = False) -> Path:
     from mars.project import prepare_run
     scope = _scope(project_root)
-    prepare_run(scope.run(run_id), resolve_path(task_path, scope.root), scope.root, environment)
+    _preflight(project_root, environment)
+    prepare_run(scope.run(run_id), resolve_path(task_path, scope.root), scope.root, environment, auto_approve=auto_approve)
     return scope.run(run_id) / "contract.yaml"
 
 
@@ -270,6 +294,8 @@ def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None
     """Submit one detached task in the selected project."""
     from mars.task_schema import parse
     params = parse(kind, params, project_root)
+    if kind in ("research", "refine", "survey", "verify"):
+        _preflight(project_root, params.get("environment"))
     return jobs.submit(kind, params, project_root=project_root)
 
 
@@ -304,7 +330,7 @@ def start_run(task_path: str | Path, run_id: str = "", auto_approve: bool = Fals
               *, project_root: str | Path | None = None, contract_confirmed: bool = False) -> str:
     """Submit research backed by the existing run checkpoint, returning the run id."""
     run_id = _new_run_id(run_id, Path(task_path).stem, project_root)
-    task = _prepare_task(task_path, run_id, project_root, environment)
+    task = _prepare_task(task_path, run_id, project_root, environment, auto_approve)
     _task_for_run("research", run_id, {"task": str(task), "auto_approve": auto_approve, "contract_confirmed": contract_confirmed}, project_root)
     return run_id
 
@@ -334,7 +360,7 @@ def start_refine(task_path: str | Path, proposal: str | Path, run_id: str = "", 
                  environment: str | None = None, *, project_root: str | Path | None = None) -> str:
     """Structure a user proposal and evolve it under the contract budget and approval mode."""
     run_id = _new_run_id(run_id, Path(task_path).stem + "-refine", project_root)
-    task = _prepare_task(task_path, run_id, project_root, environment)
+    task = _prepare_task(task_path, run_id, project_root, environment, auto_approve)
     staged = _text_file(run_id, "proposal", proposal, project_root)
     _task_for_run("refine", run_id, {"task": str(task), "proposal": staged.read_text(encoding="utf-8"),
                                   "auto_approve": auto_approve}, project_root)
@@ -476,8 +502,10 @@ def research_state(run_id: str, *, project_root: str | Path | None = None) -> di
     contract = yaml.safe_load((path / "contract.yaml").read_text(encoding="utf-8")) or {}
     controls = read(path)
     summary = read(path, "result.json") or read(path, "step2/frontier.json")
+    link = path / 'job_id'
+    auto = jobs.status(link.read_text(encoding='utf-8').strip(), project_root=project_root)['params'].get('auto_approve', False) if link.is_file() else False
     return {**summary, "pending_node": read(path, "pending.json") or None, "controls": controls,
-            "approval_mode": mode(contract, controls), "budget_status": read(path, "budget_status.json")}
+            "approval_mode": mode(contract, controls, auto), "budget_status": read(path, "budget_status.json")}
 
 
 def approve_research(run_id: str, answer: Any = None, *, approval_id: str | None = None,
@@ -542,8 +570,8 @@ def add_proposal(run_id: str, proposal: str, *, project_root: str | Path | None 
 
 def set_budget(run_id: str, values: dict, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit, validate
-    if not values or set(values) - {"hours", "evaluations", "tokens", "max_rounds"}:
-        raise ValueError("可改预算为 hours、evaluations、tokens、max_rounds")
+    if not values or set(values) - {"hours", "step1_minutes", "evaluations", "tokens", "max_rounds"}:
+        raise ValueError("可改预算为 hours、step1_minutes、evaluations、tokens、max_rounds")
     validate({"budget": values})
     if "max_rounds" in values and (not isinstance(values["max_rounds"], int) or values["max_rounds"] <= 0):
         raise ValueError("max_rounds 必须是正整数")

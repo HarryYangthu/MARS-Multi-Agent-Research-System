@@ -59,5 +59,6 @@ export function taskStepRows(rows: Experiment[], step: string): Experiment[] {
 export function taskStepLabel(step: string, t: (key: string, params?: Record<string, number>) => string): string {
   if (step === 'finish') return t('结果');
   if (step.startsWith('cell/')) return t('评测 {n}', { n: Number(step.split('/')[1]) + 1 });
-  return t(({ interpret: '解析指令', confirm: '确认', execute: '执行', resolve: '选择来源', implement: '实现', research: '研究', analyze: '分析', reference: '基线' } as Record<string, string>)[step] ?? step);
+  return t(({ interpret: '解析指令', confirm: '确认', execute: '执行', resolve: '选择来源', implement: '实现', research: '研究', analyze: '分析', reference: '基线',
+    step1: '调研与提案', contract: '研究约定确认', approve: '方案选定', evolve: '进化', verify: '复验', summary: '研究总结' } as Record<string, string>)[step] ?? step);
 }

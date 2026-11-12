@@ -1,6 +1,7 @@
 """Tracked-file hygiene, source budgets and the README's clean toy entry points."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,8 +14,10 @@ def test_runtime_files_are_ignored_and_absent_from_tracked_sources():
     files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO, text=True).split('\0')
     forbidden = {'runs', 'workspace', '.venv', 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'}
     assert not [name for name in files if set(Path(name).parts) & forbidden or Path(name).name.startswith('REPORT_')]
+    assert not [name for name in files if any(re.search(r' 2(?:\.|$)', part) for part in Path(name).parts)]
     probes = ['runs/job/result.json', '.venv/bin/python', 'mars-app/web/node_modules/probe',
-              'REPORT_gaps.md', 'bench/results/summary.json', '.pytest_cache/cache', 'temporary.tmp']
+              'REPORT_gaps.md', 'bench/results/summary.json', '.pytest_cache/cache', 'temporary.tmp',
+              'mars-app/web/node_modules 2', 'source 2.py', 'folder 2/file.txt']
     done = subprocess.run(['git', 'check-ignore', '--no-index', *probes], cwd=REPO, capture_output=True, text=True)
     assert done.returncode == 0 and set(done.stdout.splitlines()) == set(probes)
     for directory, pattern, maximum in [('mars-core/mars', '*.py', 11500),
@@ -31,18 +34,17 @@ def test_readme_toy_runs_from_clean_source_copy_without_local_configs(tmp_path):
         shutil.copytree(REPO / 'mars-core' / folder, checkout / 'mars-core' / folder,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.git', 'runs', 'workspace'))
     source = checkout / 'mars-core/examples/toy/source'
-    for command in (['init', '-q'], ['add', 'model.py', 'train.py'],
-                    ['-c', 'user.name=Toy', '-c', 'user.email=toy@localhost', 'commit', '-qm', 'baseline']):
-        subprocess.run(['git', '-C', str(source), *command], check=True)
     project = source.parent
     env = {**os.environ, 'PYTHONPATH': str(checkout / 'mars-core'),
            'MARS_MODELS_CONFIG': str(tmp_path / 'missing-models.yaml'), 'MARS_MACHINE_CONFIG': str(tmp_path / 'missing-machine.yaml')}
     env.pop('MARS_DEFAULT_PROJECT', None)
     env.pop('MARS_EXECUTION_ENVIRONMENT', None)
-    inspected = subprocess.run([sys.executable, '-m', 'mars.cli', '--project', str(project), 'project', 'inspect', '--json'],
+    inspected = subprocess.run([sys.executable, '-m', 'mars.cli', '--project', str(project), 'project', 'prepare', '--json'],
                                cwd=checkout, env=env, capture_output=True, text=True, timeout=30)
     assert inspected.returncode == 0, inspected.stderr
     assert json.loads(inspected.stdout)['schema_version'] == 2
+    assert not (source / '.git').exists()
+    assert (project / 'workspace/initial-source/.git').is_dir()
     script = '''import json, mars
 from mars import api
 from pathlib import Path

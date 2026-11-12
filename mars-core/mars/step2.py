@@ -144,6 +144,8 @@ class Evolver:
                     for turn in range(int(self.budget["repair_turns"]) + 1):
                         result = await session.run_turn(workdir, message, cfg['editable_files'],
                                                         timeout=60 * float(self.budget["codingagent_minutes"]))
+                        if result.status in ('error', 'failed', 'stopped'):
+                            raise RuntimeError(result.error or f"编码代理中断：{result.status}")
                         reverted = self._revert_out_of_scope(workdir)
                         violations = self.kernel.check_scope(workdir)
                         checks = self.kernel.checks(workdir, "implement")
@@ -158,11 +160,8 @@ class Evolver:
                 finally:
                     await session.close()
 
-        try:
-            with running_job({"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"}, self.kernel.jobs):
-                asyncio.run(session_loop())
-        except Exception as error:  # noqa: BLE001 - recorded as an implementation failure, the route continues
-            turns.append({"error": f"{type(error).__name__}: {error}"[:800]})
+        with running_job({"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"}, self.kernel.jobs):
+            asyncio.run(session_loop())
         final = turns[-1] if turns else {}
         ok = "checks" in final and all(c.get("ok") for c in final["checks"].values()) and not final.get("violations")
         return {"ok": ok, "turns": turns}
@@ -171,11 +170,11 @@ class Evolver:
         """Simulation-verification entry: implement a given design once (CodingAgent + checks + repair turns), commit it and
         run the measure-time checks. No training and no decision; evaluate the returned checkout with api.evaluate."""
         from mars.jobs import atomic_json
-        if self.run.has("implement/result.json"):
+        if self.run.has("implement/result.json") and self.run.load("implement/result.json").get('ok'):
             return self.run.load("implement/result.json")
         name = f"{self.run.run_dir.name}-impl"
         title = spec.strip().splitlines()[0][:120] if spec.strip() else "user design"
-        if self.run.has("implement/code.json"):
+        if self.run.has("implement/code.json") and self.run.load("implement/code.json").get('ok'):
             result = self.run.load("implement/code.json")
             workdir = Path(result["candidate_dir"])
         else:

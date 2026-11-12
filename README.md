@@ -43,14 +43,22 @@ python3 -m venv .venv
 
 ```sh
 cp -R mars-core/examples/toy /tmp/mars-toy
-git -C /tmp/mars-toy/source init -q
-git -C /tmp/mars-toy/source add model.py train.py
-git -C /tmp/mars-toy/source -c user.name=Toy -c user.email=toy@localhost commit -qm baseline
+.venv/bin/mars --project /tmp/mars-toy project prepare --json
 .venv/bin/mars --project /tmp/mars-toy project inspect --json
 .venv/bin/python -c 'from mars import api; p="/tmp/mars-toy"; b=api.baseline_dir(project_root=p); print(api.evaluate(b,"clean",40,1,baseline=True,details=True,project_root=p))'
 ```
 
 评测返回实测指标、实验 id 与产物目录。`runs/evaluations/<id>/data/` 包含 `training.csv` 和 `manifest.json`。在工作台打开 `/tmp/mars-toy` 可查看这些实验和曲线。自主研究还需填写模型连接、安装编码代理并完成系统沙箱检查。
+
+安装并配置模型后，先运行 `mars --project /tmp/mars-toy doctor`（机器可读输出加 `--json`）。设置页的「安装自检」使用相同检查和结果：Python/依赖、各模型角色连接与档案、编码代理启动、系统沙箱、代码版本、数据和一步评测冒烟。
+
+无 Git 版本的来源代码由「新建/打开」或 `project prepare` 在项目的 `workspace/initial-source` 建立初始副本与版本，原来源文件夹保持只读。`research start` 也会自动准备。
+
+任务仅有五种状态：运行中、等待模型、等你确认、已中断可继续、完成。异常、配置或上下文错误均为「已中断可继续」并带原因；修好条件后用 `mars jobs resume <id> --yes` 或界面「继续」恢复同一任务，跳过已完成子步骤。旧版 `completed + error` 读取时按可继续处理中断。仅正常结束为 `completed`。
+
+`research start --auto-approve` 优先于任务文件，运行快照保存 `approval_mode: ai`、`human_approval: false`，研究约定确认仍由人执行。运行中手动切换审批方式优先于启动参数。非交互或 JSON 模式需要确认的命令必须加 `--yes`，缺少确认时直接返回可读错误，不读取标准输入。
+
+配置中的 `context_length` 优先于能力档案；没有配置才使用实测容量，未体检默认 32768/弱档。Step1 预算 `budget.step1_minutes` 缺省 15 分钟，等待模型和等待审批不计时，预算耗尽中断并保留成果，可增加后继续。概览任务显示各阶段用时。Step1 模型调用限制输出和已配置的思考开关；方案修订仅输出变动字段，由程序保留其余字段并校验完整方案。
 
 ## CLI
 

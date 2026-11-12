@@ -128,7 +128,7 @@ def test_state_hook_atomic_steps_and_notifications(toy: Path, monkeypatch) -> No
     assert jobs.step("step/0", lambda: pytest.fail("A durable output must be reused")) == 0
     jobs.set_state("completed", reason="evaluation failed", result_level="not_reached")
     saved = json.loads((path / "job.json").read_text())
-    assert saved["error"] == "evaluation failed" and saved["result_level"] == "not_reached"
+    assert saved["state"] == "interrupted" and saved["error"] == "evaluation failed" and saved.get("result_level") is None
     with pytest.raises(ValueError):
         jobs.set_state("unknown")
     monkeypatch.delenv("MARS_JOB_DIR")
@@ -174,7 +174,7 @@ def test_stale_heartbeat_requires_a_dead_worker_and_paths_are_scoped(toy: Path, 
 
 
 @pytest.mark.parametrize("kind", ["batch", "hpo"])
-def test_failed_task_is_completed_with_reason(toy: Path, monkeypatch, kind: str) -> None:
+def test_failed_task_is_interrupted_with_reason_and_resumable(toy: Path, monkeypatch, kind: str) -> None:
     configure(toy, monkeypatch)
     if kind == "hpo":
         params = {**hpo_params(toy), "seed": -1}
@@ -183,15 +183,16 @@ def test_failed_task_is_completed_with_reason(toy: Path, monkeypatch, kind: str)
         params = {"cells": [{"candidate_dir": baseline, "dataset": "clean", "steps": 5, "seed": -1, "baseline": True}]}
     job_id = api.submit(kind, params, project_root=toy)
     try:
-        data = wait_for(lambda: (value if (value := api.status(job_id, project_root=toy))["state"] == "completed" else None))
+        data = wait_for(lambda: (value if (value := api.status(job_id, project_root=toy))["state"] == "interrupted" else None))
         assert data["error"]
         if kind == "batch":
             assert data["result"]["cells"][0]["error"] == "requested evaluation failure"
         else:
             assert data["error"].endswith("All search trials failed")
             assert data["result"]["counts"]["fail"] == 2
-        with pytest.raises(RuntimeError, match="完成"):
-            api.resume(job_id, project_root=toy)
+        wait_for(lambda: not api.status(job_id, project_root=toy)['running'])
+        api.resume(job_id, project_root=toy)
+        assert api.status(job_id, project_root=toy)['state'] == 'running'
     finally:
         api.stop(job_id, project_root=toy, wait_seconds=1)
 

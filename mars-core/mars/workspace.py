@@ -349,7 +349,7 @@ class Workspace:
         cached = output / "mars_result.json"
         if cached.exists():
             result = json.loads(cached.read_text(encoding="utf-8"))
-            if self._cache_matches(result, output, cache_identity):
+            if result.get("ok") and self._cache_matches(result, output, cache_identity):
                 return {**result, "run_dir": str(output), "project_root": str(self.scope.root)}  # the folder may have moved
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
         elif output.exists():  # left by an interrupted or failed attempt: the command starts from an empty place

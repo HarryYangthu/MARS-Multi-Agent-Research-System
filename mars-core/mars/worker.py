@@ -99,7 +99,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     from mars.cli import _invoke
     run_dir = api._run_path(params["run_id"], project)
     if not (run_dir / "contract.yaml").exists():
-        api._prepare_task(params["task"], params["run_id"], project, params.get("environment"))
+        api._prepare_task(params["task"], params["run_id"], project, params.get("environment"), params.get("auto_approve", False))
     (run_dir / "job_id").write_text(jobs.current_directory().name, encoding="utf-8")
     if kind == "refine":
         proposal = run_dir / "step1/r0/user_proposal.md"
@@ -110,6 +110,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         from mars import step1
         from mars.run import Run
         run = Run.open(run_dir, project_root=project)
+        run.llm.preflight()
         analysis = jobs.step("analyze", lambda: step1.analyze(run, 0).model_dump())
         from mars.schemas import ProblemAnalysis
         cards = jobs.step("survey", lambda: step1.research(run, 0, ProblemAnalysis.model_validate(analysis)))
@@ -202,23 +203,25 @@ def main(job_dir: str) -> None:
         except BlockingIOError:
             return
         (path / "worker.started").touch()
-        jobs.update(pid=os.getpid())
+        jobs.update(pid=os.getpid(), startup_seconds=round(time.time() - data.get("started_at", time.time()), 3))
         thread = threading.Thread(target=heartbeat, daemon=True)
         thread.start()
         try:
             jobs.contain_process_tree()
             result = execute(data)
             jobs.update(result=result)
+            if result.get('ok') is False:
+                raise RuntimeError(result.get('error') or 'Task execution failed')
             current = jobs.status(data["id"], project_root=data["project_root"])
             if current["state"] != "awaiting_approval":
                 jobs.step("finish", lambda: result)
                 # Section 4.2 can supply this field in the result without changing the task layer.
                 jobs.set_state("completed", result_level=result.get("result_level"))
-        except (KeyboardInterrupt, InterruptedError, jobs.Stopped):
-            jobs.set_state("interrupted")
+        except (KeyboardInterrupt, InterruptedError, jobs.Stopped) as error:
+            jobs.set_state("interrupted", reason=str(error).strip().splitlines()[0][:2000] if str(error).strip() else None)
         except Exception as error:
             traceback.print_exc()
-            jobs.set_state("completed", reason=f"{type(error).__name__}: {error}"[:2000])
+            jobs.set_state("interrupted", reason=f"{type(error).__name__}: {error}".splitlines()[0][:2000])
         finally:
             stopped.set()
             thread.join(timeout=2)

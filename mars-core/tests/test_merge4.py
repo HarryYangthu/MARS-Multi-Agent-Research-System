@@ -188,9 +188,11 @@ def test_cli_json_confirmation_and_project_shared_visibility(toy, tmp_path):
     file = toy / 'batch.json'; file.write_text(json.dumps(params))
     refused = cli.invoke(app, [*prefix, 'batch', str(file), '--json'], input='n\n')
     assert refused.exit_code != 0 and api.list(project_root=toy) == []
-    accepted = cli.invoke(app, [*prefix, 'batch', str(file), '--json'], input='\n')
+    assert '--yes' in json.loads(refused.stdout)['error'] and not refused.stderr
+    accepted = cli.invoke(app, [*prefix, 'batch', str(file), '--json', '--yes'])
     assert accepted.exit_code == 0, accepted.output
-    assert 'evaluations' in accepted.stderr and 'estimated_seconds' in accepted.stderr
+    card = api.task_plan('batch', params, project_root=toy)
+    assert card['evaluations'] == 1 and 'estimated_seconds' in card and not accepted.stderr
     id = json.loads(accepted.stdout)['job_id']; finish(toy, id)
     assert json.loads(cli.invoke(app, [*prefix, 'jobs', 'list', '--json']).stdout)[0]['id'] == id
     yes = cli.invoke(app, [*prefix, 'batch', str(file), '--json', '--yes'])
@@ -325,9 +327,9 @@ def test_cli_confirms_research_draft_and_verify_card_uses_project_datasets(toy, 
         assert api.status(id, project_root=toy)['completed_steps'] == ['interpret']
         assert not (toy / 'tasks' / f'research-{id[4:]}.yaml').exists()
         try:
-            cli = CliRunner().invoke(app, ['--project', str(toy), 'jobs', 'resume', id, '--json'], input='\n')
+            cli = CliRunner().invoke(app, ['--project', str(toy), 'jobs', 'resume', id, '--json', '--yes'])
             assert cli.exit_code == 0, cli.output
-            assert 'Improve the measured result' in cli.stderr and json.loads(cli.stdout)['command']['confirmed']
+            assert not cli.stderr and json.loads(cli.stdout)['command']['confirmed']
             saved = api.status(id, project_root=toy)
             assert saved['kind'] == 'research' and 'confirm' in saved['completed_steps']
             assert yaml.safe_load(Path(saved['params']['task']).read_text())['objective'] == peer.result['args']['objective']

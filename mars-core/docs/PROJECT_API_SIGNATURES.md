@@ -1,6 +1,6 @@
 # 项目 API 签名
 
-API_VERSION = 5。所有接口支持项目作用域，应用经 mars.api 调用。字段约定见 [项目接口](项目接口.md)。
+API_VERSION = 6。所有接口支持项目作用域，应用经 mars.api 调用。字段约定见 [项目接口](项目接口.md)。
 
 ```python
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'
@@ -23,6 +23,8 @@ call_context(id: 'str', *, project_root: 'str | Path | None' = None) -> 'dict[st
 model_profiles(config_path: 'str | Path | None' = None, *, save_tiers: 'bool' = False) -> 'dict[str, Any]'
 check_models(role: 'str', config_path: 'str | Path | None' = None, *, skip_thinking: 'bool' = False) -> 'dict[str, Any]'
 inspect_project(project_root: 'str | Path') -> 'dict[str, Any]'
+prepare_project(project_root: 'str | Path') -> 'dict'
+doctor(*, project_root=None, refresh=True) -> 'dict | None'
 tool_catalog(*, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'
 run_tool(name: 'str', args: 'dict[str, Any]', *, project_root: 'str | Path | None' = None) -> 'str'
 skills(*, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'

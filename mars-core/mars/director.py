@@ -24,7 +24,7 @@ APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
 DEFAULT_BUDGET = {"proposers": 3, "routes": 2, "research_sources": 6, "debate_rounds": 2, "repair_turns": 2,
-                  "codingagent_minutes": 10, "max_iterations_per_route": 10, "max_step1_rounds": 3,
+                  "codingagent_minutes": 10, "step1_minutes": 15, "max_iterations_per_route": 10, "max_step1_rounds": 3,
                   "screen": {"steps": 500, "seeds": [1, 2, 3], "margin_floor": 0}, "verify": {"steps": 0, "seed": 1}}
 GATE_SCHEMA = object_schema({**{key: {'type': 'string', 'minLength': 1} for key in ('metric', 'check', 'field')},
     **{key: {'type': 'number'} for key in ('max_worse', 'max', 'min', 'baseline')},

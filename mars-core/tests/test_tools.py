@@ -239,9 +239,10 @@ def test_cli_confirmation_json_and_shared_worker(toy, monkeypatch):
     assert 'echo_text' in {tool['name'] for tool in json.loads(listed.stdout)}
     refused = cli.invoke(app, [*prefix, 'run', 'echo_text', '--arg', 'text=hello', '--json'], input='n\n')
     assert refused.exit_code != 0 and api.list(project_root=toy) == []
-    accepted = cli.invoke(app, [*prefix, 'run', 'echo_text', '--arg', 'text=hello', '--json'], input='y\n')
+    assert '--yes' in json.loads(refused.stdout)['error'] and not refused.stderr
+    accepted = cli.invoke(app, [*prefix, 'run', 'echo_text', '--arg', 'text=hello', '--json', '--yes'])
     assert accepted.exit_code == 0, accepted.output
-    assert 'consumes_compute' in accepted.stderr
+    assert not accepted.stderr
     job_id = json.loads(accepted.stdout)['job_id']
     assert finish(toy, job_id)['result']['result']['text'] == 'hello'
     yes = cli.invoke(app, [*prefix, 'run', 'echo_text', '--arg', 'text=again', '--yes', '--json'])

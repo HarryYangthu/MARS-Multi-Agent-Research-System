@@ -7,6 +7,7 @@ import { TaskInbox } from '../components/TaskInbox';
 import { TaskBadge, taskHref } from '../components/TaskBadge';
 import { ChartView } from '../components/ChartView';
 import { researchCharts } from '../researchCharts';
+import { taskStepLabel } from '../experimentTable';
 import { useProjects } from '../projects';
 import { useT } from '../prefs';
 
@@ -54,7 +55,10 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
 }
 
 function TaskRow({ task }: { task: Task }) {
-  return <a className="card section-head" href={taskHref(task)}><strong>{String(task.params.title || task.id)}</strong><TaskBadge state={task.state} error={task.error} /></a>;
+  const t = useT();
+  return <a className="card section-head" href={taskHref(task)}><strong>{String(task.params.title || task.id)}</strong>
+    {Object.entries(task.stage_seconds ?? {}).map(([stage, seconds]) => <span key={stage}>{taskStepLabel(stage, t)} · {(seconds / 60).toFixed(1)} min</span>)}
+    <TaskBadge state={task.state} error={task.error} /></a>;
 }
 
 export function ResearchList({ runs, error }: { runs: RunSummary[] | null; error: string }) {

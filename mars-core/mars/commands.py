@@ -110,14 +110,14 @@ def _record(root, job_id, **fields):
         data.update(fields)
 
 
-def issue(project_root, text: str, context: dict | None = None) -> dict:
+def issue(project_root, text: str, context: dict | None = None, *, job_id: str | None = None) -> dict:
     from mars import api
     root = Scope(project_root).root
     if not text.strip():
         raise ValueError('指令不能为空')
-    job_id = jobs.submit('tool', {'title': text}, project_root=root, launch=False)
+    job_id = job_id or jobs.submit('tool', {'title': text}, project_root=root, launch=False)
     command = {'text': text, 'context': context or {}, 'confirmed': False}
-    _record(root, job_id, command=command, current_step='interpret')
+    _record(root, job_id, command=command, current_step='interpret', error=None, state='awaiting_approval')
     try:
         response = api.ask(root, text, context)
         if response['action'] == 'figure' or response['action'] == 'answer' and response['args'].get('figure'):
@@ -159,7 +159,7 @@ def issue(project_root, text: str, context: dict | None = None) -> dict:
                 state='awaiting_approval' if response['action'] == 'research' else 'completed')
         return {**response, 'job_id': job_id}
     except Exception as error:
-        _record(root, job_id, state='completed', error=str(error), completed_steps=['interpret'], current_step='finish')
+        _record(root, job_id, state='interrupted', error=str(error).splitlines()[0], current_step='interpret')
         raise
 
 
@@ -183,6 +183,12 @@ def confirm(project_root, job_id: str, *, contract: dict | None = None, name: st
                                                 'environment': environment, 'contract_confirmed': True})
         elif response['action'] != 'task':
             raise ValueError('指令没有可确认的任务')
+        if data['kind'] in {'research', 'verify', 'refine', 'survey'}:
+            try:
+                api._preflight(root, data['params'].get('environment'))
+            except Exception as error:
+                _record(root, job_id, state='interrupted', error=str(error).splitlines()[0])
+                raise
         with jobs.edit(path) as current:
             current.update(kind=data['kind'], params=data['params'])
             current['command']['confirmed'] = True

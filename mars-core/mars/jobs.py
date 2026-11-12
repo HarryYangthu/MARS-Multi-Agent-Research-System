@@ -42,6 +42,11 @@ def _account_time(data: dict[str, Any], now: float | None = None) -> None:
     key = "waiting_seconds" if data["state"] == "waiting_model" else "elapsed_seconds"
     if data["state"] in ("running", "waiting_model"):
         data[key] = data.get(key, 0.0) + max(0.0, now - previous)
+        if data["state"] == "running" and data.get("research_stage"):
+            stages = dict(data.get("stage_seconds", {}))
+            data["stage_seconds"] = stages
+            stage = data["research_stage"]
+            stages[stage] = stages.get(stage, 0.0) + max(0.0, now - previous)
     data["clock_at"] = now
 
 
@@ -232,12 +237,20 @@ def status(job_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     if not (path / "job.json").is_file():
         raise ValueError(f"任务 {job_id} 不存在")
     with edit(path) as data:
+        if data["state"] == "completed" and data.get("error"):
+            data.update(state="interrupted", result_level=None)
         running = _alive(path, data)
         heartbeat = path / "heartbeat"
         age = time.time() - (heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
-        if data["state"] in ("running", "waiting_model") and age > STALE_SECONDS and not running:
+        dead = data.get('pid') and not process_alive(data['pid'])
+        if data["state"] in ("running", "waiting_model") and not running and (dead or age > STALE_SECONDS or (path / "worker.started").exists()):
             _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
-            data.update(state="interrupted", error=data.get("error") or "Worker exited before completion")
+            log = path / "log.txt"
+            tail = log.read_text(encoding="utf-8", errors="replace")[-4000:].strip().splitlines() if log.is_file() else []
+            reason = tail[-1] if tail else "Worker exited before completion"
+            if "No module named" in reason:
+                reason += "；请使用安装目录的 Python，并运行 mars doctor 检查依赖和模块路径"
+            data.update(state="interrupted", error=data.get("error") or reason)
         result = {**data, "running": running, "heartbeat_age": max(0, age)}
         _account_time(result)
     return result
@@ -286,6 +299,11 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
 
 def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
     path = directory(job_id, project_root)
+    saved = status(job_id, project_root=project_root)
+    if saved.get('command') and not saved['command'].get('confirmed') and saved.get('error') and saved['current_step'] in ('interpret', 'finish'):
+        from mars.commands import issue
+        issue(saved['project_root'], saved['command']['text'], saved['command'].get('context'), job_id=job_id)
+        return
     with control(path), edit(path) as data:
         if data.get('command') and not data['command'].get('confirmed'):
             raise RuntimeError('指令任务需要先确认')
@@ -341,6 +359,7 @@ def update(**fields: Any) -> None:
     path = current_directory()
     if path:
         with edit(path) as data:
+            _account_time(data)
             data.update(fields)
 
 
@@ -366,6 +385,8 @@ def set_state(state: str, *, reason: str | None = None, result_level: str | None
     """Worker/model integration. Outside a worker this is a no-op. States are persisted across threads."""
     if state not in STATES:
         raise ValueError(f"未知任务状态 {state}")
+    if state == "completed" and reason:
+        state, result_level = "interrupted", None
     path = current_directory()
     if path is None:
         return
@@ -401,11 +422,18 @@ def step(name: str, execute: Callable[[], Any]) -> Any:
     update(current_step=name)
     if output.is_file():
         result = json.loads(output.read_text(encoding="utf-8"))
+        if isinstance(result, dict) and result.get("ok") is False:
+            output.unlink()
+            with edit(path) as data:
+                data['completed_steps'] = [step for step in data['completed_steps'] if step != name]
+            return step(name, execute)
     else:
         result = execute()
         if cancelled.is_set():
             raise Stopped()
         atomic_json(output, result)
+        if isinstance(result, dict) and result.get("ok") is False:
+            return result
     with edit(path) as data:
         if name not in data["completed_steps"]:
             data["completed_steps"].append(name)

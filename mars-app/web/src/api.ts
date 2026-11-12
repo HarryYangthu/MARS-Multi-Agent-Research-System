@@ -10,9 +10,14 @@ export interface Insight { id: string; body: string; scope: string; evidence: st
 export interface ContextCall { id: string; context_manifest: string; details: { tag?: string; family?: string; iteration?: number }; created: number }
 export type DirectorResult = { action: 'research'; args: ResearchContract } | { action: 'task' | 'figure' | 'answer'; args: Record<string, unknown> };
 export type TaskState = 'running' | 'waiting_model' | 'awaiting_approval' | 'interrupted' | 'completed';
+export interface DoctorReport {
+  ok: boolean; checked_at: number; project_root: string | null;
+  checks: { name: string; ok: boolean; detail: string; fix: string; seconds: number }[];
+}
 export interface Task {
   id: string; kind: string; state: TaskState; running: boolean; params: Record<string, unknown>;
   current_step: string | null; completed_steps: string[]; error: string | null; result_level: string | null;
+  stage_seconds?: Record<string, number>; startup_seconds?: number;
 }
 
 export type RunState = 'running' | 'finished' | 'waiting_approval' | 'stopped' | 'new';
@@ -620,6 +625,8 @@ export const api = {
   contextCalls: () => request<ContextCall[]>('/api/archive/calls?limit=10000'),
   callContext: (id: string) => request<Record<string, unknown>>(`/api/calls/${encodeURIComponent(id)}/context`),
   jobSettings: () => request<{ auto_resume: boolean }>('/api/job-settings'),
+  doctorReport: () => request<DoctorReport | null>('/api/doctor'),
+  doctorRun: () => post<DoctorReport>('/api/doctor'),
   saveJobSettings: (auto_resume: boolean) => put<{ auto_resume: boolean }>('/api/job-settings', { auto_resume }),
   resumeJob: (id: string) => post<Task>(`/api/jobs/${encodeURIComponent(id)}/resume`),
   executionEnvironments: () => request<{ options: ExecutionOption[] }>('/api/execution-environments'),

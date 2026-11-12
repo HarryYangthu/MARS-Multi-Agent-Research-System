@@ -6,7 +6,7 @@ import { ErrorNote } from './ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from './ExecutionEnvironment';
 
 export function researchBudgetValue(budget: Record<string, unknown> | undefined, key: string): number {
-  const defaults: Record<string, unknown> = { max_rounds: budget?.max_iterations_per_route ?? 1000000, max_families: 8 };
+  const defaults: Record<string, unknown> = { max_rounds: budget?.max_iterations_per_route ?? 1000000, max_families: 8, step1_minutes: 15 };
   const value = budget?.[key] ?? defaults[key] ?? 1;
   return typeof value === 'number' && Number.isFinite(value) ? value : 1;
 }
@@ -99,7 +99,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
     <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
     <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}
       <input type="number" min={1} value={contract.budget[key] ?? ''} onChange={(e) => patch({ budget: { ...contract.budget, [key]: e.target.value ? Number(e.target.value) : undefined } })} /></label>)}</div>
-    <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
+    <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['step1_minutes', '调研时限（分钟）'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
     <label>Skill<input value={(contract.skills ?? []).join(', ')} onChange={(e) => patch({ skills: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} /></label>
     <label>{t('审批方式')}<select value={({ key: 'key_nodes', step: 'stepwise', ai: 'ai_takeover' } as Record<string, string>)[contract.approval_mode] ?? contract.approval_mode} onChange={(e) => patch({ approval_mode: e.target.value as ResearchContract['approval_mode'] })}>
       <option value="key_nodes">{t('关键节点审批')}</option><option value="stepwise">{t('逐步审批')}</option><option value="ai_takeover">{t('AI 接管')}</option>

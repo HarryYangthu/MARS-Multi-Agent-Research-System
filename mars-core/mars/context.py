@@ -215,6 +215,8 @@ def _sections(messages, directory, root):
         if not isinstance(content, str):
             packed.append(message)
             continue
+        if message.get('role') == 'assistant' and tokens(content) > 512:
+            content = '# Previous structured output\n' + content
         parts = re.split(r'(?m)^(#{1,6} [^\n]+\n)', content)
         for index in range(1, len(parts), 2):
             heading, body = parts[index], parts[index + 1]
@@ -260,7 +262,8 @@ def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *
         entries.extend(request.get("entries", []))
     budget = llm.context_budget(role)
     reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
-    if run is not None and not coding and reserve > budget - 256:
+    minimum = sum(call_tokens(e.render(e.forms()[-1][1])) for e in entries if e.required or e.kind in FIXED)
+    if run is not None and not coding and reserve + minimum > budget:
         messages, panels = _sections(messages, directory, root)
         entries.extend(panels)
         reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32

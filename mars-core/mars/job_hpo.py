@@ -42,9 +42,12 @@ def view(path: Path, spec: dict[str, Any], ready: bool = True) -> dict[str, Any]
     for trial in study.get_trials(deepcopy=False):
         started, completed = trial.datetime_start, trial.datetime_complete
         trials.append({"number": trial.number, "state": "interrupted" if trial.state == TrialState.FAIL and "error" not in trial.user_attrs else trial.state.name.lower(), "value": trial.value,
+                       "slot": trial.user_attrs.get("retry_of", trial.number),
                        "params": trial.params, "datasets": dataset_results(trial, spec),
                        "error": trial.user_attrs.get("error"), "started": str(started) if started else None,
                        "seconds": round((completed - started).total_seconds()) if started and completed else None})
+    latest = {trial['slot']: trial for trial in trials}
+    trials = [{**trial, 'attempts': [t['number'] for t in trials if t['slot'] == slot]} for slot, trial in latest.items()]
     complete = [trial for trial in trials if trial["state"] == "complete"]
     maximize = spec.get("direction") == "maximize"
     best = (max if maximize else min)(complete, key=lambda trial: trial["value"]) if complete else None
@@ -59,6 +62,13 @@ def run(spec: dict[str, Any], project: str) -> dict[str, Any]:
     path = Path(spec["legacy_storage"]) if spec.get("legacy_storage") else jobs.current_directory()
     study = study_at(path, spec)
     jobs.update(study_ready=True)
+    previous = jobs.status(jobs.current_directory().name, project_root=project).get('result', {})
+    if previous.get('counts', {}).get('fail'):
+        latest = {t.user_attrs.get('retry_of', t.number): t for t in study.get_trials(deepcopy=False)}
+        for slot, trial in latest.items():
+            if trial.state == TrialState.FAIL and 'error' in trial.user_attrs:
+                study.enqueue_trial(trial.params, user_attrs={'retry_of': slot, 'datasets': {
+                    d: r for d, r in dataset_results(trial, spec).items() if r.get('ok')}})
 
     def evaluate(name: str, dataset: str, overrides: dict[str, Any] | None, stage: str) -> dict[str, Any]:
         return jobs.evaluate_step(name, {"candidate_dir": spec["target"]["dir"], "dataset": dataset,
@@ -75,7 +85,7 @@ def run(spec: dict[str, Any], project: str) -> dict[str, Any]:
             {"candidate_dir": spec["target"]["dir"], "baseline": spec["target"]["kind"] == "baseline",
              "dataset": dataset, "steps": spec["steps"], "seed": spec["seed"]}, project)
 
-    if "reference" not in study.user_attrs:
+    if "reference" not in study.user_attrs or any(not r.get('ok') for r in study.user_attrs['reference']['datasets'].values()):
         reference = {dataset: jobs.step(f"reference/{dataset}", lambda: evaluate(f"reference/{dataset}", dataset, None, "reference")) for dataset in spec["datasets"]}
         study.set_user_attr("reference", {"datasets": reference, "value": aggregate(reference)})
     reference = study.user_attrs["reference"]
@@ -104,7 +114,8 @@ def run(spec: dict[str, Any], project: str) -> dict[str, Any]:
 
     while True:
         trials = study.get_trials(deepcopy=False)
-        completed = sum(trial.state == TrialState.COMPLETE or (trial.state == TrialState.FAIL and "error" in trial.user_attrs) for trial in trials)
+        latest = {t.user_attrs.get('retry_of', t.number): t for t in trials}
+        completed = sum(trial.state == TrialState.COMPLETE or (trial.state == TrialState.FAIL and "error" in trial.user_attrs) for trial in latest.values())
         if completed >= int(spec["n_trials"]):
             break
         pending = [optuna.Trial(study, trial._trial_id) for trial in trials if trial.state == TrialState.RUNNING]

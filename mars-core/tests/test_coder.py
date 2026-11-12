@@ -82,3 +82,32 @@ def test_step2_keeps_common_rollback_checks_and_candidate_evaluation(coding_run)
 def test_unverified_or_unknown_agent_is_never_silently_selected(agent, message):
     with pytest.raises(ValueError, match=message):
         open_agent(agent)
+
+
+def test_coder_boot_error_interrupts_and_retries_only_unfinished_implementation(coding_run, monkeypatch):
+    run, _ = coding_run
+    broken = True
+    starts, closed = [], []
+    class Agent:
+        denials = []
+        async def start(self):
+            starts.append(True)
+            if broken:
+                raise RuntimeError('Coding agent could not start')
+        async def run_turn(self, worktree, *args, **kwargs):
+            (worktree / 'model.py').write_text('def features(x):\n    return [1.0, x, x * x]\n')
+            return TurnResult('completed', ['model.py'], 'Quadratic features', {}, '', .01)
+        async def close(self):
+            closed.append(True)
+    monkeypatch.setattr('mars.step2.open_agent', lambda *args, **kwargs: Agent())
+    evolver = Evolver(run)
+    with pytest.raises(RuntimeError, match='could not start'):
+        evolver.implement_once('Use quadratic features')
+    assert not run.has('implement/code.json') and not run.has('implement/result.json')
+    # A failed output from an older worker must also remain retryable.
+    for path in ['implement/code.json', 'implement/result.json']:
+        run.save(path, {'ok': False, 'turns': [{'error': 'old startup failure'}]})
+    broken = False
+    result = evolver.implement_once('Use quadratic features')
+    assert result['ok'] and result['commit'] and len(starts) == len(closed) == 2
+    assert evolver.implement_once('Use quadratic features') == result and len(starts) == 2

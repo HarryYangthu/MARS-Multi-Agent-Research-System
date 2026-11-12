@@ -274,7 +274,13 @@ def test_nested_batch_diagnostic_stops_at_the_research_evaluation_budget(toy):
     assert 'error' in result
     assert run.budget.snapshot()['used']['evaluations'] == len(api.experiments(project_root=toy)) == 1
     task = api.list(project_root=toy)[0]
-    assert task['state'] == 'completed' and task['params']['research_run'] == 'batch-budget'
+    assert task['state'] == 'interrupted' and task['error'] and task['params']['research_run'] == 'batch-budget'
+    from job_helpers import finish, wait_for
+    wait_for(lambda: not api.status(task['id'], project_root=toy)['running'])
+    api.set_budget('batch-budget', {'evaluations': 2}, project_root=toy)
+    api.resume(task['id'], project_root=toy)
+    assert finish(toy, task['id'])['state'] == 'completed'
+    assert run.budget.snapshot()['used']['evaluations'] == len(api.experiments(project_root=toy)) == 2
 
 
 def test_nested_tool_model_wait_updates_parent_state_and_can_be_stopped(toy, monkeypatch):

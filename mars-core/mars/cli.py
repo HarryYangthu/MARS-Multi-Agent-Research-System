@@ -39,6 +39,8 @@ def command(group, name=None, **options):
             ctx.obj['yes'] = values.pop('yes') or ctx.obj.get('yes', False)
             try:
                 return fn(**values)
+            except typer.Exit:
+                raise
             except (ValueError, RuntimeError, OSError) as error:
                 if ctx.obj.get('json'):
                     typer.echo(json.dumps({'error': str(error)}, ensure_ascii=False))
@@ -63,7 +65,7 @@ def group(name, help):
     return child
 
 
-project_app = group('project', '项目 new / list / inspect')
+project_app = group('project', '项目 new / list / inspect / prepare')
 research_app = group('research', '研究 start / status / approve / note / pause / budget')
 jobs_app = group('jobs', '后台任务 list / status / resume / stop')
 tool_app = group('tool', '工具 list / run')
@@ -82,6 +84,8 @@ def _emit(ctx, value):
 
 def _confirm(ctx, card):
     if not card['consumes_compute'] or ctx.obj.get('yes'): return
+    if ctx.obj.get('json') or not sys.stdin.isatty():
+        raise ValueError('执行需要确认；请查看任务参数后加 --yes')
     typer.echo(json.dumps(card, ensure_ascii=False), err=True)
     with redirect_stdout(sys.stderr):
         typer.confirm('确认执行？', default=True, abort=True, err=True)
@@ -111,7 +115,7 @@ def project_new(ctx: typer.Context, path: Path, config: Path = typer.Option(None
     manifest.parent.mkdir(parents=True, exist_ok=True)
     with manifest.open('x', encoding='utf-8') as handle: yaml.safe_dump(spec, handle, allow_unicode=True)
     for name in ('runs', 'tasks', 'templates', 'context'): (root / name).mkdir(exist_ok=True)
-    _emit(ctx, {'path': str(root), 'inspection': api.inspect_project(root)})
+    _emit(ctx, {'path': str(root), 'inspection': api.prepare_project(root)})
 
 
 @command(project_app, 'list')
@@ -127,8 +131,28 @@ def inspect_project(ctx: typer.Context, project: Path = typer.Argument(None)):
     _emit(ctx, api.inspect_project(project or _scope(ctx).root))
 
 
+@command(project_app, 'prepare')
+def prepare_project(ctx: typer.Context):
+    """为无版本的来源代码创建项目内初始副本。"""
+    _emit(ctx, api.prepare_project(_scope(ctx).root))
+
+
+@command(app, 'doctor')
+def doctor(ctx: typer.Context):
+    """检查安装、全部模型角色、编码代理、系统沙箱和项目冒烟评测。"""
+    result = api.doctor(project_root=ctx.obj['project_root'])
+    if ctx.obj.get('json'):
+        _emit(ctx, result)
+    else:
+        for item in result['checks']:
+            typer.echo(f"{'通过' if item['ok'] else '失败'} · {item['name']} · {item['detail']}" + (f"；{item['fix']}" if not item['ok'] else ''))
+    if not result['ok']:
+        raise typer.Exit(1)
+
+
 @command(research_app, 'start')
-def run(ctx: typer.Context, task: Path, run_id: str = '', auto_approve: bool = False):
+def run(ctx: typer.Context, task: Path, run_id: str = '',
+        auto_approve: bool = typer.Option(False, help='AI 接管后续审批；研究约定仍需人工确认')):
     """按研究约定启动后台研究。"""
     path = _given(ctx, task)
     _confirm(ctx, api.task_plan('research', {'task': str(path)}, project_root=ctx.obj['project_root']))
@@ -291,7 +315,10 @@ def jobs_status(ctx: typer.Context, job_id: str): _emit(ctx, api.job_detail(job_
 @command(jobs_app, 'resume')
 def jobs_resume(ctx: typer.Context, job_id: str, approve: str = ''):
     data = api.status(job_id, project_root=ctx.obj['project_root'])
-    if data.get('command') and not data['command'].get('confirmed'):
+    if data.get('command') and not data['command'].get('confirmed') and data.get('error') and data['current_step'] in ('interpret', 'finish'):
+        _confirm(ctx, {'operation': 'interpret', 'consumes_compute': True, 'text': data['command']['text']})
+        api.resume(job_id, project_root=ctx.obj['project_root'])
+    elif data.get('command') and not data['command'].get('confirmed'):
         response = data['result']
         card = response.get('confirmation') or {'operation': 'research', 'contract': response['args'], 'consumes_compute': True}
         _confirm(ctx, card)
@@ -347,7 +374,8 @@ def evaluate(ctx: typer.Context, candidate_dir: Path, dataset: str = typer.Optio
 
 
 @command(app, 'refine')
-def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(...), run_id: str = '', auto_approve: bool = False):
+def refine(ctx: typer.Context, task: Path, proposal: Path = typer.Option(...), run_id: str = '',
+           auto_approve: bool = typer.Option(False, help='AI 接管后续审批；研究约定仍需人工确认')):
     """旧名别名（保留一个版本）；提交方案完善。"""
     proposal_path = _given(ctx, proposal)
     _confirm(ctx, api.task_plan('refine', {'task': str(_given(ctx, task)), 'proposal': proposal_path.read_text(encoding='utf-8')},
@@ -399,7 +427,7 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
     lock = _lock(run_dir)
     connection = None
     try:
-        Run.open(run_dir, project_root=project_root, environment=environment)
+        Run.open(run_dir, project_root=project_root, environment=environment).llm.preflight()
         graph, connection = build(run_dir)
         thread = run_dir.name  # each run has its own checkpoint file, so the run id is unique; no absolute path (folders move)
         config = {"configurable": {"thread_id": thread, "run_dir": str(run_dir), "project_root": str(project_root) if project_root else None, "environment": environment}, "recursion_limit": 500}

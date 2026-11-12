@@ -44,7 +44,9 @@ def guarded(function):
     def invoke(state: State, config: RunnableConfig) -> State:
         run = _run(config)
         from mars import jobs
-        jobs.update(current_step=function.__name__.removeprefix('node_'))
+        phase = function.__name__.removeprefix('node_')
+        jobs.update(current_step=phase, research_stage=phase)
+        run.budget.phase = phase
         try:
             return function(state, config, run)
         except ResearchStopped as error:

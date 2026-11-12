@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,8 @@ from mars_app import artifacts, core, main, projects
 from mars_app.launcher import validate_contract
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'mars-core/tests'))
+from conftest import configure_models
 
 
 @pytest.fixture
@@ -24,7 +27,7 @@ def research_api(tmp_path, monkeypatch):
     for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "baseline"]):
         subprocess.run(["git", *args], cwd=root / "source", check=True, capture_output=True)
     models = tmp_path / "models.yaml"
-    models.write_text("providers: {}\nroles: {}\n")
+    configure_models(models, monkeypatch)
     monkeypatch.setenv("MARS_MODELS_CONFIG", str(models))
     monkeypatch.setenv("MARS_MACHINE_CONFIG", str(tmp_path / "missing.yaml"))
     monkeypatch.delenv("MARS_EXECUTION_ENVIRONMENT", raising=False)

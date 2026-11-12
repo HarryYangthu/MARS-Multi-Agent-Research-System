@@ -46,9 +46,9 @@ def validate(contract: dict) -> None:
     timeout = contract.get("approval_timeout_hours")
     if timeout is not None and (not numeric(timeout) or timeout <= 0):
         raise ValueError("approval_timeout_hours 必须为正数")
-    for key in ("hours", "evaluations", "tokens", "max_families", "max_rounds"):
+    for key in ("hours", "step1_minutes", "evaluations", "tokens", "max_families", "max_rounds"):
         value = contract.get("budget", {}).get(key)
-        if value is not None and (not numeric(value) or value <= 0 or key != "hours" and int(value) != value):
+        if value is not None and (not numeric(value) or value <= 0 or key not in ("hours", "step1_minutes") and int(value) != value):
             raise ValueError(f"budget.{key} 必须为正数，次数必须为整数")
 
 
@@ -114,7 +114,7 @@ class Budget:
 
     def snapshot(self) -> dict:
         controls = read(self.run.run_dir)
-        limits = {"hours": 24, **self.run.contract.get("budget", {}), **controls.get("budget", {})}
+        limits = {"hours": 24, "step1_minutes": 15, **self.run.contract.get("budget", {}), **controls.get("budget", {})}
         limits = {key: value for key, value in limits.items() if value is not None}
         ledger = read(self.run.run_dir, "budget.json")
         used = dict(ledger.get("used", {}))
@@ -127,6 +127,8 @@ class Budget:
             seconds = data.get("elapsed_seconds", 0)
         else:
             seconds = used.get("hours", 0) * 3600 + max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
+        stages = data.get("stage_seconds", {}) if path else {}
+        used["step1_minutes"] = stages.get("step1", 0) / 60 if path else seconds / 60
         used["hours"] = seconds / 3600
         used["evaluations"] = len(ledger.get("evaluations", {}))
         log = self.run.run_dir / "llm_calls.jsonl"
@@ -146,12 +148,14 @@ class Budget:
             used["tokens"] = None
             if "tokens" in limits:
                 exhausted.append("tokens_unknown")
-        return {"limits": limits, "used": used, "unknown_token_calls": unknown,
+        return {"limits": limits, "used": used, "stage_seconds": stages, "unknown_token_calls": unknown,
                 "exhausted": exhausted, "warning": warning, "stop": controls.get("stop", False)}
 
     def check(self, *, include_evaluations: bool = True) -> None:
         status = self.snapshot()
         self.run.save("budget_status.json", status)
+        if getattr(self, 'phase', '') == 'step1' and status['used']['step1_minutes'] >= status['limits']['step1_minutes']:
+            raise ModelStopped("Step1 时长预算已用完；增加 step1_minutes 后继续，将复用已完成步骤")
         with edit(self.run.run_dir, "budget.json") as ledger:
             fresh = [k for k in status["warning"] if k not in ledger.get("notified", [])]
             ledger["notified"] = sorted(set(ledger.get("notified", []) + fresh))

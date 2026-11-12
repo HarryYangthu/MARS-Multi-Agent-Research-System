@@ -26,7 +26,7 @@ export function TaskInbox({ filter, onCount }: { filter: string; onCount: (count
       <a href={taskHref(task)}>{String(task.params.title || task.id)}</a>
       <TaskBadge state={task.state} error={task.error} />
       <TaskFailure task={task} />
-      {task.state === 'interrupted' && <button disabled={busy !== null} onClick={async () => {
+      {task.state === 'interrupted' && !task.error && <button disabled={busy !== null} onClick={async () => {
         setBusy(task.id);
         try {
           const resumed = await api.resumeJob(task.id);

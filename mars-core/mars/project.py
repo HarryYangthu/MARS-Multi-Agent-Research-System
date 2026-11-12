@@ -285,6 +285,9 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
         repo = spec.get("repo") if isinstance(spec.get("repo"), dict) else {}
         require("repo.path", bool(repo.get("path")), "缺少 repo.path：请绑定只读来源仓库")
         source = resolve_path(repo["path"], scope.root)
+        if not (source / ".git").exists() and subprocess.run(["git", "-C", str(source), "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True).stdout.strip() != str(source):
+            raise ValueError("来源代码尚无初始版本；请运行 mars --project " + shlex.quote(str(scope.root)) + " project prepare")
         require("repo.ref/commit", bool(repo.get("ref") or repo.get("commit")), "缺少 repo.ref 或 repo.commit：请明确代码版本")
         commit = git_read(source, "rev-parse", "--verify", "--end-of-options", str(repo.get("commit") or repo["ref"]) + "^{commit}")
         if repo.get("commit") and repo.get("ref"):
@@ -430,7 +433,47 @@ def resolve(project_root: str | Path, environment: str | None = None) -> Executi
     return ExecutionContext(ctx.scope, ctx.binding, selected)
 
 
-def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, environment: str | None = None) -> None:
+def prepare_source(project_root) -> None:
+    """Version an unversioned source copy inside the project; the original folder stays read-only."""
+    import shutil
+    import tempfile
+    from mars.jobs import control
+    scope = Scope(Path(project_root))
+    manifest = scope.path(".mars/project.yaml")
+    if not manifest.is_file():
+        return
+    with control(manifest.parent):
+        spec = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        repo = spec.get("repo") or {}
+        if not repo.get("path"):
+            return
+        source = resolve_path(repo["path"], scope.root)
+        if (source / ".git").exists():
+            return
+        if not source.is_dir():
+            return
+        if repo.get("commit") or repo.get("ref", "HEAD") != "HEAD":
+            raise ValueError("来源尚无版本；请绑定已有 Git 仓库，或将 repo.ref 设为 HEAD 后运行 project prepare")
+        target = scope.workspace / "initial-source"
+        if target.is_relative_to(source):
+            raise ValueError("来源不能包含项目 workspace；请把来源代码移到单独文件夹")
+        if target.exists():
+            raise ValueError("workspace/initial-source 已存在；请确认后绑定该目录，或将它移走再运行 project prepare")
+        scope.workspace.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='initial-source-', dir=scope.workspace) as folder:
+            staging = Path(folder) / 'code'
+            shutil.copytree(source, staging, ignore=shutil.ignore_patterns(".git", "workspace", "runs", ".venv", "node_modules", "__pycache__", ".env*", "*.pem", "*.key"))
+            for args in (("init", "-q"), ("add", "--all"), ("-c", "user.name=MARS", "-c", "user.email=mars@localhost", "commit", "--allow-empty", "-qm", "Initial source snapshot")):
+                result = subprocess.run(["git", "-C", str(staging), *args], capture_output=True, text=True)
+                if result.returncode:
+                    raise ValueError("初始版本创建失败：" + result.stderr.strip()[-500:])
+            staging.replace(target)
+        spec["repo"] = {**repo, "path": str(target.relative_to(scope.root)), "ref": "HEAD"}
+        manifest.write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, environment: str | None = None,
+                *, auto_approve: bool = False) -> None:
     """Freeze a project run before its CLI process starts: contract with execution binding plus execution.json.
     No model code is imported here, so callers (mars-app) need not load litellm."""
     scope = Scope(Path(project_root))
@@ -441,6 +484,8 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
     contract = yaml.safe_load(task_path.read_text(encoding="utf-8"))
     if not isinstance(contract, dict):
         raise ValueError("研究约定必须是 YAML 映射")
+    if auto_approve:
+        contract.update(approval_mode="ai", human_approval=False)
     execution = contract.get("execution") or {}
     saved = execution.get("environment")
     if saved and environment and saved != environment:

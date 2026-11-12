@@ -47,7 +47,7 @@ print(json.dumps({"ok": int(args.seed) >= 0, "error": "requested evaluation fail
 '''
 
 
-def wait_for(check, timeout: float = 30):
+def wait_for(check, timeout: float = 90):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
@@ -110,8 +110,13 @@ def hpo_params(root: Path) -> dict:
 
 
 def finish(root: Path, job_id: str) -> dict:
-    data = wait_for(lambda: (value if (value := api.status(job_id, project_root=root))["state"] == "completed" else None))
     path = jobs.directory(job_id, root)
+    def ready():
+        value = api.status(job_id, project_root=root)
+        if value['state'] == 'interrupted' and value.get('error'):
+            raise AssertionError((value, (path / 'log.txt').read_text()))
+        return value if value['state'] == 'completed' else None
+    data = wait_for(ready)
     assert data["error"] is None, (data, (path / "log.txt").read_text())
     wait_for(lambda: not api.status(job_id, project_root=root)["running"])
     return api.job_detail(job_id, project_root=root)

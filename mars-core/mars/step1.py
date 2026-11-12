@@ -23,6 +23,12 @@ def _dir(round_: int) -> str:
     return f"step1/r{round_}"
 
 
+def _cached(run, path, call):
+    if not run.has(path):
+        run.save(path, call())
+    return run.load(path)
+
+
 def baseline_facts(run: Run) -> dict[str, Any]:
     """Measured facts about the bound baseline: the project's measure-time checks and cached baseline evaluations."""
     facts: dict[str, Any] = {"checks": run.kernel.baseline_facts()}
@@ -128,9 +134,9 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
     listing = [{"id": s["id"], "source": s["source"], "year": s["year"], "title": s["title"],
                 "abstract": ""} for s in sources]
     limit = int(run.contract["budget"]["research_sources"])
-    screening = structured(run, "fast", [{"role": "user", "content": render(
+    screening = Screening.model_validate(_cached(run, f"{_dir(round_)}/screen.json", lambda: structured(run, "fast", [{"role": "user", "content": render(
         "screen", problem=goal(run), questions=[q.model_dump() for q in questions], sources=listing, limit=str(limit))}],
-        Screening, tag="step1.screen", query=goal(run), entries=[Entry("source:" + s["id"], "literature", json.dumps(s, ensure_ascii=False), card=s.get("abstract", ""), index=s["title"], source=s.get("url", "")) for s in sources])
+        Screening, tag="step1.screen", query=goal(run), entries=[Entry("source:" + s["id"], "literature", json.dumps(s, ensure_ascii=False), card=s.get("abstract", ""), index=s["title"], source=s.get("url", "")) for s in sources])))
     by_id = {s["id"]: s for s in sources}
     chosen = pick_sources(screening.selected, set(by_id), limit)
     run.save(f"{_dir(round_)}/screening.json", {**screening.model_dump(), "limit": limit,
@@ -163,7 +169,8 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
                 "verified": quote_found(card.quote, text)}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        cards = list(pool.map(read, chosen))
+        cards = list(pool.map(lambda selection: _cached(run, f"{_dir(round_)}/parts/card-{selection.source_id}.json",
+                                                       lambda: read(selection)), chosen))
     for index, card in enumerate(cards):
         card["id"] = f"E{index:02d}"
     run.save(f"{_dir(round_)}/research_log.json", library_log)
@@ -215,11 +222,14 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         return {"proposal": proposal.model_dump(), "kb_context": [c["id"] for c in excerpts],
                 "precheck": _check_proposal(proposal, run, valid)}
 
+    def saved(item):
+        return _cached(run, f"{_dir(round_)}/parts/proposal-{item[0]}.json", lambda: one(item))
+
     if weak:
-        proposals = [one(item) for item in enumerate(directions)]
+        proposals = [saved(item) for item in enumerate(directions)]
     else:
         with ThreadPoolExecutor(max_workers=4) as pool:
-            proposals = list(pool.map(one, enumerate(directions)))
+            proposals = list(pool.map(saved, enumerate(directions)))
     run.save(target, proposals)
     run.event("step1", f"{len(proposals)} 个独立提案完成", ids=[p["proposal"]["id"] for p in proposals])
     return proposals
@@ -268,7 +278,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=[],
                         previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
         revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision, tag="step1.revise")
-        revised = revision.proposal
+        revised = Proposal.model_validate({**proposal, **revision.proposal.model_dump(exclude_unset=True, exclude_none=True)})
         revised.id, revised.direction_id = proposal["id"], proposal["direction_id"]
         normalize_overrides(revised, run)
         return {"rebuttals": [r.model_dump() for r in revision.rebuttals], "proposal": revised.model_dump()}
@@ -287,7 +297,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 if peer is not None:
                     pairs.append((current[pid], "peer", peer))
             with ThreadPoolExecutor(max_workers=3) as pool:
-                critiques = list(pool.map(critique, pairs))
+                critiques = list(pool.map(lambda pair: _cached(run,
+                    f"{_dir(round_)}/parts/critique-{pair[0]['id']}-{pair[1]}-{k}.json", lambda: critique(pair)), pairs))
             run.save(f"{_dir(round_)}/critiques{suffix}.json", critiques)
             run.event("step1", f"辩论第 {k} 轮：{len(critiques)} 份质询（审稿人 + 同行），{len(open_ids)} 个提案在辩论")
         mine = {pid: [c for c in critiques if c["proposal_id"] == pid] for pid in open_ids}
@@ -295,7 +306,9 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             revisions = run.load(f"{_dir(round_)}/revisions{suffix}.json")
         else:
             with ThreadPoolExecutor(max_workers=3) as pool:
-                revisions = dict(zip(open_ids, pool.map(revise, [(current[pid], mine[pid]) for pid in open_ids])))
+                revisions = dict(zip(open_ids, pool.map(lambda item: _cached(run,
+                    f"{_dir(round_)}/parts/revision-{item[0]['id']}-{k}.json", lambda: revise(item)),
+                    [(current[pid], mine[pid]) for pid in open_ids])))
             run.save(f"{_dir(round_)}/revisions{suffix}.json", revisions)
         for pid in open_ids:
             history[pid].append({"round": k, "proposal_before": current[pid], "critiques": mine[pid],
@@ -322,6 +335,8 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         return run.load(target)
     context = _common_context(run)
     valid = {c["id"] for c in run.load(f"{_dir(round_)}/cards.json") if c.get("verified")} | {c["id"] for c in run.kb.chunks}
+    if run.has(f"{_dir(round_)}/analysis_kb_context.json"):
+        valid.update(c['id'] for c in run.load(f"{_dir(round_)}/analysis_kb_context.json"))
     for item in revised:  # re-derive prechecks with the current rules; debate.json stays as the debate wrote it
         proposal = normalize_overrides(Proposal.model_validate(item["proposal"]), run)
         item["proposal"], item["precheck"] = proposal.model_dump(), _check_proposal(proposal, run, valid)
@@ -331,11 +346,30 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                                                                if i["severity"] == "fatal"],
                 "rebuttals": r["rebuttals"]} for r in revised]
     scores: dict[str, list[float]] = {p["id"]: [] for p in proposals}
-    judgements = {}
+    judgements = run.load(f"{_dir(round_)}/judgements.json") if run.has(f"{_dir(round_)}/judgements.json") else {}
+    full_prompt = render("judge", **context, proposals=proposals, debates=debates)
+    panels = [Entry(f"judge:{p['id']}", "current_evidence", json.dumps({"proposal": p, "debate": d}, ensure_ascii=False),
+        card=json.dumps({key: str(p[key])[:240] for key in ("id", "one_sentence", "mechanism_hypothesis", "resource_estimate", "constraints_argument", "evidence")}, ensure_ascii=False),
+        index=p['id'] + " " + p['one_sentence'][:120], source=f"{_dir(round_)}/judged_proposals.json", required=True)
+        for p, d in zip(proposals, debates)]
     for role in (("judge",) if "judge" in run.llm.roles else ("strong", "fast")):
-        result = structured(run, role, [{"role": "user", "content": render(
-            "judge", **context, proposals=proposals, debates=debates)}], Judgement, tag=f"step1.judge.{role}")
+        # Older runs saved successful calls before per-reviewer checkpoints existed. Reuse only an exact input match.
+        if role not in judgements:
+            from mars.llm import extract_json
+            from mars.store import records
+            for _, call in records(run.run_dir / "llm_calls.jsonl"):
+                if call.get("ok") and call.get("tag") == f"step1.judge.{role}" and any(
+                        m.get("content", "").startswith(full_prompt) for m in call.get("prompt", [])):
+                    try:
+                        judgements[role] = Judgement.model_validate(extract_json(call['output'])).model_dump()
+                    except (ValueError, KeyError):
+                        continue
+        result = Judgement.model_validate(judgements[role]) if role in judgements else structured(run, role,
+            [{"role": "user", "content": render("judge", **context,
+                proposals=[{"id": p['id'], "entry": f"judge:{p['id']}"} for p in proposals], debates="见对应方案上下文条目")}],
+            Judgement, tag=f"step1.judge.{role}", entries=panels)
         judgements[role] = result.model_dump()
+        run.save(f"{_dir(round_)}/judgements.json", judgements)
         for score in result.scores:
             if score.proposal_id in scores:
                 scores[score.proposal_id].append(sum(getattr(score, c) for c in CRITERIA) / len(CRITERIA))

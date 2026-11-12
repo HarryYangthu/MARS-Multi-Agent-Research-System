@@ -54,7 +54,7 @@ def launch(toy: Path, run_id: str, profiles: Path) -> tuple[str, subprocess.Pope
 
 def state(job_id: str, toy: Path, wanted: str) -> dict | None:
     value = api.status(job_id, project_root=toy)
-    if value['state'] == 'completed' and value.get('error'):
+    if value['state'] == 'interrupted' and value.get('error'):
         pytest.fail((jobs.directory(job_id, toy) / 'log.txt').read_text())
     return value if value['state'] == wanted else None
 

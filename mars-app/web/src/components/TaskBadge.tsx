@@ -1,8 +1,6 @@
-import type { Task, TaskState } from '../api';
+import { api, type Task, type TaskState } from '../api';
 import { useT } from '../prefs';
 import { ErrorNote } from './ui';
-import { workbench } from '../workbench';
-import { commands } from '../commandClient';
 import { useState } from 'react';
 
 export const TASK_LABEL: Record<TaskState, string> = {
@@ -12,24 +10,23 @@ export const TASK_LABEL: Record<TaskState, string> = {
 export function TaskBadge({ state, error }: { state: TaskState; error?: string | null }) {
   const t = useT();
   const tone = state === 'completed' ? 'state-finished' : state === 'running' ? 'state-running' : 'state-waiting_approval';
-  return <span className={`badge ${error ? 'tone-bad-text' : tone}`}>{t(TASK_LABEL[state])}{state === 'completed' && error ? ` · ${t('失败')}` : ''}</span>;
+  return <span className={`badge ${error ? 'tone-bad-text' : tone}`}>{t(TASK_LABEL[state === 'completed' && error ? 'interrupted' : state])}</span>;
 }
 
 export function TaskFailure({ task }: { task: Task & { command?: { text?: string; context?: Record<string, unknown> } } }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  if (task.state !== 'completed' || !task.error) return null;
+  if (!['interrupted', 'completed'].includes(task.state) || !task.error) return null;
   return <div className="stack"><ErrorNote error={task.error.split('\n')[0]} />{error && <ErrorNote error={error} />}
     <button type="button" disabled={busy} onClick={async () => {
       setBusy(true); setError('');
       try {
-        const pending = task.command?.text && !task.params.name && ['tool', 'analyze'].includes(task.kind);
-        const value = pending ? await commands.issue(task.command!.text!, task.command!.context ?? {}) : await workbench.submit(task.kind, task.params);
-        window.location.hash = `#/jobs/${encodeURIComponent('job_id' in value ? value.job_id : value.id)}`;
+        const value = await api.resumeJob(task.id);
+        window.location.hash = value.state === 'awaiting_approval' ? `#/jobs/${encodeURIComponent(value.id)}` : taskHref(value);
       } catch (e) { setError((e as Error).message); }
       finally { setBusy(false); }
-    }}>{t('重试')}</button>
+    }}>{t('继续')}</button>
   </div>;
 }
 

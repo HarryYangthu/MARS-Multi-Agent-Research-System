@@ -72,6 +72,9 @@ def plan(root: Path, cfg: dict[str, Any], copy_repo: bool, copy_data: bool) -> l
 def copy_repository(source: Path, target: Path) -> None:
     """Every branch and tag of `source` (committed work only) into a new repository at `target`, checked out like the
     source; origin points back at the source so the copy can pull later. Remote-tracking refs are not copied."""
+    if not (source / '.git').exists():
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns('.venv', 'node_modules', 'workspace', 'runs', '.env*'))
+        return
     head = _git("-C", str(source), "symbolic-ref", "-q", "HEAD", timeout=30).stdout.strip()
     commit = _git("-C", str(source), "rev-parse", "HEAD", timeout=30).stdout.strip()
     steps = [("init", "-q", str(target)),
@@ -95,8 +98,6 @@ def bring_in(root: Path, cfg: dict[str, Any], copy_repo: bool, copy_data: bool) 
     repo = dict(cfg.get("repo") or {})
     source = _source(repo.get("path", ""), root)
     if source and copy_repo and source.is_dir() and _outside(source, root):  # a missing repo stays a reference; preflight flags it
-        if _git("-C", str(source), "rev-parse", "--git-dir", timeout=30).returncode != 0:
-            raise ValueError(f"代码仓不是 Git 仓库：{source}")
         target = root / "code" / source.name
         if target.exists():
             raise ValueError(f"项目里已有 code/{source.name}")

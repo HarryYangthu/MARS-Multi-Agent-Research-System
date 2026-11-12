@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 import yaml
 
-from mars_app import artifacts, scaffold
+from mars_app import artifacts, core, scaffold
 
 selected: ContextVar[dict[str, Any] | None] = ContextVar("mars_project", default=None)
 SOURCE_EXTENSIONS = {".md", ".txt", ".pdf"}
@@ -240,6 +240,8 @@ class ProjectStore:
                     if fresh:  # a half-made folder of our own is removed; an existing folder keeps its files
                         shutil.rmtree(root, ignore_errors=True)
                     raise
+            if self.supports_projects() and (self.core_root / 'mars/api.py').is_file():
+                core.load(self.core_root).prepare_project(root)
             pid = hashlib.sha256(str(root).encode()).hexdigest()[:16]
             rows = [r for r in self._records() if r.get("id") != pid]
             self._write_records([{"id": pid, "path": str(root)}, *rows])
@@ -347,8 +349,9 @@ class ProjectStore:
             try:
                 result = subprocess.run(["git", "-C", str(target), "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
                                         capture_output=True, text=True, timeout=5)
-                check("repo", "研究代码固定版本", "pass" if result.returncode == 0 else "error",
-                      result.stdout.strip()[:40] if result.returncode == 0 else "代码仓或指定版本不存在")
+                initial = target.is_dir() and not (target / '.git').exists() and ref == 'HEAD'
+                check("repo", "研究代码固定版本", "pass" if result.returncode == 0 or initial else "error",
+                      "初始版本待创建" if initial else result.stdout.strip()[:40] if result.returncode == 0 else "代码仓或指定版本不存在")
             except (OSError, subprocess.TimeoutExpired):
                 check("repo", "研究代码固定版本", "error", "无法读取 Git 仓库")
         else:

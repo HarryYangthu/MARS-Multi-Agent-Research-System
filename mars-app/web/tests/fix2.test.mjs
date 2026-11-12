@@ -47,10 +47,11 @@ test('loading shared model connections keeps all keys set, stays clean, and chec
     providers: { shared: { api_base: 'http://model.example/v1', api_key_env: 'SHARED_KEY' } },
     roles: Object.fromEntries(['strong', 'fast', 'coder'].map((name) => [name, { provider: 'shared', model: name, max_tokens: 8192, timeout: 900 }])),
     fallbacks: {}, profiles: {}, retry_window_minutes: 30 };
-  const calls = [];
+  const calls = [], saves = [];
   const api = { health: async () => ({}), models: async () => view,
     modelsCheck: async (role) => { calls.push(role); return { id: role }; },
     modelsCheckStatus: async (id) => ({ status: 'done', report: { profile: {} }, id }),
+    modelsSave: async (body) => { saves.push(body); return { ...view, ...body }; },
   };
   const models = await compile('pages/Models.tsx', { react: hooks, '../api': { api },
     '../prefs': { useT: () => translate }, '../components/ui': { ErrorNote: () => null },
@@ -71,19 +72,27 @@ test('loading shared model connections keeps all keys set, stays clean, and chec
   await buttons().find((node) => node.props.children === '一键体检').props.onClick();
   assert.deepEqual(calls, ['strong', 'strong', 'fast', 'coder']);
   assert.equal(models.toRoleForm(view.roles.fast).provider, 'shared');
+  const input = walk(tree).find((node) => node.type === 'input' && node.props.value === 'strong');
+  input.props.onChange({ target: { value: 'edited-strong' } });
+  tree = render();
+  await buttons().find((node) => node.props.children === '保存配置').props.onClick();
+  assert.equal(saves.length, 1);
+  assert.deepEqual(Object.keys(saves[0].providers), ['shared']);
+  assert.equal(saves[0].providers.shared.api_key_env, 'SHARED_KEY');
+  for (const role of ['strong', 'fast', 'coder']) assert.equal(saves[0].roles[role].provider, 'shared');
 });
 
 test('notification denial appears in settings and failed jobs show causes and retry controls', async () => {
   const app = await source('App.tsx');
   assert.ok(!app.slice(app.indexOf('function Sidebar'), app.indexOf('function SettingsHome')).includes('系统通知被浏览器禁止'));
   assert.ok(app.slice(app.indexOf('function SettingsHome')).includes('系统通知被浏览器禁止'));
-  const tasks = await compile('components/TaskBadge.tsx', { '../prefs': { useT: () => translate },
+  const tasks = await compile('components/TaskBadge.tsx', { '../api': { api: {} }, '../prefs': { useT: () => translate },
     './ui': { ErrorNote: ({ error }) => error }, '../workbench': {}, '../commandClient': {} });
   const task = { id: 'failed-job', kind: 'batch', state: 'completed', error: 'evaluation unavailable', params: {} };
   const html = renderToStaticMarkup(require('react').createElement(tasks.TaskFailure, { task }));
-  assert.ok(html.includes('evaluation unavailable') && html.includes('重试'));
+  assert.ok(html.includes('evaluation unavailable') && html.includes('继续'));
   const badge = renderToStaticMarkup(tasks.TaskBadge({ state: 'completed', error: task.error }));
-  assert.ok(badge.includes('完成') && badge.includes('失败'));
+  assert.ok(badge.includes('已中断可继续') && !badge.includes('完成'));
   const inbox = await source('components/TaskInbox.tsx');
   assert.ok(inbox.includes("task.state === 'completed' && task.error") && inbox.includes('<TaskFailure'));
   const bar = await source('components/CommandBar.tsx');
@@ -101,4 +110,27 @@ test('percentage contracts and progress use percent values without changing save
   const result = charts.researchCharts([{ id: 'c', details: { gates: [gate] } }], translate);
   assert.deepEqual(JSON.parse(JSON.stringify(result.progress.series[0].y)), [-20, -16, -21]);
   assert.equal(gate.max_worse, -.2);
+});
+
+test('settings installation checks show the saved CLI report and run the same API', async () => {
+  const states = [], effects = [];
+  let cursor = 0, mounting = true, runs = 0;
+  const hooks = {
+    useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial;
+      return [states[i], (value) => { states[i] = typeof value === 'function' ? value(states[i]) : value; }]; },
+    useEffect(effect) { cursor++; if (mounting) effects.push(effect); },
+  };
+  const report = { ok: false, checked_at: 1, checks: [{ name: 'System sandbox', ok: false, detail: 'sandbox unavailable', fix: 'Check system permissions' }] };
+  const { Doctor } = await compile('components/Doctor.tsx', { react: hooks, '../prefs': { useT: () => translate },
+    '../api': { api: { doctorReport: async () => report, doctorRun: async () => { runs++; return { ...report, checked_at: 2 }; } } },
+    './ui': { ErrorNote: ({ error }) => error } });
+  const render = () => { cursor = 0; const tree = Doctor(); mounting = false; return tree; };
+  render(); effects.forEach((effect) => effect()); await new Promise(setImmediate);
+  const tree = render();
+  const html = renderToStaticMarkup(tree);
+  assert.ok(html.includes('sandbox unavailable') && html.includes('Check system permissions') && html.includes('失败'));
+  const nodes = (node) => !node || typeof node !== 'object' ? [] : [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
+  await nodes(tree).find((node) => node.type === 'button').props.onClick();
+  assert.equal(runs, 1);
+  assert.ok((await source('App.tsx')).includes('<Doctor />'));
 });

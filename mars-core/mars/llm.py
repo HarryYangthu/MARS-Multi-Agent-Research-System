@@ -33,6 +33,10 @@ class ModelUnavailable(RuntimeError):
     pass
 
 
+class ModelConfigurationError(ModelUnavailable):
+    """A rejected request needs corrected credentials/model settings, rather than outage waiting."""
+
+
 class ModelReplyError(RuntimeError):
     """A complete transport response whose answer needs a bounded output repair."""
     def __init__(self, message: str, response: dict | None = None):
@@ -182,6 +186,18 @@ class LLM:
             raise RuntimeError(f"缺少模型凭据环境变量 {provider['api_key_env']}（角色 {role}）")
         return {**spec, "api_base": provider["api_base"], "api_key": key}
 
+    def preflight(self, roles=("strong", "fast", "coder")) -> None:
+        missing = set(roles) - self.roles.keys()
+        if missing:
+            raise ValueError("缺少模型角色：" + ", ".join(sorted(missing)))
+        if set(self.fallbacks) - self.roles.keys() or set(self.fallbacks.values()) - self.roles.keys():
+            raise ValueError("备用模型必须引用已配置的角色")
+        for role in self.roles:
+            provider = self.providers.get(self.roles[role].get('provider'), {})
+            if not provider.get('api_base') or not provider.get('api_key_env'):
+                raise ValueError(f"模型角色 {role} 的 provider、api_base 或 api_key_env 未配置")
+            self.deployment(role)
+
     def _key(self, provider: dict[str, Any]) -> str:
         name = provider["api_key_env"]
         if name in os.environ:
@@ -262,7 +278,7 @@ class LLM:
             return spec["stream"]
         with self._transport_lock:
             profile = self.profile(role)
-            if "transport" not in profile:
+            if not profile.get("transport"):
                 from mars.modelcheck import probe_transports, select_transport
                 spec = self.deployment(role)
                 if timeout_seconds is not None:
@@ -275,7 +291,10 @@ class LLM:
             if not profile.get("transport"):
                 failures = [f"{mode}.{kind}: {result.get('error', 'failed')}" for mode, probes in profile.get("probes", {}).items()
                             for kind, result in probes.items() if not result.get("ok")]
-                raise ModelUnavailable(" | ".join(failures) or "model has no usable transport")
+                reason = " | ".join(failures) or "model has no usable transport"
+                if re.search(r'HTTP (400|401|403|404|405|413|422)\b', reason):
+                    raise ModelConfigurationError(reason)
+                raise ModelUnavailable(reason)
             return profile["transport"] == "stream"
 
     def _adaptive(self, role: str, messages: list[dict[str, Any]], *, timeout_seconds: float | None = None,
@@ -283,6 +302,10 @@ class LLM:
         spec = self.deployment(role)
         started = time.monotonic()
         profile = self.profile(role)
+        budget = getattr(getattr(self, 'context_run', None), 'budget', None)
+        if budget and getattr(budget, 'phase', '') == 'step1':
+            status = budget.snapshot()
+            spec['timeout'] = min(float(spec['timeout']), max(.001, (status['limits']['step1_minutes'] - status['used']['step1_minutes']) * 60))
         params['max_tokens'] = min(int(params.get('max_tokens') or spec.get('max_tokens', 4096)),
                                   max(1, profile['context_length'] - self.context_budget(role)))
         if not spec.get("json_mode", True) or profile.get('json_mode') is False or getattr(self._local, 'prompt_json', False):
@@ -340,6 +363,9 @@ class LLM:
             except ModelReplyError:
                 raise
             except Exception as error:
+                permanent = isinstance(error, UpstreamHTTPError) and 400 <= error.status_code < 500 and error.status_code not in (408, 409, 425, 429)
+                if isinstance(error, ModelConfigurationError) or permanent:
+                    raise ModelConfigurationError(self._error(role, error) + "；修正此角色的连接或模型配置后继续") from error
                 self._event("model_retry", role=role, tag=tag, attempt=attempt,
                             error=self._error(role, error))
                 remaining = deadline - time.monotonic()
@@ -395,6 +421,25 @@ class LLM:
         finally:
             self._waiting_state(False, roles[0], tag, resumed=recovered or not self.stop_event.is_set())
 
+    def _call_params(self, role: str, tag: str, params: dict) -> dict:
+        params = params.copy()
+        if tag.startswith("step1."):
+            stage = tag.split(".")[1].split(":")[0]
+            limit = {"propose": 6144, "revise": 4096, "analyze": 4096}.get(stage, 2048)
+            if self.profile(role)['tier'] == 'weak':
+                limit = min(limit, 3072)
+            params['max_tokens'] = min(int(params.get('max_tokens') or limit), limit)
+            if self.roles[role].get('reasoning_effort'):
+                params.setdefault('reasoning_effort', 'low')
+            body = thinking_params(self.roles[role]).get('extra_body', {}).copy()
+            if 'thinking' in self.roles[role] or 'thinking' in body:
+                body['thinking'] = {"type": "disabled"}
+            if 'enable_thinking' in body.get('chat_template_kwargs', {}):
+                body['chat_template_kwargs'] = {**body['chat_template_kwargs'], 'enable_thinking': False}
+            if body:
+                params.setdefault('extra_body', body)
+        return params
+
     def chat(self, role: str, messages: list[dict[str, Any]], *, tag: str = "",
              cancel_event: threading.Event | None = None, **params: Any) -> dict[str, Any]:
         """Shared entry for research, standalone tasks and the coding-agent gateway (including native tools)."""
@@ -409,11 +454,12 @@ class LLM:
         while True:
             for current in chain:
                 from mars.context import prepare_call
-                packed, manifest = prepare_call(self, current, messages, tag, params, requested_role=role)
+                current_params = self._call_params(current, tag, params)
+                packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
                 self._local.context_manifest = manifest
                 try:
                     data, first, _ = self._retry(current, packed, tag,
-                        window_minutes=self.retry_window_minutes if current == role else 0, **params)
+                        window_minutes=self.retry_window_minutes if current == role else 0, **current_params)
                 except ModelStopped:
                     raise
                 except ModelReplyError as error:
@@ -423,6 +469,8 @@ class LLM:
                 except Exception as error:
                     self._log({"ts": time.time(), "tag": tag, "role": current, "ok": False,
                                "model": self.roles[current]["model"], "error": self._error(current, error)})
+                    if isinstance(error, ModelConfigurationError):
+                        raise
                     continue
                 message = data["choices"][0]["message"]
                 status = "degraded_completed" if current != role else "completed"

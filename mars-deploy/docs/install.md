@@ -17,7 +17,7 @@ python build/build_bundle.py --platform windows-x64 --out dist --split --version
 1. 将依赖包解压到安装根目录，将匹配的代码包解压到其 `code/`。
 2. Windows 双击根目录 `install.cmd`，Linux 执行 `./install.sh`。安装器校验包与依赖锁，并从附带 wheels 安装共享环境。
 3. 在 `code/mars-deploy/local/models.yaml` 填模型连接，Key 保存在 `models.env` 或进程环境变量。远程评测信息在本机 machine 配置，模型服务和机器连接由使用者填写。
-4. 运行根目录 `mars-check.cmd` 或 `./mars-check`，检查文件锁、路径、沙箱、编码代理和应用。`--live --remote --sources --evaluate` 会实际访问模型、数据和项目命令，需在目标环境执行。
+4. 先运行 `mars --project <项目文件夹> doctor`，检查结果也显示在设置页。需要检查部署包与离线依赖时，运行根目录 `mars-check.cmd` 或 `./mars-check`，检查文件锁、路径、沙箱、编码代理和应用。`--live --remote --sources --evaluate` 会实际访问模型、数据和项目命令，需在目标环境执行。
 5. 使用 `mars-app.cmd` 或 `./mars-app` 启动工作台。在网页选择项目文件夹，运行预检并填写模型配置。
 
 Windows 编码沙箱现有网络隔离限制和本机显式设置步骤见 Windows 文档。严格读取隔离的分析脚本在 macOS 使用 sandbox-exec，在 Linux 需要 bubblewrap，当前 Windows 包装器会返回明确错误。平台实机检查结果以本机输出为准。
@@ -32,7 +32,7 @@ Windows 编码沙箱现有网络隔离限制和本机显式设置步骤见 Windo
 
 ```sh
 mars --project /path/to/project jobs list --json
-mars --project /path/to/project jobs resume JOB_ID
+mars --project /path/to/project jobs resume JOB_ID --yes
 mars --project /path/to/project research status RUN_ID --json
 mars --project /path/to/project tool list --json
 ```

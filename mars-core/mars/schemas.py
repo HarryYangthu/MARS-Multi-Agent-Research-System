@@ -1,9 +1,10 @@
 """Structured outputs exchanged between stages; every model answer is validated against one of these."""
 from __future__ import annotations
 
+import copy
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 Module = str  # the part of the system a change touches, in the project's own terms (e.g. model, loss, training)
 
@@ -114,9 +115,20 @@ class Rebuttal(BaseModel):
     response: str
 
 
+def _optional(field):
+    value = copy.deepcopy(field)
+    value.default = None
+    value.default_factory = None
+    return field.annotation | None, value
+
+
+ProposalPatch = create_model("ProposalPatch", __config__=ConfigDict(extra="forbid"), **{
+    name: _optional(field) for name, field in Proposal.model_fields.items()})
+
+
 class Revision(BaseModel):
     rebuttals: list[Rebuttal]
-    proposal: Proposal
+    proposal: ProposalPatch = Field(description="Only changed fields; omitted fields retain the original value")
 
 
 class Score(BaseModel):
