@@ -59,7 +59,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
         {run.approval_mode === 'key' && <label><span className="tag">{t(timeout ? '已启用' : '已关闭')}</span>{t('自动决定时限（小时）')}<input type="number" min={0} step="any" value={timeout} onChange={(e) => setTimeout(e.target.value)} onBlur={() => act(() => api.researchControl(run.id, { action: 'mode', mode: 'key', timeout_hours: timeout ? Number(timeout) : null }))} /></label>}
       </div>}
     </div>
-    {budget && <div className="actions small">
+    {budget?.used && budget.limits && <div className="actions small">
       <span>{t('已用时')} {formatNumber((budget.used.hours ?? 0) * 60)} / {formatNumber((budget.limits.hours ?? 0) * 60)} {t('分钟')}</span>
       <span>Token {formatNumber(budget.used.tokens)} / {formatNumber(budget.limits.tokens)}</span>
       <span>{t('评测')} {formatNumber(budget.used.evaluations)} / {formatNumber(budget.limits.evaluations)}</span>
