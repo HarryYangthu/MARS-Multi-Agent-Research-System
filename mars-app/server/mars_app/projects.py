@@ -16,7 +16,7 @@ import yaml
 from mars_app import artifacts, core, scaffold
 
 selected: ContextVar[dict[str, Any] | None] = ContextVar("mars_project", default=None)
-SOURCE_EXTENSIONS = {".md", ".txt", ".pdf"}
+SOURCE_EXTENSIONS = {".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".svg"}
 
 
 def saved_events(run: Path, since: int = 0) -> list[dict[str, Any]]:
@@ -163,7 +163,7 @@ class ProjectStore:
         if not isinstance(result.get("datasets", []), list) or any(not isinstance(row, dict) for row in result.get("datasets", [])):
             raise ValueError("数据集声明必须是列表")
         result["remote"] = {k: remote.get(k) for k in ("enabled", "name", "device", "parallel", "data_path")}
-        result["datasets"] = [{k: row[k] for k in ("name", "config", "data", "version") if row.get(k)} for row in result.get("datasets", [])]
+        result["datasets"] = [{k: row[k] for k in ("name", "label", "tags", "config", "data", "version") if row.get(k)} for row in result.get("datasets", [])]
         if not isinstance(result.get("context_sources", []), list):
             raise ValueError("背景资料必须是文件或文件夹列表")
         result["context_sources"] = [str(p) for p in result.get("context_sources", [])]

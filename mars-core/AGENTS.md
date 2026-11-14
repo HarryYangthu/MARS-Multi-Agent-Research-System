@@ -10,7 +10,7 @@ MARS 内核负责主控、研究循环、模型访问、任务恢复、实验库
 5. 本仓不放任何领域代码、数据、背景资料或单位内部地址：它们属于项目文件夹（`.mars/project.yaml`、`.mars/pack/`、`context/`）。研究代码只读引用，在项目 workspace/ 下的本地副本和候选分支中运行。
 6. 编码代理只取得本机网关临时令牌，操作受 PermissionPolicy 和平台系统沙箱限制。分析脚本只读 runs 数据，写本次任务产物目录。平台限制在部署文档与报告中说明。
 7. 独立任务在 runs/jobs/<job_id>/ 保存步骤，研究用 checkpoint 恢复，已完成评测复用。通过 `mars jobs resume` 或 `mars research approve` 恢复。
-8. 应用通过 mars.api 控制内核。API_VERSION 当前为 6，本阶段新增接口在报告登记，由集成统一升版。schema_version 2 和旧 runs 保持读取兼容，实验记录不可变。
+8. 应用通过 mars.api 控制内核。API_VERSION 当前为 8，本阶段新增接口在报告登记，由集成统一升版。schema_version 2 和旧 runs 保持读取兼容，实验记录不可变。
 9. 本阶段只修改工作区文件，提交由用户完成。报告、运行、缓存和临时产物保持忽略。
 
 ## 目录

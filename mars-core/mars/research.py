@@ -138,11 +138,16 @@ class Library:
 
     def search(self, paper_queries: list[str], web_queries: list[str]) -> list[dict[str, Any]]:
         def run(name: str, fn: Any, query: str) -> list[dict[str, Any]]:
+            from mars.activity import Action, current
+            path = next((p for p in self.cache.parents if (p / 'contract.yaml').is_file()), current())
+            activity = Action(path, {'zh': f'在 {name} 检索 {query}', 'en': f'Searching {name} for {query}'}, inputs={'query': query, 'engine': name}, tag='step1.sources')
             try:
                 found = fn(query)
+                activity.finish(found)
                 self.log.append({"engine": name, "query": query, "hits": len(found)})
                 return [{**item, "query": query} for item in found]
             except Exception as error:  # noqa: BLE001 - one engine failing must not stop research
+                activity.finish(error=str(error))
                 self.log.append({"engine": name, "query": query, "error": f"{type(error).__name__}: {error}"[:300]})
                 return []
 

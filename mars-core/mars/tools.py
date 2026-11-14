@@ -145,7 +145,11 @@ class Registry:
         if name in ('batch', 'hpo', 'evaluate'):
             from mars.task_schema import evaluation, parse
             args = evaluation(args, self.scope.root, resolve=True) if name == 'evaluate' else parse(name, args, self.scope.root, resolve=True)
-        return tool.execute(args)
+        from mars.activity import action, current
+        with action(current(self.scope.root), {'zh': tool.description, 'en': tool.description}, inputs=args) as activity:
+            result = tool.execute(args)
+            activity.finish(result)
+            return result
 
     def __enter__(self) -> 'Registry':
         from mars.mcp_tools import Connection, event, server_specs

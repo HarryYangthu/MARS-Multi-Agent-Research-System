@@ -116,10 +116,21 @@ def _proposal_items(round_dir: Path) -> list[dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
-def step1_rounds(run_dir: Path) -> list[dict[str, Any]]:
+def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]:
     rounds = []
+    latest = {}
+    for event in events:
+        if event.get('activity_id'):
+            latest[event['activity_id']] = event
+    active = {event.get('tag', '').split('.')[1] for event in latest.values()
+              if event.get('status') == 'running' and event.get('tag', '').startswith('step1.')}
+    aliases = {'analyze': 'analysis', 'screen': 'sources', 'card': 'cards', 'propose': 'proposals',
+               'critique': 'critiques', 'revise': 'debate', 'judge': 'ranking'}
+    active = {aliases.get(name, name) for name in active}
     for directory in _round_dirs(run_dir):
         stages = [{"key": key, "label": label, "done": (directory / f"{key}.json").exists()} for key, label in STEP1_STAGES]
+        for stage in stages:
+            stage['status'] = 'completed' if stage['done'] else 'running' if stage['key'] in active else 'not_started'
         ranking = _json(directory / "ranking.json", []) or []
         proposals = {item.get("proposal", {}).get("id"): item.get("proposal", {}) for item in _proposal_items(directory)}
         handoff = [p.get("id") for p in _json(directory / "handoff.json", []) or []]
@@ -463,7 +474,7 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
             route["status"] = "paused" if paused else "active"
         selected = recommended_iteration([route], spec)
         route["recommended_iteration"] = selected["iteration"] if selected else None
-    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir), "routes": found,
+    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir, events), "routes": found,
             "recommended": recommended_iteration(found, spec),
             "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
             "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,

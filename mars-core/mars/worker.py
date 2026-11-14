@@ -163,6 +163,9 @@ def execute(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _execute(data: dict[str, Any]) -> dict[str, Any]:
+    if data['kind'] == 'onboard':
+        from mars.onboarding import execute
+        return execute(data['project_root'], data['params'])
     from mars.task_schema import parse
     project, kind = data["project_root"], data["kind"]
     params = parse(kind, data["params"], project, resolve=True)

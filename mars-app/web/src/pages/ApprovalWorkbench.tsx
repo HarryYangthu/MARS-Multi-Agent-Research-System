@@ -44,7 +44,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
   const pending = approval?.pending && !round;
   const toggle = (id: string) => setSelected((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
   const submit = async () => {
-    const lines = [t('确认以下方案进入 Step2：{ids}', { ids: selected.join('、') })];
+    const lines = [t('确认以下方案进入实施与评测，{ids}', { ids: selected.join('、') })];
     if (selected.length !== budget) lines.push(t('路线数 {n} / {b}', { b: budget, n: selected.length }));
     if (flagged.length) lines.push(t('预检异常 {ids}', { ids: flagged.map((c) => c.id).join('、') }));
     if (!(await confirm(lines.join('\n')))) return;
@@ -81,7 +81,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
         {!current?.connected && pending && <span className="small muted">{t('执行环境未连接')}</span>}
       </div>
       {/* the page is for choosing: how the candidates came about stays folded below the decision */}
-      {story && <details className="card"><summary>{t('调研过程')} · <span className="mono">{storyRound}</span></summary><Step1StoryView story={story} t={t} /></details>}
+      {story && <details className="card"><summary>{t('调研过程')} · {storyRound && <span>{t('第 {n} 轮', { n: Number(storyRound.replace('r', '')) + 1 })}</span>}</summary><Step1StoryView story={story} t={t} /></details>}
       {round && <button type="button" onClick={onDone}>{t('返回运行进展')}</button>}
     </div>
     <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />

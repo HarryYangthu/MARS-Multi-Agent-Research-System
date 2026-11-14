@@ -1,6 +1,6 @@
 # 项目 API 签名
 
-API_VERSION = 6。所有接口支持项目作用域，应用经 mars.api 调用。字段约定见 [项目接口](项目接口.md)。
+API_VERSION = 8。所有接口支持项目作用域，应用经 mars.api 调用。字段约定见 [项目接口](项目接口.md)。
 
 ```python
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'
@@ -79,3 +79,5 @@ iteration_diff(run_id: 'str', route: 'str', iteration: 'int', max_patch_bytes: '
 active_jobs(run_id: 'str | None' = None, remote_progress: 'bool' = False, *, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'
 codingagent_summary(run_id: 'str', route: 'str', iteration: 'int', *, project_root: 'str | Path | None' = None) -> 'dict[str, Any]'
 ```
+
+新项目接口包括 `project_readiness`、`onboard`、`confirm_onboarding`、`repair_onboarding`、`materials`、`datasets`、`summarize_datasets`、`activity`、`activity_events`、`read_information`。它们均接受 `project_root`，应用通过 `core.Scoped` 绑定项目。

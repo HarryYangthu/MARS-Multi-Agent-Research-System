@@ -35,7 +35,17 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
       if (name === 'react') return hooks;
       if (/\/prefs$/.test(name)) return { useT: () => t, usePrefs: () => ({ lang, theme: 'light', setLang() {}, setTheme() {} }) };
       if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects: [], select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '' };
-      if (/\/api$/.test(name)) return { api, projectUrl: (s) => s };
+      if (/\/api$/.test(name)) return { api: { jobs: async () => ({ tasks: [] }), ...api }, projectUrl: (s) => s, request: api.request ?? (async (path) => {
+        if (path === '/api/dashboard') {
+          const tasks = (await api.jobs?.())?.tasks ?? [];
+          return { active: tasks.filter((task) => ['running', 'waiting_model'].includes(task.state)),
+            recent: tasks.filter((task) => task.state === 'completed' && ['research', 'refine', 'verify', 'batch', 'hpo'].includes(task.kind)), baseline_progress: [] };
+        }
+        if (path === '/api/project/readiness') return { ready: true, checks: [], problems: [], baseline: [] };
+        if (path === '/api/datasets') return ((await api.declaration?.())?.datasets ?? []).map((name) => ({ name, data: name }));
+        if (path.startsWith('/api/activity/')) return [];
+        throw new Error('Unmocked request ' + path);
+      }) };
       if (/\/workbench$/.test(name)) return { workbench: { presets: async () => [], ...workbench } };
       if (/\/commandClient$/.test(name)) return { reports, commands: api.commands ?? {} };
       if (/\/activity$/.test(name)) return { useInbox: () => ({ items: [], dismiss() {} }), markSeen() {}, needsAttention: () => false };

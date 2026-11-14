@@ -80,8 +80,11 @@ def conditions(context) -> str:
         files = sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
         signature = item['version'] if 'version' in item else [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in files]
         data.append([name, str(path), signature])
-    return digest([cfg['repo']['commit'], context.binding.get('setup_patch_hash'), cfg['evaluate']['command'],
-                   fingerprint(Path(cfg['pack'])) if cfg.get('pack') and Path(cfg['pack']).is_dir() else context.binding.get('pack_hash'), data])
+    pack_hash = context.binding.get('pack_hash')
+    if 'pack_commands' in context.binding:
+        from mars.project import pack_fingerprint
+        pack_hash = pack_fingerprint(Path(cfg['pack']), context.binding['pack_commands'])
+    return digest([cfg['repo']['commit'], context.binding.get('setup_patch_hash'), cfg['evaluate']['command'], pack_hash, data])
 
 
 def experiment_id(result: dict, source: str, task_id: str, candidate_id: str, stage: str = '') -> str:

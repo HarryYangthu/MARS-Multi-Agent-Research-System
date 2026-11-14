@@ -7,7 +7,7 @@ export interface TaskPlan {
 }
 export interface Resolution { path: (string | number)[]; name: string; choices: { name: string; value: string; source: unknown }[] }
 export interface CommandResult {
-  action: 'research' | 'task' | 'figure' | 'answer'; job_id: string;
+  action: 'research' | 'task' | 'figure' | 'answer' | 'onboard'; job_id: string;
   args: ResearchContract & { text?: string; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
   confirmation?: TaskPlan; figure_id?: string; data?: ChartData; output?: Record<string, unknown>;
 }

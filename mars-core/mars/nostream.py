@@ -152,7 +152,7 @@ def _has_content(row):
 
 
 def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
-                    idle_timeout: float) -> tuple[dict[str, Any], float | None, int]:
+                    idle_timeout: float, on_delta=None) -> tuple[dict[str, Any], float | None, int]:
     body = {**{k: v for k, v in body.items() if k != "extra_body"}, **(body.get("extra_body") or {}),
             "stream": True, "stream_options": {"include_usage": True}}
     started = time.monotonic()
@@ -173,6 +173,8 @@ def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: 
                         row = json.loads(payload)
                         if _has_content(row):
                             activity[0] = time.monotonic()
+                        if on_delta:
+                            on_delta(row)
                         yield row
                 elif line and not line.startswith(("event:", ":", "id:", "retry:")):
                     raise ValueError(f"invalid SSE line: {line[:300]}")

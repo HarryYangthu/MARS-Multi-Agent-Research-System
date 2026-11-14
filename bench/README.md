@@ -42,3 +42,14 @@ toy 会实际训练和评测。模型、文献源、编码 app-server 协议和�
 每次的 `request.json`、`result.json`、`log.txt` 和独立项目文件夹可追溯条件与测量。`protocol_id` 校验三个组共用的配置。Token 未知时对应汇总保持空，并保留未知调用数。某次失败会进入 `error` 计数，程序返回非零，已经完成的汇总仍保留。
 
 本分支只运行本地替身验收。真实模型研究效果与长时性能需在目标环境执行以上协议后比较。
+
+## 主控研究过程问答
+
+`director_questions.yaml` 包含 34 问，覆盖项目、实验、模型环境、研究阶段、中断、预算与无信息问题。对已有项目运行真实模型问答时，以下命令创建独立对话工作区，读取原研究并在结束后核对所读取产物的哈希。
+
+```sh
+.venv/bin/python bench/director_qa.py --project /path/to/project --run research-name \
+  --models /path/to/local/models.yaml --out /path/to/new-qa-results
+```
+
+回答经真实模型按对应的原始记录判分，并检查内部标识泄漏。`result.json` 保存每问原文、回答、错误、判分理由、用时、答对率与 token 用量。判分模型属于辅助评估，典型错例仍需人工核对。`--ids` 可复验指定问题，`--resume` 可复用已建立的独立工作区。

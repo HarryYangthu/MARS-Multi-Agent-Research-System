@@ -1,3 +1,4 @@
+import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, openStartedRun, type Template } from '../api';
 import { ErrorNote } from '../components/ui';
@@ -17,6 +18,8 @@ function defaultId(): string {
 export function Refine() {
   const confirm = useConfirm();
   const t = useT();
+  const [available, setAvailable] = useState<string[]>([]);
+  const [datasets, setDatasets] = useState<string[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [chosen, setChosen] = useState('');
   const [yaml, setYaml] = useState('');
@@ -28,6 +31,7 @@ export function Refine() {
   const execution = useExecutionEnvironment();
 
   useEffect(() => {
+    api.declaration().then((value) => { setAvailable(value.datasets); setDatasets(value.datasets); }, (e: Error) => setError(e.message));
     api.templates().then((items) => {
       setTemplates(items);
       const preferred = items[0];
@@ -56,7 +60,10 @@ export function Refine() {
     try {
       const checked = await api.checkContract({ yaml, environment: execution.environment });
       if (checked.errors.length) throw new Error(checked.errors.join('；'));
-      const result = await api.refine(runId, checked.yaml, proposal, humanApproval);
+      const contract = { ...checked.contract, targets: { ...(checked.contract as { targets?: object }).targets, datasets } };
+      const selected = await api.checkContract({ contract, environment: execution.environment });
+      if (selected.errors.length) throw new Error(selected.errors.join('；'));
+      const result = await api.refine(runId, selected.yaml, proposal, humanApproval);
       await openStartedRun(result.run_id);
     } catch (e) {
       setError((e as Error).message);
@@ -75,6 +82,7 @@ export function Refine() {
           {t('你的方案')}
           <textarea rows={10} value={proposal} onChange={(e) => setProposal(e.target.value)} placeholder={t('方案描述')} />
         </label>
+        <DatasetPicker names={available} value={datasets} onChange={setDatasets} />
         <label className="switch">
           <input type="checkbox" checked={humanApproval} onChange={(e) => setHumanApproval(e.target.checked)} />
           <span>{t('方案审批')}</span>
@@ -94,7 +102,7 @@ export function Refine() {
           <textarea className="mono" rows={18} value={yaml} onChange={(e) => setYaml(e.target.value)} spellCheck={false} />
         </details>
         <div className="actions">
-          <button className="primary" disabled={busy || !execution.ready || !proposal.trim() || !runId || !yaml} onClick={submit}>{busy ? t('正在启动…') : t('开始完善')}</button>
+          <button className="primary" disabled={busy || !execution.ready || !proposal.trim() || !runId || !yaml || !datasets.length} onClick={submit}>{busy ? t('正在启动…') : t('开始完善')}</button>
         </div>
       </div>
     </section>

@@ -1,0 +1,34 @@
+- {id: project-goal, page: list, topic: project, question: 这个项目要解决什么问题？}
+- {id: project-metrics, page: list, topic: project, question: 项目用哪些指标判断好坏，各自越大还是越小越好？}
+- {id: project-datasets, page: list, topic: project, question: 登记了哪些数据集，有多少份？}
+- {id: project-code, page: files, topic: project, question: 哪些代码文件允许修改？}
+- {id: project-context, page: files, topic: materials, question: 目前有哪些项目背景资料？}
+- {id: model-state, page: models, topic: environment, question: 当前模型是否可用？只依据已有配置与体检记录。}
+- {id: experiment-count, page: experiments, topic: experiments, question: 目前记录了多少次评测，完成与失败各多少？}
+- {id: experiment-best, page: experiments, topic: experiments, question: 目前主指标最好的实测结果是什么？说明数据集和预算。}
+- {id: experiment-baseline, page: experiments, topic: experiments, question: 已有哪些基线评测结果？}
+- {id: experiment-origin, page: experiments, topic: experiments, question: 哪些实测来自研究，哪些来自独立验证或导入？}
+- {id: experiment-evidence, page: experiments, topic: experiments, question: 现在能否证明所有目标已经达成？缺什么证据？}
+- {id: research-now, page: run, topic: research, section: progress, question: 它现在在干什么？}
+- {id: research-analysis, page: run, topic: research, section: analysis, question: 目前的分析结果是什么？}
+- {id: research-bottleneck, page: run, topic: research, section: analysis, question: 分析发现了哪些瓶颈？}
+- {id: research-directions, page: run, topic: research, section: analysis, question: 准备研究哪些方向，理由是什么？}
+- {id: research-questions, page: run, topic: research, section: analysis, question: 列出这次研究提出的调研问题。}
+- {id: research-queries, page: run, topic: research, section: search, question: 已经搜索过哪些查询词？}
+- {id: research-engines, page: run, topic: research, section: search, question: 使用过哪些检索引擎，各自命中和失败情况如何？}
+- {id: research-read, page: run, topic: research, section: sources, question: 目前调研了哪些内容，哪些文章已精读？给标题年份和链接。}
+- {id: research-verified, page: run, topic: research, section: sources, question: 哪些原文引用已经核验通过？}
+- {id: research-left, page: run, topic: research, section: progress, question: 调研计划里哪些已经完成，还有哪些没有记录或没有开始？}
+- {id: research-proposals, page: run, topic: research, section: proposals, question: 已经提出了哪些方案？}
+- {id: research-critique, page: run, topic: research, section: reviews, question: 方案受到哪些质询？}
+- {id: research-revision, page: run, topic: research, section: revisions, question: 答辩后做了哪些修订，有没有未修订或跳过的记录？}
+- {id: research-ranking, page: run, topic: research, section: ranking, question: 为什么选择现在这个方向，评审依据是什么？}
+- {id: research-decisions, page: run, topic: research, section: decisions, question: 最近一轮为什么继续、晋级或者停止？}
+- {id: research-evaluation, page: run, topic: research, section: evaluations, question: 已经完成哪些筛选和复验，结果怎么样？}
+- {id: research-checks, page: run, topic: research, section: checks, question: 已有检查里哪些通过，哪些没有通过？}
+- {id: research-stop, page: run, topic: research, section: progress, question: 这次研究有没有中断或提前收尾，记录的原因是什么？}
+- {id: research-budget, page: run, topic: research, section: budget, question: 这次研究用了多少预算，还能用多少？}
+- {id: tasks-active, page: list, topic: tasks, question: 还有什么后台任务正在执行或等待确认？}
+- {id: unavailable-study, page: run, topic: research, object: absent-study, section: progress, question: 这次研究目前分析出什么结论了？}
+- {id: unavailable-future, page: run, topic: research, section: progress, question: 下一次尚未执行的评测会得到什么具体数值？}
+- {id: unavailable-paper, page: run, topic: research, section: sources, question: 请指出记录里没有精读证据的文章，能否声称已经精读？}

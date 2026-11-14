@@ -87,7 +87,8 @@ test('notification denial appears in settings and failed jobs show causes and re
   assert.ok(!app.slice(app.indexOf('function Sidebar'), app.indexOf('function SettingsHome')).includes('系统通知被浏览器禁止'));
   assert.ok(app.slice(app.indexOf('function SettingsHome')).includes('系统通知被浏览器禁止'));
   const tasks = await compile('components/TaskBadge.tsx', { '../api': { api: {} }, '../prefs': { useT: () => translate },
-    './ui': { ErrorNote: ({ error }) => error }, '../workbench': {}, '../commandClient': {} });
+    './ui': { ErrorNote: ({ error }) => error }, '../workbench': {}, '../commandClient': {},
+    '../experimentTable': await compile('experimentTable.ts', {}) });
   const task = { id: 'failed-job', kind: 'batch', state: 'completed', error: 'evaluation unavailable', params: {} };
   const html = renderToStaticMarkup(require('react').createElement(tasks.TaskFailure, { task }));
   assert.ok(html.includes('evaluation unavailable') && html.includes('继续'));
@@ -101,7 +102,7 @@ test('notification denial appears in settings and failed jobs show causes and re
 
 test('percentage contracts and progress use percent values without changing saved ratios', async () => {
   const form = await compile('components/ResearchContract.tsx', { '../api': {}, '../projects': {},
-    '../prefs': { useT: () => translate }, './ui': {}, './ExecutionEnvironment': {} });
+    '../prefs': { useT: () => translate }, './ui': {}, './ExecutionEnvironment': {}, './Datasets': { DatasetPicker: () => null } });
   const gate = { metric: 'score', max_worse: -.2, acceptable: -.16, relative: true, values: [-.21] };
   const contract = { title: 'Measured goal', objective: 'Reduce error', constraints: [], targets: { gates: [gate] }, budget: { evaluations: 10 }, approval_mode: 'key_nodes' };
   const html = renderToStaticMarkup(require('react').createElement(form.ContractCard, { contract, onChange: () => {} }));

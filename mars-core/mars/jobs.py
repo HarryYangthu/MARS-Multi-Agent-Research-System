@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 from mars import osutil
 from mars.project import Scope
 
-KINDS = {"research", "verify", "batch", "hpo", "survey", "analyze", "refine", "tool"}
+KINDS = {"research", "verify", "batch", "hpo", "survey", "analyze", "refine", "tool", "onboard"}
 STATES = {"running", "waiting_model", "awaiting_approval", "interrupted", "completed"}
 JOB_ID = re.compile(r"^job-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}$")
 HEARTBEAT_SECONDS = 10
@@ -191,6 +191,10 @@ def _alive(path: Path, data: dict[str, Any]) -> bool:
 
 
 def _launch(path: Path, data: dict[str, Any]) -> None:
+    from mars.activity import interrupt
+    interrupt(path)
+    if data.get('params', {}).get('run_id'):
+        interrupt(Scope(data['project_root']).run(data['params']['run_id']))
     heartbeat = path / "heartbeat"
     _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else time.time())
     (path / "worker.started").unlink(missing_ok=True)
@@ -430,7 +434,10 @@ def step(name: str, execute: Callable[[], Any]) -> Any:
                 data['completed_steps'] = [step for step in data['completed_steps'] if step != name]
             return step(name, execute)
     else:
-        result = execute()
+        from mars.activity import action
+        with action(path, step_label(name), inputs={"step": name}) as activity:
+            result = execute()
+            activity.finish(result, status='skipped' if isinstance(result, dict) and result.get('skipped') else 'completed')
         if cancelled.is_set():
             raise Stopped()
         atomic_json(output, result)
@@ -440,6 +447,23 @@ def step(name: str, execute: Callable[[], Any]) -> Any:
         if name not in data["completed_steps"]:
             data["completed_steps"].append(name)
     return result
+
+
+def step_label(name: str) -> dict[str, str]:
+    names = {'implement': ('实现并检查方案', 'Implementing and checking the proposal'),
+             'analyze': ('分析项目问题', 'Analyzing the project'), 'survey': ('检索并精读资料', 'Searching and reading sources'),
+             'finish': ('汇总任务产出', 'Collecting task results'), 'onboarding/design': ('起草项目声明', 'Drafting the project declaration'),
+             'onboarding/evaluator': ('编写评测适配脚本', 'Writing the evaluation adapter'),
+             'onboarding/draft': ('整理接入确认卡', 'Preparing the setup confirmation'),
+             'onboarding/repair': ('根据评测错误修订接入配置', 'Revising setup using evaluation errors')}
+    if name in names:
+        zh, en = names[name]
+    elif name.startswith('onboarding/baseline/'):
+        dataset = name.removeprefix('onboarding/baseline/')
+        zh, en = '试跑数据集 ' + dataset + ' 的基线', 'Testing the baseline on ' + dataset
+    else:
+        zh, en = '执行任务步骤', 'Running the task step'
+    return {'zh': zh, 'en': en}
 
 
 def evaluation_labels(stage: str) -> dict[str, str]:

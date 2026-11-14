@@ -53,7 +53,7 @@ def diagnose(project_root=None) -> dict:
     def python():
         if sys.version_info < (3, 11):
             raise RuntimeError('Python 需要 3.11 或更新版本')
-        result = subprocess.run([sys.executable, '-c', 'import mars, yaml, langgraph.checkpoint.sqlite, litellm, mcp, optuna, typer, pydantic, httpx, ddgs, fitz, trafilatura, numpy, matplotlib'],
+        result = subprocess.run([sys.executable, '-c', 'import mars, yaml, langgraph.checkpoint.sqlite, litellm, mcp, optuna, typer, pydantic, httpx, ddgs, fitz, trafilatura, numpy, matplotlib, docx, openpyxl'],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         if result.returncode:
             detail = (result.stderr.strip().splitlines() or ['未返回错误详情'])[-1]
@@ -146,8 +146,15 @@ def diagnose(project_root=None) -> dict:
         return dataset + ' · ' + result['commit'][:12]
     if checks[-1]['ok']:
         check('Project smoke', smoke, '检查项目 Python、评测命令和数据；修正后重新运行 mars doctor')
+    from mars.onboarding import readiness
+    project_readiness = None
+    if project_root is not None:
+        try:
+            project_readiness = readiness(project_root)
+        except Exception as error:
+            project_readiness = {'ready': False, 'checks': [], 'baseline': [], 'problems': [failure(error)]}
     result = {'ok': all(c['ok'] for c in checks), 'project_root': str(project_root) if project_root else None,
-              'checked_at': time.time(), 'checks': checks}
+              'checked_at': time.time(), 'checks': checks, 'project_readiness': project_readiness}
     report_path().parent.mkdir(parents=True, exist_ok=True)
     jobs.atomic_json(report_path(), result)
     return result

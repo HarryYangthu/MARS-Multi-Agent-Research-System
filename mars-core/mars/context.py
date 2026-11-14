@@ -263,12 +263,18 @@ def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *
     budget = llm.context_budget(role)
     def message_tokens(text):
         return call_tokens(dump({'role': 'user', 'content': text})) + 16
-    reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
+    reserve = sum((4096 * len(m['content']) if isinstance(m.get('content'), list) else call_tokens(dump(m))) + 16 for m in messages) + call_tokens(dump(params)) + 32
     minimum = sum(message_tokens(e.render(e.forms()[-1][1])) for e in entries if e.required or e.kind in FIXED)
     if run is not None and not coding and reserve + minimum > budget:
         messages, panels = _sections(messages, directory, root)
         entries.extend(panels)
-        reserve = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
+        reserve = sum((4096 * len(m['content']) if isinstance(m.get('content'), list) else call_tokens(dump(m))) + 16 for m in messages) + call_tokens(dump(params)) + 32
+    if not coding and llm.profile(role).get('supports_images'):
+        from mars.materials import image_messages
+        images = image_messages(root, limit=max(0, (budget - reserve - minimum) // 8192), query=query)
+        if images:
+            messages.insert(0, {'role': 'user', 'content': images})
+            reserve += 4096 * len(images) + 16
     result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
     result['accounting'] = 'local_token_estimate_with_utf8_floor'
     # Keep JSON schema last (and native tool protocol messages in their original order).

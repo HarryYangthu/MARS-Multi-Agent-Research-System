@@ -1,3 +1,5 @@
+import { ActivityStream } from './ActivityStream';
+import { OnboardingTask } from './ProjectReadiness';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -125,6 +127,7 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
   const { selected } = useContext(Selection);
   const execution = useExecutionEnvironment();
   const [text, setText] = useState('');
+  const [focused, setFocused] = useState(false);
   const [result, setResult] = useState<CommandResult | null>(null);
   const [history, setHistory] = useState<CommandRecord[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -162,6 +165,7 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
     try { await work(); } catch (e) { if (alive.current) setError(t((e as Error).message)); }
     finally { if (alive.current) setBusy(false); }
   };
+  const examples = page === 'run' ? ['它现在在干什么', '目前调研了哪些内容', '为什么选这个方向'] : page === 'experiments' ? ['对比选中的实验', '画训练曲线', '哪个结果最好'] : page === 'files' ? ['项目还缺哪些资料', '帮我接入这个项目'] : ['帮我接入这个项目', '目前有哪些研究结果', '下一步做什么'];
   const issue = () => act(async () => {
     const original = text;
     cancelled.current = false;
@@ -188,9 +192,11 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
     {(expanded || historyOpen || error || pending) && <div className="command-output stack" aria-live="polite">
       {error && <ErrorNote error={error} />}
       {pending && <OperationProgress title={pending.text} started={pending.started} stage={pending.task?.state === 'waiting_model' ? '等待模型' : taskStepLabel(pending.task?.current_step || 'interpret', t)} onCancel={pending.task ? () => void cancel() : undefined} />}
+      {pending?.task && <ActivityStream objectId={pending.task.id} active onStop={() => void cancel()} />}
       {expanded && !pending && instruction && <strong>{instruction}</strong>}
       {expanded && result && <>
         <div className="section-head"><a href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')}</a><button type="button" aria-label={t('收起')} onClick={() => setExpanded(false)}>×</button></div>
+        {result.action === 'onboard' && <OnboardingTask id={result.job_id} />}
         {result.action === 'research' && !confirmed && <><ContractCard contract={result.args} onChange={(args) => setResult({ ...result, args })} disabled={busy} />
           <label>{t('运行 id')}<input value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
           <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>{t('确认开始')}</button></>}
@@ -209,9 +215,10 @@ export function CommandBar({ page, objectId }: { page: string; objectId?: string
       {historyOpen && <div className="stack">{history.map((record) => <div className="stack" key={record.id}><div className="section-head"><button className="link-button" onClick={() => { setInstruction(record.command.text); setResult(record.result ? { ...record.result, job_id: record.id } : null); setExpanded(true); setConfirmed(record.command.confirmed); }}>{record.command.text}</button><a href={`#/jobs/${record.id}`}><TaskBadge state={record.state} error={record.error} /></a></div><TaskFailure task={record} /></div>)}</div>}
     </div>}
     {result && !expanded && <button className="command-collapsed" type="button" onClick={() => setExpanded(true)}><span>{task?.title || t('指令结果')}</span><span className="small muted">{task?.result_summary || t('展开')} ↑</span></button>}
+    {focused && !busy && <div className="command-examples actions">{examples.map((example) => <button type="button" key={example} onMouseDown={(e) => e.preventDefault()} onClick={() => setText(t(example))}>{t(example)}</button>)}</div>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void issue(); }}>
       <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>{t('指令记录')}</button>
-      <input aria-label={t('输入指令')} placeholder={t('输入指令')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy || current?.demo} />
+      <input onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} aria-label={t('输入指令')} placeholder={t('输入指令')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy || current?.demo} />
       <button type="submit" className="primary" disabled={busy || !text.trim() || current?.demo}>{t(busy ? '正在生成…' : '发送')}</button>
     </form>
   </section>;

@@ -269,10 +269,50 @@ class CodingAgentSession:
     def _log(self, kind: str, payload: Any) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("a", encoding="utf-8") as handle:
-            text = json.dumps(payload, ensure_ascii=False)
-            if len(text) > 20000:  # keep every line valid JSON
-                payload = {"truncated": text[:20000]}
             handle.write(json.dumps({"ts": round(time.time(), 2), "kind": kind, "payload": payload}, ensure_ascii=False) + "\n")
+        activity = getattr(self, 'activity', None)
+        if activity and activity.record['status'] == 'running' and kind in {'event', 'stderr', 'server_request'}:
+            activity.record['output'] = (activity.record.get('output') or '') + json.dumps(payload, ensure_ascii=False) + '\n'
+            activity.delta({})
+            if kind == 'event' and isinstance(payload, dict) and payload.get('method') == 'session/event':
+                self._tool_activity((payload.get('params') or {}).get('payload') or {})
+
+    def _tool_activity(self, event):
+        from mars.activity import Action
+        if not isinstance(event, dict):
+            return
+        self.tool_names = getattr(self, 'tool_names', {})
+        self.tool_activities = getattr(self, 'tool_activities', {})
+        kind, identifier = event.get('kind'), str(event.get('toolCallId') or '')
+        if kind == 'tool_input_start':
+            self.tool_names[identifier] = event.get('toolName', '')
+        elif kind == 'tool_call':
+            name = self.tool_names.get(identifier, event.get('toolName', ''))
+            args = event.get('input') or {}
+            args = args if isinstance(args, dict) else {'input': args}
+            verbs = {'Read': ('读取文件', 'Reading file'), 'Write': ('写入文件', 'Writing file'),
+                     'Edit': ('修改文件', 'Editing file'), 'MultiEdit': ('修改文件', 'Editing files'),
+                     'Bash': ('执行命令', 'Running command'), 'Grep': ('搜索代码', 'Searching code'),
+                     'Glob': ('查找文件', 'Finding files')}
+            zh, en = verbs.get(name, ('执行工作区操作', 'Working in the repository'))
+            target = str(args.get('file_path') or args.get('path') or args.get('command') or args.get('pattern') or '')
+            self.tool_activities[identifier] = Action(self.activity.path, {'zh': zh + ' ' + target, 'en': en + ' ' + target},
+                inputs=args, role='coder', model=self.model, secrets=[self.token])
+        elif kind in {'tool_result', 'tool_output', 'tool_error'} and identifier in self.tool_activities:
+            item = self.tool_activities[identifier]
+            if item.record['status'] != 'running':
+                return
+            if kind == 'tool_output':
+                item.record['output'] = (item.record.get('output') or '') + json.dumps(event, ensure_ascii=False) + '\n'
+                item.delta({})
+            else:
+                item.finish(event, error=str(event.get('error') or event) if kind == 'tool_error' else None)
+
+    def _finish_tools(self):
+        for item in getattr(self, 'tool_activities', {}).values():
+            if item.record['status'] == 'running':
+                item.finish({'session_record': self.activity.id, 'message': '工具返回事件未单独记录，完整输出见编码会话'},
+                            status='completed' if self.activity.record['status'] == 'completed' else 'interrupted')
 
     async def start(self) -> None:
         provider = provider_config(self.model, self.endpoint, self.token, self.max_tokens, self.context_window)
@@ -366,6 +406,10 @@ class CodingAgentSession:
 
     async def send(self, prompt: str, timeout: float) -> CodingAgentResult:
         started = time.monotonic()
+        from mars.activity import Action, current
+        path = next((p for p in self.log_path.parents if (p / 'contract.yaml').is_file()), current())
+        self.activity = Action(path, {'zh': '让编码 Agent 读取并修改代码', 'en': 'Asking the coding agent to read and modify code'}, inputs={'task': prompt, 'workdir': str(self.workdir)}, model=self.model, role='coder')
+        self.tool_names, self.tool_activities = {}, {}
         paused_at_start = self.paused_seconds()
         while not self.events.empty():
             self.events.get_nowait()
@@ -378,6 +422,8 @@ class CodingAgentSession:
             if remaining <= 0:
                 with suppress(Exception):
                     await self.call("session/stop", {"sessionId": self.session_id})
+                self.activity.finish(self.activity.record.get('output'), error='编码用时已到，可增加编码时间后继续')
+                self._finish_tools()
                 return CodingAgentResult("timeout", time.monotonic() - started, last_text, "active time exhausted", count, tools)
             try:
                 event = await asyncio.wait_for(self.events.get(), remaining)
@@ -385,6 +431,8 @@ class CodingAgentSession:
                 continue
             count += 1
             if event.get("method") == "mars/processExited":
+                self.activity.finish(self.activity.record.get('output'), error='编码 Agent 已退出，请检查日志后重试')
+                self._finish_tools()
                 return CodingAgentResult("error", time.monotonic() - started, last_text, "CodingAgent process exited", count, tools)
             params = event.get("params") or {}
             kind = str(params.get("type", "") or (params.get("payload") or {}).get("type", ""))
@@ -395,6 +443,8 @@ class CodingAgentSession:
                 tools.append(kind + ":" + str(params.get("name") or params.get("toolName") or "")[:60])
             if kind in TERMINAL_EVENTS:
                 status = kind.split(".")[1]
+                self.activity.finish({'answer': last_text, 'events': self.activity.record.get('output'), 'log_path': str(self.log_path)}, status=status)
+                self._finish_tools()
                 last_text = _text_of((params.get("payload") or {}).get("response", "")) or last_text
                 return CodingAgentResult(status, time.monotonic() - started, last_text or await self.final_text(),
                                    "" if status == "completed" else json.dumps(params, ensure_ascii=False)[:800],
@@ -410,6 +460,9 @@ class CodingAgentSession:
         return ""
 
     async def close(self) -> None:
+        self._finish_tools()
+        if getattr(self, 'activity', None) and self.activity.record['status'] == 'running':
+            self.activity.finish(self.activity.record.get('output'), error='编码会话已结束')
         if self.process is None:
             return
         with suppress(Exception):

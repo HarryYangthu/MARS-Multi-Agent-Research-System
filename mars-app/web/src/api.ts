@@ -1,13 +1,13 @@
 import type { Label } from './prefs';
 export interface GoalProgress {
-  key: string; label: string; dataset: string; value: number | null; baseline: number | null;
+  key: string; label: string; dataset: string; dataset_label?: string; value: number | null; baseline: number | null;
   expected: number | null; acceptable: number | null; better: string; change_percent: number | null;
   baseline_only?: boolean;
   source?: { run_id: string; title: string; started: string | null };
 }
 export interface ResearchContract {
   title: string; objective: string; constraints: string[];
-  targets: { gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number; relative?: boolean }[]; checks?: Record<string, unknown>[] };
+  targets: { datasets?: string[]; gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number; relative?: boolean }[]; checks?: Record<string, unknown>[] };
   budget: Record<string, unknown> & { hours?: number; evaluations?: number; tokens?: number };
   approval_mode: 'key_nodes' | 'stepwise' | 'ai_takeover' | 'key' | 'step' | 'ai';
   approval_timeout_hours?: number;
@@ -15,7 +15,7 @@ export interface ResearchContract {
 }
 export interface Insight { id: string; body: string; scope: string; evidence: string[]; status: 'valid' | 'pending_review' | 'refuted'; disabled: boolean | number; user_edited: boolean | number; conditions: string; source: string }
 export interface ContextCall { id: string; context_manifest: string; details: { tag?: string; family?: string; iteration?: number }; created: number }
-export type DirectorResult = { action: 'research'; args: ResearchContract } | { action: 'task' | 'figure' | 'answer'; args: Record<string, unknown> };
+export type DirectorResult = { action: 'research'; args: ResearchContract } | { action: 'task' | 'figure' | 'answer' | 'onboard'; args: Record<string, unknown> };
 export type TaskState = 'running' | 'waiting_model' | 'awaiting_approval' | 'interrupted' | 'completed';
 export interface DoctorReport {
   ok: boolean; checked_at: number; project_root: string | null;
@@ -25,7 +25,7 @@ export interface Task {
   title?: string; kind_label?: Label; duration_seconds?: number; result_summary?: string; error_message?: string;
   id: string; kind: string; state: TaskState; running: boolean; params: Record<string, unknown>;
   current_step: string | null; completed_steps: string[]; error: string | null; result_level: string | null;
-  stage_seconds?: Record<string, number>; startup_seconds?: number;
+  stage_seconds?: Record<string, number>; startup_seconds?: number; rounds?: number; current_activity?: Label;
 }
 
 export type RunState = 'running' | 'finished' | 'waiting_approval' | 'stopped' | 'new';
@@ -81,7 +81,7 @@ export interface MetricsDecl { primary: string | null; fields: Record<string, Me
 
 /** A contract gate on a check's output, as the core judged it. */
 export interface CheckGate { check: string; field: string; max?: number; min?: number; stop?: boolean; values: unknown[]; ok: boolean }
-export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; problems: string[]; columns?: Record<string, Label> }
+export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; dataset_specs?: import('./projectSetup').Dataset[]; problems: string[]; columns?: Record<string, Label> }
 export interface CheckGates { all?: boolean | null; stop?: boolean | null; gates: CheckGate[] }
 
 /** One dataset at one stage (screen or verify): metrics, the baseline's, and how much worse (negative = better). */
@@ -187,14 +187,16 @@ export interface RankingItem {
 
 export interface Step1Round {
   round: string;
-  stages: { key: string; label: string; done: boolean }[];
+  stages: { key: string; label: string; done: boolean; status?: string }[];
   directions: { id: string; name: string; hypothesis: string }[];
   cards: { total: number; verified: number };
   ranking: RankingItem[];
   handoff: string[];
 }
 
+export interface ResearchBudget { limits: Record<string, number>; used: Record<string, number | null>; exhausted: string[]; warning?: string[] }
 export interface RunDetail extends Omit<RunSummary, 'routes'> {
+  budget_status?: ResearchBudget;
   pending_node?: { id: string; kind: string; payload: Record<string, unknown> } | null;
   approval_mode?: 'key' | 'step' | 'ai';
   result_level?: 'expected' | 'acceptable' | 'not_reached';
@@ -276,7 +278,7 @@ export interface ProjectConfig {
   name: string;
   objective?: string;
   repo?: { path: string; ref: string; commit: string; editable_files: string[] | string };
-  datasets?: { name: string; config: string; data: string }[];
+  datasets?: { name: string; config: string; data: string; label?: string; tags?: string[] }[];
   context_sources?: string[];
   storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
@@ -479,7 +481,7 @@ export interface ModelRole {
   timeout?: number;
   idle_timeout?: number;
   stream?: boolean | 'auto';
-  context_length?: number;
+  context_length?: number; supports_images?: boolean;
   tier?: 'auto' | 'strong' | 'weak';
   json_mode?: boolean;
   single_user?: boolean;
@@ -647,6 +649,7 @@ export const api = {
   health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; version?: string; error: string | null }>('/api/health'),
   runs: () => request<RunSummary[]>('/api/runs'),
   run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
+  stageOutput: (id: string, round: string, stage: string) => request<unknown>(`/api/research/${encodeURIComponent(id)}/${round}/${stage}`),
   events: (id: string) => request<EventItem[]>(`/api/runs/${encodeURIComponent(id)}/events`),
   record: (id: string, route: string, k: number) =>
     request<Record<string, unknown>>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/iterations/${k}`),

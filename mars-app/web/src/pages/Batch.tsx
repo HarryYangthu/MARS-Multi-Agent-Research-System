@@ -1,3 +1,4 @@
+import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, type HpoMeta } from '../api';
 import { workbench } from '../workbench';
@@ -46,7 +47,7 @@ export function Batch() {
   return <section className="stack"><div className="page-head"><h1>{t('批量仿真')}</h1></div>{error && <ErrorNote error={error} />}
     {meta && <form className="stack" onSubmit={(e) => { e.preventDefault(); setReview(true); }}>
       <div className="card stack"><label>{t('标题')}<input value={title} onChange={(e) => { setTitle(e.target.value); setReview(false); }} /></label>
-        <label>{t('数据集')}<select multiple value={datasets} onChange={(e) => { setDatasets(Array.from(e.target.selectedOptions, (item) => item.value)); setReview(false); }}>{meta.search_space.datasets.map((dataset) => <option key={dataset}>{dataset}</option>)}</select></label>
+        <DatasetPicker names={meta.search_space.datasets} value={datasets} onChange={(value) => { setDatasets(value); setReview(false); }} factor={configs.length * parsedSeeds.length} />
         <label>{t('种子')}<input value={seeds} onChange={(e) => { setSeeds(e.target.value); setReview(false); }} /></label>
         <label>{t('训练步数')}<input type="number" min="0" step="1" value={steps} onChange={(e) => { setSteps(Number(e.target.value)); setReview(false); }} /></label>
       </div>

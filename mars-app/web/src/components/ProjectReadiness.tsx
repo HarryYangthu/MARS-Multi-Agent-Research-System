@@ -1,0 +1,382 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { workbench } from '../workbench';
+import {
+  setup,
+  type Readiness,
+  type SetupCard,
+  type SetupTask,
+} from '../projectSetup';
+import { useT } from '../prefs';
+import { ErrorNote } from './ui';
+import { ActivityStream } from './ActivityStream';
+import { DatasetEditor } from './Datasets';
+
+export function SetupConfirmation({
+  card,
+  onChange,
+}: {
+  card: SetupCard;
+  onChange: (card: SetupCard) => void;
+}) {
+  const t = useT();
+  const spec = card.spec;
+  const metrics = spec.metrics ?? { primary: '', fields: {} };
+  const patch = (value: Partial<SetupCard['spec']>) =>
+    onChange({ ...card, spec: { ...spec, ...value } });
+  return (
+    <fieldset className="form setup-confirmation">
+      <legend>{t('项目接入确认')}</legend>
+      {card.pending.map((item, index) => (
+        <span className="tag" key={index}>
+          {t('待填写')} · {item}
+        </span>
+      ))}
+      <label>
+        {t('研究目标')}
+        <textarea
+          value={spec.objective ?? ''}
+          onChange={(e) => patch({ objective: e.target.value })}
+        />
+      </label>
+      <label>
+        {t('主指标')}
+        <select
+          value={metrics.primary}
+          onChange={(e) =>
+            patch({ metrics: { ...metrics, primary: e.target.value } })
+          }
+        >
+          <option value="">—</option>
+          {Object.keys(metrics.fields).map((key) => (
+            <option key={key}>{key}</option>
+          ))}
+        </select>
+      </label>
+      {Object.entries(metrics.fields).map(([key, field]) => (
+        <div className="target-grid" key={key}>
+          <label>
+            {key}
+            <input
+              value={field.label}
+              onChange={(e) =>
+                patch({
+                  metrics: {
+                    ...metrics,
+                    fields: {
+                      ...metrics.fields,
+                      [key]: { ...field, label: e.target.value },
+                    },
+                  },
+                })
+              }
+            />
+          </label>
+          <label>
+            {t('方向')}
+            <select
+              value={field.better}
+              onChange={(e) =>
+                patch({
+                  metrics: {
+                    ...metrics,
+                    fields: {
+                      ...metrics.fields,
+                      [key]: { ...field, better: e.target.value },
+                    },
+                  },
+                })
+              }
+            >
+              <option value="lower">{t('越低越好')}</option>
+              <option value="higher">{t('越高越好')}</option>
+            </select>
+          </label>
+          <button
+            onClick={() =>
+              patch({
+                metrics: {
+                  ...metrics,
+                  fields: Object.fromEntries(
+                    Object.entries(metrics.fields).filter(
+                      ([name]) => name !== key,
+                    ),
+                  ),
+                },
+              })
+            }
+          >
+            {t('删除')}
+          </button>
+        </div>
+      ))}
+      <label>
+        {t('添加指标')}
+        <input
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.currentTarget.value.trim()) {
+              e.preventDefault();
+              const key = e.currentTarget.value.trim();
+              patch({
+                metrics: {
+                  ...metrics,
+                  fields: {
+                    ...metrics.fields,
+                    [key]: { label: key, better: 'lower' },
+                  },
+                },
+              });
+              e.currentTarget.value = '';
+            }
+          }}
+        />
+      </label>
+      {(['editable_files', 'context_files'] as const).map((key) => (
+        <label key={key}>
+          {t(key === 'editable_files' ? '可改文件' : '只读上下文文件')}
+          <textarea
+            value={(spec.repo?.[key] ?? []).join('\n')}
+            onChange={(e) =>
+              patch({
+                repo: {
+                  ...spec.repo,
+                  [key]: e.target.value.split('\n').filter(Boolean),
+                },
+              })
+            }
+          />
+        </label>
+      ))}
+      <DatasetEditor
+        rows={spec.datasets ?? []}
+        onChange={(datasets) => patch({ datasets })}
+      />
+      <label>
+        {t('领域说明')}
+        <textarea
+          rows={6}
+          value={card.domain}
+          onChange={(e) => onChange({ ...card, domain: e.target.value })}
+        />
+      </label>
+      <label>
+        {t('评测脚本')}
+        <textarea
+          className="code-input"
+          rows={14}
+          value={card.evaluator}
+          onChange={(e) => onChange({ ...card, evaluator: e.target.value })}
+        />
+      </label>
+    </fieldset>
+  );
+}
+
+export function OnboardingTask({
+  id,
+  onDone,
+}: {
+  id: string;
+  onDone?: () => void;
+}) {
+  const t = useT();
+  const [task, setTask] = useState<SetupTask | null>(null);
+  const [card, setCard] = useState<SetupCard | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    workbench.job(id).then(
+      (value) => setTask(value as SetupTask),
+      (e: Error) => setError(e.message),
+    );
+  useEffect(() => {
+    let alive = true;
+    const refresh = () =>
+      workbench.job(id).then(
+        (value) => {
+          if (alive) setTask(value as SetupTask);
+        },
+        (e: Error) => {
+          if (alive) setError(e.message);
+        },
+      );
+    void refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [id]);
+  useEffect(() => {
+    if (task?.state === 'completed') onDone?.();
+  }, [task?.state]);
+  const saved = task?.result?.card ?? task?.result?.output?.card;
+  useEffect(() => {
+    if (saved) setCard(saved);
+  }, [JSON.stringify(saved)]);
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card stack">
+      {error && <ErrorNote error={error} />}
+      <ActivityStream
+        objectId={id}
+        active={task?.running}
+        onStop={() => void act(() => workbench.stop(id))}
+        onRetry={() =>
+          void act(async () => {
+            await workbench.stop(id);
+            await api.resumeJob(id);
+          })
+        }
+      />
+      {task?.error && <ErrorNote error={task.error} />}
+      {card && task?.state === 'awaiting_approval' && (
+        <>
+          <SetupConfirmation card={card} onChange={setCard} />
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => act(() => setup.confirm(id, card))}
+          >
+            {t('确认并试跑基线')}
+          </button>
+        </>
+      )}
+      {task?.state === 'completed' && <strong>{t('基线评测完成')}</strong>}
+      {Boolean(task?.result?.baseline) && (
+        <pre className="code-block">
+          {JSON.stringify(task?.result?.baseline, null, 2)}
+        </pre>
+      )}
+      {task?.state === 'interrupted' && (
+        <div className="actions">
+          <button disabled={busy} onClick={() => act(() => api.resumeJob(id))}>
+            {t('继续')}
+          </button>
+          {!task.repair_used && (
+            <button disabled={busy} onClick={() => act(() => setup.repair(id))}>
+              {t('根据错误修一轮')}
+            </button>
+          )}
+        </div>
+      )}
+      <a href={`#/jobs/${id}`}>{t('任务详情')}</a>
+    </div>
+  );
+}
+
+export function ProjectReadiness({
+  onReady,
+}: {
+  onReady?: (ready: boolean) => void;
+}) {
+  const t = useT();
+  const [state, setState] = useState<Readiness | null>(null);
+  const [job, setJob] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const load = () =>
+    setup.readiness().then(
+      (value) => {
+        setState(value);
+        onReady?.(value.ready);
+      },
+      (e: Error) => setError(e.message),
+    );
+  useEffect(() => {
+    let alive = true;
+    const refresh = () =>
+      setup.readiness().then(
+        (value) => {
+          if (alive) {
+            setState(value);
+            onReady?.(value.ready);
+          }
+        },
+        (e: Error) => {
+          if (alive) setError(e.message);
+        },
+      );
+    void refresh();
+    void api.jobs().then(
+      (value) => {
+        const pending = value.tasks.find(
+          (task) =>
+            task.kind === 'onboard' &&
+            [
+              'running',
+              'waiting_model',
+              'awaiting_approval',
+              'interrupted',
+            ].includes(task.state),
+        );
+        if (alive && pending) setJob((current) => current || pending.id);
+      },
+      () => {},
+    );
+    const timer = setInterval(refresh, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  const start = async (operation = 'draft') => {
+    setBusy(true);
+    try {
+      setJob((await setup.start(operation)).id);
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (state?.ready) return null;
+  return (
+    <section className="card stack readiness">
+      <div className="section-head">
+        <h2>{t('项目就绪清单')}</h2>
+        <button className="primary" disabled={busy} onClick={() => start()}>
+          {t('智能接入')}
+        </button>
+      </div>
+      {error && <ErrorNote error={error} />}
+      {state?.checks.map((item) => (
+        <div className="readiness-item" key={item.key}>
+          <span>
+            {item.ok ? '✓' : '○'} {t(item.label)}
+          </span>
+          {!item.ok && (
+            <>
+              <span className="small muted">{t(item.reason)}</span>
+              {item.action ? (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    start(item.action === 'baseline' ? 'baseline' : 'draft')
+                  }
+                >
+                  {t(item.action === 'baseline' ? '跑一次基线评测' : '补齐')}
+                </button>
+              ) : (
+                <a href={item.href}>{t('打开')}</a>
+              )}
+            </>
+          )}
+        </div>
+      ))}
+      {job && <OnboardingTask id={job} onDone={load} />}
+    </section>
+  );
+}

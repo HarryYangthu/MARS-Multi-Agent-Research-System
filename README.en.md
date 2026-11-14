@@ -9,7 +9,7 @@ MARS is a project-based autonomous research workbench. It turns goals, constrain
 | Directory | Contents |
 | --- | --- |
 | `mars-core` | Research engine, `mars` CLI, model access, durable jobs and experiment store |
-| `mars-app` | FastAPI service and React workbench, kernel API version 5 |
+| `mars-app` | FastAPI service and React workbench, kernel API version 8 |
 | `mars-deploy` | Windows x64 / Linux offline installation, checks and update packages |
 | `bench` | Single coding agent, complete MARS and context-assembler ablation |
 
@@ -102,3 +102,13 @@ Run application tests and the frontend build sequentially. Commit the refreshed 
 Each group defaults to three repetitions and produces Markdown and JSON summaries with per-trial logs and measured artifacts. Dry runs validate the protocol. Real-model comparisons are launched separately by the user.
 
 [Project interface](mars-core/docs/项目接口.md) · [Benchmark](bench/README.md) · [Offline installation](mars-deploy/docs/install.md) · [Updates](mars-deploy/docs/updates.md) · [Windows checks](mars-deploy/docs/windows.md)
+
+## Onboard an existing repository
+
+Create a project, choose the source repository and open its readiness checklist. Select **Set up with AI**, review the objective, metrics, editable files, domain background, datasets and evaluation adapter, then confirm a small baseline run. The shared activity stream exposes model calls, elapsed time, full inputs and outputs, and completed artifacts. Interrupted setup resumes from the existing task.
+
+The materials page accepts documents, spreadsheets, images and pasted notes. Repository README files and AGENTS.md are discovered automatically and can be excluded. Image-capable model profiles use `supports_images: true`. Other calls receive image names and descriptions.
+
+Dataset management supports multiple file paths, folder patterns, labels, tags and group configuration. Data stays at its original location. Large selections use searchable tag-aware controls. Tasks and research stages accept references such as `datasets: ["tag:batch-a"]`.
+
+The command bar uses the current page and selected research to retrieve process artifacts on demand. Questions about analysis, literature, reviews, decisions, interruptions and budget use those records. Missing stages are identified explicitly.

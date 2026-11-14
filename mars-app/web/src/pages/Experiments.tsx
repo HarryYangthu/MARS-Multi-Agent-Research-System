@@ -1,3 +1,4 @@
+import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { workbench, type Candidate, type Experiment } from '../workbench';
@@ -27,6 +28,7 @@ export function Experiments() {
   const [hidden, setHidden] = useState<string[] | null>(() => readLocal(`${key}.hidden`, null));
   const [sort, setSort] = useState('created');
   const [descending, setDescending] = useState(true);
+  const [datasetScope, setDatasetScope] = useState<string[] | null>(null);
   const [filters, setFilters] = useState<TableFilter[]>([{ column: 'dataset', value: '', op: 'contains' }]);
   const [group, setGroup] = useState('');
   const [scroll, setScroll] = useState(0);
@@ -50,11 +52,12 @@ export function Experiments() {
     load(); const timer = setInterval(load, 5000);
     return () => { alive = false; clearInterval(timer); };
   }, []);
-  useEffect(() => { let alive = true; api.declaration().then((declaration) => { if (alive) { setColumnLabels(declaration.columns ?? {}); if (declaration.metrics.primary) setY(`metrics.${declaration.metrics.primary}`); } }, () => {}); return () => { alive = false; }; }, []);
+  useEffect(() => { let alive = true; api.declaration().then((declaration) => { if (alive) { if ((declaration.datasets?.length ?? 0) > 6) setGroup('dataset_group'); setColumnLabels(declaration.columns ?? {}); if (declaration.metrics.primary) setY(`metrics.${declaration.metrics.primary}`); } }, () => {}); return () => { alive = false; }; }, []);
   useEffect(() => { writeLocal(`${key}.pinned`, pinned); }, [key, pinned]);
   useEffect(() => { writeLocal(`${key}.hidden`, hidden); }, [key, hidden]);
   useEffect(() => { setScroll(0); if (viewport.current) viewport.current.scrollTop = 0; }, [filters, group, sort, descending]);
-  const rows = useMemo(() => tableRows(experiments, candidates), [experiments, candidates]);
+  const datasetNames = [...new Set(experiments.map((row) => row.dataset))];
+  const rows = useMemo(() => tableRows(experiments.filter((row) => datasetScope === null || datasetScope.includes(row.dataset)), candidates), [experiments, candidates, datasetScope]);
   const columns = useMemo(() => tableColumns(rows), [rows]);
   const labels = Object.assign({}, columnLabels, ...experiments.map((row) => row.display?.columns ?? {}));
   const label = (key: string) => t(labels[key] ?? ({ created: '时间', seed: '种子', dataset: '数据集' } as Record<string, string>)[key] ?? key.split('.').at(-1)!.replaceAll('_', ' '));
@@ -87,6 +90,7 @@ export function Experiments() {
         {[['verify/new', '仿真验证'], ['batch/new', '批量仿真'], ['hpo/new', '超参寻优'], ['refine', '方案完善']].map(([path, label]) => <a key={path} href={`#/${path}`}>{t(label)}</a>)}
       </div></details>}</div></div>
     {error && <ErrorNote error={error} />}
+    {datasetNames.length > 6 && <details><summary>{t('数据集')}</summary><DatasetPicker names={datasetNames} value={datasetScope ?? datasetNames} onChange={setDatasetScope} factor={0} /></details>}
     <div className="table-tools actions"><details><summary className="button">{t('列')}</summary><div className="column-picker card">
       {columns.map((column) => <label key={column}><input type="checkbox" checked={!hiddenColumns.includes(column)} onChange={() => setHidden(hiddenColumns.includes(column) ? hiddenColumns.filter((c) => c !== column) : [...hiddenColumns, column])} />{label(column)}</label>)}
     </div></details>

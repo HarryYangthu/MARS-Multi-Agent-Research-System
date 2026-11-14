@@ -30,7 +30,7 @@ NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 PROVIDER_FIELDS = {"api_base", "api_key_env", "vendor"}
 # single_user: gateways that accept only one user message (the core folds system + history into it)
 ROLE_FIELDS = {"provider", "model", "max_tokens", "timeout", "idle_timeout", "stream", "json_mode", "thinking",
-               "reasoning_effort", "extra_body", "concurrency", "single_user", "context_length", "tier", "agent"}
+               "reasoning_effort", "extra_body", "concurrency", "single_user", "context_length", "tier", "agent", "supports_images"}
 POSITIVE_INTS = ("max_tokens", "timeout", "idle_timeout", "concurrency", "context_length")
 BACKUPS_KEPT = 5
 HEADER = "# 由 mars-app 模型连接配置页保存；上一版本备份在同目录 *.bak-<时间>。字段说明见 mars-deploy/docs/models.md。\n"

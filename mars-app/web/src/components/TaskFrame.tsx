@@ -1,3 +1,5 @@
+import { ActivityStream } from './ActivityStream';
+import { OnboardingTask } from './ProjectReadiness';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type Task } from '../api';
 import { workbench, type Experiment } from '../workbench';
@@ -45,6 +47,7 @@ export function TaskFrame({ id, children }: { id: string; children?: ReactNode }
       {task?.command && !task.command.confirmed && ['awaiting_approval', 'interrupted'].includes(task.state) && task.result && !current?.demo
         ? <CommandApproval key={id} id={id} result={task.result as unknown as CommandResult} onDone={() => workbench.job(id).then(setTask, (e: Error) => setError(e.message))} />
         : task?.result && (['tool', 'analyze'].includes(task.kind) || 'action' in task.result) && <ToolOutput value={task.result} />}
+      {task?.kind === 'onboard' ? <OnboardingTask id={id} /> : <ActivityStream objectId={id} active={task?.running} onStop={() => workbench.stop(id).then(setTask, (e: Error) => setError(e.message))} />}
       <h2>{taskStepLabel(selected, t)}</h2>{task && <div className="actions">{task.state === 'interrupted' && !task.error && !current?.demo && <button onClick={() => api.resumeJob(id).then(setTask, (e: Error) => setError(e.message))}>{t('继续')}</button>}{task.running && <button onClick={() => workbench.stop(id).then(setTask, (e: Error) => setError(e.message))}>{t('停止')}</button>}</div>}
       <div className="table-wrap"><table><thead><tr><th>{t('实验')}</th><th>{t('数据集')}</th><th>{t('种子')}</th><th>{t('指标')}</th></tr></thead><tbody>{shown.map((row) => <tr key={row.id}><td><a href={`#/experiments?id=${encodeURIComponent(row.id)}`}>{row.display?.short_id || shortId(row.id)}</a></td><td>{row.dataset}</td><td>{row.seed}</td><td>{row.display?.metrics}</td></tr>)}</tbody></table></div>
     </>}</section>

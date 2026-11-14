@@ -1,0 +1,108 @@
+"""Project onboarding, materials and shared activity views through the public kernel facade."""
+import asyncio
+import json
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, StreamingResponse
+
+
+def routes(api):
+    router = APIRouter(prefix='/api')
+
+    @router.get('/project/readiness')
+    def readiness():
+        return api().project_readiness()
+
+    @router.post('/project/onboard')
+    def onboard(body: dict):
+        return {'id': api().onboard(body.get('operation', 'draft'))}
+
+    @router.post('/project/onboard/{job_id}/confirm')
+    def confirm(job_id: str, body: dict):
+        return api().confirm_onboarding(job_id, body)
+
+    @router.post('/project/onboard/{job_id}/repair')
+    def repair(job_id: str):
+        api().repair_onboarding(job_id)
+        return {'id': job_id}
+
+    @router.get('/materials')
+    def materials():
+        rows = api().materials()
+        try:
+            profiles = api().model_profiles()
+        except (ValueError, OSError, RuntimeError):
+            profiles = {}
+        roles = profiles.get('profiles', {})
+        supported = any(row.get('supports_images') or row.get('profile', {}).get('supports_images')
+                        for role, row in roles.items() if role != 'coder') if isinstance(roles, dict) else False
+        return [{**row, 'image_readable': row['image'] and supported,
+                 'image_status': '图像输入已启用' if supported else '模型未读取图像'} for row in rows]
+
+    @router.post('/materials')
+    def add_material(body: dict):
+        return api().materials('add', **body)
+
+    @router.patch('/materials/{id}')
+    def update_material(id: str, body: dict):
+        return api().materials('update', id=id, **body)
+
+    @router.delete('/materials/{id}')
+    def delete_material(id: str):
+        return api().materials('delete', id=id)
+
+    @router.get('/materials/{id}')
+    def preview_material(id: str):
+        return api().materials('preview', id=id)
+
+    @router.get('/materials/{id}/file')
+    def material_file(id: str):
+        row = api().materials('preview', id=id)
+        path = Path(row['path'])
+        if not path.is_absolute():
+            path = Path(api().project_root) / path
+        return FileResponse(path)
+
+    @router.get('/datasets')
+    def datasets():
+        return api().datasets()
+
+    @router.post('/datasets/discover')
+    def discover(body: dict):
+        return api().datasets('discover', **body)
+
+    @router.put('/datasets')
+    def save_datasets(body: list[dict]):
+        return api().datasets('save', rows=body)
+
+    @router.get('/research/{run_id}/{round}/{stage}')
+    def stage_output(run_id: str, round: str, stage: str):
+        if not round.startswith('r') or not round[1:].isdigit() or stage not in {'analysis', 'sources', 'cards', 'proposals', 'critiques', 'debate', 'ranking', 'handoff'}:
+            raise ValueError('未知研究步骤')
+        return api().read_information('artifact', path=f'runs/{run_id}/step1/{round}/{stage}.json')
+
+    @router.get('/activity/{object_id}')
+    def activity(object_id: str):
+        return api().activity(object_id)
+
+    @router.get('/activity/{object_id}/record/{id}')
+    def record(object_id: str, id: str):
+        return api().activity(object_id, id)
+
+    @router.get('/activity/{object_id}/stream')
+    async def stream(object_id: str, request: Request):
+        scoped = api()
+        header = request.headers.get('last-event-id', '')
+        start = int(header) + 1 if header.isdigit() else 0
+        async def generate():
+            cursor = start
+            while not await request.is_disconnected():
+                for row in scoped.activity_events(object_id, cursor):
+                    cursor = row['index'] + 1
+                    yield f"id: {row['index']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
+                yield ': keep-alive\n\n'
+                await asyncio.sleep(2)
+        return StreamingResponse(generate(), media_type='text/event-stream', headers={'Cache-Control': 'no-cache'})
+
+    return router

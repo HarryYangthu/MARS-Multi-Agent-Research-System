@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -19,7 +20,7 @@ from mars.project import RUN_ID, Scope
 from mars.store import Store
 from mars.tools import arguments, catalog, schema as object_schema
 
-ACTIONS = ("research", "task", "figure", "answer")
+ACTIONS = ("research", "task", "figure", "answer", "read", "onboard")
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
@@ -51,7 +52,7 @@ RESULT_SHAPES = {'allOf': [{'if': {'properties': {'action': {'const': 'research'
 
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=RESULT_SHAPES)
-    action: Literal["research", "task", "figure", "answer"]
+    action: Literal["research", "task", "figure", "answer", "read", "onboard"]
     args: dict[str, Any]
 
 
@@ -210,6 +211,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     if not text.strip():
         raise ValueError("指令不能为空")
     context = context or {}
+    if context.get('page') == 'run' and context.get('object') and not (Scope(root).run(str(context['object'])) / 'contract.yaml').is_file():
+        result = {'action': 'answer', 'args': {'text': '没有这次研究的记录。', 'experiments': []}}
+        _history(root, text, context, result)
+        return result
     from mars.plot_request import interpret
     plotted = interpret(root, text, context, llm)
     if plotted is not None:
@@ -217,14 +222,15 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         return plotted
     from mars import figures
     selected = context.get('selected', [])
-    rows = figures.table(root)
+    process_page = context.get('page') in {'run', 'job', 'models', 'settings', 'files'}
+    rows = figures.table(root) if selected or not process_page else []
     from mars.presentation import candidate_reference
     candidate_names = {row['candidate_id']: candidate_reference(root / 'runs', row['candidate_id'])
                        for row in rows if row.get('candidate_id')}
     rows = [{**row, 'candidate': candidate_names.get(row.get('candidate_id'))} for row in rows]
     decl = declaration(root)
-    chosen = [row for row in rows if row['id'] in selected] or rows[-10:]
-    summaries = experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
+    chosen = [row for row in rows if row['id'] in selected] or ([] if process_page else rows[-10:])
+    summaries = [] if process_page and not selected else experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
     context = {**context, 'columns': sorted({key for row in rows for key in row}),
                'experiments': [{k: v for k, v in row.items() if k in ('id', 'candidate', 'dataset', 'seed', 'status', 'source', 'external_import')
                                or k.startswith(('metrics.', 'derived.', 'checks.', 'budget.', 'details.overrides.'))} for row in chosen],
@@ -251,7 +257,29 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     entries += [Entry(f'director:summary:{index}', 'current_evidence', dump(item), card=dump(item),
         index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')}}),
         strength=3) for index, item in enumerate(summaries)]
-    prompt = ("把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
+    from mars.inspection import index as research_index
+    from mars.store import records
+    conversation = [{'text': row['text'], 'action': row.get('result', {}).get('action')}
+                    for _, row in records(root / 'runs/director.jsonl')][-6:]
+    context['research'] = research_index(root)
+    context['conversation'] = conversation
+    prompt = ("主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
+              "在 models 页面提到模型，指 strong/fast/coder 的语言模型服务、连接和体检。先 read environment 再回答可用状态。"
+              "询问研究过程先用 read 读取该研究的相关阶段。用户问分析结果、瓶颈、准备的方向、调研问题，优先 read research 的 analysis。"
+              "用户问查询词、检索引擎、命中或请求失败，先 read research 的 search。检索引擎与论文是两个不同字段。"
+              "用户问调研、文章、精读，优先 read sources 与 search。用户问质询、修订、评审理由，分别 read reviews、revisions、ranking。"
+              "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
+              "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact,object_id:可选对象,"
+              "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
+              "这些是按需只读信息访问，可连续读取。研究进度先读 progress，再读问题相关的具体阶段或产物。"
+              "缺少记录就说没有记录，尚未开始就说还没做到这一步。文献给标题、年份、链接、对应问题、是否精读和引用核验。"
+              "实施轮次的 decisions 没有记录时，明确尚无实施决策。每一条分析里的研究问题都要列出，不能只列已检索的问题。"
+              "此前对话只用于理解指代，数值、完成状态与文献核验必须以本次读取的原始记录为准。"
+              "没有必要回答的实验数字不要附带。任何数值都必须能在本次提供的实测记录中逐项找到，禁止估算或补全。"
+              "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
+              "onboard: args={}，用户要求接入项目时选择此动作，接下来生成可编辑确认卡。"
+              "所有算力操作都经过确认。\n"
+              "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
               "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode)。"
               "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
               "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
@@ -299,7 +327,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
             '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n' + json.dumps({"input": text,
                 "context": {k: v for k, v in context.items() if k not in ('experiments', 'figures', 'raw_series')},
-                "options": dict(zip(ACTIONS, ("研究约定草稿", "任务计划", "图表描述", "直接回答")))}, ensure_ascii=False)}],
+                "options": dict(zip(ACTIONS, ("研究约定草稿", "任务计划", "图表描述", "直接回答", "按需查阅只读信息", "智能接入项目")))}, ensure_ascii=False)}],
             selection, tag="director.choice")
         head, payload = prompt.split('{"input":', 1)
         data = json.loads('{"input":' + payload)
@@ -320,29 +348,59 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                     card=dump({key: values[-2:]}), index=dump({key: index}), strength=4))
         spans = {'research': [('research:', 'task: args')], 'task': [('task: args', 'figure: args'), ('描述表达不了', 'answer: args')],
                  'figure': [('figure: args', '描述表达不了')], 'answer': [('answer: args', None)]}
-        instructions = ''.join(head[head.index(start):head.index(end) if end else None] for start, end in spans[picked.option])
-        messages = [{'role': 'user', 'content': f'生成 action={picked.option} 的 action/args JSON。{instructions}\n' + json.dumps(data, ensure_ascii=False)}]
-        schema = create_model("DirectorSelected", __base__=Result, action=(Literal[picked.option], ...))
+        instructions = ''.join(head[head.index(start):head.index(end) if end else None] for start, end in spans.get(picked.option, []))
+        if picked.option in ('read', 'onboard', 'answer'):
+            instructions = head[:head.index('research: args')] + instructions
+        action = 'answer 或 read' if picked.option == 'answer' else picked.option
+        messages = [{'role': 'user', 'content': f'生成 action={action} 的 action/args JSON。{instructions}\n' + json.dumps(data, ensure_ascii=False)}]
+        allowed = Literal['answer', 'read'] if picked.option == 'answer' else Literal[picked.option]
+        schema = create_model("DirectorSelected", __base__=Result, action=(allowed, ...))
         if picked.option != 'research':
             schema.model_config = {**schema.model_config, 'json_schema_extra': {'allOf': [TASK_SHAPE]} if picked.option == 'task' else {}}
     else:
         schema = Result
     local = getattr(llm, '_local', None)
     previous = getattr(local, 'context_request', {})
+    references = {}
+    reference_context = context
     try:
         if local is not None:
             local.context_request = {'query': text, 'entries': entries}
-        for attempt in range(2):
+        failures = 0
+        for attempt in range(6):
             value = None
             try:
                 with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
                     value = llm.structured("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
-                    result = validate_result(root, value, registry=tools)
+                    if value.action == 'read':
+                        from mars.inspection import read, references as saved_references
+                        from mars.activity import action, current
+                        options = {k: v for k, v in value.args.items() if k in ('object_id', 'section', 'path', 'query')}
+                        topic = value.args.get('topic', 'research')
+                        with action(current(root), {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'}, inputs=value.args) as activity:
+                            information = read(root, topic, context=context, **options)
+                            activity.finish(information)
+                        if topic == 'research':
+                            reference_context = {**context, 'object': options.get('object_id') or context.get('object')}
+                        references.update(saved_references(information))
+                        evidence_id = 'director:read:' + str(attempt)
+                        entries.append(Entry(evidence_id, 'current_evidence', dump(information),
+                            card=dump(information), index=dump({'topic': topic, 'state': information.get('state', '')}) if isinstance(information, dict) else topic,
+                            strength=10, required=True))
+                        messages = [*messages, {'role': 'assistant', 'content': dump(value.model_dump())},
+                                    {'role': 'user', 'content': '只读查询结果见上下文条目 ' + evidence_id + '。根据记录回答原问题，必要时用路径展开产物。'}]
+                        schema = Result
+                        if attempt == 4:
+                            messages.append({'role': 'user', 'content': '现在依据已有记录直接回答。未知的内容明确说没有记录。'})
+                            schema = create_model('DirectorAnswer', __base__=Result, action=(Literal['answer'], ...))
+                        continue
+                    result = {'action': 'onboard', 'args': {}} if value.action == 'onboard' else validate_result(root, value, registry=tools)
                 break
             except (ValueError, KeyError, TypeError, OSError) as error:
                 if value is None:
                     raise
-                if attempt:
+                failures += 1
+                if failures >= 2 or attempt >= 5:
                     raise ValueError('无法生成可执行的指令，请补充或修改参数：' + str(error)) from error
                 detail = CONTRACT_SCHEMA if value.action == 'research' else {}
                 if value.action == 'task':
@@ -356,9 +414,13 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     finally:
         if local is not None:
             local.context_request = previous
+    if 'result' not in locals():
+        result = {'action': 'answer', 'args': {'text': '没有足够的记录回答这个问题。', 'experiments': []}}
     if result['action'] == 'answer':
-        for identifier, name in candidate_names.items():
-            result['args']['text'] = result['args']['text'].replace(identifier, name)
+        if not result['args']['text'].strip():
+            result['args']['text'] = '没有足够的记录回答这个问题。'
+        from mars.inspection import display_names
+        result['args']['text'] = display_names(root, result['args']['text'], reference_context, references, candidate_names)
     _history(root, text, context, result)
     return result
 

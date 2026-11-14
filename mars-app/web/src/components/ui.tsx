@@ -130,7 +130,7 @@ export function ErrorNote({ error }: { error: string }) {
 export function Identifier({ value }: { value: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
-  return <details className="identifier small muted"><summary>{t('标识')}</summary><div className="actions"><code>{value}</code>
+  return <details className="identifier small muted"><summary>{t('记录编号')}</summary><div className="actions"><code>{value}</code>
     <button type="button" onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))}>{t(copied ? '已复制' : '复制')}</button></div></details>;
 }
 

@@ -7,8 +7,8 @@ repo:
   editable_files: [model.py]
   context_files: [model.py, train.py]
 datasets:
-  - {name: clean, data: data/clean.csv}
-  - {name: noisy, data: data/noisy.csv}
+  - {name: clean, label: 无噪声数据, data: data/clean.csv}
+  - {name: noisy, label: 含噪声数据, data: data/noisy.csv}
 evaluate:
   command: "{python} {pack}/evaluate.py --data {data} --steps {steps} --seed {seed} --output {output} --overrides {overrides} --data-dir {data_dir}"
   timeout_seconds: 600

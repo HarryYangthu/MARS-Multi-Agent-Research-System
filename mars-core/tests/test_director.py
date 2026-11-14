@@ -156,4 +156,4 @@ def test_handwritten_legacy_contract_runs_without_acceptable_or_migration(toy):
     assert all('acceptable' not in g for g in run.contract['targets']['gates'])
     result = Evolver(run)._verify(run.kernel.base)
     assert result['passed'] and (toy / 'tasks/research.yaml').read_bytes() == original
-    assert api.API_VERSION == 7
+    assert api.API_VERSION == 8

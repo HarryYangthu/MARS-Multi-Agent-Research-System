@@ -82,6 +82,9 @@ def parse(kind: str, params: dict, project_root, *, resolve: bool = False, regis
     root = Scope(project_root).root
     path = root / '.mars/project.yaml'
     cfg = yaml.safe_load(path.read_text()) or {} if path.is_file() else {}
+    if value.get('datasets') and (cfg.get('datasets') or any(name.startswith('tag:') for name in value['datasets'])):
+        from mars.datasets import select
+        value['datasets'] = select(cfg.get('datasets', []), value['datasets'])
     if kind in ('tool', 'analyze'):
         from mars.tools import catalog
         tools = registry if registry is not None else catalog(project_root=root)

@@ -1,3 +1,4 @@
+import { ActivityStream } from '../components/ActivityStream';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -6,7 +7,7 @@ import {
   type RunDetail, type RouteNote, type Step1Round,
 } from '../api';
 import {
-  AlertList, ErrorNote, Identifier, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
+  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
   datasetsLabel, eventText } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
@@ -130,7 +131,6 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       <div className="wb-head">
         <div>
           <div className="wb-meta">
-            <Identifier value={run.id} />
             <KindBadge kind={run.kind} /> {run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}{!current?.connected && <span className="tag">{t('只读')}</span>}
             <span>{t('开始于 {ts}', { ts: run.started ?? '—' })} · {t('{n} 条事件', { n: run.events })}</span>
           </div>
@@ -187,7 +187,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
         </div>
         <div className="viewer-body">
           {tab === 'replay' && step1Shown ? (
-            <p className="viewer-empty">{t('Step1 调研阶段')}</p>
+            <p className="viewer-empty">{t('调研阶段')}</p>
           ) : !route || !it ? (
             <p className="viewer-empty">{t(route && !route.iterations.length ? '还没有完成的轮次' : '选择一轮')}</p>
           ) : (
@@ -227,6 +227,7 @@ function Progress(props: {
   return (
     <div className="stack">
       <RunFlow run={run} />
+      <ActivityStream objectId={run.id} active={run.state === 'running'} onStop={() => api.researchControl(run.id, { action: 'stop' }).then(props.onRefresh)} onRetry={() => api.stop(run.id).then(() => api.resume(run.id)).then(props.onRefresh)} />
       {run.routes.length > 0 && !run.result_level && <Narrative run={run} goal={goal} />}
       {run.routes.length > 0 && (
         <section className="stack" style={{ gap: 8 }}>
@@ -271,9 +272,9 @@ function Progress(props: {
         </div>
       )}
       {run.kind === 'rsi' ? <section className="stack" style={{ gap: 10 }}>
-        <h2>{t('提方案（Step1）')}</h2>
-        {run.step1.length === 0 && <p className="muted">{t('Step1 尚未产出。')}</p>}
-        {[...run.step1].reverse().map((round, i) => <div key={round.round}><Step1Card round={round} open={i === 0 && run.routes.length === 0} />{round.ranking.length > 0 && <button type="button" className="text-button" onClick={() => props.onProposal(round.round)}>{t('查看提案与并排比较')} →</button>}</div>)}
+        <h2>{t('调研与提案')}</h2>
+        {run.step1.length === 0 && <p className="muted">{t('尚未产出')}</p>}
+        {[...run.step1].reverse().map((round, i) => <div key={round.round}><Step1Card runId={run.id} round={round} open={i === 0 && run.routes.length === 0} />{round.ranking.length > 0 && <button type="button" className="text-button" onClick={() => props.onProposal(round.round)}>{t('查看提案与并排比较')} →</button>}</div>)}
       </section> : run.step1.filter((round) => round.ranking.length > 0).slice(-1).map((round) => // refine: only the structured proposal
         <button key={round.round} type="button" className="text-button" onClick={() => props.onProposal(round.round)}>{t('查看提案与并排比较')} →</button>)}
       {run.routes.length > 0 && (
@@ -458,22 +459,29 @@ const STEP1_LABEL: Record<string, string> = {
   analysis: '问题分析', sources: '检索', cards: '证据卡', proposals: '提案', critiques: '质询', debate: '答辩修订', ranking: '评审排序', handoff: '交接包',
 };
 
-function Step1Card({ round, open }: { round: Step1Round; open: boolean }) {
+function StageOutput({ runId, round, stage, label }: { runId: string; round: string; stage: string; label: string }) {
+  const t = useT();
+  const [value, setValue] = useState<unknown>(null);
+  const [error, setError] = useState('');
+  return <details onToggle={(e) => { if (e.currentTarget.open && value === null) api.stageOutput(runId, round, stage).then(setValue, (e: Error) => setError(e.message)); }}><summary>{t(label)} ✓</summary>{error && <ErrorNote error={error} />}<pre className="code-block">{value === null ? t('正在读取…') : JSON.stringify(value, null, 2)}</pre></details>;
+}
+
+export function Step1Card({ runId, round, open }: { runId: string; round: Step1Round; open: boolean }) {
   const t = useT();
   return (
     <details className="card" open={open}>
       <summary>
-        Step1 · {round.round} · {t('证据卡 {v}/{n} 核验通过', { v: round.cards.verified, n: round.cards.total })}
+        {t('调研')} · {Number(round.round.slice(1)) + 1} · {round.stages.some((s) => s.key === 'cards' && s.done) ? t('证据卡 {v}/{n} 核验通过', { v: round.cards.verified, n: round.cards.total }) : t('尚未开始精读')}
         {round.handoff.length > 0 && ` · ${t('交接 {ids}', { ids: round.handoff.join('、') })}`}
       </summary>
       <ol className="stages">
-        {round.stages.map((s) => <li key={s.key} className={s.done ? 'done' : ''}>{t(STEP1_LABEL[s.key] ?? s.label)}</li>)}
+        {round.stages.map((s) => <li key={s.key} className={s.done ? 'done' : ''}>{s.done ? <StageOutput runId={runId} round={round.round} stage={s.key} label={STEP1_LABEL[s.key] ?? s.label} /> : <span>{t(STEP1_LABEL[s.key] ?? s.label)} · {t(s.status === 'running' ? '进行中' : '未开始')}</span>}</li>)}
       </ol>
-      <p className="muted">{t('证据卡 {v}/{n} 原文引用核验通过 · 方向 {d} 个', { v: round.cards.verified, n: round.cards.total, d: round.directions.length })}</p>
+      {round.stages.some((s) => s.key === 'cards' && s.done) && <p className="muted">{t('证据卡 {v}/{n} 原文引用核验通过 · 方向 {d} 个', { v: round.cards.verified, n: round.cards.total, d: round.directions.length })}</p>}
       {round.ranking.length > 0 && (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>{t('方案')}</th><th>{t('评分')}</th><th>{t('预检')}</th><th>{t('进入 Step2')}</th></tr></thead>
+            <thead><tr><th>{t('方案')}</th><th>{t('评分')}</th><th>{t('预检')}</th><th>{t('进入实施与评测')}</th></tr></thead>
             <tbody>
               {round.ranking.map((r) => (
                 <tr key={r.id}>

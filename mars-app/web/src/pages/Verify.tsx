@@ -1,3 +1,4 @@
+import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifySummary } from '../api';
 import { ErrorNote, Identifier, errorText, datasetNames, datasetOrder, num } from '../components/ui';
@@ -155,13 +156,7 @@ export function VerifyNew() {
         <div className="form-row">
           <fieldset>
             <legend>{t('数据集')}</legend>
-            {[...meta.datasets].sort(datasetOrder).map((d) => (
-              <label key={d} className="inline">
-                <input type="checkbox" checked={datasets.includes(d)}
-                  onChange={(e) => setDatasets((ds) => (e.target.checked ? [...ds, d] : ds.filter((x) => x !== d)))} />
-                {d}
-              </label>
-            ))}
+            <DatasetPicker names={meta.datasets} value={datasets} onChange={setDatasets} factor={2} />
           </fieldset>
           <StepsInput steps={steps} onChange={setSteps}  />
           <label>

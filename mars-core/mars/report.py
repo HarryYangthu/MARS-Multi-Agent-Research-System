@@ -8,7 +8,7 @@ from typing import Any
 
 from mars.run import Run
 from mars.objectives import LEVELS
-from mars.presentation import measured_summary, number
+from mars.presentation import dataset_summary, measured_summary, number
 
 
 def _fmt(value: Any, digits: int = 4) -> str:
@@ -24,7 +24,8 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
             if not summary[key]:
                 continue
             columns = list(dict.fromkeys((g['key'], g['label'], g['dataset']) for c in summary[key] for g in c['display']['objectives']))
-            headers = ['候选', '阶段', *(f'{label} ({dataset})' for _, label, dataset in columns), '硬约束']
+            dataset_labels = {g['dataset']: g.get('dataset_label', g['dataset']) for c in summary[key] for g in c['display']['objectives']}
+            headers = ['候选', '阶段', *(f'{label} ({dataset_labels[dataset]})' for _, label, dataset in columns), '硬约束']
             lines += [f"## {title}", "", '| ' + ' | '.join(headers) + ' |', '|' + '---|' * len(headers)]
             for c in summary[key]:
                 values = []
@@ -41,7 +42,7 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
     rounds = sorted(p.name for p in (run.run_dir / "step1").glob("r*") if p.is_dir())
     for name in rounds:
         base = f"step1/{name}"
-        lines += [f"## Step1 · {name}", ""]
+        lines += [f"## 调研与方案 · 第 {int(name[1:]) + 1} 轮", ""]
         if run.has(f"{base}/analysis.json"):
             analysis = run.load(f"{base}/analysis.json")
             lines += ["### 问题分析", analysis["baseline_understanding"], "", "**历史结论（知识库引用）**"]
@@ -67,21 +68,25 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
             lines += ["### 评审排序", "", "| 方案 | 评分 | 预检 |", "|---|---|---|"]
             lines += [f"| {r['id']} {r['title'][:40]} | {r['score']} | {'通过' if not r['precheck'] else '未通过'} |"
                       for r in run.load(f"{base}/ranking.json")] + [""]
-    lines += ["## Step2 · 进化", ""]
-    primary, datasets = run.kernel.metrics["primary"], list(run.kernel.cfg["datasets"])
+    lines += ["## 实施与评测", ""]
+    primary = run.kernel.metrics["primary"]
+    dataset_specs = run.kernel.cfg['datasets']
     label = run.kernel.metrics["fields"][primary].get("label", primary)
     for route in routes:
         lines += [f"### 路线 {route['id']}：{route['proposal']['title']}（状态：{route['status']}，共 {route['iteration']} 轮）", "",
-                  f"| 轮次 | 改动 | 拦截于 | 检查门槛 | 筛选 {label} 差于基线 {'/'.join(datasets)} | 验收 | 决策 |",
+                  f"| 轮次 | 改动 | 拦截于 | 检查门槛 | 筛选 {label} 差于基线 | 验收 | 决策 |",
                   "|---|---|---|---|---|---|---|"]
         for item in route["history"]:
             e = item.get("evidence", {})
             scr = e.get("screen", {})
             gates = e.get("check_gates") or {}
+            screen = dataset_summary([{'key': primary, 'dataset': d, 'better': 'lower',
+                'value': (value.get('worse_by') or {}).get(primary)} for d, value in scr.items()
+                if isinstance(value, dict) and isinstance((value.get('worse_by') or {}).get(primary), (int, float))], dataset_specs)
             lines.append("| {} | {} | {} | {} | {} | {} | {} |".format(
                 item["iteration"], item["task"].get("summary", "")[:60].replace("|", "/"), e.get("stopped_at") or "—",
                 {True: "通过", False: "未通过"}.get(gates.get("all"), "—"),
-                "/".join(_fmt((scr.get(d, {}).get("worse_by") or {}).get(primary)) for d in datasets),
+                ' / '.join(f"{row.get('dataset_label', row['dataset'])} {_fmt(row['value'])}" for row in screen) or '—',
                 {True: "通过", False: "未通过"}.get(e.get("verify", {}).get("passed"), "—"),
                 item.get("decision", {}).get("verdict", "—")))
         lines.append("")
@@ -90,9 +95,16 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
             names = list(run.kernel.metrics["fields"])
             lines += ["**完整预算验收（与完整基线对比）**", "", "| 数据 | " + " | ".join(f"{n} 候选/基线" for n in names) + " |",
                       "|---|" + "---|" * len(names)]
-            for d in datasets:
-                v = verify[d]
-                lines.append(f"| {d} | " + " | ".join(f"{_fmt(v['metrics'].get(n))}/{_fmt(v['baseline_metrics'].get(n))}" for n in names) + " |")
+            comparisons = dataset_summary([{'key': metric, 'dataset': d, 'better': run.kernel.metrics['fields'][metric]['better'],
+                'value': value.get('metrics', {}).get(metric), 'baseline': value.get('baseline_metrics', {}).get(metric)}
+                for d, value in verify.items() if d in dataset_specs and isinstance(value, dict)
+                for metric in names], dataset_specs)
+            grouped = {}
+            for row in comparisons:
+                grouped.setdefault(row.get('dataset_label', row['dataset']), {})[row['key']] = row
+            for dataset, values in grouped.items():
+                cells = [f"{_fmt(values.get(n, {}).get('value'))}/{_fmt(values.get(n, {}).get('baseline'))}" for n in names]
+                lines.append(f"| {dataset} | " + ' | '.join(cells) + " |")
             lines += ["", f"- 候选分支：`{route['success']['branch']}`，提交 `{route['success']['commit'][:10]}`", ""]
     lines += ["## 评测", "", "- 筛选使用基线种子的中位数和噪声边界。复验使用单种子完整预算。达到期望后，三个种子的中位数确认决定停止。", ""]
     path = run.path("report.md")

@@ -145,6 +145,19 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
             else:
                 with jobs.edit(path) as data:
                     data['elapsed_seconds'] = data.get('elapsed_seconds', 0) + time.monotonic() - started
+        if response['action'] == 'onboard':
+            params = {'operation': 'draft', 'title': text}
+            command['confirmed'] = True
+            _record(root, job_id, kind='onboard', params=params, command=command)
+            if in_worker:
+                from mars.onboarding import execute
+                output = execute(root, params)
+                response['output'] = output
+                _record(root, job_id, result=response)
+            else:
+                with jobs.edit(path) as data:
+                    jobs._launch(path, data)
+            return {**response, 'job_id': job_id}
         if response['action'] == 'task':
             card = plan(response['args']['kind'], response['args']['params'], root)
             response['confirmation'] = card

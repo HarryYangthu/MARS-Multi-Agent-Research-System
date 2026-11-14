@@ -26,6 +26,8 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   const [action, setAction] = useState('note');
   const [text, setText] = useState('');
   const [family, setFamily] = useState('');
+  const [extraTokens, setExtraTokens] = useState(0);
+  const [extraEvaluations, setExtraEvaluations] = useState(0);
   const [timeout, setTimeout] = useState(String(run.controls?.approval_timeout_hours ?? run.contract.approval_timeout_hours ?? ''));
   const act = async (execute: () => Promise<unknown>) => {
     setBusy(true); setError('');
@@ -42,6 +44,9 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   const nodes: Record<string, string> = { contract: '研究约定确认', conclusion: '最终结论确认', verify: '全预算复验确认', paused: '家族已暂停' };
   const pending = run.pending_node;
   const frontier = run.frontier_view ?? run.frontier;
+  const budget = run.budget_status;
+  const exhausted = budget?.exhausted ?? [];
+  const budgetPause = exhausted.length > 0 || /预算|budget:/i.test(run.task_error ?? '');
   return <section className="card stack">
     {error && <ErrorNote error={error} />}
     <div className="section-head">
@@ -50,9 +55,37 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
         <select aria-label={t('审批方式')} disabled={busy} value={run.approval_mode ?? 'key'} onChange={(e) => act(() => api.researchControl(run.id, { action: 'mode', mode: e.target.value, timeout_hours: timeout ? Number(timeout) : null }))}>
           <option value="key">{t('关键节点审批')}</option><option value="step">{t('逐步审批')}</option><option value="ai">{t('AI 接管')}</option>
         </select>
-        {run.approval_mode === 'key' && <label>{t('自动决定时限（小时）')}<input type="number" min={0} step="any" value={timeout} onChange={(e) => setTimeout(e.target.value)} onBlur={() => act(() => api.researchControl(run.id, { action: 'mode', mode: 'key', timeout_hours: timeout ? Number(timeout) : null }))} /></label>}
+        <span className="tag">{t('当前生效')} · {t(run.approval_mode === 'ai' ? 'AI 接管' : run.approval_mode === 'step' ? '逐步审批' : '关键节点审批')}</span>
+        {run.approval_mode === 'key' && <label><span className="tag">{t(timeout ? '已启用' : '已关闭')}</span>{t('自动决定时限（小时）')}<input type="number" min={0} step="any" value={timeout} onChange={(e) => setTimeout(e.target.value)} onBlur={() => act(() => api.researchControl(run.id, { action: 'mode', mode: 'key', timeout_hours: timeout ? Number(timeout) : null }))} /></label>}
       </div>}
     </div>
+    {budget && <div className="actions small">
+      <span>{t('已用时')} {formatNumber((budget.used.hours ?? 0) * 60)} / {formatNumber((budget.limits.hours ?? 0) * 60)} {t('分钟')}</span>
+      <span>Token {formatNumber(budget.used.tokens)} / {formatNumber(budget.limits.tokens)}</span>
+      <span>{t('评测')} {formatNumber(budget.used.evaluations)} / {formatNumber(budget.limits.evaluations)}</span>
+    </div>}
+    {run.task_state === 'interrupted' && budgetPause && <div className="form">
+      {exhausted.includes('tokens') && <label>{t('追加 Token')}<input type="number" min={0} value={extraTokens} onChange={(e) => setExtraTokens(Number(e.target.value))} /></label>}
+      {exhausted.includes('evaluations') && <label>{t('追加评测次数')}<input type="number" min={0} value={extraEvaluations} onChange={(e) => setExtraEvaluations(Number(e.target.value))} /></label>}
+      <div className="actions">
+        <button disabled={busy || exhausted.includes('tokens') && extraTokens <= 0 || exhausted.includes('evaluations') && extraEvaluations <= 0} onClick={() => act(async () => {
+          const limits = budget?.limits ?? run.contract.budget as Record<string, number> ?? {};
+          const extension: Record<string, number> = {};
+          if (exhausted.includes('tokens')) extension.tokens = (limits.tokens ?? 0) + extraTokens;
+          if (exhausted.includes('evaluations')) extension.evaluations = (limits.evaluations ?? 0) + extraEvaluations;
+          if (/Step1|调研|step1_minutes/.test(run.task_error ?? '')) extension.step1_minutes = (limits.step1_minutes ?? 15) + 30;
+          else extension.hours = (limits.hours ?? 24) + 0.5;
+          await api.researchControl(run.id, { action: 'budget', budget: extension });
+          await api.resume(run.id);
+        })}>{t('延长 30 分钟并继续')}</button>
+        <button disabled={busy} onClick={() => act(async () => {
+          await api.researchControl(run.id, { action: 'stop' });
+          const current = await api.run(run.id);
+          if (current.task_state === 'interrupted' || current.state === 'stopped') await api.resume(run.id);
+        })}>{t('就此收尾')}</button>
+        <button disabled={busy} onClick={() => act(() => api.stop(run.id))}>{t('停止')}</button>
+      </div>
+    </div>}
     {pending && pending.kind !== 'proposals' && <div className="stack">
       <h3>{t(nodes[pending.kind] ?? pending.kind)}</h3>
       {pending.kind === 'contract' && <ContractCard contract={pending.payload.contract as ResearchContract} onChange={() => {}} disabled />}
@@ -79,5 +112,5 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
 export function GoalTable({ rows }: { rows: GoalProgress[] }) {
   const t = useT();
   return <div className="table-wrap goal-table"><table><thead><tr>{['目标', '数据集', '基线', '当前最好', '可接受值', '期望值'].map((label) => <th key={label}>{t(label)}</th>)}</tr></thead>
-    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset}`}><th>{row.label}</th><td>{row.dataset}</td><td>{formatNumber(row.baseline)}</td><td className="metric-best">{formatNumber(row.value)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatNumber(row.acceptable)}</td><td>{row.baseline_only ? t('不差于基线') : formatNumber(row.expected)}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset_label ?? row.dataset}`}><th>{row.label}</th><td>{row.dataset_label ?? row.dataset}</td><td>{formatNumber(row.baseline)}</td><td className="metric-best">{formatNumber(row.value)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatNumber(row.acceptable)}</td><td>{row.baseline_only ? t('不差于基线') : formatNumber(row.expected)}</td></tr>)}</tbody></table></div>;
 }

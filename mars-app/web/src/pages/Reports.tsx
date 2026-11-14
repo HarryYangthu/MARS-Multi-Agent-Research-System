@@ -1,3 +1,4 @@
+import { ActivityStream } from '../components/ActivityStream';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { reports, type PreparedReport, type ReportBlock, type ReportSpec } from '../commandClient';
 import { workbench, type Experiment, type FigureItem } from '../workbench';
@@ -34,6 +35,7 @@ export function Reports({ id }: { id?: string }) {
   const [preview, setPreview] = useState<PreparedReport | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const alive = useRef(true);
   const sidebar = useSplit('mars.reports.list', 230, 160, () => 400, 'before');
   useEffect(() => {
@@ -66,6 +68,18 @@ export function Reports({ id }: { id?: string }) {
     } catch (e) { if (alive.current) setError((e as Error).message); }
     finally { if (alive.current) setBusy(false); }
   };
+  const download = async (format: string) => {
+    if (!saved || exporting) return;
+    setExporting(true); setError('');
+    try {
+      const response = await fetch(reports.exportUrl(saved, format, spec.template?.endsWith(`.${format}`) ? spec.template : undefined));
+      if (!response.ok) throw new Error(await response.text());
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a'); link.href = url; link.download = `${saved}.${format}`; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { if (alive.current) setError((e as Error).message); }
+    finally { if (alive.current) setExporting(false); }
+  };
   return <section className="stack"><div className="page-head"><h1>{t('图表与报告')}</h1><div className="actions"><a className="button" href="#/figures">{t('图表')}</a><a className="button" href="#/reports">+ {t('新建报告')}</a></div></div>
     {error && <ErrorNote error={error} />}
     {busy && <OperationProgress title={spec.title || t('报告')} stage="生成报告" />}
@@ -85,7 +99,8 @@ export function Reports({ id }: { id?: string }) {
         <div className="actions"><button type="button" onClick={() => edit({ ...spec, blocks: [...spec.blocks, { type: 'text', text: '' }] })}>+ {t('内容块')}</button><button type="button" className="primary" disabled={!spec.title.trim() || !spec.blocks.length} onClick={persist}>{t('保存并预览')}</button></div>
       </fieldset>
       {saved && <div className="actions"><label>{t('模板')}<select value={spec.template ?? ''} onChange={(e) => setSpec({ ...spec, template: e.target.value || undefined })}><option value="">—</option>{templates.map((item) => <option key={item.name}>{item.name}</option>)}</select></label>
-        {['md', 'docx', 'pptx', 'xlsx'].map((fmt) => <a className="button" download key={fmt} href={reports.exportUrl(saved, fmt, spec.template?.endsWith(`.${fmt}`) ? spec.template : undefined)}>{t('导出')} {fmt}</a>)}</div>}
+        {['md', 'docx', 'pptx', 'xlsx'].map((fmt) => <a className="button" aria-disabled={exporting} onClick={(e) => { e.preventDefault(); void download(fmt); }} download key={fmt} href={reports.exportUrl(saved, fmt, spec.template?.endsWith(`.${fmt}`) ? spec.template : undefined)}>{t('导出')} {fmt}</a>)}</div>}
+      {saved && <ActivityStream objectId={`report-${saved}`} active={exporting} />}
       {preview && <ReportPreview report={preview} />}
       </div>
     </div>

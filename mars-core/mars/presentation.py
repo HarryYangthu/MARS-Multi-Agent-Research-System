@@ -48,6 +48,28 @@ def candidate_reference(runs: Path, identifier: str) -> str:
     return f'{family} · 第 {iteration} 轮 · {when} 那次研究'
 
 
+def dataset_summary(rows: list[dict], datasets: dict) -> list[dict]:
+    if len(datasets) <= 6:
+        return [{**row, 'dataset_label': datasets.get(row['dataset'], {}).get('label') or row['dataset']} for row in rows]
+    groups = {}
+    for row in rows:
+        for tag in datasets.get(row['dataset'], {}).get('tags') or ['未分组']:
+            groups.setdefault((row['key'], tag), []).append(row)
+    result = []
+    for (_, tag), members in groups.items():
+        valid = [row for row in members if numeric(row.get('value')) or numeric(row.get('baseline'))]
+        if not valid:
+            continue
+        def score(row):
+            value = row.get('value') if numeric(row.get('value')) else row.get('baseline')
+            return value if row.get('better') == 'lower' else -value
+        worst = max(valid, key=score)
+        result.append({**worst, 'dataset': tag + ' · 最差', 'dataset_count': len(members),
+                       'datasets': [row['dataset'] for row in members], 'range': [min(row.get('value') if numeric(row.get('value')) else row['baseline'] for row in valid),
+                                  max(row.get('value') if numeric(row.get('value')) else row['baseline'] for row in valid)]})
+    return result
+
+
 def measured_summary(root: Path, summary: dict) -> dict:
     cfg = read(root, 'execution.json').get('binding', {}).get('config', {})
     fields = cfg.get('metrics', {}).get('fields', {})
@@ -96,12 +118,12 @@ def measured_summary(root: Path, summary: dict) -> dict:
                             progress[identity] = row
             title = candidate_label(candidate)
             candidate['display'] = {'label': title, 'label_en': re.sub(r'第 (\d+) 轮', r'Round \1', title),
-                                    'objectives': objectives, 'constraints': constraints}
+                                    'objectives': dataset_summary(objectives, cfg.get('datasets', {})), 'constraints': constraints}
             candidates.append(candidate)
         result[group] = candidates
-    result['goal_progress'] = list(progress.values())
+    result['goal_progress'] = dataset_summary(list(progress.values()), cfg.get('datasets', {}))
     result['result_summary'] = ' · '.join(
         f"{row['label']} ({row['dataset']}) {number(row['baseline'])} → {number(row['value'])}" +
         (f"，{'↓' if row['change_percent'] < 0 else '↑'}{abs(row['change_percent']):.0f}%" if numeric(row['change_percent']) else '')
-        for row in progress.values())
+        for row in result['goal_progress'])
     return result

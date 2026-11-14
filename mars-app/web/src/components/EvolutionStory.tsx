@@ -130,7 +130,7 @@ function Story({ data, t, onStep1, focus, onRound }: { data: EvolutionData; t: T
   const gates = gateRound?.checks?.gates ?? [];
 
   const chips: { label: string; start: number; len: number }[] = [];
-  if (data.step1) chips.push({ label: `Step1 ${data.step1.round}`, start: 0, len: segs.filter((s) => s.kind === 'step1').reduce((n, s) => n + s.len, 0) });
+  if (data.step1) chips.push({ label: t('调研 · 第 {n} 轮', { n: Number(data.step1.round.replace('r', '')) + 1 }), start: 0, len: segs.filter((s) => s.kind === 'step1').reduce((n, s) => n + s.len, 0) });
   segs.forEach((s) => { if (s.kind === 'round') chips.push({ label: `${data.route} i${data.rounds[s.index].iteration}`, start: s.start, len: s.len }); });
 
   return (

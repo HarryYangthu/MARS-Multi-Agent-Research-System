@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes, memory_routes, figure_routes, report_routes
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
-from mars_app import presentation
+from mars_app import presentation, onboarding_routes
 
 settings = Settings.from_env()
 launcher = Launcher(settings)
@@ -433,8 +433,8 @@ def experiments(limit: int = 500, offset: int = 0, source: str | None = None, ta
                 candidate_id: str | None = None, dataset: str | None = None, status: str | None = None):
     filters = {k: v for k, v in locals().items() if k not in {'limit', 'offset'} and v is not None}
     rows = _api_for(_project_root()).experiments(limit=limit, offset=offset, **filters)
-    metrics = declaration()['metrics']
-    return [presentation.experiment(row, metrics) for row in rows]
+    declared = declaration()
+    return [presentation.experiment(row, declared['metrics'], declared.get('dataset_specs', [])) for row in rows]
 
 
 @app.get('/api/experiments/{id}')
@@ -442,7 +442,7 @@ def experiment(id: str):
     result = _api_for(_project_root()).experiment(id)
     if result is None:
         raise HTTPException(404, '实验不存在')
-    return presentation.experiment(result, declaration()['metrics'])
+    return presentation.experiment(result, declaration()['metrics'], declaration().get('dataset_specs', []))
 
 
 @app.get('/api/archive/{table}')
@@ -509,6 +509,62 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
     usage = library.compute_summary(_runs_root())
     usage['recent'] = [{**row, 'title': titles.get(row['run_id'], '研究')} for row in usage.get('recent', [])]
     return {"tasks": tasks, "core": core_jobs, "app": app_jobs, "core_error": core_error, "max_parallel": gpu.MAX_PARALLEL, **usage}
+
+
+@app.get('/api/dashboard')
+def dashboard():
+    runs = list_runs()
+    tasks = jobs()['tasks']
+    represented = set()
+    objects = {}
+    for task in tasks:
+        run_id = task.get('params', {}).get('run_id') or task.get('params', {}).get('research_run')
+        run = next((r for r in runs if r['id'] == run_id), None)
+        if run:
+            represented.add(run_id)
+            task = {**task, 'title': run['title'], 'rounds': sum(r['iterations'] for r in run['routes']),
+                    'current_step': task.get('current_step') or run.get('phase'),
+                    'current_activity': (run.get('last_event') or {}).get('label')}
+        key = run_id if run else task['id']
+        previous = objects.get(key)
+        link = _runs_root() / run_id / 'job_id' if run else None
+        canonical = link.read_text().strip() if link and link.is_file() else ''
+        if previous and previous['id'] == canonical:
+            continue
+        if previous and task['id'] != canonical and previous.get('created_at', 0) > task.get('created_at', 0):
+            continue
+        objects[key] = task
+    combined = list(objects.values())
+    for run in runs:
+        if run['id'] not in represented and run['state'] == 'running':
+            combined.append({'id': run['id'], 'kind': 'research', 'title': run['title'], 'state': 'running',
+                             'params': {'run_id': run['id']}, 'completed_steps': [], 'current_step': run.get('phase'),
+                             'rounds': sum(r['iterations'] for r in run['routes'])})
+    recent = [task for task in combined if task['state'] == 'completed' and task['kind'] in {'research', 'refine', 'verify', 'batch', 'hpo'}]
+    baseline_progress = []
+    if _connected():
+        ready = _api().project_readiness()
+        decl = declaration()
+        latest = artifacts.contract(_runs_root() / runs[0]['id']) if runs else {}
+        gates = latest.get('targets', {}).get('gates') or []
+        for item in ready['baseline']:
+            for name, value in item['metrics'].items():
+                field = decl['metrics']['fields'].get(name, {})
+                gate = next((g for g in gates if g.get('metric') == name), {})
+                change = gate.get('max_worse')
+                scale = abs(value) if gate.get('relative') else 1
+                direction = 1 if field.get('better') == 'lower' else -1
+                expected = value + direction * change * scale if change is not None else gate.get('max', gate.get('min'))
+                baseline_progress.append({'key': name, 'label': field.get('label', name), 'dataset': item['dataset'],
+                    'baseline': value, 'value': None, 'expected': expected, 'acceptable': None,
+                    'better': field.get('better', 'lower'), 'baseline_only': change == 0})
+    if _connected() and baseline_progress:
+        datasets = {d['name']: d for d in decl.get('dataset_specs', [])}
+        # The kernel supplies the same label/tag aggregation used by saved research reports.
+        baseline_progress = _api().summarize_datasets(baseline_progress, datasets)
+    return {'active': [task for task in combined if task['state'] in {'running', 'waiting_model'}],
+            'recent': recent[:8], 'baseline_progress': baseline_progress}
+
 
 
 @app.get("/api/execution-environments")
@@ -886,6 +942,8 @@ def models_check_status(cid: str) -> dict[str, Any]:
 
 
 # ----- run control -----
+app.include_router(onboarding_routes.routes(_api))
+
 @app.get("/api/declaration")
 def declaration() -> dict[str, Any]:
     """What the selected project declares (metrics, checks, datasets) and whether it can execute, read-only."""
@@ -897,6 +955,7 @@ def declaration() -> dict[str, Any]:
     metrics = binding.get("metrics") or {"primary": None, "fields": {}}
     return {"ready": bool(found["ready"].get("local")), "metrics": metrics, 'columns': presentation.columns(metrics),
             "checks": binding.get("checks") or [], "datasets": [d["id"] for d in binding.get("datasets") or []],
+            "dataset_specs": _api_for(root).datasets(),
             "problems": [c["message"] for c in found["checks"] if c["status"] == "fail" and "local" in c["required_for"]]}
 
 

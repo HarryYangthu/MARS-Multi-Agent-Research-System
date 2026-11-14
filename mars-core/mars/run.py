@@ -75,6 +75,10 @@ class Run:
         from mars.insights import refresh_conditions
         refresh_conditions(self.kernel.context)
         self.kb = KnowledgeBase(self.kernel.knowledge_files())
+        sources = {str(self.kernel.workspace / 'knowledge' / (digest(doc)[:12] + '.md')): doc['source']
+                   for doc in self.kernel.context.binding['documents']}
+        for chunk in self.kb.chunks:
+            chunk['source'] = sources.get(chunk['source'], chunk['source'])
 
     def distill(self, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
         from mars.insights import distill
@@ -110,6 +114,15 @@ class Run:
             from mars.jobs import atomic_json
             serialized = json.loads(json.dumps(value, ensure_ascii=False, default=str))
             atomic_json(target, serialized)
+        names = {'analysis': ('问题分析', 'Problem analysis'), 'sources': ('检索来源', 'Search sources'),
+                 'cards': ('证据卡', 'Evidence cards'), 'proposals': ('研究提案', 'Research proposals'),
+                 'critiques': ('方案质询', 'Proposal reviews'), 'debate': ('答辩与修订', 'Rebuttals and revisions'),
+                 'ranking': ('方案排序', 'Proposal ranking'), 'handoff': ('实施交接包', 'Implementation handoff')}
+        if target.stem in names and relative.startswith('step1/'):
+            from mars.activity import Action
+            zh, en = names[target.stem]
+            activity = Action(self.run_dir, {'zh': zh, 'en': en}, artifact=str(target.relative_to(self.run_dir.parent.parent)))
+            activity.finish({'artifact': str(target.relative_to(self.run_dir.parent.parent))})
         return target
 
     def load(self, relative: str) -> Any:

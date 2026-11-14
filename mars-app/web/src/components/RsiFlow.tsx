@@ -56,7 +56,7 @@ export function RunFlow({ run }: { run: RunDetail }) {
   const { kind, index, finished } = currentStep(run);
   const humanApproval = run.approval_mode ? run.approval_mode !== 'ai' : run.contract.human_approval !== false;
   return <details className="card run-flow" open={!finished}>
-    <summary>Model RSI · {finished ? t('已完成') : run.state === 'running' ? t('步骤 {n}', { n: index + 1 })
+    <summary>{t('研究进展')} · {finished ? t('已完成') : run.state === 'running' ? t('步骤 {n}', { n: index + 1 })
       : run.state === 'waiting_approval' ? t('步骤 {n} · 等你确认', { n: index + 1 }) : t('步骤 {n}', { n: index + 1 })}</summary>
     <RsiFlow kind={kind} current={index} active={run.state === 'running'} humanApproval={humanApproval} />
   </details>;

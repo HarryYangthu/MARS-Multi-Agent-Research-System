@@ -56,7 +56,12 @@ class Evolver:
     def __init__(self, run: Run) -> None:
         self.run, self.kernel, self.budget = run, run.kernel, run.contract["budget"]
         self.targets = run.contract.get("targets") or {}
-        self.datasets = list(self.kernel.cfg["datasets"])
+        from mars.datasets import select
+        rows = [{'name': name, **row} for name, row in self.kernel.cfg['datasets'].items()]
+        self.datasets = select(rows, self.targets.get('datasets') or [row['name'] for row in rows])
+        self.stage_datasets = {stage: select(rows, (self.budget.get(stage) or {}).get('datasets') or self.datasets)
+                               for stage in ('screen', 'verify')}
+        self.datasets = list(dict.fromkeys([*self.stage_datasets['screen'], *self.stage_datasets['verify']]))
         self.metrics = self.kernel.metrics
         self.primary = self.metrics["primary"]
         self._baseline_lock = threading.Lock()
@@ -80,8 +85,8 @@ class Evolver:
         if stage == "screen":
             s = self.budget["screen"]
             results = self.ledger.evaluate_many([EvalJob(base, d, s["steps"], seed, baseline=True, label=self._label("baseline", None, stage))
-                                                 for d in self.datasets for seed in s["seeds"]])
-            for d in self.datasets:
+                                                 for d in self.stage_datasets["screen"] for seed in s["seeds"]])
+            for d in self.stage_datasets["screen"]:
                 runs = [r for r in results if r["dataset"] == d and r["ok"]]
                 if not runs:
                     raise RuntimeError(f"基线在数据集 {d} 上评测失败：{next(r.get('error') for r in results if r['dataset'] == d)}")
@@ -99,7 +104,7 @@ class Evolver:
         else:
             v = self.budget["verify"]
             for r in self.ledger.evaluate_many([EvalJob(base, d, v["steps"], v["seed"], baseline=True, label=self._label("baseline", None, stage))
-                                                for d in self.datasets]):
+                                                for d in self.stage_datasets["verify"]]):
                 if not r["ok"]:
                     raise RuntimeError(f"完整基线在数据集 {r['dataset']} 上评测失败：{r.get('error')}")
                 summary[r["dataset"]] = {"metrics": r["metrics"], "run_dir": r["run_dir"], "plots": r.get("plots", [])}
@@ -310,21 +315,27 @@ class Evolver:
                 self.run.save(checkpoint, evidence)
         pq = self.budget.get("prequick")
         if pq:
-            pre = self.ledger.evaluate(EvalJob(workdir, pq["dataset"], pq["steps"], 2026, label=self._label(route["id"], tag, "prequick"), checks=checks))
-            rows = [{**g, "value": (pre.get("metrics") or {}).get(g["metric"])} for g in pq.get("gates") or []]
-            for row in rows:
-                row["ok"] = isinstance(row["value"], (int, float)) and ("max" not in row or row["value"] <= row["max"]) and ("min" not in row or row["value"] >= row["min"])
-            evidence["prequick"] = {"ok": pre["ok"], "error": pre.get("error"), "metrics": pre.get("metrics"),
-                                    "curve": pre.get("curve", []), "gates": rows, "passed": bool(pre["ok"] and all(r["ok"] for r in rows)),
-                                    "run_dir": pre["run_dir"], "plots": pre.get("plots", [])}
+            from mars.datasets import select
+            rows = [{'name': name, **row} for name, row in self.kernel.cfg['datasets'].items()]
+            datasets = select(rows, pq.get('datasets') or [pq['dataset']])
+            preliminary = {}
+            for dataset in datasets:
+                pre = self.ledger.evaluate(EvalJob(workdir, dataset, pq['steps'], 2026,
+                    label=self._label(route['id'], tag, 'prequick'), checks=checks))
+                pre_gates = [{**gate, 'value': (pre.get('metrics') or {}).get(gate['metric'])} for gate in pq.get('gates') or []]
+                for gate in pre_gates:
+                    gate['ok'] = numeric(gate['value']) and ('max' not in gate or gate['value'] <= gate['max']) and ('min' not in gate or gate['value'] >= gate['min'])
+                preliminary[dataset] = {**pre, 'gates': pre_gates, 'passed': bool(pre['ok'] and all(g['ok'] for g in pre_gates))}
+            first = next(iter(preliminary.values()))
+            evidence['prequick'] = {**first, 'datasets': preliminary, 'passed': all(r['passed'] for r in preliminary.values())}
             self.run.save(checkpoint, evidence)
-            if not evidence["prequick"]["passed"]:
-                evidence["stopped_at"] = "prequick"
+            if not evidence['prequick']['passed']:
+                evidence['stopped_at'] = 'prequick'
                 return evidence
         s = self.budget["screen"]
         screen_base = self.baseline("screen")
         results = self.ledger.evaluate_many([EvalJob(workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"), checks=checks)
-                                             for d in self.datasets])
+                                             for d in self.stage_datasets["screen"]])
         screen, passed = {}, True
         for r in results:
             b = screen_base[r["dataset"]]
@@ -374,7 +385,7 @@ class Evolver:
         checks = self.kernel.checks(workdir, "measure") if checks is None else checks
         v = self.budget["verify"]
         base = self.baseline("verify")
-        results = self.ledger.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks) for d in self.datasets])
+        results = self.ledger.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks) for d in self.stage_datasets["verify"]])
         report = {r["dataset"]: r for r in results}
         assessment = assess(self.targets, self.metrics, report, checks or {}, base)
         for d, item in report.items():
@@ -389,15 +400,15 @@ class Evolver:
         seed = int(config["seed"])
         seeds = [seed, seed + 1, seed + 2]
         base_results = self.ledger.evaluate_many([EvalJob(self.kernel.base, d, config["steps"], s, baseline=True,
-                    label=self._label("baseline", None, "confirm")) for d in self.datasets for s in seeds])
+                    label=self._label("baseline", None, "confirm")) for d in self.stage_datasets["verify"] for s in seeds])
         results = self.ledger.evaluate_many([EvalJob(workdir, d, config["steps"], s,
                     label=self._label(route["id"], f"i{record['iteration']}", "confirm"), checks=record["evidence"].get("checks"))
-                    for d in self.datasets for s in seeds])
+                    for d in self.stage_datasets["verify"] for s in seeds])
 
         def median(items):
             return {d: {"metrics": {m: statistics.median(r["metrics"][m] for r in items if r["dataset"] == d)
                         for m in self.metrics["fields"] if all(numeric(r.get("metrics", {}).get(m)) for r in items if r["dataset"] == d)}}
-                    for d in self.datasets}
+                    for d in self.stage_datasets["verify"]}
 
         if not all(r["ok"] for r in [*base_results, *results]):
             return {"passed": False, "seeds": seeds, "results": results, "baseline": base_results}

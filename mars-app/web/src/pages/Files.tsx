@@ -4,6 +4,8 @@ import remarkGfm from 'remark-gfm';
 import { api, type Artifact, type ArtifactPreview } from '../api';
 import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { useT } from '../prefs';
+import { ProjectMaterials } from '../components/ProjectMaterials';
+import { DatasetManager } from '../components/Datasets';
 import { Skills } from '../components/Skills';
 import { Insights } from '../components/Insights';
 import { MermaidView, StructureView } from '../components/StructureView';
@@ -11,7 +13,7 @@ import { MermaidView, StructureView } from '../components/StructureView';
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
 
-export function Files() {
+export function Files({ readOnly = false }: { readOnly?: boolean }) {
   const t = useT();
   const [items, setItems] = useState<Artifact[] | null>(null);
   const [kind, setKind] = useState('all');
@@ -19,14 +21,14 @@ export function Files() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState(() => new URLSearchParams((globalThis.location?.hash ?? '').split('?')[1]).get('artifact') ?? '');
   const [error, setError] = useState('');
-  const [tab, setTab] = useState('materials');
+  const [tab, setTab] = useState(() => new URLSearchParams((globalThis.location?.hash ?? '').split('?')[1]).get('tab') ?? 'materials');
   const [insightRevision, setInsightRevision] = useState(0);
   const viewer = useSplit('mars.files.viewer', 440, 300, () => Math.max(300, window.innerWidth - 690), 'after');
   const refresh = () => api.artifacts().then((data) => { setItems(data); setError(''); }, (e: Error) => setError(e.message));
   useEffect(() => { void refresh(); }, []);
   const filtered = useMemo(() => (items ?? []).filter((item) => (kind === 'all' || kind === item.kind)
     && (run === 'all' || run === item.run_id) && `${item.title} ${item.source} ${item.path}`.toLowerCase().includes(search.toLowerCase())), [items, kind, run, search]);
-  const current = filtered.find((item) => item.id === selected) ?? null;
+  const current = filtered.find((item) => item.id === selected || item.relative_path === selected) ?? null;
   // Project → run → route → iteration, folded unless a filter or search already narrows the list.
   const narrowed = run !== 'all' || search.trim() !== '' || kind !== 'all';
   const groups = useMemo(() => {
@@ -41,8 +43,9 @@ export function Files() {
     return [...byRun.entries()];
   }, [filtered]);
   return <section className="library-page">
-    <div className="page-head"><h1>{t('资料')}</h1><div className="pills"><button type="button" aria-pressed={tab === 'materials'} onClick={() => setTab('materials')}>{t('项目资料')}</button><button type="button" aria-pressed={tab === 'insights'} onClick={() => setTab('insights')}>{t('经验')}</button></div><button type="button" onClick={() => tab === 'insights' ? setInsightRevision((v) => v + 1) : refresh()}>{t('刷新')}</button></div>
-    {tab === 'insights' ? <Insights key={insightRevision} /> : <>
+    <div className="page-head"><h1>{t('资料')}</h1><div className="pills"><button type="button" aria-pressed={tab === 'materials'} onClick={() => setTab('materials')}>{t('项目资料')}</button><button type="button" aria-pressed={tab === 'datasets'} onClick={() => setTab('datasets')}>{t('数据集')}</button><button type="button" aria-pressed={tab === 'insights'} onClick={() => setTab('insights')}>{t('经验')}</button></div><button type="button" onClick={() => tab === 'insights' ? setInsightRevision((v) => v + 1) : refresh()}>{t('刷新')}</button></div>
+    {tab === 'datasets' ? <DatasetManager /> : tab === 'insights' ? <Insights key={insightRevision} /> : <>
+    <ProjectMaterials readOnly={readOnly} />
     {error && <ErrorNote error={error} />}
     <Skills />
     <div className="library-filters"><div className="pills" role="group" aria-label={t('产物类型')}>{KINDS.map(([id, name]) =>
@@ -60,7 +63,7 @@ export function Files() {
           <summary><span className="mono">{(items?.find((item) => item.run_id === runId)?.run_title || t('项目报告'))}</span><span className="muted small">{group.count}</span></summary>
           {group.general.map((item) => <Row key={item.id} item={item} selected={current?.id === item.id} onPick={setSelected} />)}
           {group.step1.length > 0 && <details className="lib-group nested" open={narrowed}>
-            <summary>Step1<span className="muted small">{group.step1.length}</span></summary>
+            <summary>{t('调研')}<span className="muted small">{group.step1.length}</span></summary>
             {[...group.step1].sort((x, y) => x.title.localeCompare(y.title)).map((item) => <Row key={item.id} item={item} selected={current?.id === item.id} onPick={setSelected} />)}
           </details>}
           {Object.entries(group.routes).sort(([x], [y]) => x.localeCompare(y, undefined, { numeric: true })).map(([route, iterations]) => <details key={route} className="lib-group nested" open={narrowed}>

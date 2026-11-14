@@ -1,3 +1,4 @@
+import { taskStepLabel } from '../experimentTable';
 import { api, type Task, type TaskState } from '../api';
 import { useT } from '../prefs';
 import { ErrorNote } from './ui';
@@ -19,6 +20,8 @@ export function TaskIdentity({ task }: { task: Task }) {
   return <div className="task-identity"><strong>{t(task.title || String(task.params.title || t('任务')))}</strong>
     <div className="actions small muted">{task.kind_label && <span>{t(task.kind_label)}</span>}
       {seconds != null && <span>{seconds >= 60 ? `${(seconds / 60).toFixed(1)} ${t('分钟')}` : `${seconds.toFixed(0)} ${t('秒')}`}</span>}
+      {task.state !== 'completed' && task.current_step && <span>{task.current_activity ? t(task.current_activity) : taskStepLabel(task.current_step, t)}</span>}
+      {task.rounds !== undefined && <span>{t('{n} 轮', { n: task.rounds })}</span>}
       <ResultLevel level={task.state === 'completed' && !task.error ? task.result_level : null} /></div>
     {task.result_summary && <span className="result-summary">{task.result_summary}</span>}</div>;
 }

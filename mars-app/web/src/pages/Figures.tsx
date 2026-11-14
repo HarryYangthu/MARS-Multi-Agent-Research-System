@@ -1,3 +1,4 @@
+import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, type Artifact, type RunSummary } from '../api';
 import { workbench, type ChartSpec, type ChartType, type Experiment, type FigureItem, type Source } from '../workbench';
@@ -85,6 +86,7 @@ export function FigureForm({ onSave }: { onSave: (spec: ChartSpec) => Promise<vo
     return () => { alive = false; };
   }, [selected, experiments]);
   const labels = Object.assign({}, ...experiments.map((row) => row.display?.columns ?? {}));
+  const datasetNames = [...new Set(experiments.map((row) => row.dataset))];
   const label = (key: string) => t(labels[key] ?? ({ created: '时间', seed: '种子', dataset: '数据集' } as Record<string, string>)[key] ?? key.split('.').at(-1)!.replaceAll('_', ' '));
   const filters = selected.length ? { id: selected } : {};
   const sources: Source[] = mode === 'table' ? chosen.map((column) => ({ table: column, filter: filters, ...(x ? { x } : {}) })) : rawChosen.map((encoded) => JSON.parse(encoded) as Source);
@@ -115,6 +117,7 @@ export function FigureForm({ onSave }: { onSave: (spec: ChartSpec) => Promise<vo
     <div className="pills">{[[false, '新建图表'], [true, '相关性分析']].map(([value, label]) => <button type="button" key={String(value)} className={correlation === value ? 'on' : ''} onClick={() => setCorrelation(Boolean(value))}>{t(String(label))}</button>)}</div>
     <label>{t('标题')}<input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
     <div className="actions"><input aria-label={t('筛选实验')} placeholder={t('筛选实验')} value={filter} onChange={(e) => setFilter(e.target.value)} /><a href="#/experiments">{t('实验表')}</a></div>
+    {datasetNames.length > 6 && <details><summary>{t('数据集')}</summary><DatasetPicker names={datasetNames} value={[...new Set(experiments.filter((row) => selected.includes(row.id)).map((row) => row.dataset))]} onChange={(names) => setSelected(experiments.filter((row) => names.includes(row.dataset)).map((row) => row.id))} factor={0} /></details>}
     <label>{t('实验')} · {selected.length}<select multiple aria-label={t('实验')} value={selected} onChange={(e) => setSelected(Array.from(e.target.selectedOptions, (option) => option.value))}>{experiments.filter((row) => !filter || `${row.display?.label} ${row.dataset} ${row.display?.metrics}`.toLowerCase().includes(filter.toLowerCase())).map((row) => <option key={row.id} value={row.id}>{row.display?.label || shortId(row.id)} · {t(row.display?.candidate ?? '—')} · {row.display?.metrics}</option>)}</select></label>
     <div className="pills">{[['table', '实验表列'], ['raw', '原始序列']].map(([value, label]) => <button type="button" key={value} className={mode === value ? 'on' : ''} onClick={() => { setMode(value); setOperations([]); }}>{t(label)}</button>)}</div>
     {mode === 'table' ? <label>{t('选择列')}<select multiple aria-label={t('选择列')} value={chosen} onChange={(e) => setChosen(Array.from(e.target.selectedOptions, (option) => option.value))}>{columns.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select></label> : <label>{t('选择序列')}<select multiple aria-label={t('选择序列')} value={rawChosen} onChange={(e) => setRawChosen(Array.from(e.target.selectedOptions, (option) => option.value))}>{raw.map((s) => <option key={s.label} value={JSON.stringify(s.source)}>{s.label}</option>)}</select></label>}

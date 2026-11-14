@@ -1,3 +1,4 @@
+import { DatasetPicker } from './Datasets';
 import { useEffect, useRef, useState } from 'react';
 import { api, openStartedRun, type ResearchContract } from '../api';
 import { readLocal, useProjects, writeLocal } from '../projects';
@@ -70,6 +71,8 @@ export function ResearchForm() {
 
 export function ContractCard({ contract, onChange, disabled = false }: { contract: ResearchContract; onChange: (value: ResearchContract) => void; disabled?: boolean }) {
   const t = useT();
+  const [datasets, setDatasets] = useState<string[]>([]);
+  useEffect(() => { api.declaration().then((value) => setDatasets(value.datasets), () => {}); }, []);
   const patch = (value: Partial<ResearchContract>) => onChange({ ...contract, ...value });
   const gates = contract.targets.gates;
   const updateGate = (i: number, value: Partial<ResearchContract['targets']['gates'][number]>) => patch({ targets: { ...contract.targets, gates: gates.map((g, n) => n === i ? { ...g, ...value } : g) } });
@@ -97,6 +100,9 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
       <label>{t('数值')}<input type="number" step="any" value={Number(g.min ?? g.max ?? 0)} onChange={(e) => updateCheck(i, { [g.min !== undefined ? 'min' : 'max']: Number(e.target.value) })} /></label>
       <label className="inline"><input type="checkbox" checked={Boolean(g.stop)} onChange={(e) => updateCheck(i, { stop: e.target.checked })} />{t('检查失败时停止')}</label>
     </div>)}
+    <label>{t('研究数据集')}</label><DatasetPicker names={datasets} value={contract.targets.datasets ?? datasets} onChange={(value) => patch({ targets: { ...contract.targets, datasets: value } })} />
+    {(['screen', 'verify'] as const).map((stage) => { const settings = (contract.budget[stage] ?? {}) as Record<string, unknown>; return <details key={stage}><summary>{t(stage === 'screen' ? '筛选数据集' : '验证数据集')}</summary><DatasetPicker names={datasets} value={settings.datasets as string[] ?? contract.targets.datasets ?? datasets} onChange={(value) => patch({ budget: { ...contract.budget, [stage]: { ...settings, datasets: value } } })} /></details>; })}
+    {Boolean(contract.budget.prequick) && <details><summary>{t('预筛数据集')}</summary><DatasetPicker names={datasets} value={((contract.budget.prequick as { datasets?: string[]; dataset?: string }).datasets ?? [(contract.budget.prequick as { dataset?: string }).dataset ?? '']).filter(Boolean)} onChange={(value) => patch({ budget: { ...contract.budget, prequick: { ...contract.budget.prequick as object, datasets: value } } })} /></details>}
     <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
     <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}
       <input type="number" min={1} value={contract.budget[key] ?? ''} onChange={(e) => patch({ budget: { ...contract.budget, [key]: e.target.value ? Number(e.target.value) : undefined } })} /></label>)}</div>

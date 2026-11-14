@@ -1,3 +1,4 @@
+import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useMemo, useState } from 'react';
 import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoSummary, type SearchKey } from '../api';
 import { ErrorNote, Identifier, errorText, datasetNames, datasetOrder, num } from '../components/ui';
@@ -170,13 +171,7 @@ export function HpoNew() {
         <div className="form-row">
           <fieldset>
             <legend>{t('数据集')}</legend>
-            {[...meta.search_space.datasets].sort(datasetOrder).map((d) => (
-              <label key={d} className="inline">
-                <input type="checkbox" checked={datasets.includes(d)}
-                  onChange={(e) => setDatasets((ds) => (e.target.checked ? [...ds, d] : ds.filter((x) => x !== d)))} />
-                {d}
-              </label>
-            ))}
+            <DatasetPicker names={meta.search_space.datasets} value={datasets} onChange={setDatasets} factor={nTrials + 1} />
           </fieldset>
           <StepsInput steps={steps} onChange={setSteps} candidateDir={target === 'baseline' ? null : target}
              />

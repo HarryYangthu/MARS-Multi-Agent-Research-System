@@ -47,13 +47,48 @@ def fingerprint(path: Path) -> str:
         files = sorted(p for p in path.rglob("*") if p.is_file() and not any(x.startswith(".") for x in p.relative_to(path).parts)
                        and "__pycache__" not in p.parts)
         return digest([[p.relative_to(path).as_posix(), fingerprint(p)] for p in files])
-    before = path.stat()
-    signature = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-    result = _hash_file(str(path), signature)
-    after = path.stat()
-    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != signature:
-        raise ValueError(f"读取期间文件发生变化：{path}")
-    return result
+    for attempt in range(3):
+        before = path.stat()
+        signature = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+        result = _hash_file(str(path), signature)
+        after = path.stat()
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) == signature:
+            return result
+    raise ValueError(f"文件持续变化，请等待写入完成后重试：{path}")
+
+
+def pack_files(pack: Path, commands: list) -> set[Path]:
+    files = set()
+    for command in commands:
+        for token in command:
+            value = token.split('=', 1)[-1].replace('{pack}', str(pack))
+            path = Path(value)
+            if path.is_absolute() and path.is_file() and path.resolve().is_relative_to(pack.resolve()):
+                files.add(path.resolve())
+    pending = list(files)
+    import ast
+    while pending:
+        path = pending.pop()
+        if path.suffix != '.py':
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        modules = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module]
+        modules += [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+        for module in modules:
+            relative = Path(*module.split('.'))
+            for dependency in (path.parent / relative.with_suffix('.py'), pack / relative.with_suffix('.py'),
+                               pack / relative / '__init__.py'):
+                if dependency.is_file() and dependency.resolve() not in files:
+                    files.add(dependency.resolve())
+                    pending.append(dependency.resolve())
+    return files
+
+
+def pack_fingerprint(pack: Path, commands: list) -> str | None:
+    """Bind declared scripts and their local imports. Unreferenced synchronized copies are irrelevant."""
+    if not pack.is_dir():
+        return None
+    return digest([[p.relative_to(pack.resolve()).as_posix(), fingerprint(p)] for p in sorted(pack_files(pack, commands))])
 
 
 def rebase(value: Any, old: str, new: str) -> Any:
@@ -216,7 +251,14 @@ class ExecutionContext:
             if not path.exists() or fingerprint(path) != binding["data_hashes"][name]:
                 raise ValueError(f"数据集 {name} 缺失或内容与启动快照不一致：{path}")
         pack = Path(cfg["pack"])
-        if (fingerprint(pack) if pack.is_dir() else None) != binding["pack_hash"]:
+        pack_hash = pack_fingerprint(pack, binding['pack_commands']) if 'pack_commands' in binding else fingerprint(pack) if pack.is_dir() else None
+        if 'pack_commands' not in binding and pack_hash != binding['pack_hash']:
+            commands = [cfg['evaluate']['command'], *(v['command'] for v in cfg['checks'].values()),
+                        *(v['command'] for v in cfg['diagnostics'].values())]
+            used = pack_files(pack, commands) | {p.resolve() for p in (pack / 'prompts').rglob('*') if p.is_file()}
+            # A legacy hash can be accepted only when the referenced subset exactly reconstructs it.
+            pack_hash = digest([[p.relative_to(pack.resolve()).as_posix(), fingerprint(p)] for p in sorted(used)])
+        if pack_hash != binding["pack_hash"]:
             raise ValueError("项目 .mars/pack 已改变（评测语义可能改变），此运行不能续跑，请用新的 run-id")
         if not Path(cfg["python"]).is_file():
             raise ValueError(f"运行绑定的 python 不存在：{cfg['python']}")
@@ -314,7 +356,8 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
             data = resolve_path(row["data"], scope.root)
             require(f"datasets[{i}].data", data.exists(), f"数据不存在：{data}")
             data_hashes[name] = fingerprint(data)
-            datasets[name] = {"data": str(data), "config": str(row.get("config") or "")}
+            datasets[name] = {"data": str(data), "config": str(row.get("config") or ""),
+                              **{k: row[k] for k in ('label', 'tags') if k in row}}
             if row.get("version") is not None:
                 datasets[name]["version"] = row["version"]
 
@@ -324,7 +367,7 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
         except ValueError as error:
             require("evaluate.command", False, f"evaluate.command：{error}")
         evaluate = {"command": tokens, "timeout_seconds": int(evaluate.get("timeout_seconds", 43200)),
-                    "max_parallel": int(evaluate.get("max_parallel", 1))}
+                    "max_parallel": int(evaluate.get("max_parallel", 1)), **({'sandbox': True} if evaluate.get('sandbox') else {})}
         require("evaluate", evaluate["timeout_seconds"] > 0 and evaluate["max_parallel"] > 0, "evaluate.timeout_seconds 与 max_parallel 必须为正整数")
         metrics = spec.get("metrics") if isinstance(spec.get("metrics"), dict) else {}
         fields = metrics.get("fields") if isinstance(metrics.get("fields"), dict) else {}
@@ -348,23 +391,10 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
             prompts[key] = path.read_text(encoding="utf-8")
         require("project_yaml", not {str(k).lower() for k in spec} & SECRET_KEYS, "项目声明不能包含模型或 SSH 凭据，请移到本机配置")
 
-        documents, document_bytes = [], 0
-        sources = spec.get("context_sources") or []
-        require("context_sources", isinstance(sources, list) and all(isinstance(p, str) for p in sources), "context_sources 必须是路径字符串列表")
-        for value in sources:
-            path = resolve_path(value, scope.root)
-            require("context_sources", path.exists(), f"背景资料不存在：{path}")
-            for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
-                if file.is_symlink() or any(part.startswith(".") for part in file.relative_to(path).parts if path.is_dir()):
-                    continue
-                if file.is_file() and file.suffix.lower() in (".md", ".txt"):
-                    if any(doc["source"] == str(file) for doc in documents):
-                        continue
-                    document_bytes += file.stat().st_size
-                    require("context_sources", len(documents) < 500 and document_bytes <= 100 * 1024 * 1024, "背景资料最多 500 份、总计不超过 100 MB")
-                    documents.append({"source": str(file), "text": file.read_text(encoding="utf-8"), "kind": "project_context"})
-                elif file.is_file():
-                    check("context_sources.unsupported", "not_checked", f"尚未支持此格式，未纳入知识库：{file}")
+        from mars.materials import documents as material_documents
+        documents = material_documents(scope.root, spec)
+        require("context_sources", len(documents) <= 500 and sum(len(d['text'].encode('utf-8')) for d in documents) <= 100 * 1024 * 1024,
+                "背景资料最多 500 份、抽取文本总计不超过 100 MB")
 
         remote = spec.get("remote") or {}
         require("remote", isinstance(remote, dict) and not set(remote) - {"enabled", "name", "device", "parallel", "data_path"}, "remote 只允许 enabled/name/device/parallel/data_path；SSH 凭据须保存在本机配置")
@@ -389,8 +419,9 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
                "name": str(spec.get("name") or scope.root.name), "objective": str(spec.get("objective") or ""),
                "remote": {"enabled": bool(remote.get("enabled")), "name": remote.get("name"), "device": device,
                           "max_parallel": parallel, "data": remote_data}}
+        pack_commands = [tokens, *(v['command'] for v in checks_cfg.values()), *(v['command'] for v in diagnostics.values())]
         binding = {"schema_version": version, "config": cfg, "data_hashes": data_hashes, "documents": documents,
-                   "remote_profile_id": profile_id, "pack_hash": fingerprint(pack) if pack.is_dir() else None,
+                   "remote_profile_id": profile_id, "pack_hash": pack_fingerprint(pack, pack_commands), "pack_commands": pack_commands,
                    "setup_patch_hash": fingerprint(setup_patch) if setup_patch else None,
                    "models_config": str(Path(os.environ.get("MARS_MODELS_CONFIG") or ROOT / "configs/models.yaml").resolve())}
         if spec.get("storage") is not None:
@@ -495,9 +526,16 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
     if not Path(context.binding["models_config"]).is_file():
         raise ValueError("缺少本机共享模型配置：" + context.binding["models_config"])
     pq = (contract.get("budget") or {}).get("prequick") or {}
-    if pq.get("dataset") is not None and pq["dataset"] not in cfg["datasets"]:
+    if pq.get("dataset") is not None and not str(pq["dataset"]).startswith("tag:") and pq["dataset"] not in cfg["datasets"]:
         raise ValueError(f"budget.prequick.dataset={pq['dataset']} 未在本项目的数据集中声明")
+    from mars.datasets import select
     targets = contract.get("targets") or {}
+    if targets.get('datasets'):
+        targets['datasets'] = select([{'name': name, **row} for name, row in cfg['datasets'].items()], targets['datasets'])
+    for stage in ('screen', 'verify', 'prequick'):
+        value = (contract.get('budget') or {}).get(stage) or {}
+        if value.get('datasets'):
+            value['datasets'] = select([{'name': name, **row} for name, row in cfg['datasets'].items()], value['datasets'])
     for gate in targets.get("checks") or []:
         if gate.get("check") not in cfg["checks"]:
             raise ValueError(f"targets.checks 的检查 {gate.get('check')} 未在项目 checks 中声明")

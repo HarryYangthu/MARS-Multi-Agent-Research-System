@@ -8,6 +8,7 @@ from pathlib import Path
 from mars_app import artifacts
 
 LABELS = {
+    'dataset_group': ('数据集标签', 'Dataset tags'),
     'id': ('实验', 'Experiment'), 'source': ('来源', 'Source'), 'dataset': ('数据集', 'Dataset'),
     'seed': ('种子', 'Seed'), 'budget.steps': ('评测步数', 'Evaluation steps'), 'created': ('时间', 'Time'),
     'status': ('状态', 'Status'), 'family': ('家族', 'Family'), 'frontier': ('前沿', 'Frontier'),
@@ -70,19 +71,22 @@ def candidate(value: str) -> dict:
     return {'zh': (value or '—')[:8], 'en': (value or '—')[:8]}
 
 
-def experiment(row: dict, metrics: dict) -> dict:
+def experiment(row: dict, metrics: dict, datasets: list[dict] = ()) -> dict:
     from mars_app.figure_routes import _flat
     flat = _flat(row)
     cells = {key: number(value) for key, value in flat.items()}
     for key, value in flat.items():
         if isinstance(value, str) and value in LABELS and key.split('.')[-1] in {'source', 'stage', 'status', 'state', 'executed_on'}:
             cells[key] = label(value)
+    dataset = next((d.get('label') or d.get('name') or d.get('id') for d in datasets if d.get('name', d.get('id')) == row.get('dataset')), row.get('dataset'))
+    cells['dataset'] = dataset
     cells.update(id=row['id'][:8], candidate_id=candidate(row.get('candidate_id', '')),
                  status=label(row.get('status', '')), source=label(row.get('source', '')))
     summary = ' · '.join(f"{metrics.get('fields', {}).get(key, {}).get('label', key)} {number(value)}" for key, value in row.get('metrics', {}).items())
     display = {'short_id': row['id'][:8], 'candidate': cells['candidate_id'], 'metrics': summary,
-               'label': f"{row['id'][:8]} · {row.get('dataset') or '—'}", 'cells': cells, 'columns': columns(metrics, flat)}
-    return {**row, 'display': display}
+               'label': f"{row['id'][:8]} · {dataset or '—'}", 'cells': cells, 'columns': columns(metrics, flat)}
+    group = next((' · '.join(d.get('tags') or ['未分组']) for d in datasets if d.get('name', d.get('id')) == row.get('dataset')), '未分组')
+    return {**row, 'dataset_group': group, 'display': display}
 
 
 def task(row: dict, root: Path) -> dict:

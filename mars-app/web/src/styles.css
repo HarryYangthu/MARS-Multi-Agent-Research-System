@@ -669,3 +669,17 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .tool-values > div { padding: 4px 0; }
 .command-collapsed { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%; border: 0; border-bottom: 1px solid var(--border); padding: 9px 14px; text-align: left; }
 .command-collapsed > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.readiness-item { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(120px, 2fr) auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.activity-row { border-bottom: 1px solid var(--border); padding: 10px 0; }
+.activity-row > summary { display: flex; justify-content: space-between; gap: 16px; cursor: pointer; }
+.activity-detail { padding: 14px 12px; }
+.activity-raw { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-row.running > summary { color: var(--accent); }
+.dataset-options { display: flex; flex-wrap: wrap; gap: 12px; max-height: 240px; overflow: auto; }
+.dataset-picker { min-width: 0; }
+.material-list { max-height: 480px; overflow: auto; }
+.project-materials input[type=file] { max-width: 230px; }
+.code-input { font-family: 'IBM Plex Mono', monospace; tab-size: 4; }
+.command-examples { padding: 8px 16px; flex-wrap: wrap; }
+@media (max-width: 850px) { .readiness-item { grid-template-columns: 1fr auto; } .readiness-item .muted { grid-column: 1 / -1; } }

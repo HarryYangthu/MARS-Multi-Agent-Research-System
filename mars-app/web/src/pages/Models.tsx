@@ -7,7 +7,7 @@ import { useConfirm } from '../components/Confirm';
 type Tri = '' | 'true' | 'false';
 type RoleForm = {
   provider: string; model: string; max_tokens: string; timeout: string; idle_timeout: string; concurrency: string;
-  context_length: string; tier: 'auto' | 'strong' | 'weak'; stream: 'auto' | 'true' | 'false';
+  supports_images?: boolean; context_length: string; tier: 'auto' | 'strong' | 'weak'; stream: 'auto' | 'true' | 'false';
   json_mode: Tri; thinking: Tri; single_user: Tri; reasoning_effort: string; extra_body: string;
 };
 type ProviderForm = { name: string; api_base: string; api_key_env: string; vendor: string };
@@ -19,7 +19,7 @@ export function toRoleForm(role: ModelRole): RoleForm {
   return {
     provider: str(role.provider), model: str(role.model), max_tokens: str(role.max_tokens), timeout: str(role.timeout),
     idle_timeout: str(role.idle_timeout), concurrency: str(role.concurrency), stream: tri(role.stream) || 'auto',
-    context_length: str(role.context_length), tier: role.tier ?? 'auto', json_mode: tri(role.json_mode),
+    supports_images: Boolean(role.supports_images), context_length: str(role.context_length), tier: role.tier ?? 'auto', json_mode: tri(role.json_mode),
     thinking: tri(role.thinking), single_user: tri(role.single_user), reasoning_effort: str(role.reasoning_effort),
     extra_body: role.extra_body ? JSON.stringify(role.extra_body, null, 2) : '',
   };
@@ -42,7 +42,7 @@ function toRole(form: RoleForm, name: string, t: ReturnType<typeof useT>): Recor
     provider: form.provider, model: form.model.trim(), max_tokens: int('max_tokens', form.max_tokens),
     timeout: int('timeout', form.timeout), idle_timeout: int('idle_timeout', form.idle_timeout),
     concurrency: int('concurrency', form.concurrency), context_length: int('context_length', form.context_length),
-    tier: form.tier, stream: form.stream === 'auto' ? 'auto' : fromTri(form.stream), json_mode: fromTri(form.json_mode),
+    supports_images: form.supports_images, tier: form.tier, stream: form.stream === 'auto' ? 'auto' : fromTri(form.stream), json_mode: fromTri(form.json_mode),
     single_user: fromTri(form.single_user), thinking: fromTri(form.thinking),
     reasoning_effort: form.reasoning_effort.trim() || null, extra_body: extra,
   };
@@ -211,6 +211,7 @@ export function Models() {
         </div><div className="form-row">
           <label>{t('流式')}<select value={form.stream} disabled={readOnly} onChange={(e) => updateRole(name, { stream: e.target.value as RoleForm['stream'] })}>
             <option value="auto">{t('自动')}</option><option value="true">{t('流式')}</option><option value="false">{t('非流式')}</option></select></label>
+          <label className="inline"><input type="checkbox" checked={form.supports_images ?? false} disabled={readOnly} onChange={(e) => updateRole(name, { supports_images: e.target.checked })} />{t('支持图像输入')}</label>
           <label>{t('能力档位')}<select value={form.tier} disabled={readOnly} onChange={(e) => updateRole(name, { tier: e.target.value as RoleForm['tier'] })}>
             <option value="auto">{t('自动')}</option><option value="strong">{t('强档')}</option><option value="weak">{t('弱档')}</option></select></label>
           <label>{t('上下文长度')}<input type="number" min={1} placeholder={str(profile?.context_length)} value={form.context_length} disabled={readOnly} onChange={(e) => updateRole(name, { context_length: e.target.value })} /></label>

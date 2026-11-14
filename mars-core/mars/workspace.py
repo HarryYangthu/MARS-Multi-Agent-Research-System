@@ -381,16 +381,27 @@ class Workspace:
                     job.workdir, dataset=job.dataset, data=self.cfg["datasets"][job.dataset]["data"],
                     config=self.cfg["datasets"][job.dataset]["config"], steps=job.steps, seed=job.seed, output=output,
                     baseline=int(job.baseline), overrides=overrides_file, data_dir=output / 'data'))
+                if self.cfg['evaluate'].get('sandbox'):
+                    from mars.codingagent import sandbox_prefix
+                    output.mkdir(parents=True, exist_ok=True)
+                    argv = [*sandbox_prefix([output], 9), *argv]
                 with self._slots, running_job(info, self.jobs):
-                    completed = subprocess.run(argv, cwd=job.workdir, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+                    from mars.activity import run_command, current
+                    completed = run_command(argv, cwd=job.workdir, timeout=timeout,
+                        path=current(self.scope.root), inputs=info,
+                        name={'zh': f"在 {self.cfg['datasets'][job.dataset].get('label', job.dataset)} 上评测，{job.steps or '完整'} 步",
+                              'en': f"Evaluating {self.cfg['datasets'][job.dataset].get('label', job.dataset)}, {job.steps or 'full'} steps"})
             raw = last_json(completed.stdout) or {"ok": False, "error": f"评测命令没有输出 JSON：{completed.stderr.strip()[-1500:]}"}
+            if self.cfg['evaluate'].get('sandbox') and 'sandbox-exec:' in completed.stderr:
+                raw = {'ok': False, 'error': '系统沙箱无法启动评测，请在支持沙箱的本机环境重试：' + completed.stderr.strip()[-1000:]}
         except subprocess.TimeoutExpired:
             raw = {"ok": False, "error": f"评测超过 {timeout} 秒被终止"}
         except (OSError, ValueError) as error:
             raw = {"ok": False, "error": f"评测命令无法执行：{type(error).__name__}: {error}"}
         result = self._summarize(job, commit, output, raw)
         result.update(cache_identity=cache_identity, project_root=str(self.scope.root), project_id=project_id(self.scope, create=True),
-                      binding_id=self.context.binding["id"], executed_on=target, elapsed_seconds=round(time.monotonic() - started, 1))
+                      binding_id=self.context.binding["id"], executed_on=target, overrides=overrides,
+                      elapsed_seconds=round(time.monotonic() - started, 1))
         if result["ok"]:
             self.context.validate()
             after = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")

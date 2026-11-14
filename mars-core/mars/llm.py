@@ -109,10 +109,18 @@ def redact(value: Any, secret: str) -> Any:
 
 
 def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream: bool,
-                   *, allow_incomplete: bool = False, **params: Any) -> tuple[dict[str, Any], float | None, float]:
+                   *, allow_incomplete: bool = False, on_delta=None, **params: Any) -> tuple[dict[str, Any], float | None, float]:
     """One HTTP request. Health checks and normal calls use the same parser and timeouts."""
     if spec.get("single_user") and len(messages) > 1 and not params.get("tools"):
-        messages = [{"role": "user", "content": "\n\n".join(f"[{m['role']}]\n{m.get('content') or ''}" for m in messages)}]
+        if any(isinstance(m.get('content'), list) for m in messages):
+            content = []
+            for message in messages:
+                content.append({'type': 'text', 'text': '[' + message['role'] + ']\n'})
+                value = message.get('content') or ''
+                content.extend(value if isinstance(value, list) else [{'type': 'text', 'text': value}])
+        else:
+            content = "\n\n".join(f"[{m['role']}]\n{m.get('content') or ''}" for m in messages)
+        messages = [{"role": "user", "content": content}]
     body = {"model": spec["model"], "messages": messages, "max_tokens": spec.get("max_tokens", 4096),
             **thinking_params(spec), **params}
     body["max_tokens"] = body.get("max_tokens") or spec.get("max_tokens", 4096)
@@ -120,7 +128,7 @@ def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream:
     started = time.monotonic()
     if stream:
         data, first, _ = stream_complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
-                                         float(spec.get("idle_timeout", 180)))
+                                         float(spec.get("idle_timeout", 180)), on_delta=on_delta)
     else:
         data = complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
                         float(spec.get("idle_timeout", 180)))
@@ -318,7 +326,7 @@ class LLM:
                 raise TimeoutError("model retry window exhausted during transport checks")
             spec["timeout"] = min(float(spec["timeout"]), remaining)
         try:
-            return raw_completion(spec, messages, streaming, **params)
+            return raw_completion(spec, messages, streaming, on_delta=getattr(self._local, "activity_delta", None), **params)
         except Exception as error:
             tried = getattr(self._local, "protocol_tried", set())
             if not protocol_failure(error) or role in tried:
@@ -330,7 +338,7 @@ class LLM:
                 if remaining <= 0:
                     raise TimeoutError("model retry window exhausted before protocol retry") from error
                 spec["timeout"] = min(float(spec["timeout"]), remaining)
-            data = raw_completion(spec, messages, not streaming, **params)
+            data = raw_completion(spec, messages, not streaming, on_delta=getattr(self._local, "activity_delta", None), **params)
             mode = "nonstream" if streaming else "stream"
             self.profiles.update(self.roles[role], {"transport": mode, "available": True})
             # This instance also honors a successful protocol correction for explicitly configured transports.
@@ -426,9 +434,9 @@ class LLM:
 
     def _call_params(self, role: str, tag: str, params: dict) -> dict:
         params = params.copy()
-        if tag.startswith("step1."):
+        if tag.startswith(("step1.", "onboarding.")):
             stage = tag.split(".")[1].split(":")[0]
-            limit = {"propose": 6144, "revise": 4096, "analyze": 4096}.get(stage, 2048)
+            limit = {"propose": 6144, "revise": 4096, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(stage, 2048)
             if self.profile(role)['tier'] == 'weak':
                 limit = min(limit, 3072)
             params['max_tokens'] = min(int(params.get('max_tokens') or limit), limit)
@@ -460,22 +468,39 @@ class LLM:
                 current_params = self._call_params(current, tag, params)
                 packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
                 self._local.context_manifest = manifest
+                from mars.activity import Action, current as activity_directory, label as activity_label, next_step
+                inputs = {'messages': packed, 'context_manifest': manifest}
+                for provider in self.providers.values():
+                    inputs = redact(inputs, self._key(provider))
+                try:
+                    sources = json.loads((Path(self.project_root) / manifest).read_text(encoding='utf-8')).get('entries', []) if manifest and self.project_root else []
+                except (ValueError, OSError):
+                    sources = []
+                activity = Action(activity_directory(self.project_root, getattr(self, 'context_run', None)), activity_label(tag),
+                                  inputs=inputs, sources=sources, next_step=next_step(tag), purpose=getattr(getattr(self, 'context_run', None), 'contract', {}).get('objective') or getattr(self._local, 'context_request', {}).get('query', ''), secrets=[self._key(p) for p in self.providers.values()], role=current, model=self.roles[current]['model'], tag=tag,
+                                  transport='stream' if self.roles[current].get('stream') is True or self.profile(current).get('transport') == 'stream' else 'nonstream')
+                self._local.activity_delta = activity.delta
                 try:
                     data, first, _ = self._retry(current, packed, tag,
                         window_minutes=self.retry_window_minutes if current == role else 0, **current_params)
                 except ModelStopped:
+                    activity.finish(error="已停止")
                     raise
                 except ModelReplyError as error:
+                    activity.finish((error.response.get('choices') or [{}])[0].get('message', {}).get('content'), error=self._error(current, error))
                     self._log({'ts': time.time(), 'tag': tag, 'role': current, 'model': self.roles[current]['model'],
-                               'ok': False, 'error': self._error(current, error), **token_usage(error.response.get('usage'))})
+                               'ok': False, 'error': self._error(current, error), 'output': (error.response.get('choices') or [{}])[0].get('message', {}).get('content'), **token_usage(error.response.get('usage'))})
                     raise
                 except Exception as error:
+                    activity.finish(error=self._error(current, error))
                     self._log({"ts": time.time(), "tag": tag, "role": current, "ok": False,
                                "model": self.roles[current]["model"], "error": self._error(current, error)})
                     if isinstance(error, ModelConfigurationError):
                         raise
                     continue
                 message = data["choices"][0]["message"]
+                activity.finish(message.get('content') or (message if message.get('tool_calls') else ''), **token_usage(data.get('usage')))
+                self._local.activity_delta = None
                 status = "degraded_completed" if current != role else "completed"
                 if current != role:
                     self._event("model_fallback", role=role, fallback=current, completion_status="降级完成", tag=tag)

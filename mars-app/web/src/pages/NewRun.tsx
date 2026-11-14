@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { ProjectReadiness } from '../components/ProjectReadiness';
 import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { ResearchForm } from '../components/ResearchContract';
@@ -15,6 +17,7 @@ const SCENARIOS: { id: Scenario; name: string; href: string }[] = [
 export function NewRun({ scenario = 'refine' }: { scenario?: Scenario }) {
   const t = useT();
   const { current } = useProjects();
+  const [ready, setReady] = useState(false);
   return <section>
     <div className="page-head"><div><h1>{t('新建运行')}</h1></div>
       <div className="actions"><a className="button" href="#/verify">{t('验证任务')}</a><a className="button" href="#/hpo">{t('调参任务')}</a></div></div>
@@ -22,6 +25,7 @@ export function NewRun({ scenario = 'refine' }: { scenario?: Scenario }) {
       <strong>{t(item.name)}</strong>
     </a>)}</div>
     {current?.demo ? <div className="note note-warn">{t('演示项目（只读）')}</div> : !current?.connected && <div className="note note-warn">{t('执行环境未连接')} <a href="#/project/settings">{t('项目设置')} →</a></div>}
-    {(current?.connected || (scenario === 'rsi' && !current?.demo)) && <div className="scenario-form" key={scenario}>{scenario === 'rsi' ? <ResearchForm key={current?.id} /> : scenario === 'refine' ? <Refine /> : scenario === 'verify' ? <VerifyNew /> : <HpoNew />}</div>}
+    {!current?.demo && <ProjectReadiness onReady={setReady} />}
+    {ready && (current?.connected || (scenario === 'rsi' && !current?.demo)) && <div className="scenario-form" key={scenario}>{scenario === 'rsi' ? <ResearchForm key={current?.id} /> : scenario === 'refine' ? <Refine /> : scenario === 'verify' ? <VerifyNew /> : <HpoNew />}</div>}
   </section>;
 }

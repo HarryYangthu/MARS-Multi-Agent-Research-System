@@ -4,14 +4,15 @@ import { useT } from '../prefs';
 import { ErrorNote } from './ui';
 
 /** The local server supplies real filesystem entries; no browser-only fake folder paths. */
-export function PathPicker({ initial = '', files = false, onPick, onClose }: {
-  initial?: string; files?: boolean; onPick: (path: string) => void; onClose: () => void;
+export function PathPicker({ initial = '', files = false, multiple = false, onPickMany, onPick, onClose }: {
+  initial?: string; files?: boolean; multiple?: boolean; onPickMany?: (paths: string[]) => void; onPick: (path: string) => void; onClose: () => void;
 }) {
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
   const [folder, setFolder] = useState<FolderEntries | null>(null);
   const [path, setPath] = useState(initial);
   const [chosen, setChosen] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [naming, setNaming] = useState<string | null>(null);  // the new folder's name while it is being typed
   const go = (next: string) => {
@@ -32,8 +33,8 @@ export function PathPicker({ initial = '', files = false, onPick, onClose }: {
       </form>
       {error && <ErrorNote error={error} />}
       <div className="path-list">
-        {folder?.entries.map((entry) => <button type="button" key={entry.path} className={chosen === entry.path ? 'chosen' : ''}
-          onClick={() => entry.directory ? go(entry.path) : setChosen(entry.path)}>
+        {folder?.entries.map((entry) => <button type="button" key={entry.path} className={chosen === entry.path || selected.includes(entry.path) ? 'chosen' : ''}
+          onClick={() => entry.directory ? go(entry.path) : multiple ? setSelected((old) => old.includes(entry.path) ? old.filter((p) => p !== entry.path) : [...old, entry.path]) : setChosen(entry.path)}>
           <span aria-hidden="true">{entry.directory ? '▸' : '·'}</span>{entry.name}
         </button>)}
         {folder?.entries.length === 0 && <p className="muted">{t('这个文件夹是空的')}</p>}
@@ -47,7 +48,7 @@ export function PathPicker({ initial = '', files = false, onPick, onClose }: {
       <div className="section-head"><span className="small muted ellipsis">{chosen || folder?.path}</span><div className="actions">
         {!files && <button type="button" disabled={!folder || naming !== null} onClick={() => { setError(''); setNaming(''); }}>{t('新建文件夹')}</button>}
         <button type="button" onClick={onClose}>{t('取消')}</button>
-        <button type="button" className="primary" disabled={files ? !chosen : !folder} onClick={() => { onPick(files ? chosen : folder!.path); onClose(); }}>{t('选择')}</button>
+        <button type="button" className="primary" disabled={files ? multiple ? !selected.length : !chosen : !folder} onClick={() => { if (multiple) onPickMany?.(selected); else onPick(files ? chosen : folder!.path); onClose(); }}>{t('选择')}</button>
       </div></div>
     </dialog>
   );

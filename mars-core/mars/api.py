@@ -13,10 +13,63 @@ from typing import Any
 
 from mars import jobs
 from mars.osutil import alive, lock, unlock
-from mars.project import ExecutionContext, Scope, resolve, resolve_path
+from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 7  # Adds background commands and shared chart axes/preset availability.
+API_VERSION = 8  # Project onboarding, readiness, materials, datasets and shared activity records.
+
+
+def project_readiness(*, project_root=None) -> dict:
+    from mars.onboarding import readiness
+    return readiness(_scope(project_root).root)
+
+
+def onboard(operation='draft', *, project_root=None) -> str:
+    from mars.onboarding import start
+    return start(_scope(project_root).root, operation)
+
+
+def confirm_onboarding(job_id: str, card: dict, *, project_root=None) -> dict:
+    from mars.onboarding import confirm
+    return confirm(_scope(project_root).root, job_id, card)
+
+
+def repair_onboarding(job_id: str, *, project_root=None) -> None:
+    from mars.onboarding import repair
+    repair(_scope(project_root).root, job_id)
+
+
+def materials(action='list', *, project_root=None, **values):
+    from mars.materials import listing, change, preview
+    root = _scope(project_root).root
+    if action == 'list':
+        return listing(root)
+    return preview(root, values['id']) if action == 'preview' else change(root, action, **values)
+
+
+def datasets(action='list', *, project_root=None, **values):
+    from mars.datasets import manage
+    return manage(_scope(project_root).root, action, **values)
+
+
+def activity(object_id: str, id: str | None = None, *, project_root=None):
+    from mars.activity import read
+    return read(_scope(project_root).root, object_id, id)
+
+
+def activity_events(object_id: str, since: int = 0, *, project_root=None):
+    from mars.activity import events
+    return events(_scope(project_root).root, object_id, since)
+
+
+def summarize_datasets(rows: builtins.list[dict], datasets: dict, *, project_root=None):
+    from mars.presentation import dataset_summary
+    return dataset_summary(rows, datasets)
+
+
+def read_information(topic: str, *, project_root=None, **options):
+    from mars.inspection import read
+    return read(_scope(project_root).root, topic, **options)
 
 
 def command(text: str, context: dict | None = None, *, background: bool = False, project_root=None) -> dict:
@@ -75,7 +128,14 @@ def report_templates(*, project_root=None) -> builtins.list[dict]:
 
 def generate_report(spec: dict, out_path: str, *, project_root=None) -> str:
     from mars.report import generate
-    return str(generate(spec, _scope(project_root).root, out_path))
+    from mars.activity import action, current
+    root = _scope(project_root).root
+    name = 'report-' + Path(out_path).stem
+    directory = current() or _scope(project_root).run(name if RUN_ID.fullmatch(name) else 'report-' + digest(out_path)[:20])
+    with action(directory, {'zh': '生成研究报告', 'en': 'Generating the research report'}, inputs=spec, artifact=out_path) as activity:
+        result = str(generate(spec, root, out_path))
+        activity.finish({'path': out_path})
+        return result
 
 
 def ask(project_root: str | Path | None = None, text: str = "", context: dict | None = None, *, registry=None) -> dict[str, Any]:
@@ -249,7 +309,14 @@ def _kernel(project_root: str | Path | None = None, environment: str | None = No
 def _preflight(project_root, environment=None):
     from mars.llm import LLM
     from mars.project import resolve
-    prepare_project(_scope(project_root).root)
+    root = _scope(project_root).root
+    from mars.materials import declaration
+    spec = declaration(root)
+    evaluator = root / '.mars/pack/evaluate.py'
+    if not spec.get('objective') or evaluator.is_file() and '还没有实现评测' in evaluator.read_text(encoding='utf-8'):
+        ready = project_readiness(project_root=root)
+        raise ValueError('项目尚未就绪：' + '；'.join(ready['problems']))
+    prepare_project(root)
     LLM(config_path=Path(resolve(_scope(project_root).root, environment).binding["models_config"])).preflight()
 
 
@@ -305,6 +372,13 @@ def list(*, project_root: str | Path | None = None) -> builtins.list[dict[str, A
 
 def job_detail(job_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     data = jobs.status(job_id, project_root=project_root)
+    if data['kind'] == 'onboard':
+        from mars.onboarding import normalize_card
+        result = dict(data.get('result') or {})
+        container = result.get('output') if result.get('action') == 'onboard' else result
+        if isinstance(container, dict) and isinstance(container.get('card'), dict):
+            container['card'] = normalize_card(container['card'])
+        data['result'] = result
     if data["kind"] == "hpo":
         from mars.job_hpo import view
         data["result"] = view(jobs.directory(job_id, project_root), data["params"], ready=data.get("study_ready", False))

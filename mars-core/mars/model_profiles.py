@@ -26,6 +26,7 @@ def effective_profile(spec: dict[str, Any], observed: dict[str, Any]) -> dict[st
         source = 'config'
     return {**observed, "context_length": context, "context_source": source,
             "checked": checked, "automatic_tier": automatic, "tier": tier,
+            "supports_images": bool(spec.get("supports_images", observed.get("supports_images", False))),
             "context_budget_ratio": 0.6 if tier == "strong" else 0.4}
 
 
