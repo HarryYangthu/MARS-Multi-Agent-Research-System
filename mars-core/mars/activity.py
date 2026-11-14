@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -12,46 +13,16 @@ from contextlib import contextmanager
 from mars import jobs
 from mars.project import RUN_ID, Scope
 
-LABELS = {
-    'step1.analyze': ('分析问题与研究方向', 'Analyzing the problem and research directions'),
-    'step1.screen': ('筛选检索来源', 'Screening research sources'),
-    'step1.card': ('精读文献并核验引用', 'Reading a source and verifying quotations'),
-    'step1.propose': ('起草研究方案', 'Drafting research proposals'),
-    'step1.critique': ('质询研究方案', 'Reviewing research proposals'),
-    'step1.revise': ('根据质询修订方案', 'Revising proposals after review'),
-    'step1.judge': ('评审并排序方案', 'Ranking research proposals'),
-    'step1.handoff': ('准备实施交接', 'Preparing the implementation handoff'),
-    'step2.change': ('提出下一项代码改动', 'Planning the next code change'),
-    'step2.decide': ('依据实测决定下一步', 'Deciding the next step from measurements'),
-    'step2.user_proposal': ('整理补充方案', 'Preparing the additional proposal'),
-    'coder.gateway': ('等待编码模型回复', 'Waiting for the coding model'),
-    'director': ('理解指令并查阅记录', 'Understanding the request and reading records'),
-    'onboarding': ('阅读代码并起草项目接入配置', 'Reading code and drafting project setup'),
-    'report': ('生成研究报告', 'Generating the research report'),
-}
+from mars.presentation import VOCABULARY, public_text
 
 
 def label(tag):
-    for key, (zh, en) in LABELS.items():
-        if tag.startswith(key):
-            return {'zh': zh, 'en': en}
-    return {'zh': '请求模型分析', 'en': 'Requesting model analysis'}
+    return next((value for key, value in VOCABULARY['activities'].items() if tag.startswith(key)),
+                {'zh': '请求模型分析', 'en': 'Requesting model analysis'})
 
 
 def next_step(tag):
-    following = {'step1.analyze': ('检索相关文献', 'Search relevant literature'),
-                 'step1.card': ('起草研究方案', 'Draft research proposals'),
-                 'step1.propose': ('质询研究方案', 'Review research proposals'),
-                 'step1.critique': ('答辩与修订', 'Respond and revise'),
-                 'step1.revise': ('评审排序', 'Rank proposals'),
-                 'step1.judge': ('准备交接包', 'Prepare the implementation handoff'),
-                 'onboarding.design': ('生成评测脚本', 'Generate the evaluation adapter'),
-                 'onboarding.evaluate': ('确认接入配置', 'Confirm project setup'),
-                 'director': ('显示回答或确认卡', 'Show the answer or confirmation card')}
-    for prefix, (zh, en) in following.items():
-        if tag.startswith(prefix):
-            return {'zh': zh, 'en': en}
-    return None
+    return next((value for key, value in VOCABULARY['next'].items() if tag.startswith(key)), None)
 
 
 def directory(root, object_id):
@@ -99,6 +70,9 @@ class Action:
         self._lock, self._stopped = threading.RLock(), threading.Event()
         self.secrets = secrets
         self.id = 'activity-' + uuid.uuid4().hex
+        if path and str(details.get('tag', '')).startswith('step1.'):
+            rounds = sorted((path / 'step1').glob('r[0-9]*'), key=lambda p: int(p.name[1:]) if p.name[1:].isdigit() else -1)
+            details.setdefault('round', rounds[-1].name if rounds else 'r0')
         self.record = {'activity_id': self.id, 'label': name, 'status': 'running', 'started': self.started,
                        'inputs': inputs, **details}
         self.last_emit = 0.0
@@ -181,6 +155,12 @@ def read(root, object_id, id=None):
     for file in (path / 'activity').glob('activity-*.json'):
         try:
             item = json.loads(file.read_text(encoding='utf-8'))
+            inputs = item.get('inputs') or {}
+            if isinstance(inputs, dict):
+                source = inputs.get('source') or {}
+                item['subject'] = item.get('subject') or (source.get('title') if isinstance(source, dict) else '') or inputs.get('path') or inputs.get('query')
+                if item.get('label', {}).get('zh', '').startswith('读取项目 PDF'):
+                    item['label'] = VOCABULARY['tools']['read_pdf']
             result.append({k: v for k, v in item.items() if k != 'inputs'} | {'output': str(item.get('output') or '')[-8000:]})
         except (ValueError, OSError):
             continue
@@ -211,8 +191,19 @@ def notices(root, object_id):
                     started = time.mktime(time.strptime(event.get('ts', ''), '%Y-%m-%d %H:%M:%S'))
                 except (ValueError, TypeError):
                     started = 0
+                step = str(event.get('step') or event.get('tag') or event.get('stage') or '当前步骤')
+                subject = event.get('subject') or public_text(step)
+                raw = str(event.get('details') or event.get('error') or '')
+                reason = event.get('cause') or ('模型输出不完整' if re.search(r'json|format|validation|structured|空响应', raw, re.I) else
+                    '当前步骤预算已用完' if re.search(r'budget|预算', raw, re.I) else
+                    '模型或工具服务暂时不可用' if re.search(r'timeout|connection|unavailable|超时', raw, re.I) else
+                    raw.splitlines()[0][:160] if raw else text if text not in {'model_fallback', '降级', '跳过', '未修订'} else '原因未记录')
+                retries = event.get('retries', 0)
+                reason += f'，已重试 {retries} 次' if retries else ''
+                consequence = event.get('consequence') or event.get('reason') or zh
                 result.append({'activity_id': 'notice-' + str(event['index']), 'label': {'zh': zh, 'en': en},
-                               'status': status, 'started': started, 'seconds': 0, 'output': event})
+                    'subject': subject, 'reason': public_text(reason), 'consequence': public_text(consequence), 'tag': step,
+                    'status': status, 'started': started, 'seconds': 0, 'error': raw or None, 'output': event})
                 break
     return result
 
@@ -225,7 +216,11 @@ def events(root, object_id, since=0):
 
 def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None):
     """Persist complete stdout/stderr and publish a throttled tail while a process runs."""
-    with action(path, name, inputs=inputs) as item:
+    match = re.search(r'-([A-Za-z]+\d+)-i(\d+)$', str(cwd))
+    stage = inputs.get('stage') or ('checks' if name.get('zh', '').startswith('检查 ') else 'command')
+    with action(path, name, inputs=inputs, tag='step2.' + stage,
+                family=inputs.get('route') or (match[1] if match else None),
+                iteration=inputs.get('iteration') or (int(match[2]) if match else None)) as item:
         output, errors = [], []
         child = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,

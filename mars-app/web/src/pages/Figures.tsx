@@ -1,3 +1,4 @@
+import { formatNumber } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, type Artifact, type RunSummary } from '../api';
@@ -49,7 +50,7 @@ export function Figures({ id, runs }: { id?: string; runs: RunSummary[] | null }
         <div className="section-head"><h2>{data?.title || spec.title}</h2><div className="actions">{id && ['png', 'svg', 'csv'].map((format) => <a className="button" download key={format} href={workbench.exportUrl(id, format)}>{format}</a>)}</div></div>
         {data && <ChartView data={data} figureId={id} />}
         {loading && <OperationProgress title={spec.title} stage="取数" />}
-        {data?.series.map((series, i) => series.statistics && !Array.isArray(series.statistics) ? <dl className="stats-inline" key={i}><dt>Pearson</dt><dd>{series.statistics.pearson?.toFixed(3) ?? '—'}</dd><dt>Spearman</dt><dd>{series.statistics.spearman?.toFixed(3) ?? '—'}</dd><dt>{t('样本数')}</dt><dd>{series.statistics.n}</dd></dl> : null)}
+        {data?.series?.map((series, i) => series.statistics && !Array.isArray(series.statistics) ? <dl className="stats-inline" key={i}><dt>Pearson</dt><dd>{formatNumber(series.statistics.pearson)}</dd><dt>Spearman</dt><dd>{formatNumber(series.statistics.spearman)}</dd><dt>{t('样本数')}</dt><dd>{series.statistics.n}</dd></dl> : null)}
         <details><summary>{t('数据来源')}</summary>{spec.series.map((series, i) => <div className="card" key={i}>{'experiment' in series.source ? <a href={`#/experiments?id=${encodeURIComponent(series.source.experiment)}`}>{shortId(series.source.experiment)} / {series.source.series}</a> : series.source.table}</div>)}</details>
       </>}</div>
     </div>

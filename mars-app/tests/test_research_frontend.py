@@ -16,7 +16,9 @@ const vm = require('vm');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync('src/components/RsiFlow.tsx', 'utf8');
 const output = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX}}).outputText;
-const context = {exports: {}, require: (name) => name === '../prefs' ? {useT: () => (value) => value} : require(name)};
+const payload = {exports: {}};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/payload.ts', 'utf8'), {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText, payload);
+const context = {exports: {}, require: (name) => name === '../payload' ? payload.exports : name === '../prefs' ? {useT: () => (value) => value} : require(name)};
 vm.runInNewContext(output, context);
 const current = context.exports.currentStep;
 for (const kind of ['rsi', 'refine']) {

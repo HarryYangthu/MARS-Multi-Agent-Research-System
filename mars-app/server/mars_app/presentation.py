@@ -41,10 +41,10 @@ def label(key: str) -> dict:
     return {'zh': zh, 'en': en}
 
 
-def number(value) -> str:
+def number(value, digits=4) -> str:
     if isinstance(value, bool):
         return label(str(value).lower())
-    return f'{value:.4g}' if isinstance(value, (int, float)) and math.isfinite(value) else '—' if value is None else str(value)
+    return (f'{int(value):,}' if float(value).is_integer() else format(float(f'{value:.{digits}g}'), ',.15g')) if isinstance(value, (int, float)) and math.isfinite(value) else '—' if value is None else str(value)
 
 
 def clean_error(error) -> str:
@@ -74,7 +74,11 @@ def candidate(value: str) -> dict:
 def experiment(row: dict, metrics: dict, datasets: list[dict] = ()) -> dict:
     from mars_app.figure_routes import _flat
     flat = _flat(row)
-    cells = {key: number(value) for key, value in flat.items()}
+    def measured(key, value):
+        meta = metrics.get('fields', {}).get(key.split('.')[-1], {})
+        error = re.search(r'误差|损失|error|loss|rmse|mse|mae', key + ' ' + str(meta.get('label', '')), re.I)
+        return number(value, 3 if error else 4)
+    cells = {key: measured(key, value) for key, value in flat.items()}
     for key, value in flat.items():
         if isinstance(value, str) and value in LABELS and key.split('.')[-1] in {'source', 'stage', 'status', 'state', 'executed_on'}:
             cells[key] = label(value)
@@ -82,7 +86,7 @@ def experiment(row: dict, metrics: dict, datasets: list[dict] = ()) -> dict:
     cells['dataset'] = dataset
     cells.update(id=row['id'][:8], candidate_id=candidate(row.get('candidate_id', '')),
                  status=label(row.get('status', '')), source=label(row.get('source', '')))
-    summary = ' · '.join(f"{metrics.get('fields', {}).get(key, {}).get('label', key)} {number(value)}" for key, value in row.get('metrics', {}).items())
+    summary = ' · '.join(f"{metrics.get('fields', {}).get(key, {}).get('label', key)} {measured(key, value)}" for key, value in row.get('metrics', {}).items())
     display = {'short_id': row['id'][:8], 'candidate': cells['candidate_id'], 'metrics': summary,
                'label': f"{row['id'][:8]} · {dataset or '—'}", 'cells': cells, 'columns': columns(metrics, flat)}
     group = next((' · '.join(d.get('tags') or ['未分组']) for d in datasets if d.get('name', d.get('id')) == row.get('dataset')), '未分组')

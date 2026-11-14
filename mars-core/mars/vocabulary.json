@@ -1,0 +1,400 @@
+{
+  "stages": {
+    "analysis": {
+      "zh": "问题分析",
+      "en": "Problem analysis",
+      "aliases": [
+        "step1.analyze",
+        "step1.analysis"
+      ]
+    },
+    "sources": {
+      "zh": "检索",
+      "en": "Search",
+      "aliases": [
+        "step1.sources",
+        "step1.search",
+        "step1.screen",
+        "step1.fetch"
+      ]
+    },
+    "cards": {
+      "zh": "证据卡",
+      "en": "Evidence cards",
+      "aliases": [
+        "step1.card",
+        "step1.cards"
+      ]
+    },
+    "proposals": {
+      "zh": "提案",
+      "en": "Proposals",
+      "aliases": [
+        "step1.propose",
+        "step1.proposals",
+        "step1.replace",
+        "step2.user_proposal"
+      ]
+    },
+    "critiques": {
+      "zh": "质询",
+      "en": "Review",
+      "aliases": [
+        "critique.peer",
+        "step1.critique",
+        "critiques",
+        "critique"
+      ]
+    },
+    "debate": {
+      "zh": "答辩修订",
+      "en": "Revision",
+      "aliases": [
+        "step1.revise",
+        "step1.debate",
+        "revise"
+      ]
+    },
+    "ranking": {
+      "zh": "评审排序",
+      "en": "Ranking",
+      "aliases": [
+        "step1.judge",
+        "judge"
+      ]
+    },
+    "handoff": {
+      "zh": "交接包",
+      "en": "Handoff",
+      "aliases": [
+        "step1.handoff"
+      ]
+    },
+    "implement": {
+      "zh": "实现",
+      "en": "Implementation",
+      "aliases": [
+        "step2.implement",
+        "implement"
+      ]
+    },
+    "change": {
+      "zh": "代码改动",
+      "en": "Code change",
+      "aliases": [
+        "step2.change"
+      ]
+    },
+    "decide": {
+      "zh": "实测决策",
+      "en": "Measured decision",
+      "aliases": [
+        "step2.decide"
+      ]
+    },
+    "evaluate": {
+      "zh": "评测",
+      "en": "Evaluation",
+      "aliases": [
+        "step2.evaluate",
+        "evaluate"
+      ]
+    },
+    "screen": {
+      "zh": "筛选",
+      "en": "Screening",
+      "aliases": [
+        "step2.screen",
+        "screen"
+      ]
+    },
+    "verify": {
+      "zh": "复验",
+      "en": "Verification",
+      "aliases": [
+        "step2.verify",
+        "verify"
+      ]
+    },
+    "step1": {
+      "zh": "调研与提案",
+      "en": "Research and proposals",
+      "aliases": [
+        "step1",
+        "Step1"
+      ]
+    },
+    "step2": {
+      "zh": "实现与评测",
+      "en": "Implementation and evaluation",
+      "aliases": [
+        "step2",
+        "Step2"
+      ]
+    },
+    "evolve": {
+      "zh": "进化",
+      "en": "Evolution",
+      "aliases": [
+        "evolve"
+      ]
+    },
+    "research": {
+      "zh": "研究",
+      "en": "Research",
+      "aliases": [
+        "research"
+      ]
+    },
+    "contract": {
+      "zh": "研究约定确认",
+      "en": "Confirm research contract",
+      "aliases": [
+        "contract"
+      ]
+    },
+    "approve": {
+      "zh": "方案选定",
+      "en": "Select proposals",
+      "aliases": [
+        "approve"
+      ]
+    },
+    "summary": {
+      "zh": "研究总结",
+      "en": "Research summary",
+      "aliases": [
+        "summary"
+      ]
+    },
+    "checks": {
+      "zh": "检查",
+      "en": "Checks",
+      "aliases": [
+        "checks",
+        "step2.checks"
+      ]
+    },
+    "prequick": {
+      "zh": "起步检查",
+      "en": "Initial check",
+      "aliases": [
+        "prequick",
+        "step2.prequick"
+      ]
+    },
+    "confirm": {
+      "zh": "确认",
+      "en": "Confirmation",
+      "aliases": [
+        "confirm",
+        "step2.confirm"
+      ]
+    },
+    "activity": {
+      "zh": "活动",
+      "en": "Activity",
+      "aliases": [
+        "activity"
+      ]
+    },
+    "llm": {
+      "zh": "模型调用",
+      "en": "Model call",
+      "aliases": [
+        "llm"
+      ]
+    },
+    "recovery": {
+      "zh": "恢复",
+      "en": "Recovery",
+      "aliases": [
+        "recovery"
+      ]
+    },
+    "budget": {
+      "zh": "预算",
+      "en": "Budget",
+      "aliases": [
+        "budget"
+      ]
+    },
+    "graph": {
+      "zh": "研究编排",
+      "en": "Research orchestration",
+      "aliases": [
+        "graph"
+      ]
+    },
+    "init": {
+      "zh": "准备",
+      "en": "Preparation",
+      "aliases": [
+        "init"
+      ]
+    },
+    "model_retry": {
+      "zh": "重试模型调用",
+      "en": "Retry model call",
+      "aliases": [
+        "model_retry"
+      ]
+    },
+    "format_retry": {
+      "zh": "重试读取模型输出",
+      "en": "Retry reading model output",
+      "aliases": [
+        "format_retry"
+      ]
+    },
+    "format_unavailable": {
+      "zh": "模型输出无法读取",
+      "en": "Model output could not be read",
+      "aliases": [
+        "format_unavailable"
+      ]
+    },
+    "model_fallback": {
+      "zh": "切换备用模型",
+      "en": "Switch to fallback model",
+      "aliases": [
+        "model_fallback"
+      ]
+    },
+    "waiting_probe_failed": {
+      "zh": "模型暂未恢复",
+      "en": "Model is still unavailable",
+      "aliases": [
+        "waiting_probe_failed"
+      ]
+    },
+    "transport_changed": {
+      "zh": "调整模型连接方式",
+      "en": "Adjust model connection",
+      "aliases": [
+        "transport_changed"
+      ]
+    },
+    "json_mode_changed": {
+      "zh": "调整模型输出格式",
+      "en": "Adjust model output format",
+      "aliases": [
+        "json_mode_changed"
+      ]
+    }
+  },
+  "activities": {
+    "step1.analyze": {
+      "zh": "分析问题与研究方向",
+      "en": "Analyzing the problem and research directions"
+    },
+    "step1.screen": {
+      "zh": "筛选检索来源",
+      "en": "Screening research sources"
+    },
+    "step1.card": {
+      "zh": "精读文献并核验引用",
+      "en": "Reading a source and verifying quotations"
+    },
+    "step1.propose": {
+      "zh": "起草研究方案",
+      "en": "Drafting research proposals"
+    },
+    "step1.critique": {
+      "zh": "质询研究方案",
+      "en": "Reviewing research proposals"
+    },
+    "step1.revise": {
+      "zh": "根据质询修订方案",
+      "en": "Revising proposals after review"
+    },
+    "step1.judge": {
+      "zh": "评审并排序方案",
+      "en": "Ranking research proposals"
+    },
+    "step1.handoff": {
+      "zh": "准备实施交接",
+      "en": "Preparing the implementation handoff"
+    },
+    "step2.change": {
+      "zh": "提出下一项代码改动",
+      "en": "Planning the next code change"
+    },
+    "step2.decide": {
+      "zh": "依据实测决定下一步",
+      "en": "Deciding the next step from measurements"
+    },
+    "step2.user_proposal": {
+      "zh": "整理补充方案",
+      "en": "Preparing the additional proposal"
+    },
+    "coder.gateway": {
+      "zh": "等待编码模型回复",
+      "en": "Waiting for the coding model"
+    },
+    "director": {
+      "zh": "理解指令并查阅记录",
+      "en": "Understanding the request and reading records"
+    },
+    "onboarding": {
+      "zh": "阅读代码并起草项目接入配置",
+      "en": "Reading code and drafting project setup"
+    },
+    "report": {
+      "zh": "生成研究报告",
+      "en": "Generating the research report"
+    }
+  },
+  "next": {
+    "step1.analyze": {
+      "zh": "检索相关文献",
+      "en": "Search relevant literature"
+    },
+    "step1.card": {
+      "zh": "起草研究方案",
+      "en": "Draft research proposals"
+    },
+    "step1.propose": {
+      "zh": "质询研究方案",
+      "en": "Review research proposals"
+    },
+    "step1.critique": {
+      "zh": "答辩与修订",
+      "en": "Respond and revise"
+    },
+    "step1.revise": {
+      "zh": "评审排序",
+      "en": "Rank proposals"
+    },
+    "step1.judge": {
+      "zh": "准备交接包",
+      "en": "Prepare the implementation handoff"
+    },
+    "onboarding.design": {
+      "zh": "生成评测脚本",
+      "en": "Generate the evaluation adapter"
+    },
+    "onboarding.evaluate": {
+      "zh": "确认接入配置",
+      "en": "Confirm project setup"
+    },
+    "director": {
+      "zh": "显示回答或确认卡",
+      "en": "Show the answer or confirmation card"
+    }
+  },
+  "tools": {
+    "read_pdf": {
+      "zh": "读取来源正文",
+      "en": "Read source text"
+    },
+    "search_papers": {
+      "zh": "检索文献",
+      "en": "Search literature"
+    },
+    "search_web": {
+      "zh": "检索网页",
+      "en": "Search the web"
+    }
+  }
+}

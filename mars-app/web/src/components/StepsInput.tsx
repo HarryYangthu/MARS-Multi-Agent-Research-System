@@ -1,3 +1,4 @@
+import { formatNumber } from '../format';
 import { useEffect, useState } from 'react';
 import { api, type EpochInfo } from '../api';
 import { useT } from '../prefs';
@@ -27,7 +28,7 @@ export function StepsInput({ steps, onChange, candidateDir, overrides }: {
   const per = datasets.map((d) => info![d].steps_per_epoch);
   const uniform = per.length > 0 && per.every((n) => n === per[0]) ? per[0] : null;
   const epochs = (d: string) => (steps === 0 ? info![d].epochs : steps / info![d].steps_per_epoch);
-  const show = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(n < 1 ? 2 : 1));
+  const show = (n: number) => formatNumber(n);
 
   return <label>
     <span>{t('训练步数')}</span>

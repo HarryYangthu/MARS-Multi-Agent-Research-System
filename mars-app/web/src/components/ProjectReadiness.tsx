@@ -20,14 +20,14 @@ export function SetupConfirmation({
   onChange: (card: SetupCard) => void;
 }) {
   const t = useT();
-  const spec = card.spec;
+  const spec = card.spec ?? {};
   const metrics = spec.metrics ?? { primary: '', fields: {} };
   const patch = (value: Partial<SetupCard['spec']>) =>
     onChange({ ...card, spec: { ...spec, ...value } });
   return (
     <fieldset className="form setup-confirmation">
       <legend>{t('项目接入确认')}</legend>
-      {card.pending.map((item, index) => (
+      {(card.pending ?? []).map((item, index) => (
         <span className="tag" key={index}>
           {t('待填写')} · {item}
         </span>
@@ -48,17 +48,17 @@ export function SetupConfirmation({
           }
         >
           <option value="">—</option>
-          {Object.keys(metrics.fields).map((key) => (
+          {Object.keys(metrics?.fields ?? {}).map((key) => (
             <option key={key}>{key}</option>
           ))}
         </select>
       </label>
-      {Object.entries(metrics.fields).map(([key, field]) => (
+      {Object.entries(metrics?.fields ?? {}).map(([key, field]) => (
         <div className="target-grid" key={key}>
           <label>
             {key}
             <input
-              value={field.label}
+              value={field?.label ?? ''}
               onChange={(e) =>
                 patch({
                   metrics: {
@@ -75,7 +75,7 @@ export function SetupConfirmation({
           <label>
             {t('方向')}
             <select
-              value={field.better}
+              value={field?.better ?? ''}
               onChange={(e) =>
                 patch({
                   metrics: {
@@ -98,7 +98,7 @@ export function SetupConfirmation({
                 metrics: {
                   ...metrics,
                   fields: Object.fromEntries(
-                    Object.entries(metrics.fields).filter(
+                    Object.entries(metrics?.fields ?? {}).filter(
                       ([name]) => name !== key,
                     ),
                   ),
@@ -352,7 +352,7 @@ export function ProjectReadiness({
         </button>
       </div>
       {error && <ErrorNote error={error} />}
-      {state?.checks.map((item) => (
+      {state?.checks?.map((item) => (
         <div className="readiness-item" key={item.key}>
           <span>
             {item.ok ? '✓' : '○'} {t(item.label)}

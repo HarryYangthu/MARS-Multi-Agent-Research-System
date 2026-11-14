@@ -1,3 +1,4 @@
+import { formatNumber, formatDuration } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifySummary } from '../api';
@@ -21,7 +22,7 @@ function Verdict({ ok }: { ok: boolean | null | undefined }) {
 }
 
 function signed(v: number | null | undefined, digits = 3): string {
-  return typeof v === 'number' ? `${v > 0 ? '+' : ''}${v.toFixed(digits)}` : '—';
+  return typeof v === 'number' ? `${v > 0 ? '+' : ''}${formatNumber(v, digits)}` : '—';
 }
 
 // ---------- list ----------
@@ -209,7 +210,7 @@ function DatasetComparison({ comparison, metrics }: { comparison: Record<string,
 // ---------- detail ----------
 function ComparisonTable({ row, metrics }: { row: VerifyComparisonRow; metrics: MetricsDecl }) {
   const t = useT();
-  const names = Object.keys(metrics.fields).filter((n) => row.metrics[n]);
+  const names = Object.keys(metrics?.fields ?? {}).filter((n) => row.metrics[n]);
   return (
     <table>
       <thead><tr><th>{t('指标')}</th><th>{t('候选')}</th><th>{t('基线')}</th><th>{t('差于基线')}</th><th>{t('门槛')}</th></tr></thead>
@@ -221,7 +222,7 @@ function ComparisonTable({ row, metrics }: { row: VerifyComparisonRow; metrics: 
               <td>{metricLabel(metrics, n)}</td>
               <td className="num">{num(c.candidate, 4)}</td>
               <td className="num">{num(c.baseline, 4)}</td>
-              <td className={`num ${typeof c.worse_by === 'number' ? (c.worse_by <= 0 ? 'tone-good-text' : 'tone-bad-text') : ''}`}>{signed(c.worse_by, 4)}</td>
+              <td className={`num ${typeof c.worse_by === 'number' ? (c.worse_by <= 0 ? 'tone-good-text' : 'tone-bad-text') : ''}`}>{signed(c.worse_by, 3)}</td>
               <td>{c.max_worse !== null ? <Verdict ok={c.ok} /> : <span className="muted small">{t('参考')}</span>}</td>
             </tr>
           );
@@ -289,7 +290,7 @@ export function VerifyView({ id }: { id: string }) {
             <span>{t('种子')} {job.seed}</span>
             {job.environment && <span>{t(job.environment === 'local' ? '本地' : '远程 GPU')}</span>}
             <span>{job.parent === 'mars/base' ? t('基于基线') : <>{t('候选')}<Identifier value={job.parent} /></>}</span>
-            <a className="mono" href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.title || t('研究')}</a>
+            {job.run_id && <a className="mono" href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.title || t('研究')}</a>}
           </div>
         </div>
         <div className="actions">
@@ -328,12 +329,12 @@ export function VerifyView({ id }: { id: string }) {
           <dl className="proposal-fields">
             <dt>{t('分支')}</dt><dd>{impl.branch ? <Identifier value={impl.branch} /> : '—'}{impl.commit && <Identifier value={impl.commit} />}</dd>
             <dt>{t('改动文件')}</dt><dd className="mono">{impl.changed_files?.join('\n') || '—'}</dd>
-            <dt>{t('范围检查')}</dt><dd>{impl.violations?.length ? impl.violations.join('；') : t('通过')}</dd>
+            <dt>{t('范围检查')}</dt><dd>{impl.violations == null ? '—' : impl.violations.length ? impl.violations.join('；') : t('通过')}</dd>
             <dt>{t('项目检查')}</dt>
             <dd>{Object.entries(impl.checks ?? {}).map(([name, r]) => <div key={name}>{name}：{r.ok === false ? t('未通过') : t('通过')}</div>)}{Object.keys(impl.checks ?? {}).length === 0 ? '—' : null}</dd>
             <dt>{t('检查门槛')}</dt>
             <dd>{checkLines(impl.gates, cmp?.metrics).map((c) => <div key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</div>)}{checkLines(impl.gates).length === 0 ? '—' : null}</dd>
-            <dt>{t('编码轮次')}</dt><dd>{impl.turns.map((x) => t('第 {n} 轮 {s}', { n: x.turn + 1, s: t(CODE_STATUS[x.status] ?? x.status) }) + (x.seconds ? t('（{m} 分）', { m: Math.round(x.seconds / 60) }) : '')).join(' → ') || '—'}</dd>
+            <dt>{t('编码轮次')}</dt><dd>{(impl.turns ?? []).map((x) => t('第 {n} 轮 {s}', { n: x.turn + 1, s: t(CODE_STATUS[x.status] ?? x.status) }) + (x.seconds == null ? '' : `（${formatDuration(x.seconds, t)}）`)).join(' → ') || '—'}</dd>
           </dl>
           {impl.summary && (
             <details><summary>{t('编码 Agent 的总结')}</summary><pre className="code-block">{impl.summary}</pre></details>

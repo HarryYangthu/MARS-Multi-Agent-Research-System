@@ -1,3 +1,5 @@
+import { normalizeEvolution } from '../payload';
+import { formatNumber } from '../format';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import './EvolutionStory.css';
 
@@ -52,7 +54,7 @@ const RQ_COLORS = ['#418DD4', '#7B5CD6', '#CB7E47', '#5FAD72', '#B42318', '#8A53
 function reducedMotion() {
   try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
 }
-const signed = (x: number | null | undefined) => (x == null ? '—' : `${x > 0 ? '+' : x < 0 ? '−' : '±'}${Math.abs(x).toFixed(2)}`);
+const signed = (x: number | null | undefined) => (x == null ? '—' : `${x > 0 ? '+' : x < 0 ? '−' : '±'}${formatNumber(Math.abs(x), 3)}`);
 const typed = (text: string, ms: number, total: number) => text.slice(0, Math.ceil(Math.max(0, Math.min(1, ms / total)) * text.length));
 
 function segments(data: EvolutionData): Segment[] {
@@ -75,7 +77,8 @@ type Link = { onStep1?: (on: boolean) => void; focus?: number | null; onRound?: 
  * shown (picked or played), and a `focus` round chosen elsewhere moves the story to that round.
  */
 export default function EvolutionStory({ data, t = same, ...link }: { data: EvolutionData | null; t?: T } & Link) {
-  if (!data || (!data.step1 && data.rounds.length === 0)) return <p className="es-empty">{t('暂无进化记录')}</p>;
+  data = data ? normalizeEvolution(data) : null;
+  if (!data || (!data.step1 && (data.rounds?.length ?? 0) === 0)) return <p className="es-empty">{t('暂无进化记录')}</p>;
   return <Story key={`${data.run_id}:${data.route}:${data.iteration}`} data={data} t={t} {...link} />;
 }
 
@@ -150,7 +153,7 @@ function Story({ data, t, onStep1, focus, onRound }: { data: EvolutionData; t: T
 
       {data.rounds.length > 0 && <><div className="es-params">
         {gates.length ? gates.map((g) => <span key={`${g.check}.${g.field}`} className={`mono ${g.ok ? 'es-good' : 'es-muted'}`}>
-          {g.ok ? '✓' : '✗'} {g.check}.{g.field} {g.values.map((v) => (typeof v === 'number' ? +v.toPrecision(3) : String(v))).join('/')}</span>)
+          {g.ok ? '✓' : '✗'} {g.check}.{g.field} {g.values.map((v) => formatNumber(v)).join('/')}</span>)
           : <span className="es-muted">{t('检查门槛')} —</span>}
       </div>
 
@@ -184,7 +187,7 @@ function Step1View({ story, stage, ms, researcher, t }: { story: Step1Story; sta
           <div className="es-row">
             {q && <div className="es-box es-focus"><span className="es-k mono">{q.id}</span><strong>{q.question}</strong></div>}
             <span className="es-arrow">→</span>
-            <div className="es-col">{q?.paper_queries.map((x, i) => <span key={x} className="es-query mono">{typed(x, ms - 800 - i * 700, 600)}</span>)}</div>
+            <div className="es-col">{q?.paper_queries?.map((x, i) => <span key={x} className="es-query mono">{typed(x, ms - 800 - i * 700, 600)}</span>)}</div>
           </div>
           <div className="es-row">
             {[[String(story.questions.length), '调研问题'], [`${paper} + ${web}`, '论文 + 网页查询'], [`= ${paper + web}`, '条查询']].map(([v, k], i) =>
@@ -299,7 +302,7 @@ function Step1View({ story, stage, ms, researcher, t }: { story: Step1Story; sta
               return <div key={p.id} className={`es-prop${ok ? ' is-ok' : ''}${p.id === story.focus && ok ? ' is-focus' : ''}`}>
                 <span className="mono">{p.id}</span><span className="es-ellipsis">{p.title}</span>
                 <span className="es-scorebar"><span style={{ width: `${Math.max(0, ((p.score ?? 5) - 5) / 4) * 100 * f}%` }} /></span>
-                <span className="mono">{f > 0.98 && p.score != null ? p.score.toFixed(2) : ''}</span>
+                <span className="mono">{f > 0.98 && p.score != null ? formatNumber(p.score) : ''}</span>
                 <span className="es-tag">{p.precheck.length && at(2400) ? t('预检未过') : ok ? t('批准') : ''}</span>
               </div>;
             })}
@@ -376,7 +379,7 @@ function Tensors({ tensors, before }: { tensors: Round['tensors']; before: Map<s
           <span className="es-mat" style={{ width: w, height: h }} />
           <span className="mono">{x.name.split('.').slice(1).join('.') || x.name}</span>
           <span className="mono es-muted">{x.shape.filter((n) => n !== 1 || x.shape.length === 1).join('×')}</span>
-          {x.rank != null && <span className="es-rank" title={`${x.rank.toFixed(2)} / ${full}`}><span style={{ width: `${Math.min(100, (x.rank / full) * 100)}%` }} /></span>}
+          {x.rank != null && <span className="es-rank" title={`${formatNumber(x.rank)} / ${full}`}><span style={{ width: `${Math.min(100, (x.rank / full) * 100)}%` }} /></span>}
         </div>;
       })}
     </div>)}

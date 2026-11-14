@@ -1,3 +1,4 @@
+import { publicText, stageLabel } from './vocabulary';
 import type { Candidate, Experiment } from './workbench';
 export type Cell = string | number | boolean | null;
 export type TableRow = Record<string, Cell> & { id: string };
@@ -16,9 +17,7 @@ export function tableRows(experiments: Experiment[], candidates: Candidate[]): T
     family: byId.get(row.candidate_id)?.family ?? '', frontier: Boolean(byId.get(row.candidate_id)?.frontier) }));
 }
 
-export function formatNumber(value: unknown): string {
-  return typeof value === 'number' ? Number.isFinite(value) ? Number(value.toPrecision(4)).toString() : '—' : value == null ? '—' : String(value);
-}
+export { formatNumber } from './format';
 export function shortId(value: string): string { return value.slice(0, 8); }
 export function startTime(value: string | null | undefined): string { return value ? value.slice(5, 16) : '—'; }
 export function tableColumns(rows: TableRow[]): string[] {
@@ -60,11 +59,13 @@ export function virtualWindow(count: number, scroll: number, height: number, row
 
 export function taskStepRows(rows: Experiment[], step: string): Experiment[] {
   if (!step || step === 'finish') return rows;
-  return rows.filter((row) => row.details.stage === step || (step.startsWith('trial/') && row.details.stage === `trial-${step.split('/')[1]}` && row.dataset === step.split('/').slice(2).join('/')));
+  return rows.filter((row) => row.details?.stage === step || (step.startsWith('trial/') && row.details?.stage === `trial-${step.split('/')[1]}` && row.dataset === step.split('/').slice(2).join('/')));
 }
 export function taskStepLabel(step: string, t: (key: string, params?: Record<string, number>) => string): string {
+  if (step.startsWith('trial/')) return `${t('试验')} ${Number(step.split('/')[1]) + 1} · ${step.split('/').slice(2).join('/')}`;
   if (step === 'finish') return t('结果');
   if (step.startsWith('cell/')) return t('评测 {n}', { n: Number(step.split('/')[1]) + 1 });
-  return t(({ interpret: '理解指令', fetch_data: '取数', generate_chart: '生成图', tool: '执行', confirm: '确认', execute: '执行', resolve: '选择来源', implement: '实现', research: '研究', analyze: '分析', reference: '基线',
-    step1: '调研与提案', contract: '研究约定确认', approve: '方案选定', evolve: '进化', verify: '复验', summary: '研究总结' } as Record<string, string>)[step] ?? step);
+  const labels: Record<string, string> = { interpret: '理解指令', fetch_data: '取数', generate_chart: '生成图', tool: '执行', confirm: '确认', execute: '执行', resolve: '选择来源', analyze: '分析', reference: '基线' };
+  const label = stageLabel(step);
+  return typeof label === 'string' ? t(labels[step] ?? publicText(label)) : t(label.zh);
 }

@@ -1,3 +1,4 @@
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api, type RunSummary } from './api';
 import { RunList, ResearchList } from './pages/RunList';
@@ -10,7 +11,7 @@ import { Doctor } from './components/Doctor';
 import { Compute } from './pages/Compute';
 import { Files } from './pages/Files';
 import { NewProject, ProjectSwitch } from './pages/Projects';
-import { useProjects } from './projects';
+import { projectIdentity, useProjects } from './projects';
 import { needsAttention, useInbox } from './activity';
 import { ErrorNote, Splitter, useSplit, eventText, errorText } from './components/ui';
 import { useAlertNotifications, useNotificationPermission } from './notify';
@@ -114,15 +115,15 @@ function Workspace() {
   if (!current) return <main className="page stack">
     <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a></nav>
     {error && <ErrorNote error={error} />}
-    {route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}
+    <ErrorBoundary resetKey={route.page}>{route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}</ErrorBoundary>
   </main>;
 
   return (
     <div className={sidebar.dragging ? 'app dragging' : 'app'} style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
-      <Sidebar route={route} runs={runs} />
+      <ErrorBoundary resetKey={current.id}><Sidebar route={route} runs={runs} /></ErrorBoundary>
       <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />
       <main className="content" style={{ '--sidebar-width': `${sidebar.width}px` } as CSSProperties}>
-        <div className="workspace-body">{route.page === 'run' ? (
+        <div className="workspace-body"><ErrorBoundary resetKey={JSON.stringify(route)}>{route.page === 'run' ? (
           <RunView id={route.id} sidebarWidth={sidebar.width} />
         ) : (
           <div className="page">
@@ -152,7 +153,7 @@ function Workspace() {
             {route.page === 'hpo-view' && <TaskFrame id={route.id}><HpoView id={route.id} /></TaskFrame>}
           </div>
         )}
-      </div><CommandBar page={route.page} objectId={'id' in route ? route.id : undefined} />
+      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}><CommandBar page={route.page} objectId={'id' in route ? route.id : undefined} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} /></ErrorBoundary>
       </main>
     </div>
   );
@@ -196,12 +197,12 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
     <aside className="sidebar" aria-label={t('导航')}>
       <a className="brand" href="#/">MARS <span className="small muted">RESEARCH</span></a>
       {creating ? <div className="project-creating"><span className="small muted">{t('项目')}</span><strong>{t('新项目 · 设置中')}</strong></div> : <details className="project-menu" key={current?.id}>
-        <summary aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{current?.name}</strong>{current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
+        <summary title={current?.path} aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{current?.name}</strong>{current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
         <div className="project-popover">
           <span className="small muted">{t('最近打开')}</span>
-          {projects.map((project) => <button type="button" key={project.id} className={current?.id === project.id ? 'selected' : ''} onClick={(e) => {
+          {projects.map((project) => <button type="button" key={project.id} title={project.path} className={current?.id === project.id ? 'selected' : ''} onClick={(e) => {
             select(project.id); const details = e.currentTarget.closest('details'); if (details) details.open = false;
-          }}><strong>{project.name}</strong><span className="small muted ellipsis">{project.path}</span></button>)}
+          }}><strong>{project.name}</strong><span className="small muted ellipsis">{projectIdentity(project)}</span></button>)}
           <a href="#/projects/new" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>+ {t('新建项目')}</a>
           <a href="#/projects" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>{t('打开已有文件夹')}</a>
         </div>

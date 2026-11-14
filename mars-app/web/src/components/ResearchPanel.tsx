@@ -1,3 +1,5 @@
+import { normalizeRun } from '../payload';
+import { formatDuration, formatPercent, formatMetric } from '../format';
 import { useState } from 'react';
 import { api, type RunDetail, type GoalProgress, type ResearchContract } from '../api';
 import { ErrorNote, Identifier } from './ui';
@@ -19,6 +21,7 @@ export function parseResearchBudget(text: string): Record<string, number | null>
 }
 
 export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () => void }) {
+  run = normalizeRun(run);
   const t = useT();
   const { current } = useProjects();
   const [error, setError] = useState('');
@@ -28,7 +31,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   const [family, setFamily] = useState('');
   const [extraTokens, setExtraTokens] = useState(0);
   const [extraEvaluations, setExtraEvaluations] = useState(0);
-  const [timeout, setTimeout] = useState(String(run.controls?.approval_timeout_hours ?? run.contract.approval_timeout_hours ?? ''));
+  const [timeout, setTimeout] = useState(String(run.controls?.approval_timeout_hours ?? run.contract?.approval_timeout_hours ?? ''));
   const act = async (execute: () => Promise<unknown>) => {
     setBusy(true); setError('');
     try { await execute(); refresh(); } catch (e) { setError(t((e as Error).message)); } finally { setBusy(false); }
@@ -45,6 +48,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   const pending = run.pending_node;
   const frontier = run.frontier_view ?? run.frontier;
   const budget = run.budget_status;
+  const duration = (hours: unknown) => typeof hours === 'number' ? formatDuration(hours * 3600, t) : '—';
   const exhausted = budget?.exhausted ?? [];
   const budgetPause = exhausted.length > 0 || /预算|budget:/i.test(run.task_error ?? '');
   return <section className="card stack">
@@ -59,10 +63,10 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
         {run.approval_mode === 'key' && <label><span className="tag">{t(timeout ? '已启用' : '已关闭')}</span>{t('自动决定时限（小时）')}<input type="number" min={0} step="any" value={timeout} onChange={(e) => setTimeout(e.target.value)} onBlur={() => act(() => api.researchControl(run.id, { action: 'mode', mode: 'key', timeout_hours: timeout ? Number(timeout) : null }))} /></label>}
       </div>}
     </div>
-    {budget?.used && budget.limits && <div className="actions small">
-      <span>{t('已用时')} {formatNumber((budget.used.hours ?? 0) * 60)} / {formatNumber((budget.limits.hours ?? 0) * 60)} {t('分钟')}</span>
-      <span>Token {formatNumber(budget.used.tokens)} / {formatNumber(budget.limits.tokens)}</span>
-      <span>{t('评测')} {formatNumber(budget.used.evaluations)} / {formatNumber(budget.limits.evaluations)}</span>
+    {(budget?.used || budget?.limits) && <div className="actions small">
+      <span>{t('已用时')} {duration(budget?.used?.hours)} / {duration(budget?.limits?.hours)}</span>
+      <span>Token {formatNumber(budget?.used?.tokens)} / {formatNumber(budget?.limits?.tokens)}</span>
+      <span>{t('评测')} {formatNumber(budget?.used?.evaluations)} / {formatNumber(budget?.limits?.evaluations)}</span>
     </div>}
     {(run.task_state === 'interrupted' && budgetPause || run.task_state === 'awaiting_approval' && pending?.kind === 'conclusion' && exhausted.length > 0) && <div className="form">
       {exhausted.includes('tokens') && <label>{t('追加 Token')}<input type="number" min={0} value={extraTokens} onChange={(e) => setExtraTokens(Number(e.target.value))} /></label>}
@@ -89,15 +93,15 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
     </div>}
     {pending && pending.kind !== 'proposals' && <div className="stack">
       <h3>{t(nodes[pending.kind] ?? pending.kind)}</h3>
-      {pending.kind === 'contract' && <ContractCard contract={pending.payload.contract as ResearchContract} onChange={() => {}} disabled />}
-      {pending.kind === 'verify' && <div>{t('候选')}<Identifier value={String(pending.payload.candidate ?? '')} /></div>}
+      {pending.kind === 'contract' && <ContractCard contract={(pending.payload?.contract ?? {}) as ResearchContract} onChange={() => {}} disabled />}
+      {pending.kind === 'verify' && <div>{t('候选')}<Identifier value={String(pending.payload?.candidate ?? '')} /></div>}
       {current?.connected && <button className="primary" disabled={busy} onClick={() => act(() => api.approveNode(run.id, pending.id))}>{t('确认')}</button>}
     </div>}
     {Boolean(frontier?.length) && <div className="table-wrap"><table><thead><tr><th>{t('折中前沿')}</th><th>{t('阶段')}</th><th>{t('实测')}</th><th>{t('硬约束')}</th></tr></thead>
       <tbody>{frontier?.map((c) => <tr key={c.id} title={c.card}><td><strong>{t({ zh: c.display?.label ?? c.family, en: c.display?.label_en ?? c.family })}</strong><Identifier value={c.id} /></td><td>{t(({ screen: '筛选', verify: '复验', confirm: '确认' } as Record<string, string>)[c.stage] ?? c.stage)}</td>
-        <td>{c.display?.objectives.map((g) => <div key={`${g.key}:${g.dataset}`}>{g.label} ({g.dataset}) · {formatNumber(g.value)}{g.change_percent != null && <span className="metric-change"> · {g.change_percent < 0 ? '↓' : '↑'}{Math.abs(g.change_percent).toFixed(0)}%</span>}</div>)}</td>
-        <td>{c.display?.constraints.map((g) => <div key={g.key}>{g.label} {g.values.map(formatNumber).join(' / ')}{g.max != null && ` ≤ ${formatNumber(g.max)}`}{g.min != null && ` ≥ ${formatNumber(g.min)}`}</div>)}</td></tr>)}</tbody></table></div>}
-    {run.review_correlation && <span>Spearman {run.review_correlation.spearman?.toFixed(3) ?? '—'} · n={run.review_correlation.samples}</span>}
+        <td>{c.display?.objectives?.map((g) => <div key={`${g.key}:${g.dataset}`}>{g.label} ({g.dataset}) · {formatMetric(g.value, g.label)}{g.change_percent != null && <span className="metric-change"> · {g.change_percent < 0 ? '↓' : '↑'}{formatPercent(Math.abs(g.change_percent)).replace('%', '')}%</span>}</div>)}</td>
+        <td>{c.display?.constraints?.map((g) => <div key={g.key}>{g.label} {(g.values ?? []).map((v) => formatNumber(v)).join(' / ')}{g.max != null && ` ≤ ${formatNumber(g.max)}`}{g.min != null && ` ≥ ${formatNumber(g.min)}`}</div>)}</td></tr>)}</tbody></table></div>}
+    {run.review_correlation && <span>Spearman {formatNumber(run.review_correlation.spearman)} · n={run.review_correlation.samples}</span>}
     {run.controls?.suggestions?.map((s, i) => <div className="note" key={i}>{t(s.text)}</div>)}
     {current?.connected && run.state !== 'finished' && <details><summary>{t('介入')}</summary><div className="form">
       <label>{t('操作')}<select value={action} onChange={(e) => setAction(e.target.value)}>
@@ -113,5 +117,5 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
 export function GoalTable({ rows }: { rows: GoalProgress[] }) {
   const t = useT();
   return <div className="table-wrap goal-table"><table><thead><tr>{['目标', '数据集', '基线', '当前最好', '可接受值', '期望值'].map((label) => <th key={label}>{t(label)}</th>)}</tr></thead>
-    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset_label ?? row.dataset}`}><th>{row.label}</th><td>{row.dataset_label ?? row.dataset}</td><td>{formatNumber(row.baseline)}</td><td className="metric-best">{formatNumber(row.value)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatNumber(row.acceptable)}</td><td>{row.baseline_only ? t('不差于基线') : formatNumber(row.expected)}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset_label ?? row.dataset}`}><th>{row.label}</th><td>{row.dataset_label ?? row.dataset}</td><td>{formatMetric(row.baseline, row.label)}</td><td className="metric-best">{formatMetric(row.value, row.label)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatMetric(row.acceptable, row.label)}</td><td>{row.baseline_only ? t('不差于基线') : formatMetric(row.expected, row.label)}</td></tr>)}</tbody></table></div>;
 }

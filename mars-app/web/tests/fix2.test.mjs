@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { harness } from './renderHarness.mjs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
@@ -13,7 +14,7 @@ const compile = async (path, imports) => {
   const code = ts.transpileModule(await source(path), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
-  const context = { exports: {}, require: (name) => imports[name] ?? require(name),
+  const context = { exports: {}, require: (name) => imports[name] ?? (/^\.\.?\/(format|payload|vocabulary)$/.test(name) ? harness().load(name.split('/').at(-1) + '.ts') : require(name)),
     window: { setTimeout, clearInterval, clearTimeout }, localStorage: { getItem: () => null } };
   vm.runInNewContext(code, context);
   return context.exports;

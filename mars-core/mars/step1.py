@@ -160,7 +160,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         source = by_id[selection.source_id]
         fetched = optional(run, 'step1.fetch.' + source['id'], lambda: registry.run('read_pdf',
             {'source': source, 'cache_dir': cache_dir}), lambda: {'text': source.get('abstract', ''), 'source': {}, 'log': []},
-            '此来源正文读取失败，使用已有摘要')
+            '此来源正文读取失败，使用已有摘要', subject=source['title'])
         text = fetched['text']
         source.update(fetched['source'])
         library_log.extend(fetched['log'])
@@ -171,13 +171,13 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         try:
             card = structured(run, "fast", [{"role": "user", "content": render(
                 "card", problem=goal(run), question=question_text.get(selection.question_id, ""), title=source["title"],
-                url=source.get("url", ""), text="")}], EvidenceCard, tag="step1.card", query=question_text.get(selection.question_id, ""),
+                url=source.get("url", ""), text="")}], EvidenceCard, tag="step1.card", subject=source["title"], query=question_text.get(selection.question_id, ""),
                 entries=[Entry("reading:" + c["id"], "literature", c["text"], card=c["title"], index=c["title"] or c["id"],
                                source=str(source_path.relative_to(run.kernel.scope.root))) for c in chunks])
         except (RuntimeError, ValueError, OSError) as error:
             if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
                 raise
-            degraded(run, 'step1.card.' + source['id'], error, '此来源证据卡未完成，跳过此来源')
+            degraded(run, 'step1.card.' + source['id'], error, '此来源证据卡未完成，跳过此来源', subject=source['title'])
             return {"source_id": source["id"], "error": str(error)[:300], "verified": False}
         return {**card.model_dump(), "source_id": source["id"], "title": source["title"], "url": source.get("url", ""),
                 "question_id": selection.question_id, "full_text": source.get("full_text", False),

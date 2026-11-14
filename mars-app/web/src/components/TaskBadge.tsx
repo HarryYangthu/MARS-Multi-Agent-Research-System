@@ -1,3 +1,5 @@
+import { formatDuration } from '../format';
+import { publicText } from '../vocabulary';
 import { taskStepLabel } from '../experimentTable';
 import { api, type Task, type TaskState } from '../api';
 import { useT } from '../prefs';
@@ -17,10 +19,10 @@ export function ResultLevel({ level }: { level?: string | null }) {
 export function TaskIdentity({ task }: { task: Task }) {
   const t = useT();
   const seconds = task.duration_seconds;
-  return <div className="task-identity"><strong>{t(task.title || String(task.params.title || t('任务')))}</strong>
+  return <div className="task-identity"><strong>{t(task.title || String(task.params?.title || t('任务')))}</strong>
     <div className="actions small muted">{task.kind_label && <span>{t(task.kind_label)}</span>}
-      {seconds != null && <span>{seconds >= 60 ? `${(seconds / 60).toFixed(1)} ${t('分钟')}` : `${seconds.toFixed(0)} ${t('秒')}`}</span>}
-      {task.state !== 'completed' && task.current_step && <span>{task.current_activity ? t(task.current_activity) : taskStepLabel(task.current_step, t)}</span>}
+      {seconds != null && <span>{formatDuration(seconds, t)}</span>}
+      {task.state !== 'completed' && task.current_step && <span>{task.current_activity ? publicText(t(task.current_activity)) : taskStepLabel(task.current_step, t)}</span>}
       {task.rounds !== undefined && <span>{t('{n} 轮', { n: task.rounds })}</span>}
       <ResultLevel level={task.state === 'completed' && !task.error ? task.result_level : null} /></div>
     {task.result_summary && <span className="result-summary">{task.result_summary}</span>}</div>;
@@ -29,7 +31,7 @@ export function TaskIdentity({ task }: { task: Task }) {
 export function TaskBadge({ state, error }: { state: TaskState; error?: string | null }) {
   const t = useT();
   const tone = state === 'completed' ? 'state-finished' : state === 'running' ? 'state-running' : 'state-waiting_approval';
-  return <span className={`badge ${error ? 'tone-bad-text' : tone}`}>{t(TASK_LABEL[state === 'completed' && error ? 'interrupted' : state])}</span>;
+  return <span className={`badge ${error ? 'tone-bad-text' : tone}`}>{t(TASK_LABEL[state === 'completed' && error ? 'interrupted' : state] ?? '未开始')}</span>;
 }
 
 export function TaskFailure({ task }: { task: Task & { command?: { text?: string; context?: Record<string, unknown> } } }) {
@@ -52,5 +54,5 @@ export function TaskFailure({ task }: { task: Task & { command?: { text?: string
 
 export function taskHref(task: Task): string {
   if (task.kind === 'verify' || task.kind === 'hpo') return `#/${task.kind}/${encodeURIComponent(task.id)}`;
-  return task.params.run_id ? `#/runs/${encodeURIComponent(String(task.params.run_id))}` : `#/jobs/${encodeURIComponent(task.id)}`;
+  return task.params?.run_id ? `#/runs/${encodeURIComponent(String(task.params?.run_id))}` : `#/jobs/${encodeURIComponent(task.id)}`;
 }

@@ -300,11 +300,11 @@ class Outline(BaseModel):
         return value
 
 
-def structured(run, role, messages, schema, *, tag, query="", family="", parent="", iteration=None, draft=False, entries=()):
+def structured(run, role, messages, schema, *, tag, query="", family="", parent="", iteration=None, draft=False, entries=(), subject=""):
     """Attach task-local retrieval options; weak proposal/change calls expand a fixed-context draft first."""
     llm = run.llm
     previous = getattr(llm._local, "context_request", {})
-    request = {"query": query, "family": family, "parent": parent, "iteration": iteration, "entries": list(entries)}
+    request = {"query": query, "family": family, "parent": parent, "iteration": iteration, "entries": list(entries), "subject": subject}
     try:
         llm._local.context_request = request
         if draft and run.contract.get("context", {}).get("draft_then_expand", llm.profile(role)["tier"] == "weak"):

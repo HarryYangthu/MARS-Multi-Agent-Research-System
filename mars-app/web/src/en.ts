@@ -1,5 +1,11 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '此区域加载出错': 'This area could not load', '重新加载': 'Reload', '错误详情': 'Error details', '复制失败': 'Copy failed',
+  '原因': 'Reason', '后果': 'Consequence', '原因未记录': 'Reason not recorded', '继续处理其余对象': 'Continue with the remaining items',
+  '读取来源正文': 'Read source text', '篇': 'sources', '已降级': 'Degraded', '分': 'min',
+  '这次研究得到了什么结果': 'What did this research achieve?', '总结有效和无效的方向': 'Summarize effective and ineffective directions',
+  '下一步怎样复验': 'How should we verify the results next?', '还有哪些任务需要处理': 'Which tasks still need attention?',
+
   '进入实施与评测': 'Proceed to implementation and evaluation', '确认以下方案进入实施与评测，{ids}': 'Confirm implementation and evaluation for {ids}',
   '调研 · 第 {n} 轮': 'Research round {n}', '记录编号': 'Record reference',
   '当前目标': 'Current objective', '接下来': 'Next', '输入原文': 'Original input',

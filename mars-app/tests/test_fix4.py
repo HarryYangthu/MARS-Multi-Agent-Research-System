@@ -10,7 +10,7 @@ def test_experiment_display_labels_rounding_enums_and_candidates():
     view = presentation.experiment(row, {'fields': {'loss': {'label': '误差', 'label_en': 'Error'}}})['display']
     assert view['columns']['metrics.loss'] == {'zh': '误差', 'en': 'Error'}
     assert view['columns']['budget.steps']['zh'] == '评测步数'
-    assert view['cells']['metrics.loss'] == '0.001235'
+    assert view['cells']['metrics.loss'] == '0.00123'
     assert view['cells']['status'] == {'zh': '完成', 'en': 'Completed'}
     assert view['short_id'] == 'a' * 8 and view['candidate']['zh'] == 'F2 · 第 3 轮'
     assert row['metrics']['loss'] == .00123456789

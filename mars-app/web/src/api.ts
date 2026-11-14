@@ -1,3 +1,4 @@
+import { normalizePayload } from './payload';
 import type { Label } from './prefs';
 export interface GoalProgress {
   key: string; label: string; dataset: string; dataset_label?: string; value: number | null; baseline: number | null;
@@ -98,6 +99,7 @@ export interface StageEntry {
 }
 
 export interface IterationRow {
+  step_status?: Record<string, string>;
   result_level?: 'expected' | 'acceptable' | 'not_reached';
   iteration: number;
   summary: string;
@@ -166,6 +168,7 @@ export interface Jobs {
 }
 
 export interface Route {
+  step_status?: Record<string, string>;
   recommended_iteration?: number | null;
   id: string;
   title: string;
@@ -294,6 +297,7 @@ export type EpochInfo = Record<string, { steps_per_epoch: number; epochs: number
 export interface RouteNote { ts: string; text: string; answer?: { adopted: boolean; reason?: string; iteration?: number } }
 
 export interface Project {
+  last_activity?: number | null;
   id: string; name: string; path: string; runs_dir: string; reports_dir: string;
   connected: boolean; builtin: boolean; demo?: boolean; preferred?: boolean; config: ProjectConfig;
 }
@@ -597,7 +601,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(detail || `${response.status} ${response.statusText}`);
   }
   const type = response.headers.get('content-type') ?? '';
-  return (type.includes('application/json') ? JSON.parse(text) : text) as T;
+  return (type.includes('application/json') ? normalizePayload(path, text ? JSON.parse(text) : null, init?.method ?? 'GET') : text) as T;
 }
 
 const post = <T,>(path: string, body?: unknown) =>

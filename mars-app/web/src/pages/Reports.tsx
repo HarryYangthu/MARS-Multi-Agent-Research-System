@@ -13,11 +13,11 @@ import { EstimateValue } from '../components/CommandBar';
 const EMPTY: ReportSpec = { title: '', blocks: [{ type: 'text', text: '' }] };
 export function ReportPreview({ report }: { report: PreparedReport }) {
   const t = useT();
-  return <article className="report-preview stack"><h2>{report.title}</h2>{report.blocks.map((block, i) => <section key={i} className="stack">
+  return <article className="report-preview stack"><h2>{report.title}</h2>{(report.blocks ?? []).filter(Boolean).map((block, i) => <section key={i} className="stack">
     {block.type === 'text' && <p style={{ whiteSpace: 'pre-wrap' }}>{block.text}</p>}
     {block.type === 'figure' && block.data && <ChartView data={block.data} figureId={block.figure} onExperiment={(id) => { location.hash = `#/experiments?id=${encodeURIComponent(id)}`; }} />}
     {block.type === 'number' && block.value !== undefined && <EstimateValue value={block.value} />}
-    {block.type === 'table' && <div className="table-wrap"><table><thead><tr>{block.columns?.map((c, k) => <th key={c}>{t(block.display_columns?.[k] ?? c)}</th>)}</tr></thead><tbody>{block.rows?.map((row, j) => <tr key={j}>{row.map((value, k) => <td key={k}>{block.display_rows?.[j]?.[k] ? t(block.display_rows[j][k]) : formatNumber(value)}</td>)}</tr>)}</tbody></table></div>}
+    {block.type === 'table' && <div className="table-wrap"><table><thead><tr>{block.columns?.map((c, k) => <th key={c}>{t(block.display_columns?.[k] ?? c)}</th>)}</tr></thead><tbody>{block.rows?.map((row, j) => <tr key={j}>{(row ?? []).map((value, k) => <td key={k}>{block.display_rows?.[j]?.[k] ? t(block.display_rows[j][k]) : formatNumber(value)}</td>)}</tr>)}</tbody></table></div>}
     {block.type !== 'number' && block.estimates?.map((value, i) => <EstimateValue key={i} value={value} />)}
     {block.sources && <details><summary>{t('数据来源')} · {block.sources.length}</summary>{block.sources.map((source) => <div key={source.experiment} className="report-source"><a href={`#/experiments?id=${encodeURIComponent(source.experiment)}`}>{shortId(source.experiment)}</a><span className="mono small">{source.config}</span>{source.external_import ? <span className="tag">{t('外部导入')}</span> : null}</div>)}</details>}
   </section>)}</article>;

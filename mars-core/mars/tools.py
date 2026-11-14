@@ -146,7 +146,14 @@ class Registry:
             from mars.task_schema import evaluation, parse
             args = evaluation(args, self.scope.root, resolve=True) if name == 'evaluate' else parse(name, args, self.scope.root, resolve=True)
         from mars.activity import action, current
-        with action(current(self.scope.root), {'zh': tool.description, 'en': tool.description}, inputs=args) as activity:
+        from mars.presentation import VOCABULARY
+        source = args.get('source') if isinstance(args.get('source'), dict) else {}
+        subject = source.get('title') or (Path(args['path']).name if args.get('path') else None)
+        spec = args.get('spec') if isinstance(args.get('spec'), dict) else {}
+        objects = next((value for value in [args.get(key) for key in ('datasets', 'paper_queries', 'web_queries', 'experiments')] + [spec.get('columns')] if isinstance(value, list) and value), [])
+        subject = subject or spec.get('title') or args.get('query') or args.get('name') or args.get('dataset') or ', '.join(map(str, objects)) or '项目'
+        with action(current(self.scope.root), VOCABULARY['tools'].get(name, {'zh': tool.description, 'en': tool.description}),
+                    inputs=args, subject=str(subject), tag='step1.fetch' if name == 'read_pdf' else 'tool.' + name) as activity:
             result = tool.execute(args)
             activity.finish(result)
             return result

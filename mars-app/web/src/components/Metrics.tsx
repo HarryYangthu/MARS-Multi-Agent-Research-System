@@ -8,7 +8,7 @@ export function MetricTable({ entry, metrics }: { entry: StageEntry | undefined;
   const t = useT();
   if (!entry) return null;
   if (entry.ok === false) return <p className="tone-bad-text small">{entry.error ?? t('评测失败')}</p>;
-  const names = Object.keys(metrics.fields).filter((n) => entry.metrics?.[n] !== undefined);
+  const names = Object.keys(metrics?.fields ?? {}).filter((n) => entry.metrics?.[n] !== undefined);
   return (
     <div className="table-wrap">
       <table>
@@ -22,16 +22,16 @@ export function MetricTable({ entry, metrics }: { entry: StageEntry | undefined;
             return (
               <tr key={n}>
                 <td>{metricLabel(metrics, n)}{primary && <span className="muted small"> · {t('主指标')}</span>}</td>
-                <td className="num">{num(entry.metrics?.[n], 4)}</td>
-                <td className="num">{num(entry.baseline_metrics?.[n], 4)}</td>
-                <td className="num">{signed(entry.worse_by?.[n], 4)}</td>
+                <td className="num">{num(entry.metrics?.[n], 3)}</td>
+                <td className="num">{num(entry.baseline_metrics?.[n], 3)}</td>
+                <td className="num">{signed(entry.worse_by?.[n], 3)}</td>
                 <td className={gate === false || (primary && entry.passed === false) ? 'tone-bad-text' : ''}>{verdict}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
-      {entry.margin !== undefined && entry.margin !== null && <p className="muted small">{t('噪声门槛 {m}', { m: num(entry.margin, 4) })}</p>}
+      {entry.margin !== undefined && entry.margin !== null && <p className="muted small">{t('噪声门槛 {m}', { m: num(entry.margin, 3) })}</p>}
     </div>
   );
 }

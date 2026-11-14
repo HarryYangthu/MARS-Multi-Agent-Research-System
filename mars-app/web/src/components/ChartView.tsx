@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { ErrorBoundary } from './ErrorBoundary';
+import { normalizeChart } from '../payload';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { workbench, type ChartData } from '../workbench';
 import { chartOptions } from '../chartOptions';
 import { usePrefs, useT } from '../prefs';
@@ -16,7 +18,8 @@ function loadEngine() {
     });
   return engine;
 }
-export function ChartView({ data, figureId, onExperiment, height = 430 }: { data: ChartData; figureId?: string; onExperiment?: (id: string) => void; height?: number }) {
+export function ChartView({ data: original, figureId, onExperiment, height = 430 }: { data: ChartData; figureId?: string; onExperiment?: (id: string) => void; height?: number }) {
+  const data = useMemo(() => normalizeChart(original), [original]);
   const element = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
   const [axes, setAxes] = useState<Pick<ChartData, 'x' | 'y'> | null>(() => data.x?.numeric !== undefined ? { x: data.x, y: data.y } : null);
@@ -70,7 +73,7 @@ export function ChartView({ data, figureId, onExperiment, height = 430 }: { data
     }).catch((e: Error) => alive && setError(e.message));
     return () => { alive = false; dispose?.(); };
   }, [data, axes, dark, lang, t, onExperiment]);
-  return <div className="chart-panel">{error && <ErrorNote error={error} />}{!axes && !error && <OperationProgress title={data.title} stage="取数" />}<div className="actions chart-scales">{(['x', 'y'] as const).filter((axis) => axes?.[axis]?.numeric).map((axis) => <label key={axis}>{t(axis === 'x' ? '横轴' : '纵轴')} <select aria-label={t(axis === 'x' ? '横轴刻度' : '纵轴刻度')} disabled={saving} value={axes?.[axis]?.scale ?? 'linear'} onChange={(e) => void changeScale(axis, e.target.value)}>
+  return <ErrorBoundary resetKey={figureId}><div className="chart-panel">{error && <ErrorNote error={error} />}{!axes && !error && <OperationProgress title={data.title} stage="取数" />}<div className="actions chart-scales">{(['x', 'y'] as const).filter((axis) => axes?.[axis]?.numeric).map((axis) => <label key={axis}>{t(axis === 'x' ? '横轴' : '纵轴')} <select aria-label={t(axis === 'x' ? '横轴刻度' : '纵轴刻度')} disabled={saving} value={axes?.[axis]?.scale ?? 'linear'} onChange={(e) => void changeScale(axis, e.target.value)}>
     <option value="linear">{t('线性')}</option><option value="log" disabled={!axes?.[axis]?.log_allowed}>{t('对数')}</option>
-  </select></label>)}</div><div ref={element} className="interactive-chart" role="img" aria-label={data.title} style={{ height }} /></div>;
+  </select></label>)}</div><div ref={element} className="interactive-chart" role="img" aria-label={data.title} style={{ height }} /></div></ErrorBoundary>;
 }

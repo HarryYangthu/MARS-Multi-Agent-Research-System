@@ -1,3 +1,4 @@
+import { formatDuration, formatNumber } from '../format';
 import { useCallback, useEffect, useState } from 'react';
 import { api, type CoreJob, type Jobs } from '../api';
 import { ErrorNote, OperationProgress } from '../components/ui';
@@ -7,11 +8,10 @@ import { TaskBadge } from '../components/TaskBadge';
 const KIND: Record<string, string> = { train: '训练', codingagent: '编码 Agent', hpo: '超参寻优', verify: '仿真验证' };
 const STAGE: Record<string, string> = { prequick: '起步检查', quick: '快速训练', screen: '筛选', verify: '完整验收', implement: '实现', reference: '参考评测' };
 
-function since(started: CoreJob['started']): string {
+function since(started: CoreJob['started'], t: (key: string) => string): string {
   const at = typeof started === 'number' ? started * 1000 : started ? Date.parse(started) : NaN;
   if (!Number.isFinite(at)) return '—';
-  const minutes = Math.max(0, Math.round((Date.now() - at) / 60000));
-  return minutes >= 60 ? `${(minutes / 60).toFixed(1)} h` : `${minutes} min`;
+  return formatDuration(Math.max(0, (Date.now() - at) / 1000), t);
 }
 
 /** What is computing now: jobs the core registered (training, coding) and this app's own searches and verifications. */
@@ -35,10 +35,10 @@ export function Compute() {
   const progress = (job: CoreJob) => {
     const p = job.progress;
     if (!p) return job.target?.startsWith('local') ? '—' : t('远程训练，点上方按钮读取');
-    const steps = typeof p.step === 'number' ? (p.total ? `${p.step}/${p.total}` : String(p.step)) : null;
-    if (steps && typeof p.epoch === 'number') return t('第 {e} epoch · {s} 步', { e: p.epoch, s: steps });
+    const steps = typeof p.step === 'number' ? (p.total ? `${formatNumber(p.step)}/${formatNumber(p.total)}` : String(p.step)) : null;
+    if (steps && typeof p.epoch === 'number') return t('第 {e} epoch · {s} 步', { e: formatNumber(p.epoch), s: steps });
     if (steps) return t('{s} 步', { s: steps });
-    return typeof p.epoch === 'number' ? t('第 {e} epoch', { e: p.epoch }) : '—';
+    return typeof p.epoch === 'number' ? t('第 {e} epoch', { e: formatNumber(p.epoch) }) : '—';
   };
 
   return (
@@ -83,7 +83,7 @@ export function Compute() {
                         </td>
                         <td className="mono small">{job.target ?? '—'}</td>
                         <td>{job.kind === 'codingagent' ? '—' : progress(job)}</td>
-                        <td className="num">{since(job.started)}</td>
+                        <td className="num">{since(job.started, t)}</td>
                         <td><a href={`#/runs/${encodeURIComponent(job.run_id)}`}>{job.title || t('研究')}</a></td>
                       </tr>
                     ))}

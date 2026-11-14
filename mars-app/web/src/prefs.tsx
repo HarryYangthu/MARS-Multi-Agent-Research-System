@@ -77,7 +77,8 @@ export type Label = string | { zh: string; en: string };
 export function useT(): (zh: Label, params?: Params) => string {
   const { lang } = usePrefs();
   return useCallback((value: Label, params?: Params) => {
-    if (typeof value === 'object') return fill(value[lang], params);
+    if (value == null) return '—';
+    if (typeof value === 'object') return fill(value[lang] ?? value.zh ?? value.en ?? '—', params);
     const zh = value;
     if (lang === 'zh') return fill(zh, params);
     const en = EN[zh];

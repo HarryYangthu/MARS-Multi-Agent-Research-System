@@ -25,7 +25,7 @@ export function researchCharts(frontier: Candidate[], t: (text: string) => strin
       label: `${row.label} (${row.dataset_label ?? row.dataset})`, x: (baselineOnly ? ['基线', '当前最好'] : ['基线', '当前最好', '可接受值', '期望值']).map((label) => t(label)),
       y: baselineOnly ? [row.baseline, row.value] : [row.baseline, row.value, row.acceptable, row.baseline_only ? null : row.expected], source: { table: row.key } })), x: { type: 'category' } };
     const objective = progressRows[0], second = progressRows[1] ?? objective;
-    const measured = (candidate: Candidate, row: GoalProgress) => candidate.display?.objectives.find((g) => g.key === row.key && g.dataset === row.dataset)?.value ?? null;
+    const measured = (candidate: Candidate, row: GoalProgress) => candidate.display?.objectives?.find((g) => g.key === row.key && g.dataset === row.dataset)?.value ?? null;
     const multiple = progressRows.length > 1;
     const tradeoff: ChartData = { title: t('折中前沿'), type: 'scatter', series: [{ label: t('折中前沿'),
       x: frontier.map((c) => multiple ? measured(c, objective) ?? '' : c.display?.label ?? c.family), y: frontier.map((c) => measured(c, second)),
@@ -33,10 +33,10 @@ export function researchCharts(frontier: Candidate[], t: (text: string) => strin
       x: { type: multiple ? 'value' : 'category', label: multiple ? `${objective.label} (${objective.dataset_label ?? objective.dataset})` : t('候选') }, y: { label: `${second.label} (${second.dataset_label ?? second.dataset})` } };
     return { progress, frontier: tradeoff };
   }
-  const objectives = frontier[0]?.details.gates?.filter((gate) => gate.acceptable !== undefined) ?? [];
+  const objectives = frontier[0]?.details?.gates?.filter((gate) => gate?.acceptable !== undefined) ?? [];
   const value = (candidate: Candidate, index: number): number | null => {
-    const gate = candidate.details.gates?.filter((item) => item.acceptable !== undefined)[index];
-    if (!gate?.values.length || !gate.values.every((item) => typeof item === 'number' && Number.isFinite(item))) return null;
+    const gate = candidate.details?.gates?.filter((item) => item?.acceptable !== undefined)[index];
+    if (!gate?.values?.length || !gate.values.every((item) => typeof item === 'number' && Number.isFinite(item))) return null;
     return gate.min !== undefined ? Math.min(...gate.values) : Math.max(...gate.values);
   };
   const label = (index: number) => {

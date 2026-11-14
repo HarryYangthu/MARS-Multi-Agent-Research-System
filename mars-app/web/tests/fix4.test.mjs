@@ -89,7 +89,7 @@ test('experiment table defaults to newest first and carries checked rows into pl
   const d={...fixture,experiments:[row,newer]},h=harness({lang,...clients(d)});
   const mounted=await h.mount(h.load('pages/Experiments.tsx').Experiments,{}),text=visibleText(mounted.html());
   assert.ok(text.indexOf(newer.id.slice(0,8))<text.indexOf(eid.slice(0,8)));
-  assert.ok(text.includes(lang==='zh'?'误差':'Error')&&text.includes('0.001079'));
+  assert.ok(text.includes(lang==='zh'?'误差':'Error')&&text.includes('0.00108'));
   const checkbox=nodes(mounted.tree).find(n=>n.type==='input'&&n.props['aria-label']===h.t('选择 {id}',{id:newer.id.slice(0,8)}));
   checkbox.props.onChange();await mounted.update();
   assert.ok(nodes(mounted.tree).some(n=>n.type==='a'&&n.props.href==='#/figures?experiments='+newer.id));

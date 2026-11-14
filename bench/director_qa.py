@@ -16,6 +16,7 @@ from mars import api
 from mars.director import ask
 from mars.inspection import read
 from mars.llm import LLM
+from mars.presentation import internal_names
 from mars.materials import declaration, write
 from mars.project import resolve_path
 
@@ -152,8 +153,9 @@ def main():
             import re
             visible = re.sub(r'\]\([^)]*\)|https?://[^\s<>]+', '', text)
             leaked = bool(re.search(r'candidate_id|director:summary|experiments 工具|\b[PS]\d{2,}\b|\b[0-9a-f]{32,64}\b', visible))
-            entry.update(answer=answer, correct=grade.correct and not leaked and answer['action'] == 'answer',
-                         reason=grade.reason, leaked=leaked)
+            names = internal_names(text)
+            entry.update(answer=answer, correct=grade.correct and not leaked and not names and answer['action'] == 'answer',
+                         reason=grade.reason, leaked=leaked, internal_names=names)
         except Exception as error:
             entry.update(correct=False, error=str(error))
         entry['seconds'] = round(time.monotonic() - started, 3)

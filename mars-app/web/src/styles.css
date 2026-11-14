@@ -683,3 +683,10 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .code-input { font-family: 'IBM Plex Mono', monospace; tab-size: 4; }
 .command-examples { padding: 8px 16px; flex-wrap: wrap; }
 @media (max-width: 850px) { .readiness-item { grid-template-columns: 1fr auto; } .readiness-item .muted { grid-column: 1 / -1; } }
+
+.region-error { min-width: 0; margin: 12px; align-self: stretch; }
+.region-error > button { align-self: flex-start; }
+.command-examples { position: relative; z-index: 1; max-height: 28vh; overflow-y: auto; }
+.activity-object { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; display: inline-block; vertical-align: bottom; }
+
+.activity-explanation { display: block; line-height: 1.6; color: var(--text); }

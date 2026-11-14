@@ -34,7 +34,7 @@ export function TaskFrame({ id, children }: { id: string; children?: ReactNode }
     let alive = true;
     workbench.experiments().then((data) => alive && setRows(data.filter((row) => row.task_id === id)), () => {});
     return () => { alive = false; };
-  }, [id, task?.completed_steps.length]);
+  }, [id, task?.completed_steps?.length]);
   const steps = [...new Set([...(task?.completed_steps ?? []), ...(task?.current_step ? [task.current_step] : [])])];
   const selected = step || task?.current_step || steps.at(-1) || '';
   const shown = taskStepRows(rows, selected);

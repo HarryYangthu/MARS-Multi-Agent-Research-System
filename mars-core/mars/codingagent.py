@@ -408,7 +408,10 @@ class CodingAgentSession:
         started = time.monotonic()
         from mars.activity import Action, current
         path = next((p for p in self.log_path.parents if (p / 'contract.yaml').is_file()), current())
-        self.activity = Action(path, {'zh': '让编码 Agent 读取并修改代码', 'en': 'Asking the coding agent to read and modify code'}, inputs={'task': prompt, 'workdir': str(self.workdir)}, model=self.model, role='coder')
+        iteration_path = next((p for p in self.log_path.parents if p.name.startswith('i') and p.name[1:].isdigit() and p.parent.parent.name == 'step2'), None)
+        self.activity = Action(path, {'zh': '让编码 Agent 读取并修改代码', 'en': 'Asking the coding agent to read and modify code'}, inputs={'task': prompt, 'workdir': str(self.workdir)}, model=self.model, role='coder', tag='step2.implement',
+            family=iteration_path.parent.name if iteration_path else None,
+            iteration=int(iteration_path.name[1:]) if iteration_path else None, subject=iteration_path.parent.name if iteration_path else self.workdir.name)
         self.tool_names, self.tool_activities = {}, {}
         paused_at_start = self.paused_seconds()
         while not self.events.empty():

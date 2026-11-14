@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig } from '../api';
 import { PathPicker } from '../components/PathPicker';
 import { ErrorNote, OperationProgress } from '../components/ui';
-import { readLocal, useProjects, writeLocal } from '../projects';
+import { readLocal, useProjects, writeLocal, projectIdentity } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 
@@ -28,9 +28,9 @@ export function ProjectSwitch() {
     {(error || loadError) && <ErrorNote error={error || loadError} />}
     {busy && <OperationProgress title={path || t('打开项目')} stage="正在打开…" />}
     <div className="project-tiles">{projects.map((project) => <button type="button" key={project.id}
-      className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => select(project.id)}>
+      title={project.path} className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => select(project.id)}>
       <div className="section-head"><strong>{project.name}</strong>{project.id === current?.id && <span className="badge tone-info">{t('当前')}</span>}</div>
-      <span className="mono small muted">{project.path}</span>
+      <span className="mono small muted">{projectIdentity(project)}</span>
       <span className="small">{t(project.connected ? '已连接研究内核' : '项目文件与产物浏览')}</span>
     </button>)}</div>
     <div className="actions"><a className="button primary" href="#/projects/new">+ {t('新建项目')}</a>

@@ -108,7 +108,21 @@ class ProjectStore:
         return {"id": pid, "name": str(config.get("name") or root.name), "path": str(root),
                 "runs_dir": str(root / "runs"), "reports_dir": str(root / "reports"),
                 "preferred": str(root) == os.environ.get("MARS_DEFAULT_PROJECT"),
-                "connected": connected, "builtin": False, "demo": bool(config.get("demo")), "config": config}
+                "last_activity": self.last_activity(root), "connected": connected, "builtin": False, "demo": bool(config.get("demo")), "config": config}
+
+    @staticmethod
+    def last_activity(root: Path) -> float | None:
+        # Only small status/journal files are inspected; model output and datasets stay untouched.
+        paths = [root / '.mars/project.yaml', root / 'runs/director.jsonl', root / 'runs/mars.db']
+        paths.extend((root / 'runs').glob('*/events.jsonl'))
+        paths.extend((root / 'runs/jobs').glob('*/job.json'))
+        stamps = []
+        for path in paths:
+            try:
+                stamps.append(path.stat().st_mtime)
+            except OSError:
+                continue
+        return max(stamps, default=None)
 
     def register(self, path: str | Path) -> None:
         """Add an existing project folder (e.g. the installer's demo project) to the list once; never writes into it."""

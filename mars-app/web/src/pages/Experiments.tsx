@@ -1,3 +1,4 @@
+import { formatMetric } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
@@ -52,7 +53,7 @@ export function Experiments() {
     load(); const timer = setInterval(load, 5000);
     return () => { alive = false; clearInterval(timer); };
   }, []);
-  useEffect(() => { let alive = true; api.declaration().then((declaration) => { if (alive) { if ((declaration.datasets?.length ?? 0) > 6) setGroup('dataset_group'); setColumnLabels(declaration.columns ?? {}); if (declaration.metrics.primary) setY(`metrics.${declaration.metrics.primary}`); } }, () => {}); return () => { alive = false; }; }, []);
+  useEffect(() => { let alive = true; api.declaration().then((declaration) => { if (alive) { if ((declaration.datasets?.length ?? 0) > 6) setGroup('dataset_group'); setColumnLabels(declaration.columns ?? {}); if (declaration.metrics?.primary) setY(`metrics.${declaration.metrics?.primary}`); } }, () => {}); return () => { alive = false; }; }, []);
   useEffect(() => { writeLocal(`${key}.pinned`, pinned); }, [key, pinned]);
   useEffect(() => { writeLocal(`${key}.hidden`, hidden); }, [key, hidden]);
   useEffect(() => { setScroll(0); if (viewport.current) viewport.current.scrollTop = 0; }, [filters, group, sort, descending]);
@@ -62,7 +63,7 @@ export function Experiments() {
   const labels = Object.assign({}, columnLabels, ...experiments.map((row) => row.display?.columns ?? {}));
   const label = (key: string) => t(labels[key] ?? ({ created: '时间', seed: '种子', dataset: '数据集' } as Record<string, string>)[key] ?? key.split('.').at(-1)!.replaceAll('_', ' '));
   const byId = new Map(experiments.map((row) => [row.id, row]));
-  const cell = (id: string, column: string, value: unknown) => typeof value === 'boolean' || ['frontier', 'external_import'].includes(column) ? t(value === true || value === 'true' || value === 1 || value === '1' ? '是' : '否') : column === 'created' && typeof value === 'number' ? new Date(value * 1000).toLocaleString() : column === 'id' ? shortId(id) : t(byId.get(id)?.display?.cells[column] ?? formatNumber(value));
+  const cell = (id: string, column: string, value: unknown) => typeof value === 'boolean' || ['frontier', 'external_import'].includes(column) ? t(value === true || value === 'true' || value === 1 || value === '1' ? '是' : '否') : column === 'created' && typeof value === 'number' ? new Date(value * 1000).toLocaleString() : column === 'id' ? shortId(id) : t(typeof value === 'number' && column.startsWith('metrics.') ? formatMetric(value, label(column)) : byId.get(id)?.display?.cells?.[column] ?? formatNumber(value));
   const numeric = useMemo(() => numericColumns(rows).filter((c) => c.startsWith('metrics.') || c.startsWith('checks.') || c.startsWith('derived.')), [rows]);
   const hiddenColumns = hidden ?? columns.filter((c) => c.startsWith('details.') || c.startsWith('derived_provenance.') || ['artifact_dir', 'conditions', 'task_id', 'candidate_id'].includes(c));
   const visible = columns.filter((c) => !hiddenColumns.includes(c));

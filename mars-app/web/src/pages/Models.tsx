@@ -1,3 +1,4 @@
+import { formatNumber, formatDuration, formatPercent } from '../format';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ModelCheck, type ModelRole, type ModelsView, type ProbeResult } from '../api';
 import { ErrorNote } from '../components/ui';
@@ -52,7 +53,7 @@ function Probe({ label, result }: { label: string; result?: ProbeResult }) {
   const t = useT();
   if (!result) return null;
   return <tr><td>{label}</td><td className={result.ok ? 'tone-good-text' : 'tone-bad-text'}>{t(result.ok ? '可用' : '不可用')}</td>
-    <td className="small">{result.error ?? (result.seconds === undefined ? '' : `${result.seconds}s`)}</td></tr>;
+    <td className="small">{result.error ?? (result.seconds === undefined ? '' : formatDuration(result.seconds, t))}</td></tr>;
 }
 
 function CheckReport({ check }: { check: ModelCheck }) {
@@ -65,16 +66,16 @@ function CheckReport({ check }: { check: ModelCheck }) {
     <p className={check.passed ? 'tone-good-text' : 'tone-bad-text'}>{t(check.passed ? '角色调用验证通过' : '未通过')}</p>
     {report.error && <ErrorNote error={report.error} />}
     <table><tbody>
-      {Object.entries(report.probes ?? {}).map(([mode, probes]) => <Probe key={mode} label={t(mode === 'stream' ? '流式' : '非流式')} result={probes.text} />)}
-      {Object.entries(report.probes ?? {}).map(([mode, probes]) => <Probe key={`${mode}-json`} label={`${t(mode === 'stream' ? '流式' : '非流式')} · JSON`} result={probes.json} />)}
-      {Object.entries(report.probes ?? {}).map(([mode, probes]) => <Probe key={`${mode}-tools`} label={`${t(mode === 'stream' ? '流式' : '非流式')} · ${t('工具调用')}`} result={probes.tools} />)}
+      {Object.entries(report.probes ?? {}).map(([mode, probes]) => <Probe key={mode} label={t(mode === 'stream' ? '流式' : '非流式')} result={probes?.text} />)}
+      {Object.entries(report.probes ?? {}).map(([mode, probes]) => <Probe key={`${mode}-json`} label={`${t(mode === 'stream' ? '流式' : '非流式')} · JSON`} result={probes?.json} />)}
+      {Object.entries(report.probes ?? {}).map(([mode, probes]) => <Probe key={`${mode}-tools`} label={`${t(mode === 'stream' ? '流式' : '非流式')} · ${t('工具调用')}`} result={probes?.tools} />)}
     </tbody></table>
     {profile && <dl className="kv">
-      <dt>{t('上下文长度')}</dt><dd>{profile.context_length.toLocaleString()}</dd>
+      <dt>{t('上下文长度')}</dt><dd>{formatNumber(profile.context_length)}</dd>
       <dt>{t('JSON 成功')}</dt><dd>{profile.json_successes ?? 0}/5</dd>
-      <dt>{t('首字时间')}</dt><dd>{profile.first_token_s == null ? '—' : `${profile.first_token_s.toFixed(3)}s`}</dd>
-      <dt>{t('吞吐')}</dt><dd>{profile.tokens_per_second == null ? '—' : `${profile.tokens_per_second.toFixed(1)} token/s`}</dd>
-      <dt>{t('调用成功率')}</dt><dd>{((profile.call_success_rate ?? 0) * 100).toFixed(0)}%</dd>
+      <dt>{t('首字时间')}</dt><dd>{profile.first_token_s == null ? '—' : formatDuration(profile.first_token_s, t)}</dd>
+      <dt>{t('吞吐')}</dt><dd>{profile.tokens_per_second == null ? '—' : `${formatNumber(profile.tokens_per_second)} token/s`}</dd>
+      <dt>{t('调用成功率')}</dt><dd>{formatPercent(profile.call_success_rate == null ? null : profile.call_success_rate * 100)}</dd>
       <dt>{t('思考输出')}</dt><dd>{t(profile.thinking_output ? '有' : '无')}</dd>
     </dl>}
   </div>;
@@ -110,7 +111,7 @@ export function Models() {
   };
 
   useEffect(() => {
-    api.health().then((health) => setVersion(health.version ?? ''), () => {});
+    api.health().then((health) => setVersion(health?.version ?? ''), () => {});
     api.models().then(load, (e: Error) => setError(e.message));
     const timers = polls.current;
     return () => Object.values(timers).forEach((timer) => window.clearInterval(timer));

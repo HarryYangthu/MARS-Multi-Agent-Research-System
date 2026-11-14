@@ -548,7 +548,7 @@ class LLM:
                 except (ValueError, OSError):
                     sources = []
                 activity = Action(activity_directory(self.project_root, getattr(self, 'context_run', None)), activity_label(tag),
-                                  inputs=inputs, sources=sources, next_step=next_step(tag), purpose=getattr(getattr(self, 'context_run', None), 'contract', {}).get('objective') or getattr(self._local, 'context_request', {}).get('query', ''), secrets=[self._key(p) for p in self.providers.values()], role=current, model=self.roles[current]['model'], tag=tag,
+                                  inputs=inputs, subject=getattr(self._local, 'context_request', {}).get('subject') or getattr(self._local, 'context_request', {}).get('family'), family=getattr(self._local, 'context_request', {}).get('family'), iteration=getattr(self._local, 'context_request', {}).get('iteration'), sources=sources, next_step=next_step(tag), purpose=getattr(getattr(self, 'context_run', None), 'contract', {}).get('objective') or getattr(self._local, 'context_request', {}).get('query', ''), secrets=[self._key(p) for p in self.providers.values()], role=current, model=self.roles[current]['model'], tag=tag,
                                   transport='stream' if self.roles[current].get('stream') is True or self.profile(current).get('transport') == 'stream' else 'nonstream')
                 self._local.activity_delta = activity.delta
                 try:
@@ -564,6 +564,7 @@ class LLM:
                     raise
                 except Exception as error:
                     activity.finish(error=self._error(current, error))
+                    fallback_cause = self._error(current, error)
                     self._log({"ts": time.time(), "tag": tag, "role": current, "ok": False,
                                "model": self.roles[current]["model"], "error": self._error(current, error)})
                     if isinstance(error, ModelConfigurationError):
@@ -574,7 +575,7 @@ class LLM:
                 self._local.activity_delta = None
                 status = "degraded_completed" if current != role else "completed"
                 if current != role:
-                    self._event("model_fallback", role=role, fallback=current, completion_status="降级完成", tag=tag)
+                    self._event("model_fallback", role=role, fallback=current, completion_status="降级完成", tag=tag, details=locals().get("fallback_cause", "主模型未完成本次调用"), reason="主模型未完成本次调用", consequence="使用备用模型完成当前步骤")
                 elapsed = time.monotonic() - started
                 waited = self.waiting_seconds - waiting_at_start
                 self._log({"ts": time.time(), "tag": tag, "role": current, "requested_role": role,

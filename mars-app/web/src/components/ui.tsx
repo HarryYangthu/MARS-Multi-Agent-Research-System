@@ -1,3 +1,5 @@
+import { formatNumber } from '../format';
+import { publicText } from '../vocabulary';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Pair, RunAlert, RunState } from '../api';
 import { useT } from '../prefs';
@@ -76,7 +78,7 @@ const OUTCOME_LABEL: Record<string, string> = { ...ROUTE_LABEL, not_reached: '�
 
 /** A core event line with its status words (e.g. "结束：not_reached") in the researcher's terms. */
 export function eventText(message: string): string {
-  return message.replace(/([：:]\s*)([a-z_]+)\b/g, (whole, sep: string, word: string) => (OUTCOME_LABEL[word] ? sep + OUTCOME_LABEL[word] : whole));
+  return publicText(message).replace(/([：:]\s*)([a-z_]+)\b/g, (whole, sep: string, word: string) => (OUTCOME_LABEL[word] ? sep + OUTCOME_LABEL[word] : whole));
 }
 
 export function routeLabel(status: string): string {
@@ -93,8 +95,8 @@ export function scoreText(value: number | string | null | undefined): string {
   return typeof value === 'number' ? num(value) : value || '—';
 }
 
-export function num(value: number | null | undefined, digits = 4): string {
-  return typeof value === 'number' && Number.isFinite(value) ? Number(value.toPrecision(Math.max(1, digits))).toString() : '—';
+export function num(value: number | null | undefined, digits = 3): string {
+  return formatNumber(value, digits);
 }
 
 export function signed(value: number | null | undefined, digits = 3): string {
@@ -120,7 +122,7 @@ export function pair(value: Pair | undefined, digits = 2, sign = false): string 
 }
 
 export function errorText(error: string): string {
-  return error.replace(/^(?:[\w.]+(?:Error|Exception|Stopped|Unavailable):\s*)+/, '');
+  return publicText(error).replace(/^(?:[\w.]+(?:Error|Exception|Stopped|Unavailable):\s*)+/, '');
 }
 
 export function ErrorNote({ error }: { error: string }) {

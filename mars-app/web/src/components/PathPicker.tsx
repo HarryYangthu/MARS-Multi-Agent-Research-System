@@ -33,11 +33,11 @@ export function PathPicker({ initial = '', files = false, multiple = false, onPi
       </form>
       {error && <ErrorNote error={error} />}
       <div className="path-list">
-        {folder?.entries.map((entry) => <button type="button" key={entry.path} className={chosen === entry.path || selected.includes(entry.path) ? 'chosen' : ''}
+        {folder?.entries?.map((entry) => <button type="button" key={entry.path} className={chosen === entry.path || selected.includes(entry.path) ? 'chosen' : ''}
           onClick={() => entry.directory ? go(entry.path) : multiple ? setSelected((old) => old.includes(entry.path) ? old.filter((p) => p !== entry.path) : [...old, entry.path]) : setChosen(entry.path)}>
           <span aria-hidden="true">{entry.directory ? '▸' : '·'}</span>{entry.name}
         </button>)}
-        {folder?.entries.length === 0 && <p className="muted">{t('这个文件夹是空的')}</p>}
+        {folder?.entries?.length === 0 && <p className="muted">{t('这个文件夹是空的')}</p>}
       </div>
       {naming !== null && <form className="path-bar path-new" onSubmit={(e) => { e.preventDefault(); create(); }}>
         <input autoFocus aria-label={t('新文件夹名称')} placeholder={t('新文件夹名称')} value={naming} onChange={(e) => setNaming(e.target.value)}

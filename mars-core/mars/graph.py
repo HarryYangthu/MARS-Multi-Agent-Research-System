@@ -73,6 +73,7 @@ def node_contract(state, config, run):
 @guarded
 def node_step1(state, config, run):
     round_ = state.get("round", 0)
+    (run.run_dir / "step1" / f"r{round_}").mkdir(parents=True, exist_ok=True)
     run.event("graph", f"Step1 第 {round_} 轮开始")
     try:
         run.budget.check()

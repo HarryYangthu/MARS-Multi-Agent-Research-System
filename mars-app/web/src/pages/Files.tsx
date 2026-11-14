@@ -1,3 +1,4 @@
+import { formatNumber } from '../format';
 import { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -121,11 +122,11 @@ function ArtifactView({ item }: { item: Artifact }) {
     {preview?.format === 'structure' && <StructureView item={item} />}
     {preview?.format === 'markdown' && <div className="markdown artifact-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.text ?? ''}</ReactMarkdown></div>}
     {preview?.format === 'text' && <pre className="code-block artifact-text">{preview.text}</pre>}
-    {preview?.format === 'diff' && <div className="stack">{preview.diff?.files.map((file) => <details key={file.path} open><summary className="mono">{file.path}</summary><pre className="diff">{file.patch.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line || ' '}</span>)}</pre>{file.truncated && <span className="small muted">{t('预览已截断')}</span>}</details>)}</div>}
+    {preview?.format === 'diff' && <div className="stack">{preview.diff?.files?.map((file) => <details key={file.path} open><summary className="mono">{file.path}</summary><pre className="diff">{file.patch.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@@') ? 'hunk' : ''}>{line || ' '}</span>)}</pre>{file.truncated && <span className="small muted">{t('预览已截断')}</span>}</details>)}</div>}
     {preview?.format === 'download' && <div className="empty-state compact"><span className="artifact-glyph mono">{item.extension.slice(1).toUpperCase()}</span></div>}
     {preview?.truncated && <span className="small muted">{t('预览已截断')}</span>}
     <dl className="kv"><dt>{t('来自')}</dt><dd>{item.source || t('项目报告')}</dd><dt>{t('路径')}</dt><dd className="mono">{item.path}</dd>
-      <dt>{t('修改时间')}</dt><dd>{new Date(item.modified * 1000).toLocaleString()}</dd><dt>{t('文件大小')}</dt><dd>{item.size === null ? '—' : item.size < 1024 ? `${item.size} B` : `${(item.size / 1024).toFixed(1)} KB`}</dd></dl>
+      <dt>{t('修改时间')}</dt><dd>{new Date(item.modified * 1000).toLocaleString()}</dd><dt>{t('文件大小')}</dt><dd>{item.size === null ? '—' : item.size < 1024 ? `${item.size} B` : `${formatNumber(item.size / 1024)} KB`}</dd></dl>
     <div className="actions">{item.run_id && !item.relative_path.startsWith('runs/analysis/artifacts/') && <a className="button primary" href={link}>{t(taskArtifact ? '任务详情' : '在运行中查看')}</a>}
       <a className="button" href={api.artifactUrl(item.id, true)} download>{t('下载')}</a>
       {!item.virtual && <button type="button" onClick={reveal}>{t('在文件管理器中显示')}</button>}</div>

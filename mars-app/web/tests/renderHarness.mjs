@@ -8,14 +8,16 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { renderToStaticMarkup } from 'react-dom/server';
 const require = createRequire(import.meta.url);
-export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm } = {}) {
+export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], clipboard = { writeText: async () => {} } } = {}) {
   const cache = new Map(), states = [], deps = [], effects = [];
   let cursor = 0, rendering = false;
   const initial = (v) => typeof v === 'function' ? v() : v;
   const hooks = { ...React,
     useState(v) { if (!rendering) return [initial(v), () => {}]; const i = cursor++; if (!(i in states)) states[i] = initial(v);
       return [states[i], (value) => { states[i] = typeof value === 'function' ? value(states[i]) : value; }]; },
-    useRef(v) { return hooks.useState({ current: v })[0]; }, useMemo(fn) { return fn(); },
+    useRef(v) { return hooks.useState({ current: v })[0]; }, useMemo(fn, next) { if (!rendering) return fn(); const i = cursor++;
+      if (!deps[i] || !next || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; states[i] = fn(); }
+      return states[i]; },
     useCallback(fn, next) { if (!rendering) return fn; const i = cursor++;
       if (!deps[i] || !next || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; states[i] = fn; }
       return states[i]; },
@@ -25,6 +27,7 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
   };
   const load = (path) => {
     if (!existsSync(path)) path = existsSync(path + '.tsx') ? path + '.tsx' : path + '.ts';
+    if (path.endsWith('.json')) return { __esModule: true, default: JSON.parse(readFileSync(path, 'utf8')) };
     if (cache.has(path)) return cache.get(path);
     const exports = {}; cache.set(path, exports);
     const code = ts.transpileModule(readFileSync(path, 'utf8').replaceAll('import.meta.env.DEV', 'false'), { compilerOptions: {
@@ -34,7 +37,8 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
     vm.runInNewContext(code, { exports, require: (name) => {
       if (name === 'react') return hooks;
       if (/\/prefs$/.test(name)) return { useT: () => t, usePrefs: () => ({ lang, theme: 'light', setLang() {}, setTheme() {} }) };
-      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects: [], select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '' };
+      if (transport && /\/(api|workbench|commandClient)$/.test(name)) return load(resolve('src', name.split('/').at(-1) + '.ts'));
+      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, defaultParent: '', reload: async () => {}, select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '', projectIdentity: (p) => load(resolve('src/projects.tsx')).projectIdentity(p) };
       if (/\/api$/.test(name)) return { api: { jobs: async () => ({ tasks: [] }), ...api }, projectUrl: (s) => s, request: api.request ?? (async (path) => {
         if (path === '/api/dashboard') {
           const tasks = (await api.jobs?.())?.tasks ?? [];
@@ -63,12 +67,12 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
   const en = load(resolve('src/en.ts')).EN;
   const t = (key, params = {}) => {
     const value = typeof key === 'object' ? key[lang] : lang === 'en' ? en[key] ?? key : key;
-    return String(value).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '—');
+    return String(value ?? '—').replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '—');
   };
   function loadEnv() {
     const storage = { getItem: () => null, setItem() {} };
     const win = { location: { hash: '' }, localStorage: storage, innerWidth: 1600, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
-    return { window: win, location: win.location, localStorage: storage, innerWidth: 1600, navigator: { clipboard: { writeText: async () => {} } },
+    return { fetch: transport, Headers, window: win, location: win.location, localStorage: storage, innerWidth: 1600, navigator: { clipboard },
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
       setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, URLSearchParams, EventSource: class { close() {} },
       console, document: { documentElement: { lang } } };

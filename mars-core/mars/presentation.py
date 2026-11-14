@@ -8,6 +8,23 @@ from pathlib import Path
 from mars.objectives import numeric
 
 
+VOCABULARY = json.loads(Path(__file__).with_name('vocabulary.json').read_text(encoding='utf-8'))
+INTERNAL_TERMS = {alias: entry for entry in VOCABULARY['stages'].values() for alias in entry['aliases']}
+TERM_PATTERN = re.compile(r'(?<![A-Za-z0-9_/.])(?:' + '|'.join(map(re.escape, sorted(INTERNAL_TERMS, key=len, reverse=True))) + r')(?![A-Za-z0-9_/])', re.I)
+
+
+def public_text(text: str, lang='zh') -> str:
+    # Citation targets and URLs must continue to point to the original evidence.
+    return ''.join(part if index % 2 else TERM_PATTERN.sub(
+        lambda match: INTERNAL_TERMS.get(match[0], INTERNAL_TERMS.get(match[0].lower(), {})).get(lang, match[0]), part)
+        for index, part in enumerate(re.split(r'(\]\([^)]*\)|https?://[^\s<>]+)', str(text or ''))))
+
+
+def internal_names(text: str) -> list[str]:
+    visible = re.sub(r'\]\([^)]*\)|https?://[^\s<>]+', '', text)
+    return [match[0] for match in TERM_PATTERN.finditer(visible)]
+
+
 def read(root: Path, name: str) -> dict:
     path = root / name
     if not path.resolve().is_relative_to(root.resolve()):
@@ -19,7 +36,7 @@ def read(root: Path, name: str) -> dict:
 
 
 def number(value) -> str:
-    return f"{value:.4g}" if numeric(value) else "—"
+    return (f"{int(value):,}" if float(value).is_integer() else format(float(f"{value:.3g}"), ",.15g")) if numeric(value) else "—"
 
 
 def candidate_label(candidate: dict) -> str:

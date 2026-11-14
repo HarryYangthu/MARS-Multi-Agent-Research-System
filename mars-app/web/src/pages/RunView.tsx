@@ -1,3 +1,7 @@
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { normalizeRun, normalizeRound } from '../payload';
+import { stageLabel, stageStatus, publicText } from '../vocabulary';
+import { formatDuration } from '../format';
 import { ActivityStream } from '../components/ActivityStream';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -52,7 +56,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
 
   const refresh = useCallback(() => {
     const version = ++requestVersion.current;
-    api.run(id).then((r) => { if (version === requestVersion.current) { setRun(r); setError(''); } }, (e: Error) => { if (version === requestVersion.current) setError(e.message); });
+    api.run(id).then((r) => { if (version === requestVersion.current) { setRun(normalizeRun(r)); setError(''); } }, (e: Error) => { if (version === requestVersion.current) setError(e.message); });
   }, [id]);
 
   useEffect(() => {
@@ -150,7 +154,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       </div>
       {error && <ErrorNote error={error} />}
       <AlertList alerts={run.alerts} />
-      {run.kind !== 'implement' && <ResearchPanel run={run} refresh={refresh} />}
+      {run.kind !== 'implement' && <ErrorBoundary resetKey={id}><ResearchPanel run={run} refresh={refresh} /></ErrorBoundary>}
       <div className="tabs" role="tablist">
         {TABS.filter(([key]) => key !== 'followups' || Boolean(run.followups?.length)).map(([key, label]) => (
           <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'tab active' : 'tab'} onClick={() => setTab(key)}>
@@ -158,6 +162,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
           </button>
         ))}
       </div>
+      <ErrorBoundary resetKey={`${id}:${tab}`}>
       {tab === 'progress' && (
         <Progress run={run} goal={goal} focus={focus} setFocus={setFocus} route={route} it={it} viewerTab={viewerTab} stage={stage} pick={pick} onProposal={setProposalRound} onRefresh={refresh} />
       )}
@@ -169,6 +174,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       {tab === 'report' && <Report id={id} available={run.has_report} />}
       {tab === 'contract' && <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>}
       {tab === 'log' && <Log id={id} />}
+      </ErrorBoundary>
     </div>
   );
 
@@ -177,7 +183,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
     <div className="workbench" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${viewer.width}px` }}>
       {main}
       <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
-      <section className="viewer" aria-label={t('查看器')}>
+      <section className="viewer" aria-label={t('查看器')}><ErrorBoundary resetKey={`${id}:${viewerTab}:${focus?.route}:${focus?.iteration}`}>
         <div className="tabs" role="tablist">
           {VIEWER_TABS.map(([key, label]) => (
             <button key={key} role="tab" aria-selected={viewerTab === key} className={viewerTab === key ? 'tab active' : 'tab'} onClick={() => setViewerTab(key)}>
@@ -200,7 +206,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
             </>
           )}
         </div>
-      </section>
+      </ErrorBoundary></section>
     </div>
   );
 }
@@ -227,7 +233,8 @@ function Progress(props: {
   return (
     <div className="stack">
       <RunFlow run={run} />
-      <ActivityStream objectId={run.id} active={run.state === 'running'} onStop={() => api.researchControl(run.id, { action: 'stop' }).then(props.onRefresh)} onRetry={() => api.stop(run.id).then(() => api.resume(run.id)).then(props.onRefresh)} />
+      <ErrorBoundary resetKey={run.id}><ActivityStream objectId={run.id} active={run.state === 'running'} onStop={() => api.researchControl(run.id, { action: 'stop' }).then(props.onRefresh)} onRetry={() => api.stop(run.id).then(() => api.resume(run.id)).then(props.onRefresh)} /></ErrorBoundary>
+      {run.routes.filter((route) => route.running_iteration && !route.iterations.some((it) => it.iteration === route.running_iteration)).map((route) => <section className="card stack" key={route.id}><strong>{route.id} · {t('第 {k} 轮', { k: route.running_iteration! })}</strong><div className="actions">{ORDER.map((key) => <span className="tag" key={key}>{t(stageLabel(key === 'implementation' ? 'implement' : key === 'decision' ? 'decide' : key))} · {t(stageStatus(route.step_status?.[key]))}</span>)}</div></section>)}
       {run.routes.length > 0 && !run.result_level && <Narrative run={run} goal={goal} />}
       {run.routes.length > 0 && (
         <section className="stack" style={{ gap: 8 }}>
@@ -238,7 +245,7 @@ function Progress(props: {
                 onClick={() => setFocus({ route: r.id, iteration: r.recommended_iteration ?? r.iterations[r.iterations.length - 1]?.iteration ?? 0 })}
                 title={r.title}>
                 <span className="mono">{r.id}</span>
-                <span className="route-name">{r.title.split(/[：:]/)[0]}</span>
+                <span className="route-name">{(r.title ?? '').split(/[：:]/)[0]}</span>
                 <span className="muted">{t(routeLabel(r.status))}</span>
                 {r.running_iteration && <span className="muted">· {t('第 {k} 轮进行中', { k: r.running_iteration })}</span>}
               </button>
@@ -296,7 +303,7 @@ function Narrative({ run, goal }: { run: RunDetail; goal: Focus | null }) {
     <div><dt>{t('轮')}</dt><dd>{run.routes.reduce((sum, item) => sum + item.iterations.length, 0)}</dd></div>
     {route && iteration && <><div><dt>{t('候选')}</dt><dd>{route.id} · {iteration.iteration}</dd></div>
       <div><dt>{t('检查')}</dt><dd>{iteration.check_gates?.gates?.length ? t(failedChecks(iteration.check_gates).length ? '未通过' : '通过') : '—'}</dd></div>
-      <div><dt>{t('相对基线')}</dt><dd>{pair(reachedVerify(iteration) ? verifyGap(iteration) : iteration.screen_gap, 4, true)}</dd></div></>}
+      <div><dt>{t('相对基线')}</dt><dd>{pair(reachedVerify(iteration) ? verifyGap(iteration) : iteration.screen_gap, 3, true)}</dd></div></>}
   </dl></section>;
 }
 
@@ -331,10 +338,10 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>, m
     meta: '', mark: failedAt('prequick') || pq.passed === false ? 'bad' : pqRan ? 'good' : 'none',
   });
   const screened = Object.keys(it.screen ?? {}).length > 0;
-  const margin = (d: string) => num(it.screen?.[d]?.margin, 4);
+  const margin = (d: string) => num(it.screen?.[d]?.margin, 3);
   list.push({
     key: 'screen', name: t('筛选'), tab: 'eval', stage: 'screen', skipped: !screened,
-    detail: screened ? t('主指标差于基线 {a}', { a: pair(it.screen_gap, 4, true) }) : t('未进行'),
+    detail: screened ? t('主指标差于基线 {a}', { a: pair(it.screen_gap, 3, true) }) : t('未进行'),
     meta: screened ? t('门槛 {a}', { a: Object.keys(it.screen).map(margin).join(' / ') }) : '',
     mark: !screened ? 'none' : it.screen_passed ? 'good' : 'bad',
   });
@@ -342,7 +349,7 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>, m
   list.push({
     key: 'verify', name: t('完整验收'), tab: 'eval', stage: 'verify', skipped: !verified && !(it.screen_passed && running),
     detail: verified
-      ? t('门槛指标最多差于基线 {a}', { a: pair(verifyGap(it), 4, true) })
+      ? t('门槛指标最多差于基线 {a}', { a: pair(verifyGap(it), 3, true) })
       : it.screen_passed && running ? t('进行中') : t('未进行'),
     meta: verified ? (it.result_level ? t(({ expected: '达到期望', acceptable: '落在可接受范围', not_reached: '未达到' })[it.result_level]) : it.verify_passed ? t('通过') : t('未通过')) : '',
     mark: verified ? (it.result_level === 'acceptable' ? 'info' : it.verify_passed ? 'good' : 'bad') : it.screen_passed && running ? 'info' : 'none',
@@ -353,7 +360,11 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>, m
     detail: it.decision_error ? t('决策调用失败') : verdict ? (it.next_change ? `${verdict}：${it.next_change}` : verdict) : t('未进行'),
     meta: '', mark: it.decision_error || it.verdict === 'refuted' || it.verdict === 'stop' ? 'bad' : it.verdict === 'promote' ? 'good' : verdict ? 'info' : 'none',
   });
-  return list.map((s) => ({ ...s, glyph: glyph[s.mark] }));
+  return list.map((s) => {
+    const state = it.step_status?.[s.key];
+    if (state) return { ...s, detail: state === 'completed' ? `${t('完成')} · ${s.detail}` : t(stageStatus(state)), skipped: state === 'skipped', mark: state === 'running' ? 'info' as const : state === 'completed' ? s.mark : 'none' as const, glyph: state === 'running' ? '◌' : state === 'completed' ? glyph[s.mark] : '·' };
+    return { ...s, glyph: glyph[s.mark] };
+  });
 }
 
 function StepLog({ run, route, it, viewerTab, stage, pick }: {
@@ -399,7 +410,7 @@ function RouteTable({ route, onPick }: { route: Route; onPick: (k: number) => vo
       </div>
       <p className="muted small">
         {route.running_iteration ? t('第 {k} 轮进行中', { k: route.running_iteration }) : t('共 {n} 轮', { n: route.iterations.length })}
-        {route.best && ` · ${t('最好一轮筛选主指标平均差于基线 {s}（第 {k} 轮）', { s: num(route.best.score, 4), k: route.best.iteration })}`}
+        {route.best && ` · ${t('最好一轮筛选主指标平均差于基线 {s}（第 {k} 轮）', { s: num(route.best.score, 3), k: route.best.iteration })}`}
       </p>
       {route.iterations.length > 0 && (
         <div className="table-wrap">
@@ -418,7 +429,7 @@ function RouteTable({ route, onPick }: { route: Route; onPick: (k: number) => vo
                   <td>{it.stopped_at ? t(STAGE_LABEL[it.stopped_at] ?? it.stopped_at) : ''}</td>
                   <td>{it.check_gates?.gates?.length ? (failedChecks(it.check_gates).length ? t('未通过') : t('通过')) : '—'}</td>
                   <td>{it.prequick?.passed === true ? t('通过') : it.prequick?.passed === false ? t('未通过') : '—'}</td>
-                  <td className="num">{pair(it.screen_gap, 4, true)}</td>
+                  <td className="num">{pair(it.screen_gap, 3, true)}</td>
                   <td>{it.verify_passed === true ? t('通过') : it.verify_passed === false ? t('未通过') : '—'}</td>
                   <td>{it.decision_error ? <span className="tone-bad-text">{t('决策调用失败')}</span> : it.verdict ? t(VERDICT[it.verdict] ?? it.verdict) : '—'}</td>
                 </tr>
@@ -455,11 +466,8 @@ function ImplementationCard({ run }: { run: RunDetail }) {
   );
 }
 
-const STEP1_LABEL: Record<string, string> = {
-  analysis: '问题分析', sources: '检索', cards: '证据卡', proposals: '提案', critiques: '质询', debate: '答辩修订', ranking: '评审排序', handoff: '交接包',
-};
 
-function StageOutput({ runId, round, stage, label }: { runId: string; round: string; stage: string; label: string }) {
+function StageOutput({ runId, round, stage, label }: { runId: string; round: string; stage: string; label: import('../prefs').Label }) {
   const t = useT();
   const [value, setValue] = useState<unknown>(null);
   const [error, setError] = useState('');
@@ -467,6 +475,7 @@ function StageOutput({ runId, round, stage, label }: { runId: string; round: str
 }
 
 export function Step1Card({ runId, round, open }: { runId: string; round: Step1Round; open: boolean }) {
+  round = normalizeRound(round);
   const t = useT();
   return (
     <details className="card" open={open}>
@@ -475,7 +484,7 @@ export function Step1Card({ runId, round, open }: { runId: string; round: Step1R
         {round.handoff.length > 0 && ` · ${t('交接 {ids}', { ids: round.handoff.join('、') })}`}
       </summary>
       <ol className="stages">
-        {round.stages.map((s) => <li key={s.key} className={s.done ? 'done' : ''}>{s.done ? <StageOutput runId={runId} round={round.round} stage={s.key} label={STEP1_LABEL[s.key] ?? s.label} /> : <span>{t(STEP1_LABEL[s.key] ?? s.label)} · {t(s.status === 'running' ? '进行中' : '未开始')}</span>}</li>)}
+        {round.stages.map((s) => <li key={s.key} className={s.done ? 'done' : ''}>{s.done ? <><StageOutput runId={runId} round={round.round} stage={s.key} label={stageLabel(s.key)} />{s.status && s.status !== 'completed' && <span> · {t(stageStatus(s.status))}</span>}</> : <span>{t(stageLabel(s.key))} · {t(stageStatus(s.status))}</span>}</li>)}
       </ol>
       {round.stages.some((s) => s.key === 'cards' && s.done) && <p className="muted">{t('证据卡 {v}/{n} 原文引用核验通过 · 方向 {d} 个', { v: round.cards.verified, n: round.cards.total, d: round.directions.length })}</p>}
       {round.ranking.length > 0 && (
@@ -616,11 +625,11 @@ function CodingView({ runId, route, it }: { runId: string; route: string; it: It
   const { data, error } = useFetch<CodingSummary>(() => api.coding(runId, route, it.iteration), [runId, route, it.iteration]);
   if (error) return <ErrorNote error={error} />;
   if (!data) return <p className="viewer-empty">{t('正在读取…')}</p>;
-  const minutes = data.started && data.ended ? Math.round((data.ended - data.started) / 60) : null;
+  const duration = data.started && data.ended ? formatDuration(data.ended - data.started, t) : '—';
   return (
     <>
       <dl className="kv">
-        <dt>{t('用时')}</dt><dd>{minutes === null ? '—' : t('{m} 分钟', { m: minutes })}</dd>
+        <dt>{t('用时')}</dt><dd>{duration}</dd>
         <dt>{t('修复回合')}</dt><dd>{data.turns.length}</dd>
         <dt>{t('工具调用')}</dt><dd>{Object.entries(data.tools).map(([k, n]) => `${k} ${n}`).join(' · ') || '—'}</dd>
         <dt>{t('工具出错')}</dt><dd>{data.tool_errors}</dd>
@@ -635,7 +644,7 @@ function CodingView({ runId, route, it }: { runId: string; route: string; it: It
               <strong>{t('第 {n} 回合', { n: turn.turn + 1 })}</strong>
               <span className="chips">
                 <span className={`badge tone-${tone}`}>{t(label)}</span>
-                <span className="muted small">{turn.seconds ? t('{m} 分钟', { m: Math.round(turn.seconds / 60) }) : ''}</span>
+                <span className="muted small">{turn.seconds == null ? '' : formatDuration(turn.seconds, t)}</span>
               </span>
             </div>
             {turn.violations && turn.violations.length > 0 && <p className="tone-bad-text small">{t('越界：{v}', { v: turn.violations.join('；') })}</p>}
@@ -743,7 +752,7 @@ function Events({ events }: { events: EventItem[] }) {
       {sorted.map((e) => (
         <div key={e.index} className="event-row">
           <span className="mono muted">{e.ts}</span>
-          <span className="badge tone-muted">{e.stage}</span>
+          <span className="badge tone-muted">{publicText(e.stage)}</span>
           <span>{eventText(e.message)}</span>
         </div>
       ))}

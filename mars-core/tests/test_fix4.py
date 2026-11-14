@@ -88,7 +88,7 @@ def test_historical_frontier_uses_confirmation_medians_without_relabelling_delta
     assert row['value'] == .01234567 and row['baseline'] == .5 and row['expected'] == .4
     assert row['acceptable'] is None and row['change_percent'] == pytest.approx(-97.530866)
     assert view['frontier'][0]['display']['constraints'][0]['label'] == '规模'
-    assert '0.01235' in view['result_summary'] and '↓98%' in view['result_summary']
+    assert '0.0123' in view['result_summary'] and '↓98%' in view['result_summary']
     assert summary['frontier'][0]['details']['gates'][0]['values'] == [-.48765433]
 
 
@@ -97,7 +97,7 @@ def test_report_dataset_columns_measured_values_and_no_empty_closest_table(tmp_p
     run = SimpleNamespace(run_dir=tmp_path, contract={'title': 'Measured research'}, kernel=SimpleNamespace(cfg=cfg, metrics=cfg['metrics']),
                           has=lambda name: (tmp_path / name).is_file(), load=lambda name: json.loads((tmp_path / name).read_text()), path=lambda name: tmp_path / name)
     text = write_report(run, [], 'expected').read_text()
-    assert '误差 (set-a)' in text and '0.01235（↓98%）' in text and '规模 4 ≤ 4' in text
+    assert '误差 (set-a)' in text and '0.0123（↓98%）' in text and '规模 4 ≤ 4' in text
     assert '最接近硬约束的候选' not in text and '-0.48765433' not in text
 
 

@@ -57,3 +57,8 @@ export function useProjects() {
 
 export interface Visit { id: string; route?: string; iteration?: number; viewer?: string; viewedAt: string; events: number }
 export function visitKey(pid: string) { return `mars.visit.${pid}`; }
+
+export function projectIdentity(project: Pick<Project, 'path' | 'last_activity'>): string {
+  const folder = (project.path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || '—';
+  return `${folder} · ${project.last_activity ? new Date(project.last_activity * 1000).toLocaleString() : '—'}`;
+}

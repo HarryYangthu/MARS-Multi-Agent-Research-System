@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { build } from 'esbuild';
 async function moduleFrom(name) {
-  const source = await readFile(new URL(`../src/${name}.ts`, import.meta.url), 'utf8');
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const compiled = await build({ entryPoints: [`src/${name}.ts`], bundle: true, write: false, format: 'esm', platform: 'node' });
+  const code = compiled.outputFiles[0].text;
   return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 }
 const tables = await moduleFrom('experimentTable');

@@ -1,3 +1,5 @@
+import { normalizeChart } from './payload';
+import { formatNumber } from './format';
 import type { ChartData } from './workbench';
 
 function logCoordinates(values: unknown[], enabled: boolean) {
@@ -15,7 +17,8 @@ function logCoordinates(values: unknown[], enabled: boolean) {
 
 /** Presentation only. Analyses, statistics and box quantiles come from the kernel. */
 export function chartOptions(data: ChartData, text: (key: string) => string = (x) => x): Record<string, unknown> {
-  const numeric = (value: unknown) => typeof value === 'number' ? Number(value.toPrecision(4)).toString() : String(value ?? '—');
+  data = normalizeChart(data);
+  const numeric = (value: unknown) => formatNumber(value);
   const base = {
     animation: false, backgroundColor: 'transparent', aria: { enabled: true },
     tooltip: { trigger: 'item', confine: true, renderMode: 'richText', valueFormatter: numeric },
@@ -29,6 +32,7 @@ export function chartOptions(data: ChartData, text: (key: string) => string = (x
       itemStyle: { color: node.frontier ? '#139c70' : '#5986c9' } })), links: data.links }] };
   if (data.type === 'heatmap') {
     const series = data.series[0];
+    if (!series) return base;
     return { ...base, xAxis: { type: 'category', data: series.x, axisLabel: { rotate: 30 } }, yAxis: { type: 'category', data: series.y },
       visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', left: 'center', bottom: 0, inRange: { color: ['#4575b4', '#fafafa', '#d73027'] } },
       series: [{ type: 'heatmap', data: series.z?.flatMap((row, j) => row.map((value, i) => [i, j, value]).filter((cell) => cell[2] != null)), label: { show: true } }] };

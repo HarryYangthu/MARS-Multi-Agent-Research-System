@@ -116,21 +116,42 @@ def _proposal_items(round_dir: Path) -> list[dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
+def activity_stages(events, *, round_name=None, latest_round=None, family=None, iteration=None):
+    aliases = {'analyze': 'analysis', 'search': 'sources', 'search_papers': 'sources', 'screen': 'sources' if round_name else 'screen',
+               'fetch': 'cards', 'card': 'cards', 'propose': 'proposals', 'critique': 'critiques', 'revise': 'debate',
+               'replace': 'debate', 'judge': 'ranking', 'implement': 'implementation', 'decide': 'decision'}
+    latest, grouped = {}, {}
+    for index, event in enumerate(events):
+        latest[event.get('activity_id') or f'event-{index}'] = event
+    for event in latest.values():
+        tag = str(event.get('tag') or event.get('step') or '')
+        if round_name and (not tag.startswith(('step1.', 'tool.search_papers')) or event.get('round', latest_round) != round_name):
+            continue
+        if family and (event.get('family') or event.get('route')) != family:
+            continue
+        if iteration is not None and event.get('iteration') != iteration:
+            continue
+        key = tag.split('.')[1] if '.' in tag else ''
+        key = aliases.get(key, key)
+        state = event.get('status')
+        if state in {'running', 'completed', 'degraded', 'skipped', 'unmodified', 'unrevised', 'failed', 'interrupted'}:
+            grouped.setdefault(key, []).append('degraded' if state in {'unmodified', 'unrevised'} else state)
+    priority = ['running', 'degraded', 'skipped', 'completed', 'interrupted', 'failed']
+    return {key: next(status for status in priority if status in statuses) for key, statuses in grouped.items()}
+
+
 def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]:
     rounds = []
-    latest = {}
-    for event in events:
-        if event.get('activity_id'):
-            latest[event['activity_id']] = event
-    active = {event.get('tag', '').split('.')[1] for event in latest.values()
-              if event.get('status') == 'running' and event.get('tag', '').startswith('step1.')}
-    aliases = {'analyze': 'analysis', 'screen': 'sources', 'card': 'cards', 'propose': 'proposals',
-               'critique': 'critiques', 'revise': 'debate', 'judge': 'ranking'}
-    active = {aliases.get(name, name) for name in active}
-    for directory in _round_dirs(run_dir):
+    directories = _round_dirs(run_dir)
+    if not directories and any(str(e.get('tag', e.get('step', ''))).startswith('step1.') for e in events):
+        directories = [run_dir / 'step1/r0']
+    for directory in directories:
+        states = activity_stages(events, round_name=directory.name, latest_round=directories[-1].name)
         stages = [{"key": key, "label": label, "done": (directory / f"{key}.json").exists()} for key, label in STEP1_STAGES]
         for stage in stages:
-            stage['status'] = 'completed' if stage['done'] else 'running' if stage['key'] in active else 'not_started'
+            stage['status'] = states.get(stage['key'], 'completed' if stage['done'] else 'not_started')
+            if stage['done'] and stage['status'] in {'failed', 'interrupted'}:
+                stage['status'] = 'completed'
         ranking = _json(directory / "ranking.json", []) or []
         proposals = {item.get("proposal", {}).get("id"): item.get("proposal", {}) for item in _proposal_items(directory)}
         handoff = [p.get("id") for p in _json(directory / "handoff.json", []) or []]
@@ -391,7 +412,8 @@ def routes(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         found.append({"id": rid, "title": (route_final.get("proposal") or {}).get("title") or _title_from_handoff(run_dir, rid),
                       "status": route_final.get("status") or status.get(rid, "active"),
                       "running_iteration": in_progress.get(rid), "best": route_final.get("best"),
-                      "iterations": records})
+                      "iterations": [{**record, 'step_status': activity_stages(events, family=rid, iteration=record['iteration'])} for record in records],
+                      'step_status': activity_stages(events, family=rid, iteration=in_progress.get(rid)) if rid in in_progress else {}})
     return found
 
 
@@ -430,7 +452,7 @@ def plot_file(run_dir: Path, route_id: str, iteration: int | None, name: str) ->
 
 def _routes_for_state(run_dir: Path, events: list[dict[str, Any]], state: str) -> list[dict[str, Any]]:
     """An 'active' route of a run whose process is gone is not evolving: show it as interrupted."""
-    found = routes(run_dir, events)
+    found = routes(run_dir, events if state == "running" else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events])
     if state != "running":
         for route in found:
             if route["status"] == "active":
@@ -474,7 +496,7 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
             route["status"] = "paused" if paused else "active"
         selected = recommended_iteration([route], spec)
         route["recommended_iteration"] = selected["iteration"] if selected else None
-    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir, events), "routes": found,
+    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir, events if head["state"] == "running" else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events]), "routes": found,
             "recommended": recommended_iteration(found, spec),
             "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
             "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,

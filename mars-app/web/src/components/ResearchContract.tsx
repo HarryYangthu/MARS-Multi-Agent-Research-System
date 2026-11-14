@@ -1,3 +1,4 @@
+import { normalizeContract } from '../payload';
 import { DatasetPicker } from './Datasets';
 import { useEffect, useRef, useState } from 'react';
 import { api, openStartedRun, type ResearchContract } from '../api';
@@ -74,6 +75,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
   const [datasets, setDatasets] = useState<string[]>([]);
   useEffect(() => { api.declaration().then((value) => setDatasets(value.datasets), () => {}); }, []);
   const patch = (value: Partial<ResearchContract>) => onChange({ ...contract, ...value });
+  contract = normalizeContract(contract);
   const gates = contract.targets.gates;
   const updateGate = (i: number, value: Partial<ResearchContract['targets']['gates'][number]>) => patch({ targets: { ...contract.targets, gates: gates.map((g, n) => n === i ? { ...g, ...value } : g) } });
   const checks = contract.targets.checks ?? [];

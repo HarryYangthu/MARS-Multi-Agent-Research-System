@@ -43,9 +43,9 @@ def detail(run, error) -> str:
     return run.llm._error("strong", error) if hasattr(run.llm, "_error") else f"{type(error).__name__}: {error}"
 
 
-def degraded(run, tag, error, action) -> None:
+def degraded(run, tag, error, action, subject=None) -> None:
     from mars.control import edit
-    item = {"step": tag, "status": "degraded", "reason": action, "details": detail(run, error)}
+    item = {"step": tag, "status": "degraded", "reason": action, "details": detail(run, error), "subject": subject, "retries": getattr(error, "mars_retries", 0)}
     with edit(run.run_dir, "degradations.json") as data:
         data[tag] = item
     run.event("recovery", action, **item)
@@ -63,6 +63,7 @@ def attempt(run, tag, call):
             except Exception as error:
                 remaining = run.llm._local.recovery_deadline - time.monotonic()
                 if not transient(error) or index >= config["step_retries"] or remaining <= 0:
+                    error.mars_retries = index
                     raise
                 run.event("recovery", "短暂故障，正在重试当前步骤", step=tag, attempt=index + 1, details=detail(run, error))
                 delay = min(remaining, float(config["retry_backoff_seconds"]) * 2 ** index, 30)
@@ -74,12 +75,12 @@ def attempt(run, tag, call):
         run.llm._local.recovery_deadline = previous
 
 
-def optional(run, tag, call, fallback, reason):
+def optional(run, tag, call, fallback, reason, *, subject=None):
     from mars.control import StageBudgetExhausted
     try:
         return attempt(run, tag, call)
     except (RuntimeError, ValueError, OSError) as error:
         if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
             raise
-        degraded(run, tag, error, reason)
+        degraded(run, tag, error, reason, subject=subject)
         return fallback()

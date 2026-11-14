@@ -1,3 +1,5 @@
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { normalizeRun } from '../payload';
 import { TaskBadge } from '../components/TaskBadge';
 import { useEffect, useState } from 'react';
 import { api, type Approval, type ApprovalCandidate, type RunDetail } from '../api';
@@ -10,6 +12,7 @@ import { ResearchPanel } from '../components/ResearchPanel';
 import { Step1StoryView, type Step1Story } from '../components/EvolutionStory';
 
 export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { run: RunDetail; onDone: () => void; round?: string; sidebarWidth?: number }) {
+  run = normalizeRun(run);
   const confirm = useConfirm();
   const t = useT();
   const { current } = useProjects();
@@ -56,7 +59,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
       <a className="back-link" href="#/">← {t('返回首页')}</a>
       <div className="wb-meta"><strong className="mono">{run.id}</strong><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}</div>
       <h1 className="wb-title">{run.title}</h1>
-      {!round && <ResearchPanel run={run} refresh={onDone} />}
+      {!round && <ErrorBoundary resetKey={run.id}><ResearchPanel run={run} refresh={onDone} /></ErrorBoundary>}
       {error && <ErrorNote error={error} />}
       {pending && <div className="note note-warn"><strong>{t('等你确认')}</strong></div>}
       <RunFlow run={run} />
@@ -88,11 +91,11 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
     <aside className="viewer" aria-label={t('提案查看器')}><div className="tabs" role="tablist">
       <button type="button" role="tab" aria-selected={tab === 'detail'} className={`tab${tab === 'detail' ? ' active' : ''}`} onClick={() => setTab('detail')}>{t('方案详情')}</button>
       <button type="button" role="tab" aria-selected={tab === 'compare'} className={`tab${tab === 'compare' ? ' active' : ''}`} onClick={() => setTab('compare')}>{t('并排比较')} ({picked.length})</button>
-    </div><div className="viewer-body">{tab === 'detail' && candidate && <CandidateDetail candidate={candidate} />}
+    </div><div className="viewer-body"><ErrorBoundary resetKey={`${view}:${tab}`}>{tab === 'detail' && candidate && <CandidateDetail candidate={candidate} />}
       {tab === 'compare' && (picked.length ? <div className="table-wrap compare-table"><table><thead><tr><th>{t('比较项')}</th>{picked.map((c) => <th key={c.id}>{c.id}<div>{c.title}</div></th>)}</tr></thead><tbody>
         {['评分', '资源估计', '质询', '预检', '机制', '否定条件'].map((label) => <tr key={label}><th>{t(label)}</th>{picked.map((c) => <td key={c.id}>{label === '评分' ? scoreText(c.score) : label === '资源估计' ? c.resource_estimate : label === '质询' ? t('致命 {f} · 重要 {m}', { f: c.critiques.fatal, m: c.critiques.major }) : label === '预检' ? c.precheck.join('；') || t('通过') : label === '机制' ? c.mechanism_hypothesis || c.one_sentence : c.falsification}</td>)}</tr>)}
       </tbody></table></div> : <p className="viewer-empty">{t('未选择方案')}</p>)}
-    </div></aside>
+    </ErrorBoundary></div></aside>
   </div>;
 }
 

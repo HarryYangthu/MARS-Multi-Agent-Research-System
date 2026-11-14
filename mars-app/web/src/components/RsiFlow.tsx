@@ -1,3 +1,4 @@
+import { normalizeRun } from '../payload';
 import type { RunDetail } from '../api';
 import { useT } from '../prefs';
 
@@ -10,6 +11,7 @@ const APPROVAL: Record<'rsi' | 'refine', number> = { rsi: 4, refine: 3 };
 
 /** Which step a run is on, from the core's phase and the Step1 artifacts written so far. */
 export function currentStep(run: RunDetail): { kind: 'rsi' | 'refine'; index: number; finished: boolean } {
+  run = normalizeRun(run);
   const kind = run.kind === 'refine' ? 'refine' : 'rsi';
   if (run.phase === 'finished') return { kind, index: FLOWS[kind].length, finished: true };
   if (run.pending_node) {
@@ -54,7 +56,7 @@ export function RsiFlow({ kind, current, active = false, humanApproval = true }:
 export function RunFlow({ run }: { run: RunDetail }) {
   const t = useT();
   const { kind, index, finished } = currentStep(run);
-  const humanApproval = run.approval_mode ? run.approval_mode !== 'ai' : run.contract.human_approval !== false;
+  const humanApproval = run.approval_mode ? run.approval_mode !== 'ai' : run.contract?.human_approval !== false;
   return <details className="card run-flow" open={!finished}>
     <summary>{t('研究进展')} · {finished ? t('已完成') : run.state === 'running' ? t('步骤 {n}', { n: index + 1 })
       : run.state === 'waiting_approval' ? t('步骤 {n} · 等你确认', { n: index + 1 }) : t('步骤 {n}', { n: index + 1 })}</summary>

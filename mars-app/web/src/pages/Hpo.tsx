@@ -1,3 +1,4 @@
+import { formatNumber, formatDuration } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useMemo, useState } from 'react';
 import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoSummary, type SearchKey } from '../api';
@@ -17,7 +18,7 @@ function value(v: unknown): string {
 }
 
 function delta(v: number | null | undefined): string {
-  return typeof v === 'number' ? `${v > 0 ? '+' : ''}${+v.toPrecision(4)}` : '—';
+  return typeof v === 'number' ? `${v > 0 ? '+' : ''}${formatNumber(v, 3)}` : '—';
 }
 
 /** The study's objective: the project's primary metric and its direction. */
@@ -64,7 +65,7 @@ export function HpoList() {
                   <td><strong>{s.spec.title || t('超参寻优')}</strong><Identifier value={s.id} /></td>
                   <td>{s.spec.target.label || s.spec.target.kind}<div className="muted small">{datasetNames(s.spec.datasets)} · {s.spec.steps ? t('{n} 步', { n: s.spec.steps }) : t('完整预算')}</div></td>
                   <td><TaskBadge state={s.state} /></td>
-                  <td className="num">{s.counts.complete + s.counts.fail} / {s.spec.n_trials}{s.counts.fail > 0 && <span className="muted">{t('（失败 {n}）', { n: s.counts.fail })}</span>}</td>
+                  <td className="num">{typeof s.counts.complete === 'number' && typeof s.counts.fail === 'number' ? formatNumber(s.counts.complete + s.counts.fail) : '—'} / {s.spec.n_trials}{s.counts.fail > 0 && <span className="muted">{t('（失败 {n}）', { n: s.counts.fail })}</span>}</td>
                   <td className="num">{s.best ? num(s.best.value, 4) : '—'}</td>
                   <td className="num">{delta(s.best_gain)}</td>
                   <td className="mono small">{s.best ? paramsText(s.best.params) : '—'}</td>
@@ -276,7 +277,7 @@ export function HpoView({ id }: { id: string }) {
   if (!study) return error ? <ErrorNote error={error} /> : <p className="muted">{t('正在读取…')}</p>;
   const { spec } = study;
   const reference = study.reference?.value ?? null;
-  const done = study.counts.complete + study.counts.fail;
+  const done = typeof study.counts.complete === 'number' && typeof study.counts.fail === 'number' ? formatNumber(study.counts.complete + study.counts.fail) : '—';
 
   const control = async (action: 'stop' | 'resume') => {
     const prompt = action === 'stop'
@@ -364,7 +365,7 @@ export function HpoView({ id }: { id: string }) {
                   <td className="num">{trial.value !== null ? num(trial.value, 4) : '—'}</td>
                   <td className="num">{trial.value !== null && reference !== null ? delta(trial.value - reference) : '—'}</td>
                   {spec.datasets.length > 1 && [...spec.datasets].sort(datasetOrder).map((d) => <td key={d} className="num">{num(trial.datasets[d]?.metrics?.[spec.metric ?? ''], 4)}</td>)}
-                  <td className="num">{trial.seconds !== null ? t('{m} 分', { m: Math.round(trial.seconds / 60) }) : '—'}</td>
+                  <td className="num">{formatDuration(trial.seconds, t)}</td>
                   <td className="small">{t(first?.executed_on === 'local' ? '本地' : first?.executed_on === 'remote' ? '远程 GPU' : first?.executed_on ?? '—')}</td>
                 </tr>
               );

@@ -301,7 +301,9 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             'result': {key: (status.get('result') or {}).get(key) for key in ('result_level', 'stop_reason')},
             'recorded_sections': [section for section, names in SECTIONS.items() if any(
                 Path(path).name in names for path in information.get('artifacts', []))]}
-    prompt = ("主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
+    from mars.presentation import VOCABULARY, public_text
+    terminology = "对用户只用以下界面叫法，不输出内部阶段名：" + json.dumps({alias: row["zh"] for row in VOCABULARY["stages"].values() for alias in row["aliases"]}, ensure_ascii=False) + "。"
+    prompt = (terminology + "主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
               "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
               "task_overview 是全项目任务状态统计，等待确认也包括待确认的任务计划。询问后台任务时 read tasks；某次研究结束不代表其他任务都已结束。"
               "在 models 页面提到模型，指 strong/fast/coder 的语言模型服务、连接和体检。先 read environment 再回答可用状态。"
@@ -463,7 +465,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         if not result['args']['text'].strip():
             result['args']['text'] = '没有足够的记录回答这个问题。'
         from mars.inspection import display_names
-        result['args']['text'] = display_names(root, result['args']['text'], reference_context, references, candidate_names)
+        result['args']['text'] = public_text(display_names(root, result['args']['text'], reference_context, references, candidate_names))
     _history(root, text, context, result)
     return result
 

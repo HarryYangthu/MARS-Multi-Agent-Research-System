@@ -55,9 +55,8 @@ test('six navigation items retain research draft, editable insights, skills and 
 });
 
 test('time-series display converts saved seconds to chart milliseconds without a zero origin', async () => {
-  const ts = (await import('typescript')).default;
-  const source = await readFile('src/chartOptions.ts', 'utf8');
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
+  const compiled = await build({ entryPoints: ['src/chartOptions.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+  const code = compiled.outputFiles[0].text;
   const { chartOptions } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
   const options = chartOptions({ type: 'line', x: { type: 'time' }, series: [{ x: [1700000000, 1700000060], y: [2, 1], source: { table: 'metrics.score' } }] });
   assert.equal(options.xAxis.type, 'time');
