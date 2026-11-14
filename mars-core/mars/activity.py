@@ -21,6 +21,10 @@ LABELS = {
     'step1.revise': ('根据质询修订方案', 'Revising proposals after review'),
     'step1.judge': ('评审并排序方案', 'Ranking research proposals'),
     'step1.handoff': ('准备实施交接', 'Preparing the implementation handoff'),
+    'step2.change': ('提出下一项代码改动', 'Planning the next code change'),
+    'step2.decide': ('依据实测决定下一步', 'Deciding the next step from measurements'),
+    'step2.user_proposal': ('整理补充方案', 'Preparing the additional proposal'),
+    'coder.gateway': ('等待编码模型回复', 'Waiting for the coding model'),
     'director': ('理解指令并查阅记录', 'Understanding the request and reading records'),
     'onboarding': ('阅读代码并起草项目接入配置', 'Reading code and drafting project setup'),
     'report': ('生成研究报告', 'Generating the research report'),
@@ -61,6 +65,10 @@ def current(root=None, run=None):
     if run is not None:
         return run.run_dir
     path = jobs.current_directory()
+    if path:
+        saved = json.loads((path / 'job.json').read_text(encoding='utf-8'))
+        if saved.get('kind') in {'research', 'refine'} and saved.get('params', {}).get('run_id'):
+            return Scope(saved['project_root']).run(saved['params']['run_id'])
     return path if path else Scope(root).path('runs/director') if root else None
 
 
@@ -88,6 +96,7 @@ def interrupt(path):
 class Action:
     def __init__(self, path, name, *, inputs=None, secrets=(), **details):
         self.path, self.started = path, time.time()
+        self._lock, self._stopped = threading.RLock(), threading.Event()
         self.secrets = secrets
         self.id = 'activity-' + uuid.uuid4().hex
         self.record = {'activity_id': self.id, 'label': name, 'status': 'running', 'started': self.started,
@@ -98,6 +107,11 @@ class Action:
             self.file.parent.mkdir(parents=True, exist_ok=True)
             self.persist()
             emit(path, self.event())
+            threading.Thread(target=self._heartbeat, daemon=True, name='activity-heartbeat').start()
+
+    def _heartbeat(self):
+        while not self._stopped.wait(10):
+            self.delta({})
 
     def event(self):
         return {k: v for k, v in self.record.items() if k not in {'inputs', 'output', 'sources', 'purpose'}}
@@ -111,7 +125,11 @@ class Action:
         jobs.atomic_json(self.file, record)
 
     def delta(self, row):
-        if self.path is None:
+        with self._lock:
+            self._delta(row)
+
+    def _delta(self, row):
+        if self.path is None or self._stopped.is_set():
             return
         for choice in row.get('choices') or []:
             chunk = (choice.get('delta') or {}).get('content') or ''
@@ -128,12 +146,14 @@ class Action:
             emit(self.path, self.event())
 
     def finish(self, output=None, error=None, **details):
-        status = details.pop('status', 'failed' if error else 'completed')
-        self.record.update(status=status, seconds=time.time() - self.started,
-                           output=output, error=error, finished=time.time(), **details)
-        if self.path:
-            self.persist()
-            emit(self.path, self.event())
+        with self._lock:
+            self._stopped.set()
+            status = details.pop('status', 'failed' if error else 'completed')
+            self.record.update(status=status, seconds=time.time() - self.started,
+                               output=output, error=error, finished=time.time(), **details)
+            if self.path:
+                self.persist()
+                emit(self.path, self.event())
 
 
 @contextmanager
@@ -170,15 +190,22 @@ def read(root, object_id, id=None):
 def notices(root, object_id):
     templates = [('未修订', 'unmodified', '保留原方案继续研究', 'Continuing with the original proposal'),
                  ('保留原', 'unmodified', '保留原方案继续研究', 'Continuing with the original proposal'),
-                 ('已跳过', 'skipped', '跳过增强步骤', 'Skipped an enhancement step'),
                  ('提前收尾', 'completed', '按已有产出提前收尾', 'Finishing with the available results'),
-                 ('降级', 'completed', '使用备用方式完成', 'Completed using a fallback')]
+                 ('跳过', 'skipped', '跳过增强步骤', 'Skipped an enhancement step'),
+                 ('降级', 'degraded', '使用备用方式继续', 'Continuing using a fallback')]
     result = []
     for event in events(root, object_id):
         if event.get('stage') == 'activity':
             continue
         text = event.get('message', '')
-        for marker, status, zh, en in templates:
+        state = event.get('status')
+        if event.get('completion_status') == '降级完成' or text == 'model_fallback':
+            state = 'degraded'
+        explicit = {'degraded': ('降级继续', 'Continuing with a fallback'), 'skipped': ('已跳过', 'Skipped'),
+                    'unrevised': ('未修订', 'Unmodified')}
+        choices = templates if any(marker in text for marker, *_ in templates) else (
+            [('', 'unmodified' if state == 'unrevised' else state, *explicit[state])] if state in explicit else [])
+        for marker, status, zh, en in choices:
             if marker in text:
                 try:
                     started = time.mktime(time.strptime(event.get('ts', ''), '%Y-%m-%d %H:%M:%S'))
@@ -196,11 +223,12 @@ def events(root, object_id, since=0):
     return [{'index': index, **row} for index, row in records(path) if index >= since]
 
 
-def run_command(argv, *, cwd, timeout, name, inputs, path=None):
+def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None):
     """Persist complete stdout/stderr and publish a throttled tail while a process runs."""
     with action(path, name, inputs=inputs) as item:
         output, errors = [], []
         child = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                                  text=True, encoding='utf-8', errors='replace', env={**os.environ, 'PYTHONUNBUFFERED': '1'})
         def drain(stream, target):
             for line in stream:
@@ -210,6 +238,9 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None):
         for thread in threads:
             thread.start()
         try:
+            if input is not None:
+                child.stdin.write(input)
+                child.stdin.close()
             while child.poll() is None:
                 if time.time() - item.started > timeout:
                     raise subprocess.TimeoutExpired(argv, timeout)

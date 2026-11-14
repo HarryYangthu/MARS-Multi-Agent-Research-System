@@ -471,6 +471,12 @@ def _resume_run(run_id: str, approve: Any = None, *, project_root: str | Path | 
     if not (path / "contract.yaml").is_file():
         raise ValueError(f"run {run_id} not found")
     if _process(run_id, project_root)[0]:
+        from mars.control import read
+        if read(path, 'pending.json').get('kind') == 'conclusion':
+            deadline = time.monotonic() + 10
+            while _process(run_id, project_root)[0] and time.monotonic() < deadline:
+                time.sleep(.05)
+    if _process(run_id, project_root)[0]:
         raise RuntimeError(f"run {run_id} is already running")
     _validate_approval(run_id, approve, project_root)
     _saved_context(run_id, project_root, validate=True)

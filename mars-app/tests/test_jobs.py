@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -49,7 +50,7 @@ def server(root: Path, app_data: Path) -> tuple[subprocess.Popen, httpx.Client]:
     app_data.mkdir(exist_ok=True)
     with (app_data / "server.log").open("a") as output:
         process = subprocess.Popen([sys.executable, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", str(port)],
-                                   cwd=ROOT, env=environment, stdout=output, stderr=subprocess.STDOUT)
+                                   cwd=ROOT, env=environment, stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=15, trust_env=False)
     try:
         def ready():
@@ -70,7 +71,10 @@ def server(root: Path, app_data: Path) -> tuple[subprocess.Popen, httpx.Client]:
 
 def close_server(process: subprocess.Popen, client: httpx.Client) -> None:
     if process.poll() is None:
-        process.kill()
+        if os.name == 'nt':
+            process.kill()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
     process.wait(timeout=10)
     client.close()
 
@@ -157,6 +161,7 @@ def test_managers_submit_and_reopen_legacy_views(project: Path, tmp_path: Path) 
 def test_preferences_and_startup_scan_default_to_manual(project: Path, tmp_path: Path) -> None:
     path = tmp_path / "preferences.json"
     assert job_routes.preferences(path) == {"auto_resume": False}
+
     app = FastAPI()
     app.include_router(job_routes.routes(lambda: scoped(str(project)), path))
     with TestClient(app) as client:
@@ -169,6 +174,132 @@ def test_preferences_and_startup_scan_default_to_manual(project: Path, tmp_path:
     assert job_routes.scan(store, scoped, False) == []
     path.write_text("unreadable preferences")
     assert job_routes.preferences(path) == {"auto_resume": False}
+
+
+def prepared_research(project, mode):
+    import yaml
+    from mars.run import Run
+    from mars.schemas import ProblemAnalysis, Proposal
+    from model_upstream import schema_value
+    task = yaml.safe_load((project / 'tasks/research.yaml').read_text())
+    task.update(approval_mode=mode, targets={'gates': [{'check': 'build', 'field': 'params', 'max': 0, 'acceptable': 4}]})
+    task['budget'].update(routes=1, max_rounds=1, prequick=None, proposers=1,
+        screen={'steps': 5, 'seeds': [1], 'margin_floor': .0001}, verify={'steps': 5, 'seed': 1, 'window': 100})
+    task_path = project / 'tasks/detached.yaml'
+    task_path.write_text(yaml.safe_dump(task))
+    run = Run.open(project / 'runs/detached-study', task_path, project_root=project)
+    proposal = schema_value(Proposal.model_json_schema())
+    proposal.update(id='P00', title='Toy', evidence=[])
+    revised = [{'proposal': proposal, 'precheck': [], 'rebuttals': [], 'critiques': []}]
+    for name, value in (('analysis', schema_value(ProblemAnalysis.model_json_schema())), ('cards', []),
+                        ('proposals', revised), ('debate', revised),
+                        ('ranking', [{'id': 'P00', 'title': 'Toy', 'score': 7, 'precheck': []}])):
+        run.save(f'step1/r0/{name}.json', value)
+    for iteration in (1, 2):
+        checkout = run.kernel.create_candidate(f'detached-study-P00-i{iteration}')
+        (checkout / 'model.py').write_text('def features(x):\n    return [1.0, x, x*x]\n')
+        commit = run.kernel.commit(checkout, f'Prepare test implementation {iteration}')
+        run.save(f'step2/P00/i{iteration}/implementation.json', {'commit': commit, 'implementation': {'ok': True, 'turns': []}})
+    return run, task_path
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process-group signal acceptance')
+@pytest.mark.parametrize('dead_worker', [False, True])
+@pytest.mark.parametrize('stop_signal', [signal.SIGTERM, getattr(signal, 'SIGKILL', signal.SIGTERM)])
+def test_research_survives_service_group_kill_and_unattended_startup_recovery(project, tmp_path, monkeypatch, dead_worker, stop_signal):
+    from model_upstream import Upstream
+    monkeypatch.setenv('MARS_LOOPBACK_TEST_KEY', 'local-test-token')
+    with Upstream() as peer:
+        config = peer.config(tmp_path / 'research-models.yaml', tier='strong', stream=False)
+        monkeypatch.setenv('MARS_MODELS_CONFIG', str(config))
+        run, task_path = prepared_research(project, 'ai')
+        gate = project / 'block-evaluations'
+        gate.touch()
+        process, client = server(project, tmp_path / 'detached-app')
+        job_id = None
+        api = scoped(str(project))
+        try:
+            response = client.post('/api/jobs', json={'kind': 'research', 'params': {
+                'task': str(task_path), 'run_id': run.run_dir.name, 'contract_confirmed': True}})
+            assert response.status_code == 200, response.text
+            job_id = response.json()['id']
+            wait_for(lambda: records(project / 'evaluation-ledger.jsonl'))
+            pid = api.status(job_id)['pid']
+            assert os.getpgid(pid) == os.getsid(pid) == pid
+            assert pid != os.getpgid(process.pid)
+            os.killpg(process.pid, stop_signal)
+            process.wait(timeout=10)
+            client.close()
+            assert api.status(job_id)['running'] and api.status(job_id)['pid'] == pid
+            if dead_worker:
+                os.killpg(pid, signal.SIGKILL)
+                wait_for(lambda: api.status(job_id)['state'] == 'interrupted')
+            process, client = server(project, tmp_path / 'detached-app')
+            assert client.get('/api/job-settings').json() == {'auto_resume': False}
+            if dead_worker:
+                wait_for(lambda: api.status(job_id)['running'] and api.status(job_id)['pid'] != pid)
+            else:
+                assert api.status(job_id)['pid'] == pid
+            gate.unlink()
+            result = finish(project, job_id)
+            assert result['state'] == 'completed' and not result.get('error')
+            done = completed(project / 'evaluation-ledger.jsonl')
+            assert len(done) == len(set(done))
+            assert api.activity(run.run_dir.name)
+        finally:
+            gate.unlink(missing_ok=True)
+            if job_id:
+                api.stop(job_id, wait_seconds=1)
+            close_server(process, client)
+
+
+@pytest.mark.parametrize('operation', ['extend', 'finish', 'stop'])
+def test_budget_buttons_reach_real_kernel_closeout(project, tmp_path, monkeypatch, operation):
+    from model_upstream import Upstream
+    monkeypatch.setenv('MARS_LOOPBACK_TEST_KEY', 'local-test-token')
+    with Upstream() as peer:
+        config = peer.config(tmp_path / 'budget-models.yaml', tier='strong', stream=False)
+        monkeypatch.setenv('MARS_MODELS_CONFIG', str(config))
+        run, task_path = prepared_research(project, 'key')
+        process, client = server(project, tmp_path / 'budget-app')
+        api = scoped(str(project))
+        job_id = None
+        try:
+            response = client.post('/api/jobs', json={'kind': 'research', 'params': {
+                'task': str(task_path), 'run_id': run.run_dir.name, 'contract_confirmed': True}})
+            assert response.status_code == 200, response.text
+            job_id = response.json()['id']
+            def parked(kind):
+                state = api.status(run.run_dir.name)
+                task = api.status(job_id)
+                return state if (state.get('pending_node') or {}).get('kind') == kind and not task['running'] else None
+            wait_for(lambda: parked('proposals'))
+            api.approve_research(run.run_dir.name, ['P00'])
+            wait_for(lambda: parked('conclusion'))
+            url = f'/api/runs/{run.run_dir.name}'
+            if operation == 'extend':
+                response = client.post(url + '/control', json={'action': 'budget', 'budget': {'max_rounds': 2}})
+                assert response.status_code == 200, response.text
+                response = client.post(url + '/resume')
+                assert response.status_code == 200, response.text
+                state = wait_for(lambda: parked('conclusion') if len(api.status(run.run_dir.name)['routes'][0]['iterations']) == 2 else None)
+                assert state['budget_status']['used']['max_rounds'] == 2
+                api.approve_research(run.run_dir.name)
+                assert finish(project, job_id)['state'] == 'completed'
+            elif operation == 'finish':
+                response = client.post(url + '/control', json={'action': 'stop'})
+                assert response.status_code == 200, response.text
+                result = finish(project, job_id)
+                assert result['state'] == 'completed' and run.has('report.md')
+            else:
+                response = client.post(url + '/stop')
+                assert response.status_code == 200, response.text
+                task = api.status(job_id)
+                assert task['state'] == 'interrupted' and task['stop_requested'] and not run.has('report.md')
+        finally:
+            if job_id:
+                api.stop(job_id, wait_seconds=1)
+            close_server(process, client)
 
 
 def test_legacy_optuna_running_trial_keeps_its_number_and_dataset_results(project: Path) -> None:

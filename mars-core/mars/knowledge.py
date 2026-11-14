@@ -51,7 +51,8 @@ class KnowledgeBase:
     def __init__(self, files: list[tuple[Path, str]], extra_records: list[dict[str, Any]] | None = None) -> None:
         self.chunks: list[dict[str, Any]] = []
         for path, kind in files:
-            text = path.read_text(errors="replace", encoding="utf-8")
+            from mars.project import read_stable
+            text = read_stable(path, errors='replace')
             pieces = _split_code(text) if path.suffix == ".py" else _split_markdown(text)
             for title, body in pieces:
                 for start in range(0, len(body), MAX_CHARS):

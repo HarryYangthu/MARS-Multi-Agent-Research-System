@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from mars import osutil
-from mars.project import ROOT, ExecutionContext, fill, fingerprint, project_id
+from mars.project import ROOT, ExecutionContext, fill, project_id
 
 GIT_ID = ["-c", "user.name=MARS", "-c", "user.email=mars@localhost"]
 
@@ -249,8 +249,11 @@ class Workspace:
             return {"ok": False, "error": f"项目没有声明 {kind}.{name}"}
         try:
             argv = fill(spec["command"], self.values(workdir, **extra))
-            result = subprocess.run(argv, cwd=workdir, capture_output=True, text=True, encoding="utf-8",
-                                    timeout=int(spec.get("timeout_seconds", timeout)))
+            from mars.activity import run_command, current
+            result = run_command(argv, cwd=workdir, timeout=int(spec.get("timeout_seconds", timeout)),
+                path=current(self.scope.root), inputs={'command': argv, 'workdir': str(workdir)},
+                name={'zh': ('检查 ' if kind == 'checks' else '诊断 ') + name,
+                      'en': ('Checking ' if kind == 'checks' else 'Diagnosing ') + name})
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             return {"ok": False, "error": f"{kind}.{name} 无法执行：{type(error).__name__}: {error}"[:1500]}
         value = last_json(result.stdout)
@@ -387,10 +390,14 @@ class Workspace:
                     argv = [*sandbox_prefix([output], 9), *argv]
                 with self._slots, running_job(info, self.jobs):
                     from mars.activity import run_command, current
+                    zh, en = {'prequick': ('预筛', 'Prescreening'), 'screen': ('筛选评测', 'Screening'),
+                              'verify': ('全预算复验', 'Verifying'), 'confirm': ('多种子确认', 'Confirming across seeds')}.get(
+                                  (job.label or {}).get('stage'), ('评测', 'Evaluating'))
+                    dataset = self.cfg['datasets'][job.dataset].get('label', job.dataset)
                     completed = run_command(argv, cwd=job.workdir, timeout=timeout,
                         path=current(self.scope.root), inputs=info,
-                        name={'zh': f"在 {self.cfg['datasets'][job.dataset].get('label', job.dataset)} 上评测，{job.steps or '完整'} 步",
-                              'en': f"Evaluating {self.cfg['datasets'][job.dataset].get('label', job.dataset)}, {job.steps or 'full'} steps"})
+                        name={'zh': f"{zh} {dataset} · {job.steps or '完整'} 步 · 种子 {job.seed}",
+                              'en': f"{en} {dataset} · {job.steps or 'full'} steps · seed {job.seed}"})
             raw = last_json(completed.stdout) or {"ok": False, "error": f"评测命令没有输出 JSON：{completed.stderr.strip()[-1500:]}"}
             if self.cfg['evaluate'].get('sandbox') and 'sandbox-exec:' in completed.stderr:
                 raw = {'ok': False, 'error': '系统沙箱无法启动评测，请在支持沙箱的本机环境重试：' + completed.stderr.strip()[-1000:]}
@@ -401,7 +408,7 @@ class Workspace:
         result = self._summarize(job, commit, output, raw)
         result.update(cache_identity=cache_identity, project_root=str(self.scope.root), project_id=project_id(self.scope, create=True),
                       binding_id=self.context.binding["id"], executed_on=target, overrides=overrides,
-                      elapsed_seconds=round(time.monotonic() - started, 1))
+                      elapsed_seconds=round(time.monotonic() - started, 6))
         if result["ok"]:
             self.context.validate()
             after = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")
@@ -465,8 +472,11 @@ class Workspace:
         script = (f"set -e; cd {shlex.quote(root)}; [ -d wt/{commit} ] || git -C repo.git worktree add -q --detach ../wt/{commit} {commit}; "
                   f"mkdir -p runs/{output.parent.name}; rm -rf runs/{name}; cat > runs/{name}.overrides.json; "
                   f"cd wt/{commit}; {shlex.join(argv)}")
-        completed = subprocess.run([*self._ssh(remote), "bash", "-lc", shlex.quote(script)], input=json.dumps(overrides),
-                                   capture_output=True, text=True, encoding="utf-8", timeout=int(self.cfg["evaluate"]["timeout_seconds"]))
+        from mars.activity import run_command, current
+        completed = run_command([*self._ssh(remote), "bash", "-lc", shlex.quote(script)], input=json.dumps(overrides),
+            cwd=job.workdir, timeout=int(self.cfg["evaluate"]["timeout_seconds"]), path=current(self.scope.root),
+            inputs={'dataset': job.dataset, 'steps': job.steps, 'seed': job.seed, 'stage': (job.label or {}).get('stage')},
+            name={'zh': '远程评测 ' + job.dataset, 'en': 'Evaluating remotely on ' + job.dataset})
         output.mkdir(parents=True, exist_ok=True)
         # ssh + tar stream instead of rsync (absent on Windows); unpacked with the "data" filter (no links/absolute paths)
         with subprocess.Popen([*self._ssh(remote), "tar", "-C", run, "-cf", "-", "."],

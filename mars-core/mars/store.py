@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 
 from mars import osutil
-from mars.project import Scope, digest, fingerprint
+from mars.project import Scope, digest
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS experiments (

@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -48,13 +49,35 @@ def fingerprint(path: Path) -> str:
                        and "__pycache__" not in p.parts)
         return digest([[p.relative_to(path).as_posix(), fingerprint(p)] for p in files])
     for attempt in range(3):
-        before = path.stat()
-        signature = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-        result = _hash_file(str(path), signature)
-        after = path.stat()
+        try:
+            before = path.stat()
+            signature = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            result = _hash_file(str(path), signature)
+            after = path.stat()
+        except (TimeoutError, FileNotFoundError):
+            if attempt == 2:
+                raise
+            time.sleep(.05 * 2 ** attempt)
+            continue
         if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) == signature:
             return result
     raise ValueError(f"文件持续变化，请等待写入完成后重试：{path}")
+
+
+def read_stable(path: Path, *, errors='strict') -> str:
+    """Reopen transiently unavailable or changing files; a lasting change still fails binding validation."""
+    for attempt in range(3):
+        try:
+            before = path.stat()
+            text = path.read_text(encoding='utf-8', errors=errors)
+            after = path.stat()
+            if (before.st_ino, before.st_size, before.st_mtime_ns) == (after.st_ino, after.st_size, after.st_mtime_ns):
+                return text
+        except (TimeoutError, FileNotFoundError):
+            if attempt == 2:
+                raise
+        time.sleep(.05 * 2 ** attempt)
+    raise ValueError(f'文件持续变化，请等待写入完成后重试：{path}')
 
 
 def pack_files(pack: Path, commands: list) -> set[Path]:
@@ -71,7 +94,7 @@ def pack_files(pack: Path, commands: list) -> set[Path]:
         path = pending.pop()
         if path.suffix != '.py':
             continue
-        tree = ast.parse(path.read_text(encoding='utf-8'))
+        tree = ast.parse(read_stable(path))
         modules = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module]
         modules += [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
         for module in modules:

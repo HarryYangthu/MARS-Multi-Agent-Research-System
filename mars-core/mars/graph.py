@@ -12,7 +12,8 @@ from langgraph.graph import END, START, StateGraph
 
 from mars import step1
 from mars.archive import Archive
-from mars.control import ResearchStopped, approval, read
+from mars.control import ResearchStopped, StageBudgetExhausted, approval, read
+from mars.recovery import attempt, degraded
 from mars.report import write_report
 from mars.run import Run
 from mars.step2 import Evolver
@@ -33,6 +34,7 @@ class State(TypedDict, total=False):
     progress: list[float]
     stagnant: int
     legacy_completed: bool
+    step1_skipped: bool
 
 
 def _run(config: RunnableConfig) -> Run:
@@ -48,7 +50,7 @@ def guarded(function):
         jobs.update(current_step=phase, research_stage=phase)
         run.budget.phase = phase
         try:
-            return function(state, config, run)
+            return attempt(run, phase, lambda: function(state, config, run))
         except ResearchStopped as error:
             return {"stop_reason": str(error)}
         finally:
@@ -70,15 +72,47 @@ def node_contract(state, config, run):
 
 @guarded
 def node_step1(state, config, run):
-    run.budget.check()
     round_ = state.get("round", 0)
     run.event("graph", f"Step1 第 {round_} 轮开始")
-    analysis = step1.analyze(run, round_, state.get("feedback", ""))
-    cards = step1.research(run, round_, analysis)
-    proposals = step1.propose(run, round_, analysis, cards)
+    try:
+        run.budget.check()
+        analysis = step1.analyze(run, round_, state.get("feedback", ""))
+        cards = step1.research(run, round_, analysis)
+        proposals = step1.propose(run, round_, analysis, cards)
+    except StageBudgetExhausted:
+        target = f'step1/r{round_}'
+        proposals = run.load(target + '/proposals.json') if run.has(target + '/proposals.json') else [
+            run.load(str(p.relative_to(run.run_dir))) for p in sorted((run.run_dir / target / 'parts').glob('proposal-*.json'))]
+        if not proposals:
+            if state.get('routes'):
+                run.event('step1', '调研时间已用完，跳过补充提案，保留已有研究结果与家族', status='degraded')
+                return {'step1_skipped': True, 'stagnant': 0} if any(r['status'] == 'active' for r in state['routes']) else {'stop_reason': 'budget:step1'}
+            raise RuntimeError('调研时长已用完，尚无可执行提案；请延长调研时间后从检查点继续')
+        cards = run.load(target + '/cards.json') if run.has(target + '/cards.json') else []
+        run.save(target + '/cards.json', cards)
+        run.event('step1', '因时长预算提前收尾，使用已有提案进入评审排序与交接')
+    except (RuntimeError, ValueError, OSError) as error:
+        from mars.llm import ModelStopped
+        if isinstance(error, ModelStopped) or not state.get('routes'):
+            raise
+        degraded(run, 'step1.repropose', error, '补充提案未完成，保留已有研究结果与家族')
+        return {'step1_skipped': True, 'stagnant': 0} if any(r['status'] == 'active' for r in state['routes']) else {'stop_reason': 'proposals_unavailable'}
     revised = step1.debate(run, round_, proposals, cards)
-    step1.judge(run, round_, revised)
-    return {}
+    try:
+        ranking = step1.judge(run, round_, revised)
+    except (RuntimeError, ValueError, OSError) as error:
+        from mars.llm import ModelStopped
+        if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
+            raise
+        degraded(run, 'step1.judge', error, '评审未完成，按已有分数和预检结果收尾')
+        cached = f'step1/r{round_}/judgements.json'
+        ranking = step1.rank(run, round_, revised, run.load(cached) if run.has(cached) else {})
+    if not any(not item['precheck'] for item in ranking):
+        if state.get('routes'):
+            run.event('step1', '补充提案未通过检查，保留已有研究结果与家族', status='degraded')
+            return {'step1_skipped': True, 'stagnant': 0} if any(r['status'] == 'active' for r in state['routes']) else {'stop_reason': 'proposals_unavailable'}
+        raise RuntimeError('当前提案均未通过证据与配置检查，尚无可安全执行的方案；请补充项目资料或调整研究约定后继续')
+    return {'step1_skipped': False}
 
 
 @guarded
@@ -197,9 +231,12 @@ def node_wait(state, config, run):
 
 @guarded
 def node_restart(state, config, run):
+    limits = run.budget.snapshot()['limits']
+    if 'max_rounds' not in limits and state.get('round', 0) + 1 >= int(limits.get('max_step1_rounds', 1000000)):
+        return {'stop_reason': 'budget:research_rounds'}
     feedback = "前沿连续三轮没有超出噪声的推进。依据上下文中的档案记录和经验提出新机制，避免重复已否定的尝试。"
     run.event("graph", "前沿停滞，回到 Step1", evolution_round=state.get("evolution_round", 0) + 1)
-    return {"round": state.get("round", 0) + 1, "feedback": feedback}
+    return {"round": state.get("round", 0) + 1, "feedback": feedback, 'step1_skipped': False}
 
 
 @guarded
@@ -211,6 +248,11 @@ def node_finish(state, config, run):
     if pending.get("kind") == "conclusion" and state.get("stop_reason", "").startswith("budget:") and not budget["exhausted"] and not rounds_exhausted:
         run.save("pending.json", {})
         return {"stop_reason": ""}
+    budget['used']['max_rounds'] = state.get('evolution_round', 0)
+    if rounds_exhausted:
+        budget['limits']['max_rounds'] = budget['limits'].get('max_rounds', budget['limits'].get('max_iterations_per_route', 1000000))
+        budget['exhausted'].append('max_rounds')
+    run.save('budget_status.json', budget)
     summary = Archive(run).summary(routes)
     if not state.get("legacy_completed"):
         approval(run, "conclusion", "conclusion", summary, auto=state.get("auto_approve", False))
@@ -232,13 +274,13 @@ def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
     graph.add_edge(START, "contract")
     graph.add_conditional_edges("contract", lambda s: "finish" if s.get("stop_reason") else entry(s), {"step1": "step1", "refine": "refine", "finish": "finish"})
     for name in ("step1", "refine"):
-        graph.add_conditional_edges(name, lambda s: "finish" if s.get("stop_reason") else "approve")
+        graph.add_conditional_edges(name, lambda s: "finish" if s.get("stop_reason") else "evolve" if s.get('step1_skipped') else "approve")
     graph.add_edge("approve", "evolve")
     graph.add_conditional_edges("evolve", lambda s: "finish" if s.get("stop_reason") else "verify")
     graph.add_conditional_edges("verify", after_verify)
     graph.add_conditional_edges("summary", after_evolve, {"evolve": "evolve", "restart": "restart", "finish": "finish", "wait": "wait"})
     graph.add_edge("wait", "evolve")
-    graph.add_edge("restart", "step1")
+    graph.add_conditional_edges("restart", lambda s: 'finish' if s.get('stop_reason') else 'step1')
     graph.add_conditional_edges("finish", lambda s: END if s.get("result_level") else "evolve")
     connection = sqlite3.connect(run_dir / "checkpoint.sqlite", check_same_thread=False)
     return graph.compile(checkpointer=SqliteSaver(connection)), connection

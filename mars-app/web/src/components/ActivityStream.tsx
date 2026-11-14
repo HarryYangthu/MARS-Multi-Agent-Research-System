@@ -35,6 +35,7 @@ function ActionRow({
     skipped: '已跳过',
     unmodified: '未修订',
     interrupted: '已中断',
+    degraded: '降级继续',
   };
   return (
     <details
@@ -247,7 +248,7 @@ export function ActivityStream({
   const current = [...items]
     .reverse()
     .find((item) => item.status === 'running');
-  const delayed = active && current && now / 1000 - current.started > 120;
+  const delayed = active && current && now / 1000 - (current.updated ?? current.started) > 120;
   const completed = items.filter((item) => item.status === 'completed').length;
   if (!items.length && !active && !error) return null;
   return (

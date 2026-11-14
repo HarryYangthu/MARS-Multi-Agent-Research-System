@@ -46,6 +46,21 @@ def display_names(root, text, context, known, candidates):
     """Resolve only names mentioned in the answer, preserving original link destinations."""
     from mars.activity import action, current
     known = dict(known)
+    ids = re.findall(r'(?<!\w)[a-f0-9]{32,64}(?!\w)', text)
+    if ids:
+        from mars.store import Store
+        from mars.materials import declaration
+        datasets = {row['name']: row.get('label', row['name']) for row in declaration(root).get('datasets', [])}
+        store = Store(root)
+        for identifier in set(ids):
+            found = store.rows(id=identifier)
+            if found:
+                row = found[0]
+                details = ([f"种子 {row['seed']}"] if row['seed'] is not None else [])
+                if row['budget'].get('steps') is not None:
+                    details.append(f"{row['budget']['steps'] or '完整'}步")
+                known[identifier] = (datasets.get(row['dataset'], row['dataset']) or '实验记录') + (
+                    '（' + '，'.join(details) + '）' if details else '')
     sections = {'P': 'proposals', 'S': 'sources', 'D': 'analysis'}
     identifiers = re.findall(r'(?<!\w)[PSD]\d+(?!\w)', text)
     missing = {identifier[0] for identifier in identifiers if identifier not in known}
@@ -59,10 +74,10 @@ def display_names(root, text, context, known, candidates):
         except (ValueError, OSError, KeyError, TypeError):
             continue
     labels = {'P': '名称未能读取的方案', 'S': '标题未能读取的文献', 'D': '名称未能读取的研究方向'}
-    names = {**candidates, **known}
+    names = {**candidates, **known, 'budget:rounds': '轮次预算用尽', 'budget:hours': '时长预算用尽',
+             'budget:evaluations': '评测次数预算用尽', 'budget:tokens': 'Token 预算用尽',
+             'budget:step1': '调研时限用尽', 'verified=true': '引用已核验', 'verified=false': '引用未核验'}
     names.update({identifier: labels[identifier[0]] for identifier in identifiers if identifier not in names})
-    if not names:
-        return text
     pattern = r'(?<!\w)(?:' + '|'.join(re.escape(key) for key in sorted(names, key=len, reverse=True)) + r')(?!\w)'
     parts = re.split(r'(\]\([^)]*\)|https?://[^\s<>]+)', text)
     return ''.join(part if part.startswith(('](', 'http://', 'https://')) else
@@ -97,7 +112,7 @@ def contents(path):
         return [{key: row.get(key) for key in ('id', 'title', 'year', 'url', 'pdf_url', 'query', 'source')}
                 for row in value]
     if path.name == 'debate.json':
-        return [{key: row.get(key) for key in ('proposal', 'critiques', 'rebuttals', 'precheck', 'settled', 'skipped', 'revision_status')}
+        return [{key: row.get(key) for key in ('proposal', 'critiques', 'rebuttals', 'precheck', 'settled', 'skipped', 'revision_status', 'revision_reason', 'debate_rounds')}
                 for row in value]
     return value
 
@@ -146,7 +161,10 @@ def read(root, topic, *, object_id='', section='progress', path='', query='', co
     if topic == 'conversation':
         return [{'text': row['text'], 'result': row.get('result')} for _, row in records(scope.runs / 'director.jsonl')][-20:]
     if topic == 'tasks':
-        return [{k: row.get(k) for k in ('id', 'kind', 'state', 'current_step', 'error', 'elapsed_seconds', 'result', 'params')}
+        if object_id:
+            return load(jobs.directory(object_id, root) / 'job.json')
+        return [{k: row.get(k) for k in ('id', 'kind', 'state', 'current_step', 'error', 'elapsed_seconds')} |
+                {'title': row.get('params', {}).get('title'), 'research': row.get('params', {}).get('run_id')}
                 for row in (load(path) for path in scope.path('runs/jobs').glob('*/job.json'))]
     if topic == 'environment':
         return {'models': api.model_profiles(), 'project': {key: declaration(root).get(key) for key in ('name', 'repo', 'remote')},
@@ -172,7 +190,7 @@ def read(root, topic, *, object_id='', section='progress', path='', query='', co
         selected = available[0]['run']
     run = scope.run(selected)
     if not (run / 'contract.yaml').is_file():
-        return {'missing': '没有这次研究的记录', 'research': available}
+        return {'missing': '没有这次研究的记录', 'object': selected}
     if section == 'progress':
         status = {}
         link = run / 'job_id'
@@ -198,6 +216,8 @@ def read(root, topic, *, object_id='', section='progress', path='', query='', co
             paths.extend((run / 'step1').glob('r*/critiques_r*.json'))
     elif section in {'decisions', 'evaluations', 'checks'}:
         paths = list((run / 'step2').glob('**/record.json'))
+        if section == 'decisions':
+            paths = [p for p in paths if load(p).get('decision')]
     elif section == 'budget':
         return load(run / 'budget_status.json') if (run / 'budget_status.json').is_file() else {
             'recorded': False, 'limits': load(run / 'contract.yaml').get('budget', {}),
@@ -215,6 +235,8 @@ def read(root, topic, *, object_id='', section='progress', path='', query='', co
                    'read_failed': sum(bool(card.get('error')) for card in cards),
                    'full_text_downloaded': sum(bool(card.get('full_text')) for card in cards),
                    'verified_quotes': sum(bool(card.get('verified')) for card in cards)}
+        summary['read_errors'] = [row for p in (run / 'step1').glob('r*/research_log.json*')
+                                  for row in load(p) if row.get('fetch') and row.get('error')]
         if section == 'search':
             # Both logs may contain the same queries. Prefer the dedicated search log per round.
             logs = {p.parent: p for p in paths if p.name in {'research_log.json', 'research_log.jsonl'}}
@@ -226,6 +248,9 @@ def read(root, topic, *, object_id='', section='progress', path='', query='', co
                         continue
                     stats = engines.setdefault(row['engine'], {'requests': 0, 'hits_returned': 0, 'failed_requests': 0,
                                                                'unknown_hit_counts': 0, 'errors': []})
+                    if row.get('skipped'):
+                        stats['skipped_queries'] = stats.get('skipped_queries', 0) + 1
+                        continue
                     stats['requests'] += 1
                     hits = row.get('hits')
                     if isinstance(hits, (int, float)):
@@ -238,5 +263,18 @@ def read(root, topic, *, object_id='', section='progress', path='', query='', co
                             stats['errors'].append(row['error'])
             summary['engines'] = engines
             summary['hit_counting'] = '检索返回条目数相加，可能包含重复文献；命中数未知的请求单独计数'
+    def selected_content(path):
+        value = contents(path)
+        if section == 'decisions':
+            return {key: value.get(key) for key in ('iteration', 'task', 'decision', 'result_level', 'finalized')} | {
+                'stopped_at': value.get('evidence', {}).get('stopped_at'),
+                'stop_reason': value.get('evidence', {}).get('stop_reason')}
+        if section == 'checks':
+            return {'iteration': value.get('iteration'), 'checks': value.get('evidence', {}).get('checks'),
+                    'gates': value.get('evidence', {}).get('check_gates'),
+                    'implementation': [{k: turn.get(k) for k in ('checks', 'violations', 'error')} for turn in value.get('implementation', {}).get('turns', [])]}
+        if section == 'evaluations':
+            return {'iteration': value.get('iteration'), 'evidence': value.get('evidence'), 'result_level': value.get('result_level')}
+        return value
     return {'section': section, 'summary': summary, 'state': 'recorded' if paths else 'not_started',
-            'artifacts': [{'path': p.relative_to(scope.root).as_posix(), 'content': contents(p)} for p in sorted(set(paths))]}
+            'artifacts': [{'path': p.relative_to(scope.root).as_posix(), 'content': selected_content(p)} for p in sorted(set(paths))]}

@@ -1079,6 +1079,7 @@ export const EN: Record<string, string> = {
   "已关闭": "Disabled",
   "追加后的预算": "Updated budget limits",
   "延长并继续": "Extend and continue",
+  "降级继续": "Continuing with a fallback",
   "就此收尾": "Finish with current results",
   "研究数据集": "Research datasets",
   "筛选数据集": "Screening datasets",

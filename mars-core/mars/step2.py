@@ -36,6 +36,7 @@ from mars.control import Budget, ResearchStopped, notes, read
 from mars.objectives import assess, field, gates as contract_gates, numeric
 from mars.codingagent import PermissionPolicy
 from mars.coder import open_agent
+from mars.recovery import attempt, degraded, optional
 
 ALLOWED_COMMANDS = ["python ", "python3 ", "git status", "git diff", "git log", "ls",
                     "cat ", "head ", "tail ", "grep ", "rg ", "sed -n", "wc ", "find ", "pytest"]
@@ -165,11 +166,15 @@ class Evolver:
                 finally:
                     await session.close()
 
-        with running_job({"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"}, self.kernel.jobs):
+        from mars.activity import action
+        with running_job({"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"}, self.kernel.jobs), action(
+                self.run.run_dir, {'zh': '实现并检查候选代码', 'en': 'Implementing and checking candidate code'}, inputs=task) as activity:
             asyncio.run(session_loop())
-        final = turns[-1] if turns else {}
-        ok = "checks" in final and all(c.get("ok") for c in final["checks"].values()) and not final.get("violations")
-        return {"ok": ok, "turns": turns}
+            final = turns[-1] if turns else {}
+            ok = "checks" in final and all(c.get("ok") for c in final["checks"].values()) and not final.get("violations")
+            result = {"ok": ok, "turns": turns}
+            activity.finish(result, error='候选代码未通过检查' if not ok else None)
+            return result
 
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
         """Simulation-verification entry: implement a given design once (CodingAgent + checks + repair turns), commit it and
@@ -235,14 +240,17 @@ class Evolver:
             try:
                 catalog = {item["name"]: item for item in tools.catalog(project_root=self.kernel.scope.root)}
                 if catalog.get(spec["name"], {}).get("consumes_compute"):
-                    result = self._tool_task(workdir, spec)
+                    result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: self._tool_task(workdir, spec))
                 else:
                     self.ledger.check()
-                    result = tools.run(spec["name"], spec.get("args", {}), project_root=self.kernel.scope.root)
+                    result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: tools.run(spec["name"], spec.get("args", {}), project_root=self.kernel.scope.root))
                 return {**spec, "result": result}
             except ResearchStopped:
                 raise
             except (ValueError, RuntimeError, OSError) as error:
+                from mars.llm import ModelStopped
+                if isinstance(error, ModelStopped):
+                    raise
                 self.ledger.check(include_evaluations=False)
                 return {**spec, "error": str(error)}
         if declared.get("source") == "baseline":
@@ -364,7 +372,8 @@ class Evolver:
             evidence["needs_verify"] = True
             if not defer_verify:
                 evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), checks)
-        evidence["plots"] = self._keep_plots(route["id"], tag, evidence)
+        evidence["plots"] = optional(self.run, f'step2.plots.{route["id"]}.{tag}',
+            lambda: self._keep_plots(route["id"], tag, evidence), lambda: {}, '图片归档未完成，保留实测结果继续')
         return evidence
 
     def _verify_window(self, screen: dict) -> float:
@@ -543,14 +552,17 @@ class Evolver:
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if "decision" not in record:
                 self.ledger.check()
-                record["decision"] = self._decide(route, record)
+                record["decision"] = optional(self.run, f'step2.decide.{route["id"]}', lambda: self._decide(route, record),
+                    lambda: {'verdict': 'stop', 'failed': True, 'rationale': '判断未完成，保留已有实测与父版本',
+                             'card': '判断未完成，保留已有实测与父版本'}, '此候选的模型判断未完成，保留实测结果继续研究')
         except ResearchStopped as error:
             evidence["stop_reason"] = str(error)
         if "decision" not in record:
             record["decision"] = {"verdict": "stop", "card": json.dumps({"change": record["task"].get("summary"),
                                     "metrics": {d: x.get("metrics") for d, x in evidence.get("screen", {}).items()},
                                     "reason": evidence.get("stop_reason")}, ensure_ascii=False)[:300]}
-        evidence["plots"] = self._keep_plots(route["id"], tag, evidence)
+        evidence["plots"] = optional(self.run, f'step2.plots.{route["id"]}.{tag}',
+            lambda: self._keep_plots(route["id"], tag, evidence), lambda: {}, '图片归档未完成，保留实测结果继续')
         record["finalized"] = True
         self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
         self.archive_record(route, record)
@@ -702,10 +714,12 @@ class Evolver:
             if self.run.has(target):
                 proposal = self.run.load(target)
             else:
-                proposal = structured(self.run, "strong", [{"role": "user", "content":
+                proposal = optional(self.run, f'step2.user_proposal.{identity}', lambda: structured(self.run, "strong", [{"role": "user", "content":
                     "将用户方案结构化，保持研究约定。\n" + request["text"]}], Proposal, tag="step2.user_proposal",
-                    family=identity, query=request["text"], draft=True).model_dump()
+                    family=identity, query=request["text"], draft=True).model_dump(), lambda: None, '补充方案未完成，保留现有家族继续研究')
                 self.run.save(target, proposal)
+            if proposal is None:
+                continue
             routes.append(self.new_route({"id": identity, "proposal": proposal}))
         for route in routes:
             paused = controls.get("families", {}).get(route["id"], self.run.has(f"step2/{route['id']}/STOP"))
@@ -770,6 +784,13 @@ class Evolver:
                     self.step(family, defer_verify=True)
                 except ResearchStopped:
                     return
+                except (RuntimeError, ValueError, OSError) as error:
+                    if isinstance(error, InterruptedError):
+                        raise
+                    degraded(self.run, f'step2.slot.{number}.{family["id"]}', error, '此候选处理失败，保留父版本并继续其他候选')
+                    failure = {'round': number, 'reason': str(error), 'status': 'skipped'}
+                    family.setdefault('failures', []).append(failure)
+                    self.run.save(f'step2/{family["id"]}/failure-r{number}.json', failure)
                 if slot.get("continue_request"):
                     from mars.control import edit
                     with edit(self.run.run_dir) as updated:

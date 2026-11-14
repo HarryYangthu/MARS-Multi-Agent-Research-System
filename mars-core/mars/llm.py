@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import ast
 import json
 import math
 import os
@@ -44,6 +45,12 @@ class ModelReplyError(RuntimeError):
         self.response = response or {}
 
 
+class StructuredOutputError(RuntimeError):
+    def __init__(self, tag, failure, content=""):
+        super().__init__(f"{tag}: 模型回复无法解析：{failure}")
+        self.tag, self.content = tag, content
+
+
 def read_env_files(paths: list[Path]) -> dict[str, str]:
     values: dict[str, str] = {}
     for path in paths:
@@ -82,15 +89,62 @@ def thinking_params(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def extract_json(text: str) -> Any:
+    """Read fenced/prose-wrapped JSON, Python-style quotes and trailing commas, without eval."""
     decoder = json.JSONDecoder()
     text = strip_thinking(text)
-    for match in re.finditer(r"\{", text):
+    for match in re.finditer(r"[\{\[]", text):
         try:
             value, _ = decoder.raw_decode(text[match.start():])
             return value
         except ValueError:
-            continue
+            stack, quote, escape = [], "", False
+            for index in range(match.start(), len(text)):
+                ch = text[index]
+                if quote:
+                    if escape:
+                        escape = False
+                    elif ch == "\\":
+                        escape = True
+                    elif ch == quote:
+                        quote = ""
+                elif ch in "\"'":
+                    quote = ch
+                elif ch in "[{":
+                    stack.append(ch)
+                elif ch in "]}":
+                    if not stack or stack.pop() != ("]" == ch and "[" or "{"):
+                        break
+                    if not stack:
+                        try:
+                            candidate = text[match.start():index + 1]
+                            if candidate.startswith('{') and ':' not in candidate and candidate.strip() != '{}':
+                                break
+                            try:
+                                value = ast.literal_eval(candidate)
+                            except (ValueError, SyntaxError):
+                                value = yaml.safe_load(candidate)
+                            if isinstance(value, (dict, list)):
+                                return json.loads(json.dumps(value, default=str))
+                        except (yaml.YAMLError, ValueError):
+                            pass
+                        break
     raise ValueError("模型回复缺少完整的 JSON 对象")
+
+
+def normalize_fields(schema, value):
+    if not isinstance(value, dict):
+        return value
+    key = lambda s: re.sub(r"[\W_]", "", str(s)).lower()
+    aliases = {"proposalid": "proposal_id", "sourceid": "source_id", "questionid": "question_id",
+               "replacements": "fields", "patches": "edits", "replacement": "new", "original": "old"}
+    names = {key(name): f.alias or name for name, f in schema.model_fields.items()}
+    names.update({key(f.alias): f.alias for f in schema.model_fields.values() if f.alias})
+    if not set(value) & set(schema.model_fields):
+        for wrapper in ("result", "data", "output"):
+            if isinstance(value.get(wrapper), dict):
+                value = value[wrapper]
+                break
+    return {names.get(key(name), aliases.get(key(name), name)): item for name, item in value.items()}
 
 
 def safe_error(error: object, spec: dict[str, Any]) -> str:
@@ -140,7 +194,7 @@ def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream:
             raise ModelReplyError(f"incomplete model reply: finish_reason={choice['finish_reason']}", data)
         if not (message.get("content") or message.get("tool_calls") or
                 (allow_incomplete and (message.get("reasoning_content") or message.get("reasoning")))):
-            raise ValueError("empty model output")
+            raise ModelReplyError("empty model output", data)
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError(f"invalid chat response: {data!r}"[:800]) from error
     return data, first, time.monotonic() - started
@@ -252,6 +306,8 @@ class LLM:
             request_stop = getattr(self._local, "cancel_event", None)
             if self.stop_event.is_set() or (request_stop and request_stop.is_set()):
                 raise ModelStopped("model call stopped")
+            if time.monotonic() >= getattr(self._local, 'recovery_deadline', float('inf')):
+                raise ModelUnavailable('当前步骤的自动重试时间已用完')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
@@ -310,6 +366,12 @@ class LLM:
                   **params: Any) -> tuple[dict[str, Any], float | None, float]:
         spec = self.deployment(role)
         started = time.monotonic()
+        deadline = getattr(self._local, 'recovery_deadline', float('inf'))
+        if deadline <= started:
+            raise ModelUnavailable('当前步骤的自动重试时间已用完')
+        spec['timeout'] = min(float(spec['timeout']), deadline - started)
+        if math.isfinite(deadline):
+            timeout_seconds = min(timeout_seconds if timeout_seconds is not None else float('inf'), deadline - started)
         profile = self.profile(role)
         budget = getattr(getattr(self, 'context_run', None), 'budget', None)
         if budget and getattr(budget, 'phase', '') == 'step1':
@@ -362,6 +424,7 @@ class LLM:
                 try:
                     self._sleep(0)
                     remaining = max(0.001, deadline - time.monotonic()) if window_minutes else None
+                    request_started = time.monotonic()
                     result = self._adaptive(role, messages, timeout_seconds=remaining, **params)
                     self._sleep(0)
                     return result
@@ -377,11 +440,12 @@ class LLM:
                 permanent = isinstance(error, UpstreamHTTPError) and 400 <= error.status_code < 500 and error.status_code not in (408, 409, 425, 429)
                 if isinstance(error, ModelConfigurationError) or permanent:
                     raise ModelConfigurationError(self._error(role, error) + "；修正此角色的连接或模型配置后继续") from error
-                self._event("model_retry", role=role, tag=tag, attempt=attempt,
-                            error=self._error(role, error))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise
+                self._event("model_retry", role=role, tag=tag, attempt=attempt + 1,
+                            request_seconds=round(time.monotonic() - request_started, 3),
+                            delay_seconds=min(remaining, 60, self.backoff_seconds * 2 ** min(attempt, 8)), error=self._error(role, error))
                 self._sleep(min(remaining, 60, self.backoff_seconds * 2 ** min(attempt, 8)))
                 if time.monotonic() >= deadline:
                     raise
@@ -408,10 +472,15 @@ class LLM:
         recovered, attempt = False, 0
         try:
             while True:
-                self._sleep(self.wait_probe_seconds)
+                remaining = getattr(self._local, 'recovery_deadline', float('inf')) - time.monotonic()
+                if remaining <= 0:
+                    raise ModelUnavailable('当前步骤的自动重试时间已用完')
+                self._sleep(min(self.wait_probe_seconds, remaining))
                 for role in roles:
                     try:
                         spec = self.deployment(role)
+                        spec['timeout'] = min(float(spec['timeout']), 30, max(.001, remaining))
+                        spec['idle_timeout'] = min(float(spec.get('idle_timeout', 180)), 15)
                         configured = spec.get("stream")
                         preferred = configured if isinstance(configured, bool) else self.profile(role).get("transport") != "nonstream"
                         streaming = preferred if attempt % 2 == 0 else not preferred
@@ -464,6 +533,8 @@ class LLM:
         waiting_at_start = self.waiting_seconds
         while True:
             for current in chain:
+                if time.monotonic() >= getattr(self._local, 'recovery_deadline', float('inf')):
+                    raise ModelUnavailable('当前步骤的自动重试时间已用完')
                 from mars.context import prepare_call
                 current_params = self._call_params(current, tag, params)
                 packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
@@ -523,6 +594,10 @@ class LLM:
 
     def structured(self, role: str, messages: list[dict[str, str]], schema: type[Schema], *,
                    tag: str = "", repairs: int = 2) -> Schema:
+        run = getattr(self, "context_run", None)
+        if run is not None:
+            from mars.recovery import limits
+            repairs = int(limits(run)["format_repairs"])
         fields = list(schema.model_fields)
         if self.profile(role)["tier"] == "weak" and len(fields) > 6:
             result: dict[str, Any] = {}
@@ -544,21 +619,31 @@ class LLM:
         output_limit = int(self.roles[role].get('max_tokens', 4096))
         for attempt in range(repairs + 1):
             content = ''
+            received = False
             try:
                 with self.output_repair(role) if attempt else nullcontext():
                     content = self.text(role, messages, json_mode=True, tag=tag if attempt == 0 else tag + ':repair',
                                         max_tokens=output_limit)
-                    return schema.model_validate(extract_json(content))
+                    received = True
+                    return schema.model_validate(normalize_fields(schema, extract_json(content)))
             except ModelReplyError as error:
                 failure = error
             except (ValueError, ValidationError) as error:
-                if not content:
+                if not received:
                     raise
                 failure = error
+            self._event("format_retry" if attempt < repairs else "format_unavailable", role=role, tag=tag,
+                        attempt=attempt + 1, error=self._error(role, failure))
             if attempt == repairs:
-                raise RuntimeError(f"{tag}: 模型输出在 {repairs} 次修复后仍不符合格式：{failure}") from failure
+                raise StructuredOutputError(tag, failure, content) from failure
             output_limit = min(max(8192, output_limit * 2), max(1024, self.profile(role)['context_length'] - self.context_budget(role)))
+            context = ""
+            if hasattr(schema, "repair_context"):
+                try:
+                    context = schema.repair_context(extract_json(content))
+                except ValueError:
+                    context = schema.repair_context({})
             messages = [*messages, *([{"role": "assistant", "content": content}] if content else []),
-                        {"role": "user", "content": f"上面的输出不符合要求：{str(failure)[:1500]}\n"
+                        {"role": "user", "content": f"上面的输出不符合要求：{str(failure)[:1500]}\n{context}\n"
                          "思考请简洁（输出长度有上限，过长的思考会截断正文），只输出修正后的完整 JSON。"}]
         raise AssertionError("unreachable")

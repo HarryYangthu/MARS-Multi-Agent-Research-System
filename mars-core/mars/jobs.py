@@ -206,7 +206,7 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
     with (path / "log.txt").open("a", encoding="utf-8") as log:
         try:
             child = subprocess.Popen([sys.executable, "-m", "mars.worker", str(path)], cwd=path,
-                                     env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                     env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True,
                                      **process_options())
             data["pid"] = child.pid
         except OSError as error:
@@ -293,7 +293,15 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
             deadline = time.monotonic() + wait_seconds
             while _alive(path, data) and time.monotonic() < deadline:
                 time.sleep(0.05)
-            _terminate(data["pid"], force=True)
+            try:
+                _terminate(data["pid"], force=True)
+            except PermissionError as error:
+                if _alive(path, data):
+                    raise
+                # Some hosts deny signalling a group after its owner has exited.
+                # Preserve that cleanup limitation without failing an acknowledged stop.
+                with edit(path) as latest:
+                    latest['stop_cleanup_error'] = str(error)
         with edit(path) as latest:
             if latest["state"] != "completed":
                 _account_time(latest)

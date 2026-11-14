@@ -7,7 +7,7 @@ import { ErrorNote, OperationProgress } from './ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from './ExecutionEnvironment';
 
 export function researchBudgetValue(budget: Record<string, unknown> | undefined, key: string): number {
-  const defaults: Record<string, unknown> = { max_rounds: budget?.max_iterations_per_route ?? 1000000, max_families: 8, step1_minutes: 15 };
+  const defaults: Record<string, unknown> = { max_rounds: budget?.max_iterations_per_route ?? 1000000, max_families: 8, step1_minutes: 45 };
   const value = budget?.[key] ?? defaults[key] ?? 1;
   return typeof value === 'number' && Number.isFinite(value) ? value : 1;
 }

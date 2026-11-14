@@ -20,6 +20,16 @@ class ResearchStopped(ModelStopped):
     """A research stop or exhausted budget ends at a saved evaluation boundary."""
 
 
+class StageBudgetExhausted(ModelStopped):
+    """A local phase must finalize its usable outputs, rather than interrupt the job."""
+
+
+class EvaluationFailure(RuntimeError):
+    def __init__(self, result):
+        super().__init__(result.get('error', 'Evaluation failed'))
+        self.result = result
+
+
 def read(run_dir, name="control.json") -> dict:
     path = run_dir / name
     if not path.resolve().is_relative_to(run_dir.resolve()):
@@ -50,6 +60,11 @@ def validate(contract: dict) -> None:
         value = contract.get("budget", {}).get(key)
         if value is not None and (not numeric(value) or value <= 0 or key not in ("hours", "step1_minutes") and int(value) != value):
             raise ValueError(f"budget.{key} 必须为正数，次数必须为整数")
+    from mars.recovery import RETRY_DEFAULTS
+    for key in RETRY_DEFAULTS:
+        value = contract.get('budget', {}).get(key, RETRY_DEFAULTS[key])
+        if not numeric(value) or value < 0 or key in ('step_retries', 'format_repairs', 'auto_resume_attempts') and int(value) != value:
+            raise ValueError(f'budget.{key} 必须为非负数，次数必须为整数')
 
 
 def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False, confirmed: bool = False):
@@ -114,7 +129,7 @@ class Budget:
 
     def snapshot(self) -> dict:
         controls = read(self.run.run_dir)
-        limits = {"hours": 24, "step1_minutes": 15, **self.run.contract.get("budget", {}), **controls.get("budget", {})}
+        limits = {"hours": 24, "step1_minutes": 45, **self.run.contract.get("budget", {}), **controls.get("budget", {})}
         limits = {key: value for key, value in limits.items() if value is not None}
         ledger = read(self.run.run_dir, "budget.json")
         used = dict(ledger.get("used", {}))
@@ -128,7 +143,8 @@ class Budget:
         else:
             seconds = used.get("hours", 0) * 3600 + max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
         stages = data.get("stage_seconds", {}) if path else {}
-        used["step1_minutes"] = stages.get("step1", 0) / 60 if path else seconds / 60
+        active = max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
+        used["step1_minutes"] = stages.get("step1", 0) / 60 if path else used.get('step1_minutes', 0) + (active / 60 if getattr(self, 'phase', '') == 'step1' else 0)
         used["hours"] = seconds / 3600
         used["evaluations"] = len(ledger.get("evaluations", {}))
         log = self.run.run_dir / "llm_calls.jsonl"
@@ -154,8 +170,6 @@ class Budget:
     def check(self, *, include_evaluations: bool = True) -> None:
         status = self.snapshot()
         self.run.save("budget_status.json", status)
-        if getattr(self, 'phase', '') == 'step1' and status['used']['step1_minutes'] >= status['limits']['step1_minutes']:
-            raise ModelStopped("Step1 时长预算已用完；增加 step1_minutes 后继续，将复用已完成步骤")
         with edit(self.run.run_dir, "budget.json") as ledger:
             fresh = [k for k in status["warning"] if k not in ledger.get("notified", [])]
             ledger["notified"] = sorted(set(ledger.get("notified", []) + fresh))
@@ -171,12 +185,19 @@ class Budget:
         exhausted = [key for key in status["exhausted"] if not finalizing or key != "evaluations"]
         if status["stop"] or exhausted:
             raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(exhausted))
+        if getattr(self, 'phase', '') == 'step1' and self.step1_exhausted(status):
+            raise StageBudgetExhausted("提案调研时长已用完（step1_minutes）；将用已有提案提前收尾")
+
+    def step1_exhausted(self, status=None) -> bool:
+        status = status or self.snapshot()
+        return status['used']['step1_minutes'] >= status['limits']['step1_minutes']
 
     def evaluate(self, job):
         key = digest([str(job.workdir), job.dataset, job.steps, job.seed, job.baseline, job.label])
         saved = read(self.run.run_dir, "budget.json").get("evaluations", {}).get(key)
-        if saved and saved.get("result") is not None:
+        if saved and (saved.get("result") or {}).get('ok'):
             return saved["result"]
+        self.check(include_evaluations=False)
         # Reserve under the cross-process lock, before any evaluation starts.
         with jobs.control(self.run.run_dir):
             ledger = read(self.run.run_dir, "budget.json")
@@ -186,7 +207,19 @@ class Budget:
                     raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(status["exhausted"]))
                 ledger.setdefault("evaluations", {})[key] = {}
                 jobs.atomic_json(self.run.run_dir / "budget.json", ledger)
-        result = self.run.kernel.evaluate(job)
+        from mars.recovery import attempt, detail, transient
+        def measure():
+            value = self.run.kernel.evaluate(job)
+            if not value.get('ok') and transient(EvaluationFailure(value)):
+                raise EvaluationFailure(value)
+            return value
+        try:
+            result = attempt(self.run, 'evaluation:' + key[:12], measure)
+        except (RuntimeError, ValueError, OSError) as error:
+            if isinstance(error, ModelStopped):
+                raise
+            result = getattr(error, 'result', {'ok': False, 'dataset': job.dataset, 'error': detail(self.run, error), 'run_dir': str(job.workdir)})
+            self.run.event('evaluation', '此项评测失败，继续处理其他评测', dataset=job.dataset, details=result['error'])
         with edit(self.run.run_dir, "budget.json") as ledger:
             ledger["evaluations"][key] = {"result": result}
         return result
@@ -199,4 +232,6 @@ class Budget:
         elapsed = max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
         with edit(self.run.run_dir, "budget.json") as ledger:
             ledger.setdefault("used", {})["hours"] = ledger.get("used", {}).get("hours", 0) + elapsed / 3600
+            if getattr(self, 'phase', '') == 'step1':
+                ledger['used']['step1_minutes'] = ledger['used'].get('step1_minutes', 0) + elapsed / 60
         self.started, self.waited = time.monotonic(), self.run.llm.waiting_seconds

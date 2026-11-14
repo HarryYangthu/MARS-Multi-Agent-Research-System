@@ -79,7 +79,8 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
 
     def receive():
         try:
-            limits = httpx.Timeout(timeout, read=min(timeout, idle_timeout))
+            limits = httpx.Timeout(timeout, connect=min(timeout, 15), read=min(timeout, idle_timeout),
+                                   write=min(timeout, 60), pool=min(timeout, 15))
             with httpx.stream("POST", api_base.rstrip("/") + "/chat/completions", json=body, timeout=limits,
                               headers={"Authorization": f"Bearer {api_key}"}) as response:
                 connection.append(response)
@@ -98,9 +99,8 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
     reading = False
     try:
         while True:
-            remaining = timeout - (time.monotonic() - started)
-            if reading:
-                remaining = min(remaining, idle_timeout - (time.monotonic() - activity[0]))
+            idle = idle_timeout if reading else max(.25, idle_timeout)
+            remaining = min(timeout - (time.monotonic() - started), idle - (time.monotonic() - activity[0]))
             if remaining <= 0:
                 raise TimeoutError("model total or idle timeout exceeded")
             try:

@@ -64,7 +64,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
       <span>Token {formatNumber(budget.used.tokens)} / {formatNumber(budget.limits.tokens)}</span>
       <span>{t('评测')} {formatNumber(budget.used.evaluations)} / {formatNumber(budget.limits.evaluations)}</span>
     </div>}
-    {run.task_state === 'interrupted' && budgetPause && <div className="form">
+    {(run.task_state === 'interrupted' && budgetPause || run.task_state === 'awaiting_approval' && pending?.kind === 'conclusion' && exhausted.length > 0) && <div className="form">
       {exhausted.includes('tokens') && <label>{t('追加 Token')}<input type="number" min={0} value={extraTokens} onChange={(e) => setExtraTokens(Number(e.target.value))} /></label>}
       {exhausted.includes('evaluations') && <label>{t('追加评测次数')}<input type="number" min={0} value={extraEvaluations} onChange={(e) => setExtraEvaluations(Number(e.target.value))} /></label>}
       <div className="actions">
@@ -73,7 +73,8 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
           const extension: Record<string, number> = {};
           if (exhausted.includes('tokens')) extension.tokens = (limits.tokens ?? 0) + extraTokens;
           if (exhausted.includes('evaluations')) extension.evaluations = (limits.evaluations ?? 0) + extraEvaluations;
-          if (/Step1|调研|step1_minutes/.test(run.task_error ?? '')) extension.step1_minutes = (limits.step1_minutes ?? 15) + 30;
+          if (exhausted.includes('max_rounds')) extension.max_rounds = (limits.max_rounds ?? 1) + 1;
+          if (/Step1|调研|step1_minutes/.test(run.task_error ?? '')) extension.step1_minutes = (limits.step1_minutes ?? 45) + 30;
           else extension.hours = (limits.hours ?? 24) + 0.5;
           await api.researchControl(run.id, { action: 'budget', budget: extension });
           await api.resume(run.id);

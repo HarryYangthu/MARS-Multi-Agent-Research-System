@@ -4,8 +4,8 @@ from __future__ import annotations
 import copy
 import json
 import math
-import re
 import time
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
@@ -13,19 +13,21 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, create_model
 
+from mars import jobs
 from mars.jobs import KINDS
 from mars.llm import LLM
 from mars.osutil import lock, unlock
 from mars.project import RUN_ID, Scope
 from mars.store import Store
 from mars.tools import arguments, catalog, schema as object_schema
+from mars.recovery import RETRY_DEFAULTS
 
 ACTIONS = ("research", "task", "figure", "answer", "read", "onboard")
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
 DEFAULT_BUDGET = {"proposers": 3, "routes": 2, "research_sources": 6, "debate_rounds": 2, "repair_turns": 2,
-                  "codingagent_minutes": 10, "step1_minutes": 15, "max_iterations_per_route": 10, "max_step1_rounds": 3,
+                  "codingagent_minutes": 10, "step1_minutes": 45, "max_iterations_per_route": 10, "max_step1_rounds": 3, **RETRY_DEFAULTS,
                   "screen": {"steps": 500, "seeds": [1, 2, 3], "margin_floor": 0}, "verify": {"steps": 0, "seed": 1}}
 GATE_SCHEMA = object_schema({**{key: {'type': 'string', 'minLength': 1} for key in ('metric', 'check', 'field')},
     **{key: {'type': 'number'} for key in ('max_worse', 'max', 'min', 'baseline')},
@@ -47,7 +49,10 @@ CONTRACT_SCHEMA = {**object_schema({'title': {'type': 'string'}, 'objective': {'
 TASK_RESULT_SCHEMA = object_schema({'kind': {'enum': sorted(KINDS)}, 'params': {'type': 'object'}}, ('kind', 'params'))
 TASK_SHAPE = {'if': {'properties': {'action': {'const': 'task'}}}, 'then': {'properties': {'args': TASK_RESULT_SCHEMA}}}
 RESULT_SHAPES = {'allOf': [{'if': {'properties': {'action': {'const': 'research'}}},
-                          'then': {'properties': {'args': CONTRACT_SCHEMA}}}, TASK_SHAPE]}
+                          'then': {'properties': {'args': CONTRACT_SCHEMA}}}, TASK_SHAPE,
+    {'if': {'properties': {'action': {'const': 'answer'}}}, 'then': {'properties': {'args': {
+        'type': 'object', 'properties': {'text': {'type': 'string'}, 'experiments': {'type': 'array', 'items': {'type': 'string'}}},
+        'required': ['text']}}}}]}
 
 
 class Result(BaseModel):
@@ -66,7 +71,7 @@ def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
     measured = [row for row in rows if row['status'] == 'completed' and not row['external_import']]
     def reference(row, column):
         return {'id': row['id'], 'value': row[column], 'seed': row.get('seed'), 'steps': row.get('budget.steps'),
-                'conditions': row.get('conditions'), 'candidate': row.get('candidate'),
+                'conditions': row.get('conditions'), 'candidate': row.get('candidate'), 'source': row.get('source'),
                 'overrides': {key.removeprefix('details.overrides.'): value for key, value in row.items()
                               if key.startswith('details.overrides.')}}
     for dataset in sorted({row['dataset'] for row in measured}):
@@ -150,7 +155,7 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     if not limits:
         budget["hours"] = 24
     if any(not finite(v) or v <= 0 for v in limits.values()) or any(
-            not finite(v) or v < 0 or v == 0 and k != "repair_turns"
+            not finite(v) or v < 0 or v == 0 and k not in ("repair_turns", *RETRY_DEFAULTS)
             for k, v in budget.items() if k in DEFAULT_BUDGET and k not in ("screen", "verify")):
         raise ValueError("预算必须是正数")
     spec["budget"] = {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
@@ -211,10 +216,19 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     if not text.strip():
         raise ValueError("指令不能为空")
     context = context or {}
-    if context.get('page') == 'run' and context.get('object') and not (Scope(root).run(str(context['object'])) / 'contract.yaml').is_file():
-        result = {'action': 'answer', 'args': {'text': '没有这次研究的记录。', 'experiments': []}}
-        _history(root, text, context, result)
-        return result
+    if context.get('page') == 'run' and context.get('object'):
+        selected_object = str(context['object'])
+        if selected_object.startswith('job-'):
+            try:
+                task = json.loads((jobs.directory(selected_object, root) / 'job.json').read_text(encoding='utf-8'))
+                selected_object = task.get('params', {}).get('run_id') or selected_object
+            except (OSError, ValueError):
+                pass
+        context = {**context, 'object': selected_object}
+        if not (Scope(root).run(selected_object) / 'contract.yaml').is_file():
+            result = {'action': 'answer', 'args': {'text': '没有这次研究的记录。', 'experiments': []}}
+            _history(root, text, context, result)
+            return result
     from mars.plot_request import interpret
     plotted = interpret(root, text, context, llm)
     if plotted is not None:
@@ -239,10 +253,23 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                'tasks': [p.relative_to(root).as_posix() for p in sorted((root / 'tasks').glob('*.yaml'))],
                'raw_series': [{'experiment': row['id'], **entry} for row in chosen[-6:]
                               for entry in figures.manifest(row['id'], root)]}
+    if not process_page or selected:
+        context['experiment_overview'] = {'count': len(rows), 'recent_window': len(chosen),
+            'status_counts': dict(Counter(row['status'] for row in rows)),
+            'source_counts': dict(Counter(row['source'] for row in rows)),
+            'external_imports': sum(bool(row.get('external_import')) for row in rows)}
     tools = registry() if callable(registry) else registry
     tools = tools if tools is not None else catalog(project_root=root)
     tools = [{k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item} for item in tools]
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
+    def parsed(role, messages, schema, *, tag):
+        from mars.llm import StructuredOutputError
+        try:
+            return llm.structured(role, messages, schema, tag=tag)
+        except StructuredOutputError:
+            if 'option' in schema.model_fields:
+                return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
+            return Result(action='answer', args={'text': '本次意图解析未完成，请明确研究目标或要查看的结果后重试。', 'experiments': []})
     llm.project_root, llm.task_id = root, "director"
     Store(root)
     from mars.context import Entry, dump
@@ -257,17 +284,31 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     entries += [Entry(f'director:summary:{index}', 'current_evidence', dump(item), card=dump(item),
         index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')}}),
         strength=3) for index, item in enumerate(summaries)]
-    from mars.inspection import index as research_index
+    from mars.inspection import index as research_index, read as inspect_read
     from mars.store import records
     conversation = [{'text': row['text'], 'action': row.get('result', {}).get('action')}
                     for _, row in records(root / 'runs/director.jsonl')][-6:]
     context['research'] = research_index(root)
     context['conversation'] = conversation
+    context['task_overview'] = dict(Counter(row['state'] for row in inspect_read(root, 'tasks')))
+    if context.get('page') == 'run' and context.get('object'):
+        from mars.inspection import read, SECTIONS
+        information = read(root, 'research', context=context)
+        status = information.get('status', {})
+        context['selected_research'] = {'title': information.get('title'),
+            **{key: status.get(key) for key in ('state', 'current_step', 'error')},
+            'pending': (status.get('pending') or {}).get('kind'),
+            'result': {key: (status.get('result') or {}).get(key) for key in ('result_level', 'stop_reason')},
+            'recorded_sections': [section for section, names in SECTIONS.items() if any(
+                Path(path).name in names for path in information.get('artifacts', []))]}
     prompt = ("主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
+              "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
+              "task_overview 是全项目任务状态统计，等待确认也包括待确认的任务计划。询问后台任务时 read tasks；某次研究结束不代表其他任务都已结束。"
               "在 models 页面提到模型，指 strong/fast/coder 的语言模型服务、连接和体检。先 read environment 再回答可用状态。"
               "询问研究过程先用 read 读取该研究的相关阶段。用户问分析结果、瓶颈、准备的方向、调研问题，优先 read research 的 analysis。"
               "用户问查询词、检索引擎、命中或请求失败，先 read research 的 search。检索引擎与论文是两个不同字段。"
               "用户问调研、文章、精读，优先 read sources 与 search。用户问质询、修订、评审理由，分别 read reviews、revisions、ranking。"
+              "询问为什么选择当前方案或方向及评审依据，读取 ranking 的评分与评审理由；analysis 仅说明最初提出方向的依据。"
               "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
               "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact,object_id:可选对象,"
               "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
@@ -310,6 +351,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "实验预算中的 steps=0 表示完整预算。external_import 标记外部导入记录。"
               "director:summary 条目是全量已完成内部实测的逐数据集统计，experiments 是选中或最近记录。"
               "回答全项目最优或范围时依据全量统计，配置取 overrides；比较时说明种子和训练步数。"
+              "统计的 overrides 非空就必须说明所用配置；候选使用基线代码不代表使用默认训练配置。不要擅自写无超参覆盖。"
+              "experiments 仅为选中或最近窗口，不能据此断言全项目没有其他来源或导入。总量和来源分类使用 experiment_overview 或 read experiments。"
               "experiment_summary.groups 是统计总组数。上下文中缺少目标统计或配置时，说明已知范围并追问所需条件。"
               "信息不足时追问必要字段。超出工具和项目能力的要求，明确说明无法执行。回答实验结论时必须引用已有实验 id，不能编造实测。"
               "只说优化、效果不好或再跑一下，且没有明确对象或优化方法时，先追问。"
@@ -322,7 +365,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     messages = [{"role": "user", "content": prompt}]
     if llm.profile("strong")["tier"] == "weak":
         selection = create_model("DirectorChoice", option=(Literal[ACTIONS], ...), reason=(str, ...))
-        picked = llm.structured("strong", [{"role": "user", "content":
+        picked = parsed("strong", [{"role": "user", "content":
             '只做路由，后续程序执行任务和图表。绘图选 figure，报告或调用分析工具选 task。'
             '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
             '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n' + json.dumps({"input": text,
@@ -371,7 +414,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             value = None
             try:
                 with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
-                    value = llm.structured("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
+                    value = parsed("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
                     if value.action == 'read':
                         from mars.inspection import read, references as saved_references
                         from mars.activity import action, current

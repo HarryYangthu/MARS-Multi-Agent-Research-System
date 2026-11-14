@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,8 +88,8 @@ class Run:
         self.llm._local.research_finalizing = True
         try:
             return distill(self, trigger, family=family, round_=round_)
-        except (RuntimeError, ValueError, KeyError, InterruptedError) as error:
-            self.event("insights", "经验提炼未完成", trigger=trigger, error=str(error))
+        except (RuntimeError, ValueError, KeyError, OSError, sqlite3.Error) as error:
+            self.event("insights", "经验提炼未完成，已跳过", trigger=trigger, error=str(error), status='skipped')
             return {"error": str(error)}
         finally:
             self.llm._local.research_finalizing = previous

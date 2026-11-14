@@ -976,7 +976,8 @@ def start_run(body: StartRequest) -> dict[str, Any]:
 
 @app.post("/api/runs/{run_id}/resume")
 def resume_run(run_id: str) -> dict[str, Any]:
-    if _pending(run_id) is not None:
+    pending = _pending(run_id)
+    if pending is not None and pending.get('kind') != 'conclusion':
         raise HTTPException(409, "这个运行停在人工确认点，请先选择进入 Step2 的方案")
     api = _api()
 
@@ -992,7 +993,7 @@ def stop_run(run_id: str) -> dict[str, Any]:
     """api.stop freezes the CLI, ends its whole process tree (training, gateway, CodingAgent) and keeps the checkpoint."""
     _run_dir(run_id)
     api = _api()
-    if not api.stop(run_id):
+    if not api.stop(run_id) and api.status(run_id).get('task_state') != 'interrupted':
         raise HTTPException(409, f"运行 {run_id} 没有在进行")
     return {"run_id": run_id, "stopped": True}
 
