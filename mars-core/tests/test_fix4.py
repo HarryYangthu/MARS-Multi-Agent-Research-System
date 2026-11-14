@@ -156,8 +156,9 @@ def test_debate_uses_fast_peer_and_checked_fragment_schema(memory_run, monkeypat
     from mars import step1
     run, _ = memory_run
     monkeypatch.setattr(step1, '_common_context', lambda _: {})
-    calls = []
-    def answer(run, role, messages, schema, *, tag):
+    calls, subjects = [], []
+    def answer(run, role, messages, schema, *, tag, subject):
+        subjects.append(subject)
         calls.append((role, tag))
         if schema is Critique:
             return Critique(proposal_id='', strengths=[], issues=[], verdict='accept')
@@ -169,6 +170,7 @@ def test_debate_uses_fast_peer_and_checked_fragment_schema(memory_run, monkeypat
     assert [role for role, tag in calls if tag.endswith('.peer')] == ['fast', 'fast']
     assert [role for role, tag in calls if tag.endswith('.reviewer')] == ['strong', 'strong']
 
+    assert subjects and all(subject in {item['proposal']['title'] for item in proposals} for subject in subjects)
 
 def test_proposal_accepts_actual_memory_references_but_rejects_unknown_or_unverified(memory_run):
     from mars import step1

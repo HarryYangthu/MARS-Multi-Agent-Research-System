@@ -140,7 +140,7 @@ def measured_summary(root: Path, summary: dict) -> dict:
         result[group] = candidates
     result['goal_progress'] = dataset_summary(list(progress.values()), cfg.get('datasets', {}))
     result['result_summary'] = ' · '.join(
-        f"{row['label']} ({row['dataset']}) {number(row['baseline'])} → {number(row['value'])}" +
+        f"{row['label']} ({row.get('dataset_label') or row['dataset']}) {number(row['baseline'])} → {number(row['value'])}" +
         (f"，{'↓' if row['change_percent'] < 0 else '↑'}{abs(row['change_percent']):.0f}%" if numeric(row['change_percent']) else '')
         for row in result['goal_progress'])
     return result

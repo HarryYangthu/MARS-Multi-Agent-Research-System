@@ -75,7 +75,8 @@ class Action:
             details.setdefault('round', rounds[-1].name if rounds else 'r0')
         self.record = {'activity_id': self.id, 'label': name, 'status': 'running', 'started': self.started,
                        'inputs': inputs, **details}
-        self.last_emit = 0.0
+        self.last_emit = time.monotonic()
+        self._last_progress = self.record.copy()
         if path:
             self.file = path / 'activity' / (self.id + '.json')
             self.file.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +89,16 @@ class Action:
             self.delta({})
 
     def event(self):
-        return {k: v for k, v in self.record.items() if k not in {'inputs', 'output', 'sources', 'purpose'}}
+        return {k: v for k, v in self.record.items() if k not in {'inputs', 'output', 'answer_text', 'sources', 'purpose'}}
+
+    def answer_text(self):
+        output = self.record.get('output')
+        if not isinstance(output, str) or not getattr(self, 'answer_blocks', None):
+            return
+        found = re.search(r'"facts"\s*:\s*\[([^\]]*)', output)
+        if found:
+            self.record['answer_text'] = '\n\n'.join(self.answer_blocks[key] for key in dict.fromkeys(
+                re.findall(r'"([a-z]+)"', found[1])) if key in self.answer_blocks)
 
     def persist(self):
         record = self.record
@@ -113,7 +123,13 @@ class Action:
             if usage.get(key) is not None:
                 self.record[field] = usage[key]
         now = time.monotonic()
-        if now - self.last_emit >= 2:
+        self.answer_text()
+        if now - self.last_emit >= 2 or (self.record.get('output') and not self._last_progress.get('output')) or self.record.get('answer_text') != self._last_progress.get('answer_text'):
+            progress = {k: v for k, v in self.record.items() if k not in {'updated', 'inputs', 'sources', 'purpose'}}
+            previous = {k: v for k, v in self._last_progress.items() if k not in {'updated', 'inputs', 'sources', 'purpose'}}
+            if progress == previous and now - self.last_emit < 30:
+                return
+            self._last_progress = progress
             self.last_emit = now
             self.record['updated'] = time.time()
             self.persist()
@@ -125,6 +141,7 @@ class Action:
             status = details.pop('status', 'failed' if error else 'completed')
             self.record.update(status=status, seconds=time.time() - self.started,
                                output=output, error=error, finished=time.time(), **details)
+            self.answer_text()
             if self.path:
                 self.persist()
                 emit(self.path, self.event())
@@ -151,7 +168,10 @@ def read(root, object_id, id=None):
         if not RUN_ID.fullmatch(id):
             raise ValueError('无效的活动记录')
         return json.loads((path / 'activity' / (id + '.json')).read_text(encoding='utf-8'))
-    result = []
+    from mars.inspection import load
+    declaration = Scope(root).path('.mars/project.yaml')
+    declared = load(declaration) if declaration.is_file() else {}
+    result, tool_parents = [], {}
     for file in (path / 'activity').glob('activity-*.json'):
         try:
             item = json.loads(file.read_text(encoding='utf-8'))
@@ -159,15 +179,83 @@ def read(root, object_id, id=None):
             if isinstance(inputs, dict):
                 source = inputs.get('source') or {}
                 item['subject'] = item.get('subject') or (source.get('title') if isinstance(source, dict) else '') or inputs.get('path') or inputs.get('query')
+                item['subject'] = item.get('subject') or recover_subject(item, inputs)
+                messages = '\n'.join(m.get('content', '') for m in inputs.get('messages', []) if isinstance(m.get('content'), str))
+                environment = re.search(r'Primary working directory:\s*([^\n]+)', messages)
+                record = re.search(r'# 本轮记录[^\n]*\n([\s\S]*?)(?:\n# |$)', messages)
+                context = str(inputs.get('workdir') or (environment[1] if environment else record[1] if record else json.dumps(inputs, ensure_ascii=False)))
+                if inputs.get('route') and inputs['route'] != 'baseline':
+                    item['family'] = item.get('family') or inputs['route']
+                    item['iteration'] = item.get('iteration') or inputs.get('iteration')
+                if inputs.get('stage') and not item.get('tag'):
+                    item['tag'] = 'step2.' + inputs['stage']
+                families = set(re.findall(r'-([A-Za-z]+\d+)-i(\d+)(?!\d)', context))
+                if not item.get('family') and len(families) == 1:
+                    family, iteration = families.pop()
+                    item.update(family=family, iteration=int(iteration))
+                if not item.get('family') and item.get('label', {}).get('zh') == '实现并检查候选代码':
+                    matches = [p for p in (path / 'step2').glob('*/i*/record.json') if load(p).get('task') == inputs]
+                    if len(matches) == 1:
+                        item.update(family=matches[0].parent.parent.name, iteration=int(matches[0].parent.name[1:]), tag='step2.implement')
+                check = re.fullmatch(r'检查 (\S+)', item.get('label', {}).get('zh', ''))
+                if check:
+                    spec = declared.get('checks', {}).get(check[1], {})
+                    spec = spec if isinstance(spec, dict) else {}
+                    item['label'] = {'zh': spec.get('label') or '构建检查', 'en': spec.get('label_en') or spec.get('label') or 'Build check'}
+                for lang, text in item.get('label', {}).items():
+                    item['label'][lang] = text.replace('预筛', '起步检查')
                 if item.get('label', {}).get('zh', '').startswith('读取项目 PDF'):
                     item['label'] = VOCABULARY['tools']['read_pdf']
+            artifact = re.search(r'/step1/(r\d+)/(\w+)\.', item.get('artifact') or '')
+            if artifact and not item.get('tag'):
+                item.update(tag='step1.' + artifact[2], round=artifact[1])
+            if isinstance(item.get('output'), dict) and item['output'].get('session_record'):
+                item['parent_activity'] = item['output']['session_record']
+            if isinstance(item.get('output'), dict):
+                item['tool_call_id'] = item['output'].get('toolCallId')
+                if item.get('tag') == 'step2.implement' and item.get('family'):
+                    for identifier in re.findall(r'"toolCallId"\s*:\s*"([^\"]+)"', str(item['output'].get('events') or '')):
+                        tool_parents.setdefault(identifier, set()).add((item['family'], item.get('iteration')))
             result.append({k: v for k, v in item.items() if k != 'inputs'} | {'output': str(item.get('output') or '')[-8000:]})
         except (ValueError, OSError):
             continue
+    parents = {item['activity_id']: item for item in result}
+    for item in result:
+        parent = parents.get(item.get('parent_activity'))
+        if parent:
+            item.update({k: parent.get(k) for k in ('family', 'iteration') if parent.get(k)})
+        linked = tool_parents.get(item.get('tool_call_id'), set())
+        if not item.get('family') and len(linked) == 1:
+            item['family'], item['iteration'] = next(iter(linked))
+        if item.get('role') and item.get('family'):
+            item['subject'] = item.get('subject') or item['family']
     return sorted([*result, *notices(root, object_id)], key=lambda r: r['started'])
 
 
+def recover_subject(item, inputs):
+    """Older model calls stored the specific proposal/source in their original prompt."""
+    for message in reversed(inputs.get('messages', [])):
+        text = str(message.get('content') or '')
+        source = re.search(r'^来源：(.+?)[（(]https?://', text, re.M)
+        if source:
+            return source[1]
+        for marker in ('# 待质询的方案', '# 你的原方案', '# 来源信息', '# 文献信息'):
+            if marker in text:
+                part = text.split(marker, 1)[1].split('\n# ', 1)[0]
+                match = re.search(r'"title"\s*:\s*"((?:[^"\\]|\\.)*)"', part)
+                if match:
+                    return json.loads('"' + match[1] + '"')
+    try:
+        from mars.llm import extract_json
+        output = extract_json(item.get('output', '')) if isinstance(item.get('output'), str) else item.get('output') or {}
+        return output.get('title') or output.get('proposal_id') or output.get('source_id')
+    except (ValueError, AttributeError):
+        return None
+
+
 def notices(root, object_id):
+    from mars.inspection import final_proposals
+    titles = final_proposals(directory(root, object_id))
     templates = [('未修订', 'unmodified', '保留原方案继续研究', 'Continuing with the original proposal'),
                  ('保留原', 'unmodified', '保留原方案继续研究', 'Continuing with the original proposal'),
                  ('提前收尾', 'completed', '按已有产出提前收尾', 'Finishing with the available results'),
@@ -192,17 +280,26 @@ def notices(root, object_id):
                 except (ValueError, TypeError):
                     started = 0
                 step = str(event.get('step') or event.get('tag') or event.get('stage') or '当前步骤')
-                subject = event.get('subject') or public_text(step)
+                pid = re.search(r'\bP\d+\b', text + ' ' + step)
+                subject = event.get('subject') or (titles.get(pid[0], {}).get('title') or '提案 ' + pid[0] if pid else public_text(step))
                 raw = str(event.get('details') or event.get('error') or '')
                 reason = event.get('cause') or ('模型输出不完整' if re.search(r'json|format|validation|structured|空响应', raw, re.I) else
                     '当前步骤预算已用完' if re.search(r'budget|预算', raw, re.I) else
                     '模型或工具服务暂时不可用' if re.search(r'timeout|connection|unavailable|超时', raw, re.I) else
                     raw.splitlines()[0][:160] if raw else text if text not in {'model_fallback', '降级', '跳过', '未修订'} else '原因未记录')
                 retries = event.get('retries', 0)
+                if pid:
+                    reason = re.sub(r'^' + re.escape(pid[0]) + r'\s*', '', reason)
                 reason += f'，已重试 {retries} 次' if retries else ''
-                consequence = event.get('consequence') or event.get('reason') or zh
+                consequence = event.get('consequence') or event.get('reason')
+                if not consequence or consequence in {'降级继续', '使用备用方式继续', '跳过增强步骤'}:
+                    consequence = ('该提案保留，证据等级标为待实测' if '引用' in text and status == 'degraded' else
+                        '保留已有产物，未执行剩余步骤' if '提前收尾' in text else
+                        '沿用上一版方案进入后续评审' if status == 'unmodified' else
+                        '此对象未生成补充产物，其余对象继续处理' if status == 'skipped' else '使用已有产物进入后续步骤')
                 result.append({'activity_id': 'notice-' + str(event['index']), 'label': {'zh': zh, 'en': en},
                     'subject': subject, 'reason': public_text(reason), 'consequence': public_text(consequence), 'tag': step,
+                    **{k: event[k] for k in ('round', 'family', 'iteration') if k in event},
                     'status': status, 'started': started, 'seconds': 0, 'error': raw or None, 'output': event})
                 break
     return result

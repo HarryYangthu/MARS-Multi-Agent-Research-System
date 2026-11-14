@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, setApiProject, type Project } from './api';
+import { api, setApiProject, type Project, type Declaration } from './api';
 
 export function readLocal<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T ?? fallback; } catch { return fallback; }
@@ -9,6 +9,7 @@ export function writeLocal(key: string, value: unknown) {
 }
 interface ProjectsContext {
   current: Project | null; projects: Project[]; defaultParent: string; error: string; loading: boolean;
+  datasets?: Declaration['dataset_specs'];
   select: (id: string) => void; reload: (selectId?: string) => Promise<void>;
 }
 const Context = createContext<ProjectsContext | null>(null);
@@ -23,6 +24,13 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [defaultParent, setParent] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [datasets, setDatasets] = useState<Declaration['dataset_specs']>([]);
+  useEffect(() => {
+    let active = true;
+    setDatasets([]);
+    if (currentId) api.declaration().then((value) => { if (active) setDatasets(value.dataset_specs ?? []); }, () => {});
+    return () => { active = false; };
+  }, [currentId]);
   const reload = useCallback(async (selectId?: string) => {
     try {
       const found = await api.projects();
@@ -47,7 +55,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const found = projects.find((p) => p.id === currentId) ?? null;
   // The demo project is read-only: everything that starts or changes work treats it as not connected.
   const current = found?.demo ? { ...found, connected: false } : found;
-  return <Context.Provider value={{ current, projects, defaultParent, error, loading, select, reload }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ current, projects, datasets, defaultParent, error, loading, select, reload }}>{children}</Context.Provider>;
 }
 export function useProjects() {
   const context = useContext(Context);

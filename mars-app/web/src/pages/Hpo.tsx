@@ -1,8 +1,9 @@
+import { useDatasetNames } from '../useDatasetName';
 import { formatNumber, formatDuration } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useMemo, useState } from 'react';
 import { api, type HpoDetail, type HpoMeta, type HpoParam, type HpoSpec, type HpoSummary, type SearchKey } from '../api';
-import { ErrorNote, Identifier, errorText, datasetNames, datasetOrder, num } from '../components/ui';
+import { ErrorNote, Identifier, errorText, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
@@ -30,6 +31,7 @@ function paramsText(params: Record<string, unknown>): string {
 
 // ---------- list ----------
 export function HpoList() {
+  const datasetNames = useDatasetNames();
   const t = useT();
   const demo = Boolean(useProjects().current?.demo);
   const [items, setItems] = useState<HpoSummary[] | null>(null);
@@ -96,6 +98,7 @@ function toParam(row: Row): HpoParam {
 }
 
 export function HpoNew() {
+  const datasetNames = useDatasetNames();
   const confirm = useConfirm();
   const t = useT();
   const execution = useExecutionEnvironment();
@@ -256,6 +259,7 @@ function CopyConfig({ params }: { params: Record<string, unknown> }) {
 
 // ---------- study detail ----------
 export function HpoView({ id }: { id: string }) {
+  const datasetNames = useDatasetNames();
   const confirm = useConfirm();
   const t = useT();
   const demo = Boolean(useProjects().current?.demo);

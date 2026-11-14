@@ -7,6 +7,10 @@ import json
 import os
 import shutil
 import time
+import re
+import statistics
+import math
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -26,6 +30,33 @@ class Grade(BaseModel):
     reason: str
 
 
+def deterministic_grade(checks, summary, answer):
+    failures = []
+    for fact in checks.get('facts', []):
+        value = summary
+        try:
+            for key in fact['path'].split('/'):
+                value = value[int(key)] if isinstance(value, list) else value[key]
+            if value != fact['equals']:
+                failures.append('source mismatch: ' + fact['path'])
+        except (KeyError, IndexError, TypeError):
+            failures.append('missing source: ' + fact['path'])
+    failures += ['missing answer: ' + pattern for pattern in checks.get('required_regex', []) if not re.search(pattern, answer, re.S)]
+    failures += ['incorrect answer: ' + pattern for pattern in checks.get('forbidden_regex', []) if re.search(pattern, answer, re.S)]
+    return Grade(correct=not failures, reason='; '.join(failures) or '确定性来源字段与标准答案检查全部通过')
+
+
+def distribution(values):
+    ordered = sorted(values)
+    return {'min': min(values), 'median': statistics.median(values), 'p90': ordered[max(0, math.ceil(.9 * len(ordered)) - 1)],
+            'max': max(values), 'mean': round(statistics.mean(values), 3)} if values else {}
+
+
+def calls_since(path, offset=0):
+    return [row for row in (json.loads(line) for line in path.read_text().splitlines()[offset:])
+            if 'role' in row and 'model' in row and 'event' not in row] if path.is_file() else []
+
+
 def answer_evidence(root: Path, question: str):
     """Include the exact read-only tool results used for this answer, excluding model output."""
     path = root / 'runs/director.jsonl'
@@ -41,7 +72,7 @@ def answer_evidence(root: Path, question: str):
         row = json.loads(file.read_text())
         if start <= row['started'] <= end and row.get('status') == 'completed' and row['label'].get('zh') in {
             '查阅研究与项目记录', '核对回答中引用的名称'}:
-            result.append({'request': row.get('inputs'), 'response': row.get('output')})
+            result.append({'kind': row['label']['zh'], 'request': row.get('inputs'), 'response': row.get('output')})
     return result
 
 
@@ -101,8 +132,9 @@ def main():
     parser.add_argument('--regrade', action='store_true')
     args = parser.parse_args()
     source = args.project.resolve()
-    before = {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
-              for p in (source / 'runs' / args.run).rglob('*') if p.is_file() and p.suffix in {'.json', '.jsonl', '.md', '.yaml'} and not {'context', 'activity', 'sources'} & set(p.relative_to(source / 'runs' / args.run).parts)} if args.run else {}
+    def fingerprint():
+        return {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest() for p in source.rglob('*') if p.is_file()}
+    before = fingerprint()
     root = args.out.resolve() / 'project'
     os.environ['MARS_MODELS_CONFIG'] = str(args.models.resolve())
     if not args.resume and not args.regrade:
@@ -116,7 +148,7 @@ def main():
         if not (args.out / 'result-initial.json').exists():
             shutil.copy2(original, args.out / 'result-initial.json')
         previous = {q['id']: q for q in json.loads(original.read_text())['questions']}
-    result = {'source': str(source), 'run': args.run, 'questions': [], 'grading': 'real-model evidence judge plus identifier leakage checks'}
+    result = {'source': str(source), 'run': args.run, 'questions': [], 'grading': 'declared deterministic source and answer checks; real-model judge for other questions; identifier and internal-name checks'}
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / 'process.json').write_text(json.dumps({'pid': os.getpid(), 'started': time.time()}))
     judge = LLM(log_path=root / 'runs/qa-grading/llm_calls.jsonl')
@@ -126,6 +158,8 @@ def main():
         object_id = question.get('object', args.run) if question['page'] == 'run' else ''
         context = {'page': question['page'], 'object': object_id}
         entry = {'id': question['id'], 'question': question['question']}
+        log_path = root / 'runs/director/llm_calls.jsonl'
+        log_offset = len(log_path.read_text().splitlines()) if log_path.is_file() else 0
         try:
             gold = {'requested': read(root, question['topic'], object_id=object_id, section=question.get('section', 'progress'), context=context)}
             if args.run and not question.get('object'):
@@ -134,6 +168,9 @@ def main():
             if question['topic'] in {'project', 'experiments'}:
                 gold['experiment_summary'] = read(root, 'experiments')
             answer = previous[question['id']]['answer'] if args.regrade else ask(root, question['question'], context)
+            entry['answer_seconds'] = round(time.monotonic() - started, 3)
+            entry['model_calls'] = len(calls_since(log_path, log_offset))
+            entry['read_rounds'] = sum(row['kind'] == '查阅研究与项目记录' for row in answer_evidence(root, question['question']))
             entry['answer'] = answer
             gold['project_declaration'] = read(root, 'project')
             gold['actual_read_results'] = answer_evidence(root, question['question'])
@@ -149,8 +186,10 @@ def main():
                       '只评价问题要求的事实，不能要求无关内容。steps=0 按项目协议表示完整预算。额外但有记录依据的信息也可接受。返回 correct 和简短 reason。\n' +
                       json.dumps({'question': question['question'], 'page_context': context, 'answer': text, 'evidence': gold}, ensure_ascii=False))
             entry['phase'] = 'grading'
-            grade = judge.structured('fast', [{'role': 'user', 'content': prompt}], Grade, tag='bench.director.grade')
-            import re
+            if question.get('deterministic'):
+                grade = deterministic_grade(question['deterministic'], read(root, 'research', section='summary', object_id=object_id), text)
+            else:
+                grade = judge.structured('fast', [{'role': 'user', 'content': prompt}], Grade, tag='bench.director.grade')
             visible = re.sub(r'\]\([^)]*\)|https?://[^\s<>]+', '', text)
             leaked = bool(re.search(r'candidate_id|director:summary|experiments 工具|\b[PS]\d{2,}\b|\b[0-9a-f]{32,64}\b', visible))
             names = internal_names(text)
@@ -158,14 +197,19 @@ def main():
                          reason=grade.reason, leaked=leaked, internal_names=names)
         except Exception as error:
             entry.update(correct=False, error=str(error))
+        entry.setdefault('answer_seconds', round(time.monotonic() - started, 3))
+        entry.setdefault('model_calls', len(calls_since(log_path, log_offset)))
         entry['seconds'] = round(time.monotonic() - started, 3)
         result['questions'].append(entry)
         result['accuracy'] = sum(q['correct'] for q in result['questions']) / len(result['questions'])
+        result['answer_seconds_distribution'] = distribution([q['answer_seconds'] for q in result['questions'] if 'answer_seconds' in q])
+        result['model_calls_distribution'] = dict(Counter(q['model_calls'] for q in result['questions'] if 'model_calls' in q))
         (args.out / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2))
         print(entry['id'], entry['correct'], entry['seconds'], flush=True)
-    after = {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
-             for p in (source / 'runs' / args.run).rglob('*') if p.is_file() and p.suffix in {'.json', '.jsonl', '.md', '.yaml'} and not {'context', 'activity', 'sources'} & set(p.relative_to(source / 'runs' / args.run).parts)} if args.run else {}
+    after = fingerprint()
     result['source_unchanged'] = before == after
+    result['source_files_checked'] = len(before)
+    (args.out / 'source-sha256.json').write_text(json.dumps(before, ensure_ascii=False, indent=2))
     calls = []
     for path in (root / 'runs/director/llm_calls.jsonl', root / 'runs/qa-grading/llm_calls.jsonl'):
         if not path.is_file():

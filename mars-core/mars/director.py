@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 import time
 from collections import Counter
 from contextlib import nullcontext
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, create_model
 
 from mars import jobs
 from mars.jobs import KINDS
-from mars.llm import LLM
+from mars.llm import LLM, ModelUnavailable
 from mars.osutil import lock, unlock
 from mars.project import RUN_ID, Scope
 from mars.store import Store
@@ -51,8 +52,9 @@ TASK_SHAPE = {'if': {'properties': {'action': {'const': 'task'}}}, 'then': {'pro
 RESULT_SHAPES = {'allOf': [{'if': {'properties': {'action': {'const': 'research'}}},
                           'then': {'properties': {'args': CONTRACT_SCHEMA}}}, TASK_SHAPE,
     {'if': {'properties': {'action': {'const': 'answer'}}}, 'then': {'properties': {'args': {
-        'type': 'object', 'properties': {'text': {'type': 'string'}, 'experiments': {'type': 'array', 'items': {'type': 'string'}}},
-        'required': ['text']}}}}]}
+        'type': 'object', 'properties': {'text': {'type': 'string'}, 'experiments': {'type': 'array', 'items': {'type': 'string'}},
+            'facts': {'type': 'array', 'minItems': 1, 'items': {'enum': ['stages', 'outcomes', 'reached', 'exceptions', 'retries', 'counts', 'time']}}},
+        'anyOf': [{'required': ['text']}, {'required': ['facts']}]}}}}]}
 
 
 class Result(BaseModel):
@@ -212,6 +214,7 @@ def validate_result(root: Path, value: Result, registry=None) -> dict:
 
 
 def ask(project_root, text: str, context: dict | None = None, *, registry=None, llm=None) -> dict:
+    deadline = time.monotonic() + 180
     root = Scope(Path(project_root)).root
     if not text.strip():
         raise ValueError("指令不能为空")
@@ -230,7 +233,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             _history(root, text, context, result)
             return result
     from mars.plot_request import interpret
-    plotted = interpret(root, text, context, llm)
+    plotted = interpret(root, text, context, llm, deadline=deadline)
     if plotted is not None:
         _history(root, text, context, plotted)
         return plotted
@@ -263,10 +266,25 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     tools = [{k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item} for item in tools]
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
     def parsed(role, messages, schema, *, tag):
-        from mars.llm import StructuredOutputError
+        from mars.llm import StructuredOutputError, ModelUnavailable
         try:
-            return llm.structured(role, messages, schema, tag=tag)
-        except StructuredOutputError:
+            for retry in range(2):
+                try:
+                    with llm.interactive(deadline, 60 if not retry else 20) if hasattr(llm, 'interactive') else nullcontext():
+                        return llm.structured(role if not retry or 'fast' not in getattr(llm, 'roles', {}) else 'fast',
+                                              messages, schema, tag=tag if not retry else tag + '.fast')
+                except (TimeoutError, ModelUnavailable):
+                    if retry or time.monotonic() >= deadline:
+                        raise
+        except (TimeoutError, ModelUnavailable):
+            if 'option' in schema.model_fields:
+                return schema.model_validate({'option': 'answer', 'reason': '已到模型等待上限，依据已有记录作答'})
+            from mars.inspection import available_answer
+            return Result(action='answer', args={'facts': list(blocks), 'text': available_answer(summary), 'incomplete': True})
+        except StructuredOutputError as error:
+            salvaged = _salvage_answer(error.content)
+            if salvaged and 'option' not in schema.model_fields:
+                return Result(action='answer', args={'text': salvaged, 'experiments': []})
             if 'option' in schema.model_fields:
                 return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
             return Result(action='answer', args={'text': '本次意图解析未完成，请明确研究目标或要查看的结果后重试。', 'experiments': []})
@@ -277,31 +295,35 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     entries = [Entry('director:project', 'project_material', dump({k: v for k, v in decl.items() if k not in ('tools', 'mcp_servers')}),
         card=dump({k: decl[k] for k in ('name', 'objective', 'datasets', 'metrics', 'search_space', 'editable_config_keys') if k in decl}),
         index=dump({'datasets': [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {})}))]
-    entries += [Entry('director:tool:' + tool['name'], 'project_material', dump(tool),
-        card=dump(tool), index=tool['name'] + ' ' + tool['description']) for tool in tools]
-    entries += [Entry('director:task:' + kind, 'project_material', dump(spec),
-        card=dump(spec), index=kind) for kind, spec in SCHEMAS.items()]
+    for tool in tools:
+        description = {k: tool[k] for k in ('name', 'description')} if process_page else tool
+        entries.append(Entry('director:tool:' + tool['name'], 'project_material', dump(description),
+            card=dump(description), index=tool['name'] + ' ' + tool['description']))
+    if not process_page:
+        entries += [Entry('director:task:' + kind, 'project_material', dump(spec), card=dump(spec), index=kind) for kind, spec in SCHEMAS.items()]
     entries += [Entry(f'director:summary:{index}', 'current_evidence', dump(item), card=dump(item),
         index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')}}),
         strength=3) for index, item in enumerate(summaries)]
-    from mars.inspection import index as research_index, read as inspect_read
+    from mars.inspection import index as research_index, read as inspect_read, compact
     from mars.store import records
     conversation = [{'text': row['text'], 'action': row.get('result', {}).get('action')}
                     for _, row in records(root / 'runs/director.jsonl')][-6:]
     context['research'] = research_index(root)
     context['conversation'] = conversation
     context['task_overview'] = dict(Counter(row['state'] for row in inspect_read(root, 'tasks')))
+    summary = {}
     if context.get('page') == 'run' and context.get('object'):
-        from mars.inspection import read, SECTIONS
-        information = read(root, 'research', context=context)
-        status = information.get('status', {})
-        context['selected_research'] = {'title': information.get('title'),
-            **{key: status.get(key) for key in ('state', 'current_step', 'error')},
-            'pending': (status.get('pending') or {}).get('kind'),
-            'result': {key: (status.get('result') or {}).get(key) for key in ('result_level', 'stop_reason')},
-            'recorded_sections': [section for section, names in SECTIONS.items() if any(
-                Path(path).name in names for path in information.get('artifacts', []))]}
+        from mars.activity import action, current
+        with action(current(root), {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'},
+                    inputs={'topic': 'research', 'section': 'summary', 'object_id': context['object']}) as activity:
+            summary = inspect_read(root, 'research', section='summary', context=context, compact_output=False)
+            activity.finish(summary)
+        context['selected_research'] = {key: summary.get(key) for key in ('title', 'state', 'current_step', 'error', 'result_level', 'stop_reason')}
+        digest = dump(compact(summary, location='summary'))
+        entries.append(Entry('director:research-summary', 'current_evidence', digest, card=digest, strength=10, required=True))
     from mars.presentation import VOCABULARY, public_text
+    from mars.inspection import fact_blocks
+    blocks = fact_blocks(summary)
     terminology = "对用户只用以下界面叫法，不输出内部阶段名：" + json.dumps({alias: row["zh"] for row in VOCABULARY["stages"].values() for alias in row["aliases"]}, ensure_ascii=False) + "。"
     prompt = (terminology + "主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
               "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
@@ -312,9 +334,16 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "用户问调研、文章、精读，优先 read sources 与 search。用户问质询、修订、评审理由，分别 read reviews、revisions、ranking。"
               "询问为什么选择当前方案或方向及评审依据，读取 ranking 的评分与评审理由；analysis 仅说明最初提出方向的依据。"
               "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
+              "研究摘要已确定性读取最终提案标题、结局、达标候选、异常、重试、计数和预算，足以回答时立即 answer，不要再读 progress。"
+              "研究事实问题必须 answer 的 args={facts:[所需事实项]}，不写 text。程序根据确定性字段生成最终答案，禁止自行改写结局、轮次或补充因果。"
+              "事实项：stages=阶段完成情况，outcomes=全部最终标题、交接与实施结局，reached=达标候选及实施轮次与确认，exceptions=降级/跳过/未修订/提前收尾及原因后果，retries=调研格式重试与最终修订状态，counts=文献/引用/提案计数，time=研究及调研用时预算与消耗。"
+              "可以选多个。只有问题需要分析原文、机制或上述事实项以外的信息时才补充 read 并用 text 回答。流式输出时 action 必须在 args 前面。"
+              "路线达标只能引用 reached，标题用 proposals 的最终 title；exceptions 才是降级/跳过/未修订/提前收尾，retries 仅是重试，成功重试不叫降级。"
+              "用时只取 elapsed_seconds/budget 的字段，篇数只取 counts，禁止从长文推断。摘要未给出的内容才补充读取。"
               "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact,object_id:可选对象,"
               "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
-              "这些是按需只读信息访问，可连续读取。研究进度先读 progress，再读问题相关的具体阶段或产物。"
+              "一次 read 可用 sections:[多个阶段]、object_ids:[多个对象] 或 requests:[{topic,object_id,section,fields}]。"
+              "fields 用 / 分隔的字段路径按需选取，长文本已截断并标注可继续读。最多读取三轮（含已给摘要），到上限必须作答并说明未查到什么。"
               "缺少记录就说没有记录，尚未开始就说还没做到这一步。文献给标题、年份、链接、对应问题、是否精读和引用核验。"
               "实施轮次的 decisions 没有记录时，明确尚无实施决策。每一条分析里的研究问题都要列出，不能只列已检索的问题。"
               "此前对话只用于理解指代，数值、完成状态与文献核验必须以本次读取的原始记录为准。"
@@ -360,7 +389,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "只说优化、效果不好或再跑一下，且没有明确对象或优化方法时，先追问。"
               "绘图请求返回 figure 或工具任务，报告请求返回 report 工具任务。程序会执行并展示产物，已有图表也用 figure 返回以便展示。"
               "页面 new-research 的目标输入产出研究约定草稿。\n" + json.dumps({"input": text, "context": context,
-                  "tools": tools if llm.profile('strong')['tier'] == 'strong' and llm.profile('strong').get('context_length', 131072) >= 32768
+                  "tools": tools if not process_page and llm.profile('strong')['tier'] == 'strong' and llm.profile('strong').get('context_length', 131072) >= 32768
                   else [{k: item[k] for k in ('name', 'description')} for item in tools],
                   "datasets": [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {}),
                   'search_space': decl.get('search_space', {})}, ensure_ascii=False))
@@ -410,17 +439,26 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     reference_context = context
     try:
         if local is not None:
-            local.context_request = {'query': text, 'entries': entries}
-        failures = 0
-        for attempt in range(6):
+            local.context_request = {'query': text, 'entries': entries, 'answer_blocks': blocks}
+        failures, reads = 0, int(bool(summary))
+        for attempt in range(4):
             value = None
             try:
+                if time.monotonic() >= deadline:
+                    break
+                if reads >= 3 or attempt == 3:
+                    schema = create_model('DirectorAnswer', __base__=Result, action=(Literal['answer'], ...))
+                    messages.append({'role': 'user', 'content': '已到读取上限，立即依据已有证据回答；明确哪些内容没有查到，不能继续读取。'})
+                if local is not None:
+                    local.context_request['facts_only'] = bool(summary and reads == 1)
                 with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
                     value = parsed("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
                     if value.action == 'read':
                         from mars.inspection import read, references as saved_references
                         from mars.activity import action, current
-                        options = {k: v for k, v in value.args.items() if k in ('object_id', 'section', 'path', 'query')}
+                        if reads >= 3:
+                            break
+                        options = {k: v for k, v in value.args.items() if k in ('object_id', 'section', 'path', 'query', 'sections', 'object_ids', 'requests', 'fields', 'offset', 'limit')}
                         topic = value.args.get('topic', 'research')
                         with action(current(root), {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'}, inputs=value.args) as activity:
                             information = read(root, topic, context=context, **options)
@@ -428,6 +466,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                         if topic == 'research':
                             reference_context = {**context, 'object': options.get('object_id') or context.get('object')}
                         references.update(saved_references(information))
+                        reads += 1
                         evidence_id = 'director:read:' + str(attempt)
                         entries.append(Entry(evidence_id, 'current_evidence', dump(information),
                             card=dump(information), index=dump({'topic': topic, 'state': information.get('state', '')}) if isinstance(information, dict) else topic,
@@ -435,11 +474,19 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                         messages = [*messages, {'role': 'assistant', 'content': dump(value.model_dump())},
                                     {'role': 'user', 'content': '只读查询结果见上下文条目 ' + evidence_id + '。根据记录回答原问题，必要时用路径展开产物。'}]
                         schema = Result
-                        if attempt == 4:
-                            messages.append({'role': 'user', 'content': '现在依据已有记录直接回答。未知的内容明确说没有记录。'})
-                            schema = create_model('DirectorAnswer', __base__=Result, action=(Literal['answer'], ...))
+                        continue
+                    if value.action == 'answer' and value.args.get('facts'):
+                        value.args['text'] = '\n\n'.join(blocks[key] for key in dict.fromkeys(value.args['facts']))
+                        if value.args.get('incomplete'):
+                            value.args['text'] += '\n\n已到模型等待上限；未展开的细节尚未查到。'
+                    elif value.action == 'answer' and summary and reads == 1 and re.search(
+                            r'达标|达到期望|未达到目标|未实施|降级|跳过|未修订|提前收尾|(?:用时|耗时|预算|核验|精读|证据卡|检索).{0,30}\d|'
+                            r'expected|not.implemented|degrad|downgrad|\d[\d.,]*\s*(?:seconds?|minutes?|hours?|篇|条|次|秒|分钟|小时)', value.args.get('text', ''), re.I):
+                        messages.append({'role': 'user', 'content': '摘要中的事实只能用 args.facts 选择确定性事实项，不能自由改写。若问题需要摘要之外的信息，先批量 read 对应字段，再回答。'})
                         continue
                     result = {'action': 'onboard', 'args': {}} if value.action == 'onboard' else validate_result(root, value, registry=tools)
+                break
+            except (TimeoutError, ModelUnavailable):
                 break
             except (ValueError, KeyError, TypeError, OSError) as error:
                 if value is None:
@@ -460,14 +507,27 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         if local is not None:
             local.context_request = previous
     if 'result' not in locals():
-        result = {'action': 'answer', 'args': {'text': '没有足够的记录回答这个问题。', 'experiments': []}}
+        from mars.inspection import available_answer
+        result = {'action': 'answer', 'args': {'text': available_answer(summary), 'experiments': []}}
     if result['action'] == 'answer':
         if not result['args']['text'].strip():
             result['args']['text'] = '没有足够的记录回答这个问题。'
         from mars.inspection import display_names
-        result['args']['text'] = public_text(display_names(root, result['args']['text'], reference_context, references, candidate_names))
+        references.update({p['id']: p['title'] for p in summary.get('proposals', []) if p.get('id') and p.get('title')})
+        result['args']['text'] = public_text(display_names(root, result['args']['text'], reference_context, references, candidate_names, max_reads=max(0, 3 - reads)))
     _history(root, text, context, result)
     return result
+
+
+def _salvage_answer(content: str) -> str | None:
+    """Recover the answer text when the model wrapped a good answer in malformed JSON (e.g. unescaped quotes)."""
+    if not re.search(r'"action"\s*:\s*"answer"', content or ''):
+        return None
+    match = re.search(r'"text"\s*:\s*"(.*)"\s*(?:,\s*"experiments"\s*:\s*\[[^\]]*\]\s*)?\}\s*\}\s*(?:```)?\s*$', content, re.S)
+    if not match:
+        return None
+    text = re.sub(r'\\(["\\/nt])', lambda m: {'n': '\n', 't': '\t'}.get(m.group(1), m.group(1)), match.group(1)).strip()
+    return text or None
 
 
 def _history(root, text, context, result):

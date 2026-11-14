@@ -1,3 +1,4 @@
+import { useDatasetName, useDatasetNames } from '../useDatasetName';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { normalizeRun, normalizeRound } from '../payload';
 import { stageLabel, stageStatus, publicText } from '../vocabulary';
@@ -11,8 +12,8 @@ import {
   type RunDetail, type RouteNote, type Step1Round,
 } from '../api';
 import {
-  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, pair, routeLabel, scoreText, useSplit,
-  datasetsLabel, eventText } from '../components/ui';
+  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, routeLabel, scoreText, useSplit,
+  eventText } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
 import { TaskBadge } from '../components/TaskBadge';
@@ -24,8 +25,8 @@ import { FollowupExperiments } from '../components/FollowupExperiments';
 import { ApprovalWorkbench } from './ApprovalWorkbench';
 import { readLocal, useProjects, visitKey, writeLocal, type Visit } from '../projects';
 import { markSeen } from '../activity';
-import { MetricTable } from '../components/Metrics';
-import { checkLines, failedChecks, metricLabel, verifyGap } from '../metrics';
+import { MetricTable, BaselineDelta } from '../components/Metrics';
+import { checkLines, failedChecks, metricLabel, verifyGap, relativeText, relativePair } from '../metrics';
 
 type Tab = 'progress' | 'replay' | 'followups' | 'events' | 'report' | 'contract' | 'log';
 const TABS: [Tab, string][] = [['progress', '进展'], ['replay', '进化回放'], ['followups', '补充实验'], ['events', '事件'], ['report', '报告'], ['contract', '研究约定'], ['log', '运行日志']];
@@ -287,7 +288,7 @@ function Progress(props: {
       {run.routes.length > 0 && (
         <details className="card">
           <summary>{t('全部轮次表格')}</summary>
-          {run.routes.map((r) => <RouteTable key={r.id} route={r} onPick={(k) => setFocus({ route: r.id, iteration: k })} />)}
+          {run.routes.map((r) => <RouteTable key={r.id} route={r} metrics={run.metrics} onPick={(k) => setFocus({ route: r.id, iteration: k })} />)}
         </details>
       )}
     </div>
@@ -303,7 +304,7 @@ function Narrative({ run, goal }: { run: RunDetail; goal: Focus | null }) {
     <div><dt>{t('轮')}</dt><dd>{run.routes.reduce((sum, item) => sum + item.iterations.length, 0)}</dd></div>
     {route && iteration && <><div><dt>{t('候选')}</dt><dd>{route.id} · {iteration.iteration}</dd></div>
       <div><dt>{t('检查')}</dt><dd>{iteration.check_gates?.gates?.length ? t(failedChecks(iteration.check_gates).length ? '未通过' : '通过') : '—'}</dd></div>
-      <div><dt>{t('相对基线')}</dt><dd>{pair(reachedVerify(iteration) ? verifyGap(iteration) : iteration.screen_gap, 3, true)}</dd></div></>}
+      <div><dt>{t('相对基线')}</dt><dd>{relativePair(reachedVerify(iteration) ? verifyGap(iteration) : iteration.screen_gap, t)}</dd></div></>}
   </dl></section>;
 }
 
@@ -341,7 +342,7 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>, m
   const margin = (d: string) => num(it.screen?.[d]?.margin, 3);
   list.push({
     key: 'screen', name: t('筛选'), tab: 'eval', stage: 'screen', skipped: !screened,
-    detail: screened ? t('主指标差于基线 {a}', { a: pair(it.screen_gap, 3, true) }) : t('未进行'),
+    detail: screened ? `${t('主指标')} · ${relativePair(it.screen_gap, t)}` : t('未进行'),
     meta: screened ? t('门槛 {a}', { a: Object.keys(it.screen).map(margin).join(' / ') }) : '',
     mark: !screened ? 'none' : it.screen_passed ? 'good' : 'bad',
   });
@@ -349,7 +350,7 @@ function steps(it: IterationRow, running: boolean, t: ReturnType<typeof useT>, m
   list.push({
     key: 'verify', name: t('完整验收'), tab: 'eval', stage: 'verify', skipped: !verified && !(it.screen_passed && running),
     detail: verified
-      ? t('门槛指标最多差于基线 {a}', { a: pair(verifyGap(it), 3, true) })
+      ? `${t('门槛指标')} · ${relativePair(verifyGap(it), t)}`
       : it.screen_passed && running ? t('进行中') : t('未进行'),
     meta: verified ? (it.result_level ? t(({ expected: '达到期望', acceptable: '落在可接受范围', not_reached: '未达到' })[it.result_level]) : it.verify_passed ? t('通过') : t('未通过')) : '',
     mark: verified ? (it.result_level === 'acceptable' ? 'info' : it.verify_passed ? 'good' : 'bad') : it.screen_passed && running ? 'info' : 'none',
@@ -399,8 +400,9 @@ function StepLog({ run, route, it, viewerTab, stage, pick }: {
   );
 }
 
-function RouteTable({ route, onPick }: { route: Route; onPick: (k: number) => void }) {
+function RouteTable({ route, metrics, onPick }: { route: Route; metrics: RunDetail['metrics']; onPick: (k: number) => void }) {
   const t = useT();
+  const datasetsLabel = useDatasetNames();
   const ds = datasetsLabel([...new Set(route.iterations.flatMap((it) => it.datasets ?? []))]);
   return (
     <div style={{ marginTop: 12 }}>
@@ -410,7 +412,7 @@ function RouteTable({ route, onPick }: { route: Route; onPick: (k: number) => vo
       </div>
       <p className="muted small">
         {route.running_iteration ? t('第 {k} 轮进行中', { k: route.running_iteration }) : t('共 {n} 轮', { n: route.iterations.length })}
-        {route.best && ` · ${t('最好一轮筛选主指标平均差于基线 {s}（第 {k} 轮）', { s: num(route.best.score, 3), k: route.best.iteration })}`}
+        {route.best && ` · ${`${t('最好一轮')} · ${t('第 {k} 轮', { k: route.best.iteration })} · ${relativeText(route.best.score, t)}`}`}
       </p>
       {route.iterations.length > 0 && (
         <div className="table-wrap">
@@ -418,7 +420,7 @@ function RouteTable({ route, onPick }: { route: Route; onPick: (k: number) => vo
             <thead>
               <tr>
                 <th>{t('轮')}</th><th>{t('改动')}</th><th>{t('拦截于')}</th><th>{t('检查')}</th><th>{t('起步检查')}</th>
-                <th>{t('筛选主指标差于基线 {ds}', { ds })}</th><th>{t('验收')}</th><th>{t('决策')}</th>
+                <th>{`${t('相对基线')} · ${ds}`}</th><th>{t('验收')}</th><th>{t('决策')}</th>
               </tr>
             </thead>
             <tbody>
@@ -429,7 +431,7 @@ function RouteTable({ route, onPick }: { route: Route; onPick: (k: number) => vo
                   <td>{it.stopped_at ? t(STAGE_LABEL[it.stopped_at] ?? it.stopped_at) : ''}</td>
                   <td>{it.check_gates?.gates?.length ? (failedChecks(it.check_gates).length ? t('未通过') : t('通过')) : '—'}</td>
                   <td>{it.prequick?.passed === true ? t('通过') : it.prequick?.passed === false ? t('未通过') : '—'}</td>
-                  <td className="num">{pair(it.screen_gap, 3, true)}</td>
+                  <td className="num">{Object.keys(it.screen_gap ?? {}).sort().map((key) => <div key={key}><BaselineDelta gap={it.screen_gap?.[key]} better={metrics?.fields?.[metrics.primary ?? '']?.better} /></div>)}</td>
                   <td>{it.verify_passed === true ? t('通过') : it.verify_passed === false ? t('未通过') : '—'}</td>
                   <td>{it.decision_error ? <span className="tone-bad-text">{t('决策调用失败')}</span> : it.verdict ? t(VERDICT[it.verdict] ?? it.verdict) : '—'}</td>
                 </tr>
@@ -518,6 +520,7 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
   metrics: RunDetail['metrics'];
 }) {
   const t = useT();
+  const datasetName = useDatasetName();
   const plots = it.plots ?? {};
   // Datasets come from the recorded stages; images are the files the evaluation wrote ({stage}_{dataset}_{file}).
   const datasetsFor = (s: 'verify' | 'screen') => Object.keys((s === 'verify' ? it.verify : it.screen) ?? {});
@@ -541,7 +544,7 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
         </div>
         <div className="seg" role="group" aria-label={t('数据集')}>
           {available.map((d) => (
-            <button key={d} type="button" className={d === dataset ? 'on' : ''} onClick={() => setDataset(d)}>{d}</button>
+            <button key={d} type="button" className={d === dataset ? 'on' : ''} onClick={() => setDataset(d)}>{datasetName(d)}</button>
           ))}
         </div>
       </div>

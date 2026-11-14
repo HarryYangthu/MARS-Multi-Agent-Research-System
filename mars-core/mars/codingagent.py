@@ -297,7 +297,8 @@ class CodingAgentSession:
             zh, en = verbs.get(name, ('执行工作区操作', 'Working in the repository'))
             target = str(args.get('file_path') or args.get('path') or args.get('command') or args.get('pattern') or '')
             self.tool_activities[identifier] = Action(self.activity.path, {'zh': zh + ' ' + target, 'en': en + ' ' + target},
-                inputs=args, role='coder', model=self.model, secrets=[self.token])
+                inputs=args, role='coder', model=self.model, secrets=[self.token], parent_activity=self.activity.id,
+                **{k: self.activity.record.get(k) for k in ('family', 'iteration')})
         elif kind in {'tool_result', 'tool_output', 'tool_error'} and identifier in self.tool_activities:
             item = self.tool_activities[identifier]
             if item.record['status'] != 'running':

@@ -1,8 +1,29 @@
 import { formatNumber } from '../format';
 import { publicText } from '../vocabulary';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ComponentProps } from 'react';
 import type { Pair, RunAlert, RunState } from '../api';
 import { useT } from '../prefs';
+
+/** Only popup menus dismiss on outside interaction; content disclosures stay open. */
+export function PopupMenu({ children, ...props }: ComponentProps<'details'>) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = () => { if (ref.current) ref.current.open = false; };
+    const outside = (event: globalThis.PointerEvent) => { if (!ref.current?.contains(event.target as Node)) close(); };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && ref.current?.open) { close(); ref.current.querySelector('summary')?.focus(); }
+    };
+    window.addEventListener('pointerdown', outside);
+    window.addEventListener('keydown', escape);
+    window.addEventListener('hashchange', close);
+    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape); window.removeEventListener('hashchange', close); };
+  }, []);
+  return <details {...props} ref={ref} onClickCapture={(event) => {
+    props.onClickCapture?.(event);
+    const target = event.target as Element;
+    if (!target.closest('summary') && target.closest('a, button') && ref.current) ref.current.open = false;
+  }}>{children}</details>;
+}
 
 /** Alert titles come from the server in Chinese; by code they are rebuilt in the interface language. */
 const ALERT_TITLE: Record<string, string> = {
@@ -109,11 +130,6 @@ export function datasetOrder(a: string, b: string): number {
   return value(a) - value(b) || a.localeCompare(b);
 }
 
-/** "a / b" for the datasets a run was measured on (the project's own dataset names). */
-export function datasetsLabel(datasets: string[] | undefined): string {
-  return [...(datasets ?? [])].sort(datasetOrder).join(' / ') || '—';
-}
-
 /** Per-dataset values in dataset order, "0.553 / 0.555"; any number of datasets. */
 export function pair(value: Pair | undefined, digits = 2, sign = false): string {
   if (!value) return '—';
@@ -213,8 +229,4 @@ export function Splitter({ dragging, handle, label }: { dragging: boolean; handl
   );
 }
 
-/** The project's dataset names in order, joined. */
-export function datasetNames(datasets: string[] | undefined, separator = '、'): string {
-  return [...(datasets ?? [])].sort(datasetOrder).join(separator) || '—';
-}
 export { OperationProgress } from './OperationProgress';

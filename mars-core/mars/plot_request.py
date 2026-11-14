@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from contextlib import nullcontext
 
 from mars import figures
 from mars.project import Scope
 
 
-def interpret(root, text, context, llm=None):
+def interpret(root, text, context, llm=None, *, deadline=None):
     from mars.director import declaration
     drawing = r'画|绘|作图|叠(?:图|加)|叠.*(?:曲线|频谱)|(?:曲线|频谱).*叠|\b(plot|chart|graph|overlay)\b'
     if context.get('page') == 'new-research' or not re.search(drawing, text, re.I):
@@ -33,7 +35,7 @@ def interpret(root, text, context, llm=None):
                    r'\s*变化的?(图|折线图|曲线|散点图|柱状图)(?:[，,]\s*按数据集(?:分颜色|着色|分组))?[。.!]?')
         exact = re.fullmatch(pattern, text.strip(), re.I)
         if not exact:
-            return _model(root, text, context, rows, chosen, labels, llm)
+            return _model(root, text, context, rows, chosen, labels, llm, deadline)
         grouped = bool(re.search(r'按数据集|by dataset', text, re.I))
         datasets = sorted({r['dataset'] for r in chosen}) if grouped else [None]
         series = []
@@ -46,12 +48,12 @@ def interpret(root, text, context, llm=None):
             chart = {'散点图': 'scatter', '柱状图': 'bar'}.get(exact.group(1), 'line')
             return {'action': 'figure', 'args': {'title': text, 'type': chart, 'series': series,
                     'x': {'field': x, 'label': labels[x]}, 'y': {'label': labels[y]}}}
-    return _model(root, text, context, rows, chosen, labels, llm)
+    return _model(root, text, context, rows, chosen, labels, llm, deadline)
 
 
-def _model(root, text, context, rows, chosen, labels, llm):
+def _model(root, text, context, rows, chosen, labels, llm, deadline=None):
     from mars.director import Result, validate_result
-    from mars.llm import LLM
+    from mars.llm import LLM, ModelUnavailable
     llm = llm or LLM(log_path=Scope(root).path('runs/director/llm_calls.jsonl'))
     llm.project_root, llm.task_id = root, 'director'
     prompt = ('将绘图指令转换为 action/args JSON。只用提供的字段、实验和序列，名字不明确时返回 answer 让用户选择。'
@@ -66,7 +68,15 @@ def _model(root, text, context, rows, chosen, labels, llm):
               'context': context, 'datasets': sorted({r['dataset'] for r in rows}), 'tools': [],
               'raw_series': [{'experiment': r['id'], **s} for r in chosen
                              for s in figures.manifest(r['id'], root)]}, ensure_ascii=False))
-    value = llm.structured('fast', [{'role': 'user', 'content': prompt}], Result, tag='director.plot')
+    deadline = deadline or time.monotonic() + 180
+    for retry in range(2):
+        try:
+            with llm.interactive(deadline, 60 if not retry else 20) if hasattr(llm, 'interactive') else nullcontext():
+                value = llm.structured('fast', [{'role': 'user', 'content': prompt}], Result, tag='director.plot')
+            break
+        except (TimeoutError, ModelUnavailable):
+            if retry or time.monotonic() >= deadline:
+                return {'action': 'answer', 'args': {'text': '已到模型等待上限，尚未生成图表。可用字段：' + '、'.join(labels.values()), 'experiments': []}}
     if value.action not in {'figure', 'answer'}:
         return {'action': 'answer', 'args': {'text': '请补充图型和数据字段', 'experiments': []}}
     try:

@@ -69,6 +69,7 @@ def summarize_datasets(rows: builtins.list[dict], datasets: dict, *, project_roo
 
 def read_information(topic: str, *, project_root=None, **options):
     from mars.inspection import read
+    options.setdefault('compact_output', False)  # Explicit UI artifact views retain their complete originals.
     return read(_scope(project_root).root, topic, **options)
 
 

@@ -238,7 +238,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         excerpts = _kb_excerpts(run, [direction.name, direction.hypothesis_seed, direction.risks], limit=10)
         prompt = render("propose", **context, analysis=analysis.model_dump(), direction=direction.model_dump(),
                         cards=[], kb_excerpts=excerpts, proposal_id=f"P{round_}{index}")
-        proposal = structured(run, "strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.propose", draft=True, query=direction.name + " " + direction.hypothesis_seed)
+        proposal = structured(run, "strong", [{"role": "user", "content": prompt}], Proposal, tag="step1.propose", subject=direction.name, draft=True, query=direction.name + " " + direction.hypothesis_seed)
         proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
         normalize_overrides(proposal, run)
         if not proposal.evidence:
@@ -307,7 +307,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                                                  for o in current.values() if o["id"] != proposal["id"]])
         reviewer = ("judge" if "judge" in run.llm.roles else "strong") if role == "reviewer" else "fast"
         result = optional(run, f'step1.critique.{proposal["id"]}.{role}', lambda: structured(run, reviewer,
-            [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}"), lambda: None, '此提案的补充质询未完成，继续评审')
+            [{"role": "user", "content": prompt}], Critique, tag=f"step1.critique.{role}", subject=proposal['title']), lambda: None, '此提案的补充质询未完成，继续评审')
         if result is None:
             return {'role': role, 'proposal_id': proposal['id'], 'strengths': [], 'issues': [], 'verdict': 'revise', 'status': 'skipped'}
         result.proposal_id = proposal["id"]
@@ -324,7 +324,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         prompt = render("revise", **context, proposal=proposal, critiques=mine, cards=[],
                         previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]] or "（第一轮，无）")
         try:
-            revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise")
+            revision = structured(run, "strong", [{"role": "user", "content": prompt}], Revision.for_proposal(proposal), tag="step1.revise", subject=proposal['title'])
             revised = checked(revision.apply(proposal))
             rebuttals = [r.model_dump() for r in revision.rebuttals]
             status = 'revised' if revision.edits else 'unchanged'

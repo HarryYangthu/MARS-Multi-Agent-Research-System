@@ -13,7 +13,7 @@ import { Files } from './pages/Files';
 import { NewProject, ProjectSwitch } from './pages/Projects';
 import { projectIdentity, useProjects } from './projects';
 import { needsAttention, useInbox } from './activity';
-import { ErrorNote, Splitter, useSplit, eventText, errorText } from './components/ui';
+import { ErrorNote, Splitter, useSplit, eventText, errorText, PopupMenu } from './components/ui';
 import { useAlertNotifications, useNotificationPermission } from './notify';
 import { usePrefs, useT, type Theme } from './prefs';
 import { Experiments } from './pages/Experiments';
@@ -196,7 +196,7 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
   return (
     <aside className="sidebar" aria-label={t('导航')}>
       <a className="brand" href="#/">MARS <span className="small muted">RESEARCH</span></a>
-      {creating ? <div className="project-creating"><span className="small muted">{t('项目')}</span><strong>{t('新项目 · 设置中')}</strong></div> : <details className="project-menu" key={current?.id}>
+      {creating ? <div className="project-creating"><span className="small muted">{t('项目')}</span><strong>{t('新项目 · 设置中')}</strong></div> : <PopupMenu className="project-menu" key={current?.id}>
         <summary title={current?.path} aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{current?.name}</strong>{current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
         <div className="project-popover">
           <span className="small muted">{t('最近打开')}</span>
@@ -206,7 +206,7 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
           <a href="#/projects/new" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>+ {t('新建项目')}</a>
           <a href="#/projects" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>{t('打开已有文件夹')}</a>
         </div>
-      </details>}
+      </PopupMenu>}
       <nav className="side-nav" aria-label={t('功能')}>
         {nav.map(([href, label, active]) => (
           <a key={href} href={href} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined}

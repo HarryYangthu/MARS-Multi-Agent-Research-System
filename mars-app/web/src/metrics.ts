@@ -12,6 +12,13 @@ export function metricLabel(metrics: MetricsDecl | undefined, name: string | nul
 
 export const primaryLabel = (metrics: MetricsDecl | undefined) => metricLabel(metrics, metrics?.primary);
 
+export function relativeText(gap: number | null | undefined, t: (key: string, params?: Record<string, string>) => string): string {
+  return typeof gap !== 'number' || !Number.isFinite(gap) ? '—' : gap === 0 ? t('与基线相同') : t(gap < 0 ? '优于基线 {a}' : '差于基线 {a}', { a: formatNumber(Math.abs(gap), 3) });
+}
+export function relativePair(values: Pair | undefined, t: (key: string, params?: Record<string, string>) => string): string {
+  return Object.keys(values ?? {}).sort().map((key) => relativeText(values?.[key], t)).join(' / ') || '—';
+}
+
 /** Per dataset, the largest gap over the metrics the contract gates at verification (what decides the verdict). */
 export function verifyGap(it: IterationRow): Pair {
   return Object.fromEntries(Object.entries(it.verify ?? {}).map(([d, row]) => {

@@ -100,7 +100,8 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
     try:
         while True:
             idle = idle_timeout if reading else max(.25, idle_timeout)
-            remaining = min(timeout - (time.monotonic() - started), idle - (time.monotonic() - activity[0]))
+            remaining = min(timeout - (time.monotonic() - started), idle - (time.monotonic() - activity[0]),
+                            (activity[1] if len(activity) > 1 else float('inf')) - time.monotonic())
             if remaining <= 0:
                 raise TimeoutError("model total or idle timeout exceeded")
             try:
@@ -152,11 +153,11 @@ def _has_content(row):
 
 
 def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
-                    idle_timeout: float, on_delta=None) -> tuple[dict[str, Any], float | None, int]:
+                    idle_timeout: float, on_delta=None, first_output_timeout=None) -> tuple[dict[str, Any], float | None, int]:
     body = {**{k: v for k, v in body.items() if k != "extra_body"}, **(body.get("extra_body") or {}),
             "stream": True, "stream_options": {"include_usage": True}}
     started = time.monotonic()
-    activity = [started]
+    activity = [started, started + first_output_timeout if first_output_timeout is not None else float('inf')]
 
     def chunks() -> Iterable[dict[str, Any]]:
         pending = b""
@@ -173,6 +174,8 @@ def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: 
                         row = json.loads(payload)
                         if _has_content(row):
                             activity[0] = time.monotonic()
+                        if any((c.get('delta') or {}).get('content') or (c.get('delta') or {}).get('tool_calls') for c in row.get('choices') or []):
+                            activity[1] = float('inf')
                         if on_delta:
                             on_delta(row)
                         yield row

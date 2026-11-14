@@ -1,4 +1,5 @@
 import { normalizeRun } from '../payload';
+import { useDatasetName } from '../useDatasetName';
 import { formatDuration, formatPercent, formatMetric } from '../format';
 import { useState } from 'react';
 import { api, type RunDetail, type GoalProgress, type ResearchContract } from '../api';
@@ -21,6 +22,7 @@ export function parseResearchBudget(text: string): Record<string, number | null>
 }
 
 export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () => void }) {
+  const datasetName = useDatasetName();
   run = normalizeRun(run);
   const t = useT();
   const { current } = useProjects();
@@ -99,7 +101,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
     </div>}
     {Boolean(frontier?.length) && <div className="table-wrap"><table><thead><tr><th>{t('折中前沿')}</th><th>{t('阶段')}</th><th>{t('实测')}</th><th>{t('硬约束')}</th></tr></thead>
       <tbody>{frontier?.map((c) => <tr key={c.id} title={c.card}><td><strong>{t({ zh: c.display?.label ?? c.family, en: c.display?.label_en ?? c.family })}</strong><Identifier value={c.id} /></td><td>{t(({ screen: '筛选', verify: '复验', confirm: '确认' } as Record<string, string>)[c.stage] ?? c.stage)}</td>
-        <td>{c.display?.objectives?.map((g) => <div key={`${g.key}:${g.dataset}`}>{g.label} ({g.dataset}) · {formatMetric(g.value, g.label)}{g.change_percent != null && <span className="metric-change"> · {g.change_percent < 0 ? '↓' : '↑'}{formatPercent(Math.abs(g.change_percent)).replace('%', '')}%</span>}</div>)}</td>
+        <td>{c.display?.objectives?.map((g) => <div key={`${g.key}:${g.dataset}`}>{g.label} ({datasetName(g.dataset_label || g.dataset)}) · {formatMetric(g.value, g.label)}{g.change_percent != null && <span className="metric-change"> · {g.change_percent < 0 ? '↓' : '↑'}{formatPercent(Math.abs(g.change_percent)).replace('%', '')}%</span>}</div>)}</td>
         <td>{c.display?.constraints?.map((g) => <div key={g.key}>{g.label} {(g.values ?? []).map((v) => formatNumber(v)).join(' / ')}{g.max != null && ` ≤ ${formatNumber(g.max)}`}{g.min != null && ` ≥ ${formatNumber(g.min)}`}</div>)}</td></tr>)}</tbody></table></div>}
     {run.review_correlation && <span>Spearman {formatNumber(run.review_correlation.spearman)} · n={run.review_correlation.samples}</span>}
     {run.controls?.suggestions?.map((s, i) => <div className="note" key={i}>{t(s.text)}</div>)}
@@ -115,7 +117,8 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
 }
 
 export function GoalTable({ rows }: { rows: GoalProgress[] }) {
+  const datasetName = useDatasetName();
   const t = useT();
   return <div className="table-wrap goal-table"><table><thead><tr>{['目标', '数据集', '基线', '当前最好', '可接受值', '期望值'].map((label) => <th key={label}>{t(label)}</th>)}</tr></thead>
-    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset_label ?? row.dataset}`}><th>{row.label}</th><td>{row.dataset_label ?? row.dataset}</td><td>{formatMetric(row.baseline, row.label)}</td><td className="metric-best">{formatMetric(row.value, row.label)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatMetric(row.acceptable, row.label)}</td><td>{row.baseline_only ? t('不差于基线') : formatMetric(row.expected, row.label)}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map((row) => <tr key={`${row.key}:${row.dataset_label ?? row.dataset}`}><th>{row.label}</th><td>{datasetName(row.dataset_label || row.dataset)}</td><td>{formatMetric(row.baseline, row.label)}</td><td className="metric-best">{formatMetric(row.value, row.label)}{row.source && <a className="goal-source small" href={`#/runs/${encodeURIComponent(row.source.run_id)}`}>{row.source.title || t('研究')} · {startTime(row.source.started)}</a>}</td><td>{formatMetric(row.acceptable, row.label)}</td><td>{row.baseline_only ? t('不差于基线') : formatMetric(row.expected, row.label)}</td></tr>)}</tbody></table></div>;
 }

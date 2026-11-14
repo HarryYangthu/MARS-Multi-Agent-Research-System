@@ -251,9 +251,9 @@ class Workspace:
             argv = fill(spec["command"], self.values(workdir, **extra))
             from mars.activity import run_command, current
             result = run_command(argv, cwd=workdir, timeout=int(spec.get("timeout_seconds", timeout)),
-                path=current(self.scope.root), inputs={'command': argv, 'workdir': str(workdir)},
-                name={'zh': ('检查 ' if kind == 'checks' else '诊断 ') + name,
-                      'en': ('Checking ' if kind == 'checks' else 'Diagnosing ') + name})
+                path=current(self.scope.root), inputs={'command': argv, 'workdir': str(workdir), 'stage': kind, 'check': name},
+                name={'zh': spec.get('label') or ('构建检查' if kind == 'checks' else '项目诊断'),
+                      'en': spec.get('label_en') or spec.get('label') or ('Build check' if kind == 'checks' else 'Project diagnostic')})
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             return {"ok": False, "error": f"{kind}.{name} 无法执行：{type(error).__name__}: {error}"[:1500]}
         value = last_json(result.stdout)
@@ -390,7 +390,7 @@ class Workspace:
                     argv = [*sandbox_prefix([output], 9), *argv]
                 with self._slots, running_job(info, self.jobs):
                     from mars.activity import run_command, current
-                    zh, en = {'prequick': ('预筛', 'Prescreening'), 'screen': ('筛选评测', 'Screening'),
+                    zh, en = {'prequick': ('起步检查', 'Initial check'), 'screen': ('筛选评测', 'Screening'),
                               'verify': ('全预算复验', 'Verifying'), 'confirm': ('多种子确认', 'Confirming across seeds')}.get(
                                   (job.label or {}).get('stage'), ('评测', 'Evaluating'))
                     dataset = self.cfg['datasets'][job.dataset].get('label', job.dataset)

@@ -1,3 +1,4 @@
+import { datasetDisplayName } from '../datasetNames';
 import { useEffect, useMemo, useState } from 'react';
 import { setup, type Dataset } from '../projectSetup';
 import { useT } from '../prefs';
@@ -105,7 +106,7 @@ export function DatasetPicker({
                 )
               }
             />
-            {metadata.get(name)?.label || name}
+            {datasetDisplayName(name, catalog, t)}
           </label>
         ))}
       </div>

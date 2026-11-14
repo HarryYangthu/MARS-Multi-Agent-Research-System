@@ -23,20 +23,26 @@ def test_structured_recovery_status_reaches_activity_without_keyword_matching(to
     assert api.activity('recovery', notice['activity_id'], project_root=toy)['output'] == {**record, 'index': 0}
 
 
-def test_quiet_command_updates_research_stream_every_ten_seconds(toy, monkeypatch):
+def test_quiet_command_updates_research_stream_every_thirty_seconds(toy, monkeypatch):
+    from types import SimpleNamespace
     path = toy / 'runs/quiet-study'
     path.mkdir(parents=True)
     (path / 'contract.yaml').write_text('objective: A study')
     job = jobs.submit('research', {'run_id': path.name}, project_root=toy, launch=False)
     monkeypatch.setenv('MARS_JOB_DIR', str(jobs.directory(job, toy)))
     assert activity.current(toy) == path
+    clock = [100.0]
+    monkeypatch.setattr(activity, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0], strftime=time.strftime))
     item = activity.Action(activity.current(toy), {'zh': '评测', 'en': 'Evaluation'})
     try:
-        deadline = time.monotonic() + 14
-        while len(api.activity_events(path.name, project_root=toy)) < 2 and time.monotonic() < deadline:
-            time.sleep(.1)
+        for value in (102, 110, 120, 129.9):
+            clock[0] = value
+            item.delta({})
+            assert len(api.activity_events(path.name, project_root=toy)) == 1
+        clock[0] = 130
+        item.delta({})
         events = api.activity_events(path.name, project_root=toy)
-        assert len(events) >= 2 and events[-1]['updated'] - item.started <= 12
+        assert len(events) == 2 and events[-1]['updated'] - item.started == 30
         assert events[-1]['status'] == 'running'
     finally:
         item.finish({'measured': 'Only actual output'})
@@ -182,7 +188,7 @@ def test_step2_commands_publish_all_measurement_stages_to_research(research, mon
     for stage, seed in [('prequick', 1), ('screen', 2), ('verify', 3), ('confirm', 4)]:
         assert run.kernel.evaluate(EvalJob(run.kernel.base, 'clean', 5, seed, baseline=True, label={'stage': stage}))['ok']
     labels = [row['label']['zh'] for row in api.activity(run.run_dir.name, project_root=root)]
-    assert all(any(label in text for text in labels) for label in ('检查', '预筛', '筛选评测', '全预算复验', '多种子确认'))
+    assert all(any(label in text for text in labels) for label in ('检查', '起步检查', '筛选评测', '全预算复验', '多种子确认'))
     assert activity.label('step2.change')['zh'] == '提出下一项代码改动'
     assert activity.label('step2.decide')['zh'] == '依据实测决定下一步'
 

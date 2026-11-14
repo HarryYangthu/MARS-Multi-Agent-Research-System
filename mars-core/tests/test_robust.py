@@ -87,7 +87,9 @@ def test_revision_uses_whole_field_then_retains_original_with_marker(memory_run,
     monkeypatch.setattr(step1, '_common_context', lambda _: {})
     original = proposal()
     calls = []
-    def answer(run, role, messages, schema, *, tag):
+    def answer(run, role, messages, schema, *, tag, subject=None):
+        if tag != 'step1.revise.replace':
+            assert subject == original['title']
         calls.append(tag)
         if tag.startswith('step1.critique'):
             return Critique(proposal_id='P00', strengths=[], issues=[], verdict='accept')
@@ -112,7 +114,8 @@ def test_resume_only_repeats_failed_parallel_revision_shard(memory_run, monkeypa
     monkeypatch.setattr(step1, '_common_context', lambda _: {})
     originals = [{'proposal': proposal(f'P0{i}')} for i in range(4)]
     calls, broken = [], True
-    def answer(run, role, messages, schema, *, tag):
+    def answer(run, role, messages, schema, *, tag, subject=None):
+        assert subject in {item['proposal']['title'] for item in originals}
         if tag.startswith('step1.critique'):
             return Critique(proposal_id='', strengths=[], issues=[], verdict='accept')
         # Only revision prompts contain the full original as a JSON block.
@@ -294,7 +297,9 @@ def test_revision_cannot_replace_valid_evidence_with_invented_references(memory_
     original['evidence'] = [{'id': 'E00', 'how_used': 'Verified source'},
                             {'id': run.kb.chunks[0]['id'], 'how_used': 'Project evidence'}]
     bad = [{'id': 'invented', 'how_used': 'Unsupported'}]
-    def answer(run, role, messages, schema, *, tag):
+    def answer(run, role, messages, schema, *, tag, subject=None):
+        if tag != 'step1.revise.replace':
+            assert subject == original['title']
         if tag.startswith('step1.critique'):
             return Critique(proposal_id='P00', strengths=[], issues=[], verdict='accept')
         if tag == 'step1.revise':

@@ -8,8 +8,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { renderToStaticMarkup } from 'react-dom/server';
 const require = createRequire(import.meta.url);
-export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], clipboard = { writeText: async () => {} } } = {}) {
-  const cache = new Map(), states = [], deps = [], effects = [];
+export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], datasets = [], clipboard = { writeText: async () => {} } } = {}) {
+  const cache = new Map(), states = [], deps = [], effects = [], cleanups = [], listeners = new Map();
   let cursor = 0, rendering = false;
   const initial = (v) => typeof v === 'function' ? v() : v;
   const hooks = { ...React,
@@ -23,7 +23,7 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
       return states[i]; },
     useContext(context) { return context._currentValue; },
     useEffect(fn, next) { if (!rendering) return; const i = cursor++;
-      if (!next || !deps[i] || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; effects.push(fn); } },
+      if (!next || !deps[i] || next.some((value, j) => value !== deps[i][j])) { deps[i] = next; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } },
   };
   const load = (path) => {
     if (!existsSync(path)) path = existsSync(path + '.tsx') ? path + '.tsx' : path + '.ts';
@@ -38,7 +38,7 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
       if (name === 'react') return hooks;
       if (/\/prefs$/.test(name)) return { useT: () => t, usePrefs: () => ({ lang, theme: 'light', setLang() {}, setTheme() {} }) };
       if (transport && /\/(api|workbench|commandClient)$/.test(name)) return load(resolve('src', name.split('/').at(-1) + '.ts'));
-      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, defaultParent: '', reload: async () => {}, select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '', projectIdentity: (p) => load(resolve('src/projects.tsx')).projectIdentity(p) };
+      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, datasets, defaultParent: '', reload: async () => {}, select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '', projectIdentity: (p) => load(resolve('src/projects.tsx')).projectIdentity(p) };
       if (/\/api$/.test(name)) return { api: { jobs: async () => ({ tasks: [] }), ...api }, projectUrl: (s) => s, request: api.request ?? (async (path) => {
         if (path === '/api/dashboard') {
           const tasks = (await api.jobs?.())?.tasks ?? [];
@@ -71,19 +71,19 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
   };
   function loadEnv() {
     const storage = { getItem: () => null, setItem() {} };
-    const win = { location: { hash: '' }, localStorage: storage, innerWidth: 1600, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+    const win = { location: { hash: '' }, localStorage: storage, innerWidth: 1600, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); }, removeEventListener(type, fn) { listeners.get(type)?.delete(fn); } };
     return { fetch: transport, Headers, window: win, location: win.location, localStorage: storage, innerWidth: 1600, navigator: { clipboard },
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
       setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, URLSearchParams, EventSource: class { close() {} },
       console, document: { documentElement: { lang } } };
   }
-  return { load: (path) => load(resolve('src', path)), t,
+  return { load: (path) => load(resolve('src', path)), t, fireWindow: (type, event = {}) => listeners.get(type)?.forEach((fn) => fn(event)), listenerCount: () => [...listeners.values()].reduce((sum, value) => sum + value.size, 0),
     async mount(component, props = {}) {
       let tree;
       const draw = () => { cursor = 0; rendering = true; tree = component(props); rendering = false; return tree; };
       draw();
       for (let i = 0; i < 5; i++) { effects.splice(0).forEach((fn) => fn()); await new Promise(setImmediate); draw(); }
-      return { get tree() { return tree; }, html: () => renderToStaticMarkup(tree), async update(next = props) { props = next; draw(); effects.splice(0).forEach((fn) => fn()); await new Promise(setImmediate); draw(); return tree; } };
+      return { get tree() { return tree; }, unmount() { cleanups.forEach((fn) => fn?.()); }, html: () => renderToStaticMarkup(tree), async update(next = props) { props = next; draw(); effects.splice(0).forEach((fn) => fn()); await new Promise(setImmediate); draw(); return tree; } };
     },
   };
 }

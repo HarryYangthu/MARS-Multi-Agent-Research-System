@@ -1,7 +1,14 @@
 import type { MetricsDecl, StageEntry } from '../api';
-import { metricLabel } from '../metrics';
+import { metricLabel, relativeText } from '../metrics';
 import { useT } from '../prefs';
-import { num, signed } from './ui';
+import { num } from './ui';
+
+export function BaselineDelta({ gap, better = 'lower' }: { gap: number | null | undefined; better?: string }) {
+  const t = useT();
+  if (typeof gap !== 'number' || !Number.isFinite(gap)) return <span>—</span>;
+  const arrow = gap === 0 ? '=' : (gap < 0) === (better === 'lower') ? '↓' : '↑';
+  return <span className={gap < 0 ? 'tone-good-text' : gap > 0 ? 'tone-bad-text' : ''}>{arrow} {relativeText(gap, t)}</span>;
+}
 
 /** Candidate, baseline and gap for every declared metric of one dataset at one stage. */
 export function MetricTable({ entry, metrics }: { entry: StageEntry | undefined; metrics: MetricsDecl }) {
@@ -12,7 +19,7 @@ export function MetricTable({ entry, metrics }: { entry: StageEntry | undefined;
   return (
     <div className="table-wrap">
       <table>
-        <thead><tr><th>{t('指标')}</th><th>{t('候选')}</th><th>{t('基线')}</th><th>{t('差于基线')}</th><th>{t('判定')}</th></tr></thead>
+        <thead><tr><th>{t('指标')}</th><th>{t('候选')}</th><th>{t('基线')}</th><th>{t('相对基线')}</th><th>{t('判定')}</th></tr></thead>
         <tbody>
           {names.map((n) => {
             const gate = entry.gates?.[n];
@@ -24,7 +31,7 @@ export function MetricTable({ entry, metrics }: { entry: StageEntry | undefined;
                 <td>{metricLabel(metrics, n)}{primary && <span className="muted small"> · {t('主指标')}</span>}</td>
                 <td className="num">{num(entry.metrics?.[n], 3)}</td>
                 <td className="num">{num(entry.baseline_metrics?.[n], 3)}</td>
-                <td className="num">{signed(entry.worse_by?.[n], 3)}</td>
+                <td className="num"><BaselineDelta gap={entry.worse_by?.[n]} better={metrics?.fields?.[n]?.better} /></td>
                 <td className={gate === false || (primary && entry.passed === false) ? 'tone-bad-text' : ''}>{verdict}</td>
               </tr>
             );

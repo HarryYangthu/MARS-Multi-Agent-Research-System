@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
-const source = await readFile(new URL('../src/researchCharts.ts', import.meta.url), 'utf8');
+const labels = ts.transpileModule(await readFile(new URL('../src/datasetNames.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
+const labelModule = 'data:text/javascript;base64,' + Buffer.from(labels).toString('base64');
+const source = (await readFile(new URL('../src/researchCharts.ts', import.meta.url), 'utf8')).replace("'./datasetNames'", JSON.stringify(labelModule));
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
 const { researchCharts } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const candidate = (id, loss, size) => ({ id, details: { gates: [

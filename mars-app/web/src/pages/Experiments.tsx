@@ -1,3 +1,4 @@
+import { PopupMenu } from '../components/ui';
 import { formatMetric } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -87,14 +88,14 @@ export function Experiments() {
   return <section className="stack experiments-page">
     <div className="page-head"><h1>{t('实验')} <span className="small muted">{experiments.length}</span></h1><div className="actions">
       <button onClick={() => reload().catch((e: Error) => setError(e.message))}>{t('刷新')}</button>
-      {!current?.demo && <details className="new-menu"><summary className="button primary">+ {t('新建')}</summary><div className="card stack">
+      {!current?.demo && <PopupMenu className="new-menu"><summary className="button primary">+ {t('新建')}</summary><div className="card stack">
         {[['verify/new', '仿真验证'], ['batch/new', '批量仿真'], ['hpo/new', '超参寻优'], ['refine', '方案完善']].map(([path, label]) => <a key={path} href={`#/${path}`}>{t(label)}</a>)}
-      </div></details>}</div></div>
+      </div></PopupMenu>}</div></div>
     {error && <ErrorNote error={error} />}
     {datasetNames.length > 6 && <details><summary>{t('数据集')}</summary><DatasetPicker names={datasetNames} value={datasetScope ?? datasetNames} onChange={setDatasetScope} factor={0} /></details>}
-    <div className="table-tools actions"><details><summary className="button">{t('列')}</summary><div className="column-picker card">
+    <div className="table-tools actions"><PopupMenu><summary className="button">{t('列')}</summary><div className="column-picker card">
       {columns.map((column) => <label key={column}><input type="checkbox" checked={!hiddenColumns.includes(column)} onChange={() => setHidden(hiddenColumns.includes(column) ? hiddenColumns.filter((c) => c !== column) : [...hiddenColumns, column])} />{label(column)}</label>)}
-    </div></details>
+    </div></PopupMenu>
       <label>{t('分组')} <select aria-label={t('分组')} value={group} onChange={(e) => setGroup(e.target.value)}><option value="">—</option>{columns.map((column) => <option key={column} value={column}>{label(column)}</option>)}</select></label>
       <button disabled={selected.length < 2} onClick={() => setCompare(!compare)}>{t('对比')} · {selected.length}</button>
       {(['csv', 'xlsx'] as const).map((format) => <button key={format} disabled={!sorted.length} onClick={() => workbench.exportTable(selected.length ? selected : sorted.map((row) => row.id), visible, format).catch((e: Error) => setError(e.message))}>{t('导出')} {format}</button>)}

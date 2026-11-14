@@ -1,8 +1,10 @@
-import { formatNumber, formatDuration } from '../format';
+import { BaselineDelta } from '../components/Metrics';
+import { useDatasetNames } from '../useDatasetName';
+import { formatDuration } from '../format';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, type MetricsDecl, type VerifyComparisonRow, type VerifyDetail, type VerifyMeta, type VerifySummary } from '../api';
-import { ErrorNote, Identifier, errorText, datasetNames, datasetOrder, num } from '../components/ui';
+import { ErrorNote, Identifier, errorText, datasetOrder, num } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
 import { TaskBadge } from '../components/TaskBadge';
@@ -21,12 +23,9 @@ function Verdict({ ok }: { ok: boolean | null | undefined }) {
   return <span className="muted">—</span>;
 }
 
-function signed(v: number | null | undefined, digits = 3): string {
-  return typeof v === 'number' ? `${v > 0 ? '+' : ''}${formatNumber(v, digits)}` : '—';
-}
-
 // ---------- list ----------
 export function VerifyList() {
+  const datasetNames = useDatasetNames();
   const t = useT();
   const demo = Boolean(useProjects().current?.demo);
   const [items, setItems] = useState<VerifySummary[] | null>(null);
@@ -74,6 +73,7 @@ export function VerifyList() {
 
 // ---------- new ----------
 export function VerifyNew() {
+  const datasetNames = useDatasetNames();
   const confirm = useConfirm();
   const t = useT();
   const execution = useExecutionEnvironment();
@@ -183,6 +183,7 @@ function groupBy<T>(items: T[], key: (item: T) => string): Record<string, T[]> {
 
 /** One dataset at a time; its images stay folded until asked for, candidate and baseline side by side. */
 function DatasetComparison({ comparison, metrics }: { comparison: Record<string, VerifyComparisonRow>; metrics: MetricsDecl }) {
+  const datasetNames = useDatasetNames();
   const t = useT();
   const names = Object.keys(comparison).sort(datasetOrder);
   const [picked, setPicked] = useState<string | null>(null);
@@ -213,7 +214,7 @@ function ComparisonTable({ row, metrics }: { row: VerifyComparisonRow; metrics: 
   const names = Object.keys(metrics?.fields ?? {}).filter((n) => row.metrics[n]);
   return (
     <table>
-      <thead><tr><th>{t('指标')}</th><th>{t('候选')}</th><th>{t('基线')}</th><th>{t('差于基线')}</th><th>{t('门槛')}</th></tr></thead>
+      <thead><tr><th>{t('指标')}</th><th>{t('候选')}</th><th>{t('基线')}</th><th>{t('相对基线')}</th><th>{t('门槛')}</th></tr></thead>
       <tbody>
         {names.map((n) => {
           const c = row.metrics[n];
@@ -222,7 +223,7 @@ function ComparisonTable({ row, metrics }: { row: VerifyComparisonRow; metrics: 
               <td>{metricLabel(metrics, n)}</td>
               <td className="num">{num(c.candidate, 4)}</td>
               <td className="num">{num(c.baseline, 4)}</td>
-              <td className={`num ${typeof c.worse_by === 'number' ? (c.worse_by <= 0 ? 'tone-good-text' : 'tone-bad-text') : ''}`}>{signed(c.worse_by, 3)}</td>
+              <td className={`num ${typeof c.worse_by === 'number' ? (c.worse_by <= 0 ? 'tone-good-text' : 'tone-bad-text') : ''}`}>{<BaselineDelta gap={c.worse_by} better={metrics?.fields?.[n]?.better} />}</td>
               <td>{c.max_worse !== null ? <Verdict ok={c.ok} /> : <span className="muted small">{t('参考')}</span>}</td>
             </tr>
           );
@@ -233,6 +234,7 @@ function ComparisonTable({ row, metrics }: { row: VerifyComparisonRow; metrics: 
 }
 
 export function VerifyView({ id }: { id: string }) {
+  const datasetNames = useDatasetNames();
   const confirm = useConfirm();
   const t = useT();
   const demo = Boolean(useProjects().current?.demo);

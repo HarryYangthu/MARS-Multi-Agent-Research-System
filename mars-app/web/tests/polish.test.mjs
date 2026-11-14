@@ -70,7 +70,7 @@ test('focused examples distinguish running, completed, experiments and overview 
 
 test('duration, errors, percentages and large numbers use common formatting', () => {
   const h = harness(); const { formatDuration, formatNumber, formatPercent } = h.load('format.ts');
-  assert.equal(formatDuration(0.2275 * 60), '0 分 14 秒');
+  assert.equal(formatDuration(0.2275 * 60), '14 秒');
   assert.equal(formatDuration(86400), '24 小时 0 分');
   assert.equal(formatDuration(null), '—');
   assert.equal(formatNumber(0.001234567, 3), '0.00123');

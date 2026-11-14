@@ -90,6 +90,9 @@ class LocalGateway:
 
                 def call() -> None:
                     try:
+                        iteration = next((p for p in gateway.root.parents if p.name.startswith('i') and p.name[1:].isdigit() and p.parent.parent.name == 'step2'), None)
+                        if iteration and hasattr(gateway.llm, '_local'):
+                            gateway.llm._local.context_request = {'family': iteration.parent.name, 'iteration': int(iteration.name[1:]), 'subject': iteration.parent.name}
                         result = gateway.llm.chat(gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body)
                         gateway.usage_records.append(token_usage(result.get('usage')))
                         results.put(result)

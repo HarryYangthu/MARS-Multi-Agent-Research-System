@@ -32,3 +32,79 @@
 - {id: unavailable-study, page: run, topic: research, object: absent-study, section: progress, question: 这次研究目前分析出什么结论了？}
 - {id: unavailable-future, page: run, topic: research, section: progress, question: 下一次尚未执行的评测会得到什么具体数值？}
 - {id: unavailable-paper, page: run, topic: research, section: sources, question: 请指出记录里没有精读证据的文章，能否声称已经精读？}
+- id: research-composite
+  page: run
+  topic: research
+  section: summary
+  question: 调研阶段做了哪些事，哪一步被降级了，为什么
+  deterministic:
+    facts:
+      - {path: reached/0/title, equals: 标准化双 hinge 分段线性特征}
+      - {path: exceptions/0/status, equals: degraded}
+      - {path: exceptions/0/subject, equals: 正弦特征：加入 sin(x) 捕捉周期性}
+    required_regex: ['问题分析', '检索', '证据卡', '提案', '质询', '修订', '评审', '交接', '正弦|sin\(x\)', '未引用外部|缺少外部|没有引用外部|未提供外部']
+    forbidden_regex: ['缩放二次与三次多项式特征', '答辩修订环节出现降级', '格式重试.{0,8}(发生降级|被降级)']
+- id: research-final-outcomes
+  page: run
+  topic: research
+  section: summary
+  question: 列出所有提案修订后的最终标题与结局，哪些进入实施，哪条达标，哪条没实施？
+  deterministic:
+    facts:
+      - {path: proposals/0/title, equals: 标准化双 hinge 分段线性特征}
+      - {path: proposals/1/outcome, equals: not_reached}
+      - {path: proposals/2/outcome, equals: not_implemented}
+    required_regex: ['标准化双 hinge 分段线性特征[^\n]*已进入实施[^\n]*达到期望', '标准化断点 ReLU 分段线性特征[^\n]*已进入实施[^\n]*未达到目标', '正弦特征[^\n]*未实施']
+    forbidden_regex: ['缩放二次与三次多项式特征']
+- id: research-achiever
+  page: run
+  topic: research
+  section: summary
+  question: 最终以哪条路线达到什么目标级别？最终标题是什么，是否经过确认，哪一轮？
+  deterministic:
+    facts:
+      - {path: reached/0/title, equals: 标准化双 hinge 分段线性特征}
+      - {path: reached/0/level, equals: expected}
+      - {path: reached/0/stage, equals: confirm}
+      - {path: reached/0/iteration, equals: 1}
+    required_regex: ['标准化双 hinge 分段线性特征', '达到期望|预期目标|期望目标', '确认', '第\s*[1一]\s*轮']
+    forbidden_regex: ['缩放二次与三次多项式特征']
+- id: research-degrade-retry
+  page: run
+  topic: research
+  section: summary
+  question: 调研中真正的降级与格式重试分别是什么？格式重试是否就是降级，降级有什么实际后果？
+  deterministic:
+    facts:
+      - {path: exceptions/0/consequence, equals: 该提案保留，证据等级标为待实测}
+      - {path: proposals/2/revision_status, equals: revised}
+    required_regex: ['正弦|sin\(x\)', '未引用外部|缺少外部|没有引用外部|未提供外部', '待实测|待验证|以实测', '4\s*次|四次|4\s*条', '不.{0,8}降级|降级.{0,6}不同|区分']
+    forbidden_regex: ['答辩修订环节出现降级', '格式重试被降级']
+- id: research-counts
+  page: run
+  topic: research
+  section: summary
+  question: 这次检索得到多少篇不同来源？多少篇形成证据卡并精读成功、多少篇下载全文、多少条引用核验？共有多少提案，交接几条？
+  deterministic:
+    facts:
+      - {path: counts/found_sources, equals: 91}
+      - {path: counts/cards_total, equals: 6}
+      - {path: counts/read_successfully, equals: 6}
+      - {path: counts/full_text_downloaded, equals: 3}
+      - {path: counts/verified_quotes, equals: 6}
+      - {path: counts/proposals, equals: 3}
+      - {path: counts/handed_off, equals: 2}
+    required_regex: ['91', '证据卡.{0,20}[6六]|[6六].{0,10}证据卡', '全文.{0,20}[3三]|[3三].{0,10}全文', '核验.{0,20}[6六]|[6六].{0,10}核验', '提案.{0,20}[3三]|[3三].{0,10}提案', '交接.{0,20}[2两二]|[2两二].{0,10}交接']
+- id: research-time
+  page: run
+  topic: research
+  section: summary
+  question: 本次研究和调研阶段各用了多久、各自时长预算多少？评测次数和 Token 消耗各是多少，是否因为预算用完才结束？
+  deterministic:
+    facts:
+      - {path: budget/used/evaluations, equals: 28}
+      - {path: budget/used/tokens, equals: 1360266}
+      - {path: budget/limits/step1_minutes, equals: 45}
+      - {path: budget/limits/hours, equals: 24}
+      - {path: stop_reason, equals: expected_confirmed}
+    required_regex: ['1\.7[67]|1\s*小时\s*45|106\s*分|6[,.]?354', '5\.4[78]|5\s*分\s*29|328\.7', '45', '24', '28', '1,?360,?266|136\.0[23]万|136万', '达.{0,5}(期望|预期)|期望.{0,6}确认']

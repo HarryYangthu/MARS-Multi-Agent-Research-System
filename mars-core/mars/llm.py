@@ -182,7 +182,8 @@ def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream:
     started = time.monotonic()
     if stream:
         data, first, _ = stream_complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
-                                         float(spec.get("idle_timeout", 180)), on_delta=on_delta)
+                                         float(spec.get("idle_timeout", 180)), on_delta=on_delta,
+                                         first_output_timeout=spec.get('first_output_timeout'))
     else:
         data = complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
                         float(spec.get("idle_timeout", 180)))
@@ -278,6 +279,21 @@ class LLM:
         return context_budget(self.profile(role))
 
     @contextmanager
+    def interactive(self, deadline, seconds=60):
+        """Interactive QA must return rather than enter the research outage-wait loop."""
+        previous = {k: getattr(self._local, k, None) for k in ('recovery_deadline', 'interactive')}
+        self._local.recovery_deadline = min(deadline, time.monotonic() + seconds)
+        self._local.interactive = True
+        try:
+            yield
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    delattr(self._local, key)
+                else:
+                    setattr(self._local, key, value)
+
+    @contextmanager
     def output_repair(self, role: str):
         """Retry invalid structured output without a provider's optional JSON-mode rewriting."""
         previous = getattr(self._local, 'prompt_json', False)
@@ -370,6 +386,9 @@ class LLM:
         if deadline <= started:
             raise ModelUnavailable('当前步骤的自动重试时间已用完')
         spec['timeout'] = min(float(spec['timeout']), deadline - started)
+        if getattr(self._local, 'interactive', False):
+            spec['first_output_timeout'] = min(45, spec['timeout'])
+            spec['idle_timeout'] = min(30, spec['timeout'])
         if math.isfinite(deadline):
             timeout_seconds = min(timeout_seconds if timeout_seconds is not None else float('inf'), deadline - started)
         profile = self.profile(role)
@@ -503,7 +522,7 @@ class LLM:
 
     def _call_params(self, role: str, tag: str, params: dict) -> dict:
         params = params.copy()
-        if tag.startswith(("step1.", "onboarding.")):
+        if tag.startswith(("step1.", "onboarding.", "director.")):
             stage = tag.split(".")[1].split(":")[0]
             limit = {"propose": 6144, "revise": 4096, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(stage, 2048)
             if self.profile(role)['tier'] == 'weak':
@@ -551,9 +570,11 @@ class LLM:
                                   inputs=inputs, subject=getattr(self._local, 'context_request', {}).get('subject') or getattr(self._local, 'context_request', {}).get('family'), family=getattr(self._local, 'context_request', {}).get('family'), iteration=getattr(self._local, 'context_request', {}).get('iteration'), sources=sources, next_step=next_step(tag), purpose=getattr(getattr(self, 'context_run', None), 'contract', {}).get('objective') or getattr(self._local, 'context_request', {}).get('query', ''), secrets=[self._key(p) for p in self.providers.values()], role=current, model=self.roles[current]['model'], tag=tag,
                                   transport='stream' if self.roles[current].get('stream') is True or self.profile(current).get('transport') == 'stream' else 'nonstream')
                 self._local.activity_delta = activity.delta
+                activity.answer_blocks = getattr(self._local, 'context_request', {}).get('answer_blocks', {})
+                activity.record['facts_only'] = bool(getattr(self._local, 'context_request', {}).get('facts_only'))
                 try:
                     data, first, _ = self._retry(current, packed, tag,
-                        window_minutes=self.retry_window_minutes if current == role else 0, **current_params)
+                        window_minutes=self.retry_window_minutes if current == role and not getattr(self._local, 'interactive', False) else 0, **current_params)
                 except ModelStopped:
                     activity.finish(error="已停止")
                     raise
@@ -584,6 +605,8 @@ class LLM:
                            "first_token_s": first, "ok": True, "status": status, "reasoning_chars": len(message.get("reasoning_content") or ""),
                            **token_usage(data.get("usage")), "prompt": packed, "output": message.get("content") or ""})
                 return data
+            if getattr(self._local, 'interactive', False):
+                raise ModelUnavailable(locals().get('fallback_cause', '本次问答的模型等待时间已用完'))
             recovered = self._wait_available(chain, tag)
             chain = [recovered, *[current for current in chain if current != recovered]]
 
@@ -595,6 +618,8 @@ class LLM:
 
     def structured(self, role: str, messages: list[dict[str, str]], schema: type[Schema], *,
                    tag: str = "", repairs: int = 2) -> Schema:
+        if getattr(self._local, 'interactive', False):
+            repairs = 0
         run = getattr(self, "context_run", None)
         if run is not None:
             from mars.recovery import limits
