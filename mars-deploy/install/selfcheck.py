@@ -136,6 +136,16 @@ print(json.dumps({role: {"model": spec["model"], "provider": spec["provider"], "
                          "key_set": bool(os.environ.get(llm.providers[spec["provider"]]["api_key_env"]))}
                   for role, spec in llm.roles.items()}, ensure_ascii=False))
 """
+CODINGAGENT_RUNTIME = """
+import json, subprocess
+from pathlib import Path
+from mars.codingagent import resolve_command
+node, script = resolve_command()
+assert Path(script).is_file(), "包内编码代理脚本缺失"
+version = subprocess.check_output([node, "--version"], text=True, timeout=20).strip()
+print(json.dumps({"node": version, "coverage": "runtime_only", "session_created": False,
+                  "detail": "首次安装未确认 Windows 编码网络边界，已核验本地运行时文件"}))
+"""
 
 
 def step(name: str, argv: list[str], cwd: Path, timeout: int = 900) -> dict:
@@ -222,7 +232,10 @@ def main() -> int:
     pytest = [PY, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]
     steps["core-tests"] = step("core-tests", [*pytest, f"--basetemp={scratch / 'core'}"], CORE)
     steps["app-tests"] = step("app-tests", [*pytest, f"--basetemp={scratch / 'app'}"], APP)
-    steps["codingagent"] = step("codingagent", [PY, str(checks / "check_codingagent.py")], DEPLOY, 300)
+    if os.name == "nt" and os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") != "unrestricted":
+        steps["codingagent"] = step("codingagent", [PY, "-c", CODINGAGENT_RUNTIME], DEPLOY, 60)
+    else:
+        steps["codingagent"] = step("codingagent", [PY, str(checks / "check_codingagent.py")], DEPLOY, 300)
     steps["sandbox"] = step("sandbox", [PY, str(DEPLOY / "sandbox/test_sandbox.py")], DEPLOY, 600)
     print("\n=== app: mars-app 后端与前端", flush=True)
     steps["app"] = serve_app()

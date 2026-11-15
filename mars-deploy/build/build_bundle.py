@@ -66,6 +66,7 @@ NEVER_PACK = {
     "configs/machine.yaml",
     "configs/sources.yaml",
 }  # personal; templates on the target
+EXAMPLE_DATA = {"examples/toy/data/clean.csv", "examples/toy/data/noisy.csv"}
 SKIP_DIRS = {
     ".venv",
     "node_modules",
@@ -129,6 +130,8 @@ def checksum_from_list(url: str, name: str, cache: Path) -> str:
 
 # ---------------- sources ----------------
 def packable(rel: str) -> bool:
+    if rel in EXAMPLE_DATA:
+        return True  # Synthetic fixtures used by the installed self-check.
     parts = rel.split("/")
     return not (
         rel in NEVER_PACK
@@ -194,6 +197,8 @@ def stage_sources(stage: Path) -> dict[str, dict]:
                 f"{name} 有未提交的修改，按 HEAD {counts[name]['commit'][:8]} 打包，未提交的修改不会进入离线包"
                 + ("；注意 web/dist 取自工作区，可能和 HEAD 的前端源码不一致" if name == "mars-app" else "")
             )
+    if (CODE / "bench").is_dir():
+        counts["bench"] = stage_tree(CODE / "bench", stage / "code/bench")
     for path in (src / "dist").rglob("*"):  # the built frontend is git-ignored but is exactly what the intranet needs
         if path.is_file() and path.name != ".DS_Store":
             target = stage / "code/mars-app" / path.relative_to(CODE / "mars-app")

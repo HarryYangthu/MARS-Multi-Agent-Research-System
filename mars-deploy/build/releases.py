@@ -47,7 +47,7 @@ def split_bundle(stage: Path, out: Path, version: str) -> tuple[Path, Path]:
         and (
             p.relative_to(stage).parts[0] in {'bundle', 'runtime'}
             or (
-                p.relative_to(stage).as_posix().startswith('code/mars-deploy/')
+                p.relative_to(stage).as_posix().startswith(('code/mars-deploy/', 'code/bench/'))
                 and not {'local', '.venv', '.git', '__pycache__', '.pytest_cache', 'dist'}.intersection(
                     p.relative_to(stage).parts
                 )

@@ -49,8 +49,10 @@ def environment() -> tuple[dict[str, str], dict]:
     for key, value in read_env(LOCAL / "mars.env").items():
         env.setdefault(key, value)
     core = CODE / "mars-core"
+    env.setdefault("MARS_HOME", str(LOCAL / "state"))
     env.update(
         PYTHONUTF8="1",
+        PYTHONDONTWRITEBYTECODE="1",
         PYTHONPATH=os.pathsep.join([str(core), str(CODE / "mars-app/server")]),
         MARS_CORE_ROOT=str(core),
         MARS_APP_DATA=str(LOCAL / "app-data"),

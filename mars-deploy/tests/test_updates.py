@@ -23,6 +23,8 @@ def test_stage_tree_reads_committed_component_of_monorepo(tmp_path):
     builder = load('bundle_builder', 'build/build_bundle.py')
     repo = tmp_path / 'repo'
     put(repo / 'mars-core/mars/code.py', 'committed')
+    put(repo / 'mars-core/examples/toy/data/clean.csv', 'synthetic')
+    put(repo / 'mars-core/examples/toy/data/capture.csv', 'not a fixture')
     put(repo / 'sibling.txt', 'other component')
     for args in [('init', '-q'), ('add', '.'), ('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'source')]:
         subprocess.run(['git', '-C', str(repo), *args], check=True)
@@ -30,6 +32,8 @@ def test_stage_tree_reads_committed_component_of_monorepo(tmp_path):
     info = builder.stage_tree(repo / 'mars-core', tmp_path / 'stage')
     assert info['commit'] and info['uncommitted_changes_not_packed']
     assert (tmp_path / 'stage/mars/code.py').read_text() == 'committed'
+    assert (tmp_path / 'stage/examples/toy/data/clean.csv').read_text() == 'synthetic'
+    assert not (tmp_path / 'stage/examples/toy/data/capture.csv').exists()
     assert not (tmp_path / 'stage/sibling.txt').exists()
 
 

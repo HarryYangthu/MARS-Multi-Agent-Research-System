@@ -1,5 +1,5 @@
 # 内网模型连接模板：地址换成本单位的网关；打包时可用 --site-defaults 预置实际地址。Key保存在安装目录local/models.env，不进入源码。
-# strong/fast/coding各自独立保存连接和Key；coding初始Key与strong相同。
+# strong、fast、coder 的服务地址、模型与 Key 分别填写和保存。
 env_files:
 - models.env
 providers:

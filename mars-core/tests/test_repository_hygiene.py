@@ -11,15 +11,22 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_runtime_files_are_ignored_and_absent_from_tracked_sources():
-    files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO, text=True).split('\0')
+    manifest = REPO.parent / 'MANIFEST.json'
+    if manifest.is_file():
+        bundle = json.loads(manifest.read_text(encoding='utf-8'))
+        assert bundle['schema'] == 'mars.intranet.bundle.v1'
+        files = [row['path'].removeprefix('code/') for row in bundle['files'] if row['path'].startswith('code/')]
+        assert 'mars-core/mars/api.py' in files
+    else:
+        files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO, text=True).split('\0')
+        probes = ['runs/job/result.json', '.venv/bin/python', 'mars-app/web/node_modules/probe',
+                  'REPORT_gaps.md', 'bench/results/summary.json', '.pytest_cache/cache', 'temporary.tmp',
+                  'mars-app/web/node_modules 2', 'source 2.py', 'folder 2/file.txt']
+        done = subprocess.run(['git', 'check-ignore', '--no-index', *probes], cwd=REPO, capture_output=True, text=True)
+        assert done.returncode == 0 and set(done.stdout.splitlines()) == set(probes)
     forbidden = {'runs', 'workspace', '.venv', 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'}
     assert not [name for name in files if set(Path(name).parts) & forbidden or Path(name).name.startswith('REPORT_')]
     assert not [name for name in files if any(re.search(r' 2(?:\.|$)', part) for part in Path(name).parts)]
-    probes = ['runs/job/result.json', '.venv/bin/python', 'mars-app/web/node_modules/probe',
-              'REPORT_gaps.md', 'bench/results/summary.json', '.pytest_cache/cache', 'temporary.tmp',
-              'mars-app/web/node_modules 2', 'source 2.py', 'folder 2/file.txt']
-    done = subprocess.run(['git', 'check-ignore', '--no-index', *probes], cwd=REPO, capture_output=True, text=True)
-    assert done.returncode == 0 and set(done.stdout.splitlines()) == set(probes)
     # Size is reported as a trend, never enforced: a line cap rewards dense, unreadable code.
     for directory, pattern in [('mars-core/mars', '*.py'), ('mars-core/mars_memory', '*.py'),
                                ('mars-app/server/mars_app', '**/*.py'), ('mars-app/web/src', '**/*')]:

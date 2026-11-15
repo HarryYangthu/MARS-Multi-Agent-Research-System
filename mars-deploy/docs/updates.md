@@ -36,7 +36,7 @@ Python 构建和更新路径可在 macOS 测试。Windows x64 的安装入口、
 
 ## 更新后的功能核对
 
-当前代码使用 API_VERSION 7，提供概览、研究、实验、图表与报告、资料、设置六页及底部指令栏。确认研究约定的目标、可接受值、预算与审批方式后启动独立 worker。中断任务从概览或 `mars jobs resume` 恢复，已完成步骤复用。schema_version 2 项目和旧 runs 可继续打开。
+当前代码使用 API_VERSION 8，提供概览、研究、实验、图表与报告、资料、设置六页及底部指令栏。确认研究约定的目标、可接受值、预算与审批方式后启动独立 worker。中断任务从概览或 `mars jobs resume` 恢复，已完成步骤复用。schema_version 2 项目和旧 runs 可继续打开。
 
 本机模型配置可使用 `stream: auto`，体检档案选择通道，断流后重试和等待恢复。项目声明的 tools、Skill 和 MCP 继续由原项目文件提供。更新完成后可通过 `mars tool list`、`mars jobs list` 和设置页版本号检查接口与配置。
 
