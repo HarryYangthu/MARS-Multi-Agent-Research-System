@@ -1,11 +1,4 @@
-"""Step 2 — measured candidate evolution with project-wide parent selection.
-
-Per iteration: CodingAgent implements one change in an isolated candidate branch → scope and project checks with repair
-turns → commit → measure-time checks and their gates → optional prequick → screen on every dataset against the seed
-noise floor of the primary metric → automatic diagnostics → the strong model judges the mechanism and specifies the next
-discriminating change. Passing the screen and the check gates triggers full-budget verification against the baseline,
-judged by the contract's metric gates. Metrics, datasets, checks and gates all come from the project declaration.
-"""
+"""Measured candidate evolution: implement, check, measure and select parents from the project archive."""
 from __future__ import annotations
 
 import asyncio
@@ -35,7 +28,7 @@ from mars.archive import Archive, merge_pair, select
 from mars.control import Budget, ResearchStopped, notes, read
 from mars.objectives import assess, field, gates as contract_gates, numeric
 from mars.codingagent import PermissionPolicy
-from mars.coder import open_agent
+from mars.coder import open_agent, TurnResult
 from mars.recovery import attempt, degraded, optional
 
 ALLOWED_COMMANDS = ["python ", "python3 ", "git status", "git diff", "git log", "ls",
@@ -72,7 +65,6 @@ class Evolver:
     def _worse(self, name: str, candidate: float, baseline: float) -> float:
         return round(worse_by(self.metrics["fields"][name], candidate, baseline), 4)
 
-    # ---------- baselines (cached by the kernel) ----------
     def baseline(self, stage: str) -> dict[str, Any]:
         with self._baseline_lock:
             return self._baseline(stage)
@@ -120,7 +112,6 @@ class Evolver:
                 "run_id": self.run.run_dir.name, "route": route_id,
                 "iteration": int(tag[1:]) if tag else None, "stage": stage}
 
-    # ---------- implementation through CodingAgent ----------
     def _implement(self, route: dict[str, Any], workdir: Path, task: dict[str, Any], tag: str,
                    runtime: Path | None = None) -> dict[str, Any]:
         runtime = runtime or self.run.path(f"step2/{route['id']}/{tag}/codingagent")
@@ -140,45 +131,84 @@ class Evolver:
         turns: list[dict[str, Any]] = []
 
         async def session_loop() -> None:
+            from mars.jobs import atomic_json
+            from mars.llm import ModelStopped
+            receipt = runtime / 'recovery.json'
+            recovery = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
+            progress = recovery.get('progress', '')
+            message = prompt + ('\n继续已有工作区，先检查现有改动。已完成到：\n' + recovery['summary'] if recovery else '')
+            failures, continuations, turn, waiting = 0, 0, 0, False
+            deadline = getattr(self.run.llm._local, 'recovery_deadline', float('inf'))
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
-                session = open_agent(self.run.llm.roles['coder'].get('agent', 'zcode'), worktree=workdir, runtime=runtime,
-                                     gateway=gateway, policy=policy, context_window=self.run.llm.profile("coder")["context_length"],
-                                     paused_seconds=lambda: self.run.llm.waiting_seconds)
                 try:
-                    await session.start()
-                    message = prompt
-                    for turn in range(int(self.budget["repair_turns"]) + 1):
-                        result = await session.run_turn(workdir, message, cfg['editable_files'],
-                                                        timeout=60 * float(self.budget["codingagent_minutes"]))
-                        if result.status in ('error', 'failed', 'stopped'):
-                            raise RuntimeError(result.error or f"编码代理中断：{result.status}")
+                    while turn <= int(self.budget['repair_turns']):
+                        self.run.llm._sleep(0)
+                        session = open_agent(self.run.llm.roles['coder'].get('agent', 'zcode'), worktree=workdir, runtime=runtime,
+                            gateway=gateway, policy=policy, context_window=self.run.llm.context_budget('coder'),
+                            paused_seconds=lambda: self.run.llm.waiting_seconds)
+                        before, files, started = git(workdir, 'diff', 'HEAD'), set(self.kernel.changed_files(workdir)), asyncio.get_running_loop().time()
+                        try:
+                            await session.start()
+                            result = await session.run_turn(workdir, message, cfg['editable_files'], timeout=60 * float(self.budget['codingagent_minutes']))
+                        except (ConnectionError, TimeoutError, OSError) as error:
+                            if isinstance(error, ModelStopped):
+                                raise
+                            result = TurnResult('error', [], '', {}, '', asyncio.get_running_loop().time() - started, str(error))
+                        finally:
+                            await session.close()
                         reverted = self._revert_out_of_scope(workdir)
                         violations = self.kernel.check_scope(workdir)
-                        checks = self.kernel.checks(workdir, "implement")
+                        changed = [p for p in self.kernel.changed_files(workdir, against='HEAD') if self.kernel.editable(p, workdir)]
+                        worked = bool(result.tool_events or result.summary.strip() or git(workdir, 'diff', 'HEAD') != before or set(changed) - files)
+                        infrastructure = not worked or result.seconds < 30 and result.status in ('failed', 'error', 'stopped')
+                        error = result.error or f'编码代理 {result.status}：' + ('已保留未完成的改动' if changed else '未产生有效改动')
+                        failed = result.status != 'completed'
+                        checks = self.kernel.checks(workdir, 'implement') if not failed else {}
                         turns.append({"turn": turn, "status": result.status, "seconds": round(result.seconds, 1),
                                       "final_text": result.summary[-1500:], "reverted": reverted,
-                                      'changed_files': result.changed_files, 'usage': result.usage, 'log_path': result.log_path,
+                                      'changed_files': changed, 'usage': result.usage, 'log_path': result.log_path, 'error': error if failed else '', 'worked': worked,
                                       "violations": violations, "checks": checks, "denials": list(session.denials)})
-                        if result.status in ("completed", "timeout") and not violations and all(c.get("ok") for c in checks.values()):
+                        progress = result.summary[-1500:] or progress
+                        summary = f'保留文件：{changed}；最近进展：{progress}；工具：{result.tool_events[-8:]}；中断原因：{error}'
+                        atomic_json(receipt, {'summary': summary, 'progress': progress, 'turns': turns})
+                        if failed:
+                            self.run.event('implement', '编码服务中断，保留工作区', reason=error, worked=worked, seconds=result.seconds)
+                            if not infrastructure and (result.status in ('timeout', 'completed') or continuations >= 2):
+                                raise RuntimeError(error)
+                            continuations += int(not infrastructure)
+                            failures = failures + 1 if infrastructure else 0
+                            if failures >= 3 and not waiting:
+                                self.run.llm._waiting_state(True, 'coder', 'coding_service')
+                                waiting = True
+                                self.run.llm._local.recovery_deadline = float('inf')
+                            delay = self.run.llm.wait_probe_seconds if waiting else min(60, 2 ** min(failures, 6))
+                            self.run.event('recovery', '等待模型/编码服务恢复' if waiting else '编码服务暂不可用，退避后续做', delay_seconds=delay, reason=error)
+                            self.run.llm._sleep(delay)
+                            message = prompt + '\n继续已有工作区，先检查现有改动。已完成到：\n' + summary
+                            continue
+                        if waiting:
+                            self.run.llm._waiting_state(False, 'coder', 'coding_service')
+                            waiting = False
+                        if not violations and all(c.get('ok') for c in checks.values()):
                             return
                         message = render("repair", violations=violations, checks=checks, reverted=reverted,
                                          status=result.status, error=result.error)
+                        turn += 1
                 finally:
-                    await session.close()
+                    if waiting:
+                        self.run.llm._waiting_state(False, 'coder', 'coding_service', resumed=not self.run.llm.stop_event.is_set())
+                    self.run.llm._local.recovery_deadline = deadline
 
         from mars.activity import action
         with running_job({"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"}, self.kernel.jobs), action(
                 self.run.run_dir, {'zh': '实现并检查候选代码', 'en': 'Implementing and checking candidate code'}, inputs=task) as activity:
             asyncio.run(session_loop())
-            final = turns[-1] if turns else {}
-            ok = "checks" in final and all(c.get("ok") for c in final["checks"].values()) and not final.get("violations")
-            result = {"ok": ok, "turns": turns}
-            activity.finish(result, error='候选代码未通过检查' if not ok else None)
+            result = {'ok': bool(turns) and not turns[-1]['violations'] and all(c.get('ok') for c in turns[-1]['checks'].values()), 'turns': turns}
+            activity.finish(result, error='候选代码未通过检查' if not result['ok'] else None)
             return result
 
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
-        """Simulation-verification entry: implement a given design once (CodingAgent + checks + repair turns), commit it and
-        run the measure-time checks. No training and no decision; evaluate the returned checkout with api.evaluate."""
+        """Implement and check once; api.evaluate measures the committed checkout."""
         from mars.jobs import atomic_json
         if self.run.has("implement/result.json") and self.run.load("implement/result.json").get('ok'):
             return self.run.load("implement/result.json")
@@ -188,7 +218,6 @@ class Evolver:
             result = self.run.load("implement/code.json")
             workdir = Path(result["candidate_dir"])
         else:
-            self.kernel.remove_candidate(name)
             workdir = self.kernel.create_candidate(name, parent)
             route = {"id": "IMPL", "proposal": {"title": title, "implementation_spec": spec}, "history": []}
             task = {"summary": title, "implementation_spec": spec, "kind": "initial"}
@@ -218,18 +247,18 @@ class Evolver:
             commit_hash=commit, summary=summary, family=family, stage=stage)
 
     def _revert_out_of_scope(self, workdir: Path) -> list[str]:
-        """Restore files the agent is not allowed to change (scope is also re-checked by kernel.check_scope)."""
         reverted = []
         for path in self.kernel.changed_files(workdir):
-            if not self.kernel.editable(path):
+            if not self.kernel.editable(path, workdir):
                 if git(workdir, "ls-files", path):
                     git(workdir, "checkout", "HEAD", "--", path)
                 else:
                     (workdir / path).unlink(missing_ok=True)
                 reverted.append(path)
+        if reverted:
+            self.run.event('implement', '已撤销未允许的改动或同步冲突副本', files=reverted)
         return reverted
 
-    # ---------- measurement ----------
     def _diagnose(self, workdir: Path, spec: dict[str, Any], output: str | None = None) -> dict[str, Any]:
         """A diagnostic declared by the project, run by the system (on the baseline's or the candidate's screen output)."""
         declared = self.kernel.cfg["diagnostics"].get(spec.get("name", ""))
@@ -426,30 +455,26 @@ class Evolver:
                 "median": median(results), "baseline": median(base_results), "assessment": assessment}
 
     def _keep_plots(self, route_id: str, tag: str, evidence: dict[str, Any]) -> dict[str, str]:
-        """Keep image paths, including nested directories, without interpreting file names."""
         kept = {}
         for stage in ("screen", "verify"):
-            for dataset, item in (evidence.get(stage) or {}).items():
-                for name in item.get("plots", []) if isinstance(item, dict) else []:
-                    source = Path(item["run_dir"]) / name
-                    if source.exists():
+            cache = f'step2/baseline_{stage}.json'
+            for baseline, rows in ((False, evidence.get(stage) or {}), (True, self.run.load(cache) if self.run.has(cache) else {})):
+                for dataset, item in rows.items():
+                    for name in item.get('plots', []) if isinstance(item, dict) else []:
+                        source = Path(item['run_dir']) / name
+                        if not source.exists():
+                            continue
                         if not source.resolve().is_relative_to(Path(item['run_dir']).resolve()):
                             raise ValueError('图片越过评测目录')
-                        key = f"{stage}/{dataset}/{name}"
-                        target = self.run.path(f"step2/{route_id}/{tag}/plots/{key}")
-                        shutil.copyfile(source, target)
-                        kept[key] = f"plots/{key}"
-            summary = self.run.load(f"step2/baseline_{stage}.json") if self.run.has(f"step2/baseline_{stage}.json") else {}
-            for dataset, item in summary.items():
-                for name in item.get("plots", []):
-                    source, target = Path(item["run_dir"]) / name, self.run.path(f"step2/plots/baseline/{stage}/{dataset}/{name}")
-                    if source.exists() and not target.exists():
-                        if not source.resolve().is_relative_to(Path(item['run_dir']).resolve()):
-                            raise ValueError('图片越过评测目录')
-                        shutil.copyfile(source, target)
+                        key = f'{stage}/{dataset}/{name}'
+                        prefix = 'plots/baseline' if baseline else f'{route_id}/{tag}/plots'
+                        target = self.run.path(f'step2/{prefix}/{key}')
+                        if not baseline or not target.exists():
+                            shutil.copyfile(source, target)
+                        if not baseline:
+                            kept[key] = f'plots/{key}'
         return kept
 
-    # ---------- candidate slots; families carry history and sampling weight ----------
     def _remaining(self, iteration: int) -> int:
         limits = self.ledger.snapshot()["limits"]
         completed = len(list((self.run.run_dir / "step2/rounds").glob("r*.json"))) or iteration
@@ -504,6 +529,11 @@ class Evolver:
             task_path = f"step2/{route['id']}/{tag}/task.json"
             task = self.run.load(task_path) if self.run.has(task_path) else self._task(route)
             self.run.save(task_path, task)
+            selection = f'step2/{route["id"]}/{tag}/selection.json'
+            if self.run.has(selection):
+                route.update(self.run.load(selection))
+            else:
+                self.run.save(selection, {key: route[key] for key in ('parent', 'selected_parent', 'merge') if key in route})
             base_commit = git(self.kernel.base, "rev-parse", route["parent"])
             done = f"step2/{route['id']}/{tag}/implementation.json"
             saved = self.run.load(done) if self.run.has(done) else None
@@ -512,7 +542,6 @@ class Evolver:
                 implementation, commit = saved["implementation"], saved["commit"]
             else:
                 self.ledger.check()
-                self.kernel.remove_candidate(name)
                 workdir = self.kernel.create_candidate(name, route["parent"])
                 self.run.event("step2", f"{route['id']} 第 {k} 轮开始实现", route=route["id"], iteration=k, parent=route["parent"], status="implementing")
                 implementation = self._implement(route, workdir, task, tag)
@@ -791,6 +820,7 @@ class Evolver:
                     failure = {'round': number, 'reason': str(error), 'status': 'skipped'}
                     family.setdefault('failures', []).append(failure)
                     self.run.save(f'step2/{family["id"]}/failure-r{number}.json', failure)
+                    break
                 if slot.get("continue_request"):
                     from mars.control import edit
                     with edit(self.run.run_dir) as updated:

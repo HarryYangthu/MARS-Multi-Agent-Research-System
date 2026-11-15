@@ -15,7 +15,7 @@ interface ProjectsContext {
 const Context = createContext<ProjectsContext | null>(null);
 
 export function projectSelection(projects: Project[], preferred: string): string {
-  return projects.find((project) => project.id === preferred)?.id ?? projects[0]?.id ?? '';
+  return projects.find((project) => project.id === preferred && !project.missing)?.id ?? projects.find((project) => !project.missing)?.id ?? '';
 }
 
 export function ProjectProvider({ children }: { children: ReactNode }) {

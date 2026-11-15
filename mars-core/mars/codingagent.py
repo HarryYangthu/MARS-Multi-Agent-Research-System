@@ -245,13 +245,10 @@ class CodingAgentResult:
 
 
 def remaining_budget(timeout: float, elapsed: float, waiting: float) -> float:
-    """The coding time allowance excludes time spent waiting for models."""
     return timeout - max(0, elapsed - waiting)
 
 
 class CodingAgentSession:
-    """One app-server process + one session; send() may be called repeatedly for repair turns."""
-
     def __init__(self, workdir: Path, runtime_root: Path, endpoint: str, token: str, model: str,
                  policy: PermissionPolicy, log_path: Path, rpc_timeout: int = 60, max_tokens: int = 16000, *,
                  context_window: int = 128000, paused_seconds: Callable[[], float] | None = None) -> None:
@@ -439,19 +436,22 @@ class CodingAgentSession:
                 self._finish_tools()
                 return CodingAgentResult("error", time.monotonic() - started, last_text, "CodingAgent process exited", count, tools)
             params = event.get("params") or {}
-            kind = str(params.get("type", "") or (params.get("payload") or {}).get("type", ""))
+            payload = params.get('payload') or {}
+            kind = str(params.get("type") or payload.get("type") or payload.get('kind') or '')
             text = _text_of(params)
             if text and ("assistant" in kind or kind.startswith("message")):
                 last_text = text or last_text
-            if "tool" in kind:
+            if kind in {'tool_call', 'tool_result', 'tool_output', 'tool_error', 'tool.started', 'tool.completed'}:
                 tools.append(kind + ":" + str(params.get("name") or params.get("toolName") or "")[:60])
             if kind in TERMINAL_EVENTS:
                 status = kind.split(".")[1]
-                self.activity.finish({'answer': last_text, 'events': self.activity.record.get('output'), 'log_path': str(self.log_path)}, status=status)
+                error = payload.get('error') or params.get('error')
+                self.activity.finish({'answer': last_text, 'events': self.activity.record.get('output'), 'log_path': str(self.log_path)}, status=status,
+                                     error=json.dumps(error, ensure_ascii=False) if error else None)
                 self._finish_tools()
                 last_text = _text_of((params.get("payload") or {}).get("response", "")) or last_text
                 return CodingAgentResult(status, time.monotonic() - started, last_text or await self.final_text(),
-                                   "" if status == "completed" else json.dumps(params, ensure_ascii=False)[:800],
+                                   "" if status == "completed" else json.dumps(error or params, ensure_ascii=False),
                                    count, tools)
 
     async def final_text(self) -> str:
@@ -491,33 +491,23 @@ class CodingAgentSession:
 
 
 def _session_id(result: Any) -> str:
-    if isinstance(result, dict):
-        value = result.get("sessionId")
-        if isinstance(value, str) and value.startswith("sess_"):
-            return value
-        for item in result.values():
-            found = _session_id(item)
-            if found:
-                return found
-    return ""
+    if not isinstance(result, dict):
+        return ''
+    value = result.get('sessionId')
+    return value if isinstance(value, str) and value.startswith('sess_') else next((found for item in result.values() if (found := _session_id(item))), '')
 
 
 def _text_of(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        for key in ("text", "content", "message", "delta"):
-            if key in value:
-                found = _text_of(value[key])
-                if found:
-                    return found
+        return next((found for key in ('text', 'content', 'message', 'delta') if key in value and (found := _text_of(value[key]))), '')
     if isinstance(value, list):
         return "".join(_text_of(v) for v in value)
     return ""
 
 
 def summarize_log(path: Path) -> dict[str, Any]:
-    """Aggregate coding turns, tool calls, errors and permission denials from the session log."""
     tools: dict[str, int] = {}
     names: dict[str, str] = {}
     errors, approved, denied, touched, first, last = 0, 0, 0, set(), None, None

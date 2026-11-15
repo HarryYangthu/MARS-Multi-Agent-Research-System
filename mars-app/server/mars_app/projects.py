@@ -100,7 +100,8 @@ class ProjectStore:
         root = Path(row["path"]).resolve()
         path = root / ".mars/project.yaml"
         if not path.is_file():
-            raise ValueError("找不到项目声明，请重新打开项目文件夹")
+            return {**self.none(), 'id': pid, 'name': root.name, 'path': str(root), 'missing': True, 'builtin': False,
+                    'runs_dir': str(root / 'runs'), 'reports_dir': str(root / 'reports')}
         config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         if not isinstance(config, dict):
             raise ValueError("项目声明格式错误")
@@ -142,6 +143,23 @@ class ProjectStore:
             except (OSError, ValueError, yaml.YAMLError):
                 continue
         return found
+
+    def relocate(self, pid: str, target: str) -> dict[str, Any]:
+        """Reconnect an already moved folder, retaining its registry id and on-disk history."""
+        root = self._safe_root(target)
+        with self.lock:
+            rows = self._records()
+            row = next((r for r in rows if r['id'] == pid), None)
+            if row is None or not (root / '.mars/project.yaml').is_file():
+                raise ValueError('请选择原项目所在的文件夹')
+            if Path(row['path']).exists() and Path(row['path']).resolve() != root:
+                raise ValueError('原项目仍存在，请使用移动项目')
+            if any(r['id'] != pid and Path(r['path']).resolve() == root for r in rows):
+                raise ValueError('该位置已登记为其他项目')
+            row.setdefault('previous_paths', []).append(row['path'])
+            row['path'] = str(root)
+            self._write_records(rows)
+        return self.get(pid)
 
     def _safe_root(self, value: str) -> Path:
         if not value.strip():

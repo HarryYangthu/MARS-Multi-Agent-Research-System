@@ -89,7 +89,12 @@ def test_research_round_is_visible_before_the_first_analysis_output(tmp_path, mo
     from mars import graph, jobs
     root = tmp_path / 'study'
     (root / 'step1/r0').mkdir(parents=True)
-    run = SimpleNamespace(run_dir=root, budget=SimpleNamespace(check=lambda: None, account=lambda: None), event=lambda *args: None)
+    run = SimpleNamespace(
+        run_dir=root,
+        kernel=SimpleNamespace(context=SimpleNamespace(moved_from=None)),
+        budget=SimpleNamespace(check=lambda: None, account=lambda: None),
+        event=lambda *args: None,
+    )
     monkeypatch.setattr(graph, '_run', lambda config: run)
     monkeypatch.setattr(graph, 'attempt', lambda run, phase, call: call())
     monkeypatch.setattr(jobs, 'update', lambda **values: None)

@@ -163,8 +163,15 @@ def readiness(root):
     item('models', '模型', 'Models', model_ok, model_reason, '#/models')
     item('baseline', '基线评测', 'Baseline evaluation', implemented and rows and {r['name'] for r in rows} <= measured,
          '尚未测得所有数据集的全部声明指标', action='baseline')
-    return {'ready': all(c['ok'] for c in checks), 'checks': checks, 'baseline': baseline,
-            'problems': [c['label']['zh'] + '：' + c['reason'] for c in checks if not c['ok']]}
+    from mars.workspace import sync_original
+    synced = any(any(name in part.lower() for name in ('onedrive', 'dropbox', 'icloud', 'com~apple~clouddocs')) for part in scope.root.parts)
+    synced |= str(scope.root).startswith(tuple(str(Path.home() / name) + os.sep for name in ('Desktop', 'Documents')))
+    if synced or any(sync_original(p) for p in source.rglob('* *.*')):
+        item('sync', '项目位于同步目录或含冲突副本', 'Project uses cloud sync or contains conflicting copies', False,
+             '迁移到非同步位置')
+        checks[-1]['warning'] = True
+    return {'ready': all(c['ok'] or c.get('warning') for c in checks), 'checks': checks, 'baseline': baseline,
+            'problems': [c['label']['zh'] + '：' + c['reason'] for c in checks if not c['ok'] and not c.get('warning')]}
 
 
 def start(root, operation='draft'):

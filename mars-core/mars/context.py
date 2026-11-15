@@ -82,10 +82,14 @@ class Entry:
         return f"[{LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
 
 
+class ContextBudgetExceeded(ValueError):
+    status_code, code = 413, 'context_length_exceeded'
+
+
 def assemble(entries: list[Entry], budget: int, *, query: str = "", family: str = "", reserve: int = 0, measure=tokens) -> dict:
     """Reserve all fixed entries first; rank optional entries, then downgrade full → card → index."""
     if budget < 1 or reserve < 0 or reserve > budget:
-        raise ValueError("当前指令或输出格式超过模型上下文预算，请缩短指令或必带 Skill，或体检并配置更大上下文的模型")
+        raise ContextBudgetExceeded("当前指令或输出格式超过模型上下文预算，请缩短指令或必带 Skill，或体检并配置更大上下文的模型")
     if len({e.id for e in entries}) != len(entries) or any(e.kind not in KINDS for e in entries):
         raise ValueError("上下文条目类型或 ID 无效")
     kb = KnowledgeBase([], [{"source": e.id, "title": e.id, "text": e.full} for e in entries])
@@ -239,8 +243,8 @@ def prepare_call(llm, role: str, messages: list[dict], tag: str, params: dict, *
     """Final packing happens after schema instructions are attached, on every actual model call."""
     if llm.project_root is None:
         return messages, ""
-    root = Path(llm.project_root)
     run = getattr(llm, "context_run", None)
+    root = run.kernel.scope.root if run else Path(llm.project_root).resolve()
     directory = run.run_dir if run else root / "runs/director"
     messages = list(messages)
     for index, message in enumerate(messages[:-1]):

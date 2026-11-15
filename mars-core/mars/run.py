@@ -13,11 +13,10 @@ from pydantic import BaseModel
 
 from mars.knowledge import KnowledgeBase
 from mars.llm import LLM
-from mars.project import ExecutionContext, Scope, digest, prepare_run
+from mars.project import ExecutionContext, Scope, digest, prepare_run, rebase
 from mars.workspace import Workspace
 
-ROOT = Path(__file__).resolve().parents[1]
-PROMPTS = ROOT / "prompts"
+PROMPTS = Path(__file__).resolve().parents[1] / 'prompts'
 
 
 def render(name: str, **values: Any) -> str:
@@ -69,6 +68,7 @@ class Run:
             raise ValueError("运行的研究约定与启动快照不一致，请使用新的 run_id")
         if contract.get("execution", {}).get("binding_id") != context.binding["id"]:
             raise ValueError("研究约定与执行快照的 binding_id 不一致")
+        contract = rebase(contract, context.moved_from or str(scope.root), str(scope.root))
         return cls(run_dir, contract, LLM(config_path=Path(context.binding["models_config"]), log_path=run_dir / "llm_calls.jsonl"),
                    Workspace(context))
 
@@ -76,14 +76,12 @@ class Run:
         from mars.insights import refresh_conditions
         refresh_conditions(self.kernel.context)
         self.kb = KnowledgeBase(self.kernel.knowledge_files())
-        sources = {str(self.kernel.workspace / 'knowledge' / (digest(doc)[:12] + '.md')): doc['source']
-                   for doc in self.kernel.context.binding['documents']}
+        sources = {str(self.kernel.workspace / 'knowledge' / (digest(doc)[:12] + '.md')): doc['source'] for doc in self.kernel.context.binding['documents']}
         for chunk in self.kb.chunks:
             chunk['source'] = sources.get(chunk['source'], chunk['source'])
 
     def distill(self, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
         from mars.insights import distill
-        # Extraction uses remaining model/time budget after the last allowed evaluation.
         previous = getattr(self.llm._local, "research_finalizing", False)
         self.llm._local.research_finalizing = True
         try:
@@ -94,7 +92,6 @@ class Run:
         finally:
             self.llm._local.research_finalizing = previous
 
-    # ----- artifacts -----
     def path(self, relative: str) -> Path:
         target = self.run_dir / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +125,8 @@ class Run:
 
     def load(self, relative: str) -> Any:
         text = (self.run_dir / relative).read_text(encoding="utf-8")
-        return text if relative.endswith(".md") else json.loads(text)
+        value = text if relative.endswith('.md') else json.loads(text)
+        return rebase(value, self.kernel.context.moved_from, str(self.kernel.scope.root)) if getattr(self, 'kernel', None) and self.kernel.context.moved_from else value
 
     def event(self, stage: str, message: str, **data: Any) -> None:
         record = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "stage": stage, "message": message, **data}

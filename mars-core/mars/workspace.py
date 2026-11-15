@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from mars import osutil
+from mars.jobs import atomic_json
 from mars.project import ROOT, ExecutionContext, fill, project_id
 
 GIT_ID = ["-c", "user.name=MARS", "-c", "user.email=mars@localhost"]
@@ -28,7 +29,7 @@ def git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", *GIT_ID, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed in {cwd}: {result.stderr.strip()[:800]}")
-    return result.stdout.strip()
+    return result.stdout if '-z' in args else result.stdout.strip()
 
 
 @contextmanager
@@ -77,6 +78,12 @@ class EvalJob:
     checks: dict[str, Any] | None = None
 
 
+def sync_original(path: Path) -> Path | None:
+    match = re.fullmatch(r'(.+) \d+(\.[^.]+)', path.name)
+    original = path.with_name(match[1] + match[2]) if match else None
+    return original if original and original.is_file() else None
+
+
 class Workspace:
     def __init__(self, context: ExecutionContext, environment: str | None = None) -> None:
         self.context = context
@@ -104,14 +111,13 @@ class Workspace:
         self._job_locks_guard = threading.Lock()
         self._verified_remote: set[tuple[str, str]] = set()
 
-    # ---------- workspace ----------
     @staticmethod
     def _repair_worktrees(workspace: Path) -> None:
         """git records absolute worktree paths; after the project folder moved, re-link base and candidates."""
         base, candidates = workspace / "base", workspace / "candidates"
         if (base / ".git").is_dir():
             paths = [str(p) for p in sorted(candidates.iterdir()) if (p / ".git").is_file()] if candidates.is_dir() else []
-            subprocess.run(["git", "-C", str(base), "worktree", "repair", *paths], capture_output=True)
+            git(base, 'worktree', 'repair', *paths)
 
     def ensure_base(self) -> str:
         """Pinned local copy of the bound commit (plus the project's setup patch); the source repository is never written."""
@@ -146,12 +152,8 @@ class Workspace:
                 raise ValueError("项目基线副本与绑定不一致，拒绝套用其他来源或被修改的基线")
             return git(self.base, "rev-parse", "mars/base")
 
-    def _candidate_only(self) -> list[str]:
-        return [f":!{pattern}" for pattern in self.cfg["editable_files"]]
-
     def baseline_commit(self, ref: str = "mars/base", cwd: Path | None = None) -> str:
-        """Last commit that touched anything other than the candidate (editable) files."""
-        return git(cwd or self.base, "log", "-1", "--format=%H", ref, "--", ".", *self._candidate_only())
+        return git(cwd or self.base, "log", "-1", "--format=%H", ref, "--", ".", *(f':!{p}' for p in self.cfg['editable_files']))
 
     def create_candidate(self, name: str, parent: str = "mars/base") -> Path:
         path = self.candidates / name
@@ -180,7 +182,6 @@ class Workspace:
                 git(self.base, "branch", "-D", f"cand/{name}")
 
     def relink(self, workdir: Path) -> bool:
-        """Restore the candidate's shared Git worktree identity before checking its changes."""
         pointer = workdir / ".git"
         registry = self.base / ".git/worktrees"
         admin = next((d for d in registry.iterdir() if (d / "gitdir").exists()
@@ -198,6 +199,9 @@ class Workspace:
 
     def commit(self, workdir: Path, message: str) -> str:
         self.relink(workdir)  # commits must land in the shared repository the evaluations and diffs read
+        violations = self.check_scope(workdir)
+        if violations:
+            raise ValueError('；'.join(violations))
         git(workdir, "add", "-A")
         if git(workdir, "status", "--porcelain"):
             git(workdir, "commit", "-q", "-m", message)
@@ -209,27 +213,21 @@ class Workspace:
         return commit
 
     def sync_base(self, workdir: Path) -> None:
-        """Bring the current mars/base into a candidate branch created before it changed."""
         ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", "mars/base", "HEAD"], cwd=workdir).returncode == 0
         if not ancestor:
             git(workdir, "merge", "-q", "--no-edit", "-X", "ours", "-m", "MARS: sync from mars/base", "mars/base")
 
     def changed_files(self, workdir: Path, against: str = "mars/base") -> list[str]:
-        committed = git(workdir, "diff", "--name-only", against, "HEAD").splitlines()
-        modified = git(workdir, "diff", "--name-only", "HEAD").splitlines()
-        untracked = git(workdir, "ls-files", "--others", "--exclude-standard").splitlines()
-        return sorted({p for p in committed + modified + untracked if p})
+        return sorted({p for args in [('diff', '--name-only', '-z', against, 'HEAD'), ('diff', '--name-only', '-z', 'HEAD'),
+            ('ls-files', '--others', '--exclude-standard', '-z')] for p in git(workdir, *args).split('\0') if p})
 
-    def editable(self, path: str) -> bool:
-        return any(fnmatch.fnmatch(path, pattern) for pattern in self.cfg["editable_files"])
+    def editable(self, path: str, workdir: Path | None = None) -> bool:
+        return not sync_original((workdir or self.base) / path) and any(fnmatch.fnmatch(path, pattern) for pattern in self.cfg["editable_files"])
 
     def check_scope(self, workdir: Path) -> list[str]:
         """Repository rules; the project's own checks (cfg["checks"]) add domain rules. Empty = may be evaluated."""
-        violations = []
-        if self.relink(workdir):
-            violations.append("改写了 .git 指针（指向了别的仓库），已恢复：候选必须留在共享仓库里，不能自建或切换 git 仓库")
-        violations += [f"修改了不允许的文件：{path}" for path in self.changed_files(workdir) if not self.editable(path)]
-        return violations
+        violations = ["改写了 .git 指针（指向了别的仓库），已恢复：候选必须留在共享仓库里，不能自建或切换 git 仓库"] if self.relink(workdir) else []
+        return violations + [f"修改了不允许的文件：{path}" + ('（同步冲突副本）' if sync_original(workdir / path) else '') for path in self.changed_files(workdir) if not self.editable(path, workdir)]
 
     def validate_overrides(self, overrides: dict[str, Any] | None, baseline: bool = False) -> dict[str, Any]:
         extra = dict(overrides or {})
@@ -238,7 +236,6 @@ class Workspace:
             raise ValueError(f"不允许的配置键：{bad}；允许：{self.cfg['editable_config_keys']}")
         return extra
 
-    # ---------- project commands (checks, diagnostics) ----------
     def values(self, workdir: Path, **extra: Any) -> dict[str, Any]:
         return {"python": self.cfg["python"], "pack": str(self.pack), "project": str(self.scope.root), "workdir": str(workdir), **extra}
 
@@ -278,10 +275,9 @@ class Workspace:
                 return data["checks"]
         result = self.checks(self.base, "measure")
         if all(r.get("ok", True) for r in result.values()):
-            cache.write_text(json.dumps({"identity": identity, "checks": result}, ensure_ascii=False), encoding="utf-8")
+            atomic_json(cache, {'identity': identity, 'checks': result})
         return result
 
-    # ---------- evaluation ----------
     def evaluate(self, job: EvalJob) -> dict[str, Any]:
         if job.dataset not in self.cfg["datasets"]:
             raise ValueError(f"数据集 {job.dataset} 未在本项目声明；可选 {list(self.cfg['datasets'])}")
@@ -351,7 +347,7 @@ class Workspace:
     def _evaluate_locked(self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], cache_identity: str) -> dict[str, Any]:
         cached = output / "mars_result.json"
         if cached.exists():
-            result = json.loads(cached.read_text(encoding="utf-8"))
+            result = json.loads(cached.read_text(encoding="utf-8") or '{}')
             if result.get("ok") and self._cache_matches(result, output, cache_identity):
                 return {**result, "run_dir": str(output), "project_root": str(self.scope.root)}  # the folder may have moved
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
@@ -415,7 +411,7 @@ class Workspace:
             if after != commit or git(job.workdir, "status", "--porcelain"):
                 raise ValueError("评测期间源码发生变化，未缓存此次结果")
             output.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+            atomic_json(cached, result)
         return result
 
     def _summarize(self, job: EvalJob, commit: str, output: Path, raw: dict[str, Any]) -> dict[str, Any]:
@@ -437,7 +433,6 @@ class Workspace:
         with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
             return list(pool.map(self.evaluate, jobs))
 
-    # ---------- remote GPU execution ----------
     def _ssh(self, remote: dict[str, Any]) -> list[str]:
         key_path = Path(remote["key"]).expanduser()
         key = str((key_path if key_path.is_absolute() else ROOT / key_path).resolve())
@@ -491,7 +486,6 @@ class Workspace:
             raise RuntimeError(f"取回远程结果失败：{error or fetched.returncode}")
         return completed
 
-    # ---------- knowledge sources ----------
     def knowledge_files(self) -> list[tuple[Path, str]]:
         folder = self.workspace / "knowledge"
         folder.mkdir(parents=True, exist_ok=True)

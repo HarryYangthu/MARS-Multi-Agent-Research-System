@@ -1,4 +1,3 @@
-"""Checkpointed research rounds with contract, proposal, verification and conclusion approvals."""
 from __future__ import annotations
 
 import copy
@@ -13,6 +12,8 @@ from langgraph.graph import END, START, StateGraph
 from mars import step1
 from mars.archive import Archive
 from mars.control import ResearchStopped, StageBudgetExhausted, approval, read
+from mars.objectives import numeric
+from mars.project import rebase
 from mars.recovery import attempt, degraded
 from mars.report import write_report
 from mars.run import Run
@@ -33,6 +34,7 @@ class State(TypedDict, total=False):
     mode: str
     progress: list[float]
     stagnant: int
+    measured_round: bool
     legacy_completed: bool
     step1_skipped: bool
 
@@ -45,6 +47,7 @@ def _run(config: RunnableConfig) -> Run:
 def guarded(function):
     def invoke(state: State, config: RunnableConfig) -> State:
         run = _run(config)
+        state = rebase(state, run.kernel.context.moved_from, str(run.kernel.scope.root)) if run.kernel.context.moved_from else state
         from mars import jobs
         phase = function.__name__.removeprefix('node_')
         jobs.update(current_step=phase, research_stage=phase)
@@ -153,6 +156,10 @@ def node_evolve(state, config, run):
     run.budget.check()
     number = state.get("evolution_round", 0) + 1
     routes = Evolver(run).round(state["routes"], number)
+    previous = {f['id']: len(f['history']) for f in state['routes']}
+    for family in routes:
+        for record in family['history'][previous.get(family['id'], 0):]:
+            record['round'] = number
     return {"routes": routes, "evolution_round": number}
 
 
@@ -193,7 +200,9 @@ def node_summary(state, config, run):
     current = [min(v[i] for v in vectors) for i in range(len(vectors[0]))] if vectors else state.get("progress", [])
     previous = state.get("progress", [0.0] * len(current))
     advanced = any(a - b > margin for a, b, margin in zip(previous, current, evolver.margins()))
-    result = {"progress": current, "stagnant": 0 if advanced else state.get("stagnant", 0) + 1}
+    measured = any(numeric(v) for f in state['routes'] for r in f['history'] if r.get('round', r['iteration']) == state['evolution_round']
+                   for row in r['evidence'].get('screen', {}).values() for v in (row.get('metrics') or {}).values())
+    result = {"progress": current, 'measured_round': measured, "stagnant": (0 if advanced else state.get("stagnant", 0) + 1) if measured else state.get('stagnant', 0)}
     if any(f.get("success") for f in state["routes"]):
         result["stop_reason"] = "expected_confirmed"
     else:
@@ -214,7 +223,7 @@ def after_evolve(state: State, config: RunnableConfig) -> str:
     routes = state.get("routes", [])
     if controls.get("stop"):
         return "finish"
-    if state.get("stagnant", 0) >= 3 and state.get("mode") != "refine" and len(routes) < int(run.contract["budget"].get("max_families", 8)):
+    if state.get('measured_round', True) and state.get("stagnant", 0) >= 3 and state.get("mode") != "refine" and len(routes) < int(run.contract["budget"].get("max_families", 8)):
         return "restart"
     if routes and all(f["status"] == "refuted" for f in routes):
         return "finish" if state.get("mode") == "refine" else "restart"
@@ -225,7 +234,6 @@ def after_evolve(state: State, config: RunnableConfig) -> str:
 
 @guarded
 def node_wait(state, config, run):
-    # The task remains resumable while every family is paused.
     approval(run, "paused", "paused", {"families": [r["id"] for r in state["routes"]]})
     return {}
 

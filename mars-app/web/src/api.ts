@@ -297,6 +297,7 @@ export type EpochInfo = Record<string, { steps_per_epoch: number; epochs: number
 export interface RouteNote { ts: string; text: string; answer?: { adopted: boolean; reason?: string; iteration?: number } }
 
 export interface Project {
+  missing?: boolean;
   last_activity?: number | null;
   id: string; name: string; path: string; runs_dir: string; reports_dir: string;
   connected: boolean; builtin: boolean; demo?: boolean; preferred?: boolean; config: ProjectConfig;
@@ -714,6 +715,7 @@ export const api = {
   stepsPerEpoch: (candidate_dir: string | null, overrides: Record<string, unknown> | null) =>
     post<EpochInfo>('/api/steps-per-epoch', { candidate_dir, overrides }),
   moveProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/location`, { path, config: {} }),
+  relocateProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/relocate`, { path }),
   projectPreflight: (path: string, config: ProjectConfig) => post<{ checks: PreflightCheck[] }>('/api/projects/preflight', { path, config }),
   makeFolder: (parent: string, name: string) => post<{ path: string }>('/api/filesystem/folder', { parent, name }),
   folders: (path = '', files = false) => request<FolderEntries>(`/api/filesystem?path=${encodeURIComponent(path)}&files=${files}`),

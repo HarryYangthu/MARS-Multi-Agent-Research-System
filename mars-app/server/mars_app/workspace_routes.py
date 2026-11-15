@@ -106,6 +106,10 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
                 raise ValueError(f"这些运行还在进行，先停止再移动项目：{'、'.join(running)}")
         return store.move(pid, body.path)
 
+    @router.put('/projects/{pid}/relocate')
+    def relocate(pid: str, body: ProjectBody):
+        return store.relocate(pid, body.path)
+
     @router.post("/projects/{pid}/contracts")
     def save_contract(pid: str, body: DraftBody):
         project = store.get(pid)

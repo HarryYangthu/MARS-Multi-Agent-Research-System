@@ -22,6 +22,7 @@ class LocalGateway:
         self.thread: threading.Thread | None = None
         self.stopped = threading.Event()
         self.usage_records: list[dict[str, int | None]] = []
+        self.errors: list[dict[str, Any]] = []
 
     @property
     def endpoint(self) -> str:
@@ -74,9 +75,6 @@ class LocalGateway:
                     messages = body.pop("messages")
                     streaming = body.pop("stream", False)
                     model = body.pop("model", gateway.model)
-                    if model != gateway.model:
-                        self.reply(404, {"error": {"message": "unknown model"}})
-                        return
                     if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) and "role" in m for m in messages):
                         raise ValueError("messages must be a nonempty list of role messages")
                     if not isinstance(streaming, bool):
@@ -84,6 +82,9 @@ class LocalGateway:
                     body.pop("stream_options", None)
                 except (ValueError, KeyError, TypeError) as error:
                     self.reply(400, {"error": {"message": str(error)}})
+                    return
+                if model != gateway.model:
+                    self.reply(404, {"error": {"message": "unknown model"}})
                     return
                 results: queue.Queue[Any] = queue.Queue()
                 cancelled = threading.Event()
@@ -100,12 +101,8 @@ class LocalGateway:
                         results.put(error)
 
                 threading.Thread(target=call, daemon=True, name="coding-model").start()
+                headers_sent = False
                 try:
-                    if streaming:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "text/event-stream")
-                        self.send_header("Cache-Control", "no-cache")
-                        self.end_headers()
                     while True:
                         if gateway.stopped.is_set():
                             cancelled.set()
@@ -115,6 +112,11 @@ class LocalGateway:
                             break
                         except queue.Empty:
                             if streaming:
+                                if not headers_sent:
+                                    self.send_response(200)
+                                    self.send_header("Content-Type", "text/event-stream")
+                                    self.end_headers()
+                                    headers_sent = True
                                 self.wfile.write(b": waiting\n\n")
                                 self.wfile.flush()
                     if isinstance(result, Exception):
@@ -124,6 +126,10 @@ class LocalGateway:
                     if not streaming:
                         self.reply(200, result)
                         return
+                    if not headers_sent:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
                     choice = result["choices"][0]
                     delta = dict(choice["message"])
                     if delta.get("tool_calls"):
@@ -135,11 +141,23 @@ class LocalGateway:
                 except (BrokenPipeError, ConnectionResetError):
                     cancelled.set()
                 except Exception as error:
-                    data = {"error": {"message": safe_error(error, gateway.llm.deployment(gateway.role))}}
-                    if streaming:
-                        self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+                    cause = error
+                    while cause.__cause__:
+                        cause = cause.__cause__
+                    status = getattr(cause, 'status_code', 503 if isinstance(error, ModelStopped) else 500)
+                    details = {'message': safe_error(error, gateway.llm.deployment(gateway.role)), 'status': status,
+                               'code': getattr(cause, 'code', 'upstream_error'), 'type': type(cause).__name__,
+                               'retryable': not isinstance(error, ModelStopped) and (status in (408, 409, 425, 429) or status >= 500)}
+                    gateway.errors.append(details)
+                    gateway.llm._event('coding_model_error', role=gateway.role, **details)
+                    with (gateway.root / 'errors.jsonl').open('a', encoding='utf-8') as log:
+                        log.write(json.dumps(details, ensure_ascii=False) + '\n')
+                    data = {"error": details}
+                    if headers_sent:
+                        self.wfile.write(("data: " + json.dumps(data, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode())
+                        self.wfile.flush()
                     else:
-                        self.reply(503, data)
+                        self.reply(status, data)
                 finally:
                     cancelled.set()
 

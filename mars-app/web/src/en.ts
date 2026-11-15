@@ -1,5 +1,11 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '重新定位项目': 'Relocate project',
+  '请选择原项目所在的文件夹': 'Select the original project folder',
+  '原项目仍存在，请使用移动项目': 'The original folder still exists; use Move project',
+  '该位置已登记为其他项目': 'This folder is registered as another project',
+  '迁移到非同步位置': 'Move to a folder outside cloud sync',
+  '项目位于同步目录或含冲突副本': 'Project uses cloud sync or contains conflicting copies',
   '此区域加载出错': 'This area could not load', '重新加载': 'Reload', '错误详情': 'Error details', '复制失败': 'Copy failed',
   '原因': 'Reason', '后果': 'Consequence', '原因未记录': 'Reason not recorded', '继续处理其余对象': 'Continue with the remaining items',
   '读取来源正文': 'Read source text', '篇': 'sources', '已降级': 'Degraded', '分': 'min',

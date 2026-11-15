@@ -18,9 +18,10 @@ export function ProjectSwitch() {
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [relocating, setRelocating] = useState('');
   const open = async (value: string) => {
     setBusy(true); setError('');
-    try { const found = await api.openProject(value); await reload(found.id); window.location.hash = '#/'; }
+    try { const found = relocating ? await api.relocateProject(relocating, value) : await api.openProject(value); await reload(found.id); window.location.hash = '#/'; }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return <section className="stack project-switch-page">
@@ -28,16 +29,18 @@ export function ProjectSwitch() {
     {(error || loadError) && <ErrorNote error={error || loadError} />}
     {busy && <OperationProgress title={path || t('打开项目')} stage="正在打开…" />}
     <div className="project-tiles">{projects.map((project) => <button type="button" key={project.id}
-      title={project.path} className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => select(project.id)}>
+      title={project.path} className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => {
+        if (project.missing) { setRelocating(project.id); setPath(project.path); setPicker(true); } else select(project.id);
+      }}>
       <div className="section-head"><strong>{project.name}</strong>{project.id === current?.id && <span className="badge tone-info">{t('当前')}</span>}</div>
       <span className="mono small muted">{projectIdentity(project)}</span>
-      <span className="small">{t(project.connected ? '已连接研究内核' : '项目文件与产物浏览')}</span>
+      <span className="small">{t(project.missing ? '重新定位项目' : project.connected ? '已连接研究内核' : '项目文件与产物浏览')}</span>
     </button>)}</div>
     <div className="actions"><a className="button primary" href="#/projects/new">+ {t('新建项目')}</a>
-      <button type="button" onClick={() => setPicker(true)}>{t('打开已有文件夹')}</button></div>
+      <button type="button" onClick={() => { setRelocating(''); setPicker(true); }}>{t('打开已有文件夹')}</button></div>
     <form className="card form" onSubmit={(e) => { e.preventDefault(); void open(path); }}>
       <label><span>{t('项目文件夹路径')}</span><input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/…/my-research" /></label>
-      <div className="actions"><button disabled={busy || !path.trim()}>{busy ? t('正在打开…') : t('打开项目')}</button></div>
+      <div className="actions"><button disabled={busy || !path.trim()}>{busy ? t('正在打开…') : t(relocating ? '重新定位项目' : '打开项目')}</button></div>
     </form>
     {picker && <PathPicker onClose={() => setPicker(false)} onPick={(p) => { setPath(p); void open(p); }} />}
   </section>;

@@ -11,8 +11,20 @@ import httpx
 
 class UpstreamHTTPError(RuntimeError):
     def __init__(self, status_code: int, body: str) -> None:
-        self.status_code = status_code
+        self.status_code, self.body = status_code, body
         super().__init__(f"HTTP {status_code}: {body}")
+
+
+def stream_error(chunk):
+    error = chunk.get('error')
+    if not error:
+        return
+    fields = error if isinstance(error, dict) else {'message': str(error)}
+    status = fields.get('status_code') or fields.get('status') or chunk.get('status') or fields.get('code')
+    if not str(status).isdigit() or not 400 <= int(status) <= 599:
+        kind = str(fields.get('code') or fields.get('type') or '').lower() + ' ' + str(fields.get('message') or '').lower()
+        status = 429 if any(s in kind for s in ('rate_limit', 'ratelimit', 'too many requests', 'quota', '余额不足', '资源包')) else 400 if 'context' in kind or 'invalid' in kind else 401 if 'auth' in kind else 502
+    raise UpstreamHTTPError(int(status), 'upstream stream error: ' + json.dumps(error, ensure_ascii=False))
 
 
 class IncompleteStream(ValueError):
@@ -31,8 +43,7 @@ def parse_body(text: str) -> dict[str, Any]:
 def assemble(chunks: Iterable[dict[str, Any]]) -> dict[str, Any]:
     content, reasoning, calls, usage, finish = [], [], {}, None, None
     for chunk in chunks:
-        if chunk.get("error"):
-            raise RuntimeError(f"upstream stream error: {chunk['error']}")
+        stream_error(chunk)
         usage = chunk.get("usage") or usage
         for choice in chunk.get("choices") or []:
             if choice.get("index", 0) != 0:
@@ -143,7 +154,9 @@ def complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
                         activity[0] = time.monotonic()
         elif chunk.strip():
             activity[0] = time.monotonic()
-    return parse_body(b"".join(parts).decode("utf-8"))
+    result = parse_body(b"".join(parts).decode("utf-8"))
+    stream_error(result)
+    return result
 
 
 def _has_content(row):

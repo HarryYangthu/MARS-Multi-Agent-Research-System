@@ -205,7 +205,7 @@ def protocol_failure(error: Exception) -> bool:
     if isinstance(error, IncompleteStream):
         return False
     if isinstance(error, UpstreamHTTPError):
-        return error.status_code in (400, 422) and "stream" in str(error).lower()
+        return error.status_code in (400, 422) and 'stream' in error.body.removeprefix('upstream stream error: ').lower()
     return isinstance(error, (ValueError, KeyError, TypeError))
 
 
@@ -422,7 +422,6 @@ class LLM:
             data = raw_completion(spec, messages, not streaming, on_delta=getattr(self._local, "activity_delta", None), **params)
             mode = "nonstream" if streaming else "stream"
             self.profiles.update(self.roles[role], {"transport": mode, "available": True})
-            # This instance also honors a successful protocol correction for explicitly configured transports.
             self.roles[role]["stream"] = "auto"
             self._event("transport_changed", role=role, model=spec["model"], transport=mode,
                         error=safe_error(error, spec))
@@ -449,11 +448,7 @@ class LLM:
                     return result
                 finally:
                     self._slots[role].release()
-            except ModelStopped:
-                raise
-            except ModelUnavailable:
-                raise
-            except ModelReplyError:
+            except (ModelStopped, ModelUnavailable, ModelReplyError):
                 raise
             except Exception as error:
                 permanent = isinstance(error, UpstreamHTTPError) and 400 <= error.status_code < 500 and error.status_code not in (408, 409, 425, 429)

@@ -342,7 +342,7 @@ export function ProjectReadiness({
       setBusy(false);
     }
   };
-  if (state?.ready) return null;
+  if (state?.ready && !state.checks?.some((item) => item.warning)) return null;
   return (
     <section className="card stack readiness">
       <div className="section-head">

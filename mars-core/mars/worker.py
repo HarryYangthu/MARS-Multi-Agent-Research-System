@@ -11,7 +11,6 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-
 from mars import api, jobs, osutil
 
 
@@ -246,7 +245,6 @@ def main(job_dir: str) -> None:
             finished_command = data.get('command') and current['state'] == 'completed'
             if current["state"] != "awaiting_approval" and not finished_command:
                 jobs.step("finish", lambda: result)
-                # Section 4.2 can supply this field in the result without changing the task layer.
                 jobs.set_state("completed", result_level=result.get("result_level"))
         except (KeyboardInterrupt, InterruptedError, jobs.Stopped) as error:
             jobs.update(error_details=traceback.format_exc(), error_type=type(error).__name__,
@@ -271,6 +269,9 @@ def evaluate(request_file: str) -> None:
     request = json.loads(request_path.read_text(encoding="utf-8"))
     with request_path.with_suffix(".lock").open("a+") as lease:
         osutil.lock(lease, blocking=True)
+        lease.truncate(0)
+        lease.write(str(os.getpid()))
+        lease.flush()
         jobs.step(request["step"], lambda: api.evaluate(project_root=request["project_root"], **request["params"]))
 
 

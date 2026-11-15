@@ -13,12 +13,12 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from mars import osutil
-from mars.project import Scope
+from mars.project import Scope, rebase
 
 KINDS = {"research", "verify", "batch", "hpo", "survey", "analyze", "refine", "tool", "onboard"}
 STATES = {"running", "waiting_model", "awaiting_approval", "interrupted", "completed"}
@@ -56,7 +56,7 @@ def bind_llm(llm: Any) -> None:
     if path is None:
         return
     with edit(path) as data:
-        llm.project_root, llm.task_id = Path(data["project_root"]), data["id"]
+        llm.project_root, llm.task_id = path.resolve().parents[2], data["id"]
     llm.log_path = llm.log_path or path / "llm_calls.jsonl"
     llm.stop_event = cancelled
     previous, token = llm.state_callback, object()
@@ -124,6 +124,9 @@ def edit(path: Path) -> Iterator[dict[str, Any]]:
         osutil.lock(handle, blocking=True)
         data = json.loads((path / "job.json").read_text(encoding="utf-8"))
         original = copy.deepcopy(data)
+        data = rebase(data, data.get('project_root', str(path.resolve().parents[2])), str(path.resolve().parents[2]))
+        if original.get('project_root') != data.get('project_root'):
+            data['previous_project_roots'] = [*original.get('previous_project_roots', []), original['project_root']]
         yield data
         if data != original:
             atomic_json(path / "job.json", data)
@@ -271,14 +274,26 @@ def list(*, project_root: str | Path | None = None) -> builtins.list[dict[str, A
     return found
 
 
-def _terminate(pid: int, force: bool = False) -> None:
+def _terminate(pid: int, force: bool = False, *, probe: bool = False) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
     else:
         try:
-            os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
+            os.killpg(pid, 0 if probe else signal.SIGKILL if force else signal.SIGTERM)
         except ProcessLookupError:
             pass
+
+
+def _evaluation_groups(path):
+    groups = set()
+    for file in (path / 'evaluations').glob('*.lock') if os.name != 'nt' else []:
+        with file.open('a+') as lease:
+            try:
+                osutil.lock(lease)
+            except BlockingIOError:
+                with suppress(ValueError, ProcessLookupError, PermissionError):
+                    groups.add(os.getpgid(int(file.read_text())))
+    return groups
 
 
 def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: float = 5) -> bool:
@@ -288,6 +303,8 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
         if data["state"] == "completed":
             return False
         active = data["running"]
+        for group in _evaluation_groups(path) - {data.get('pid')}:
+            _terminate(group, force=True)
         if active:
             _terminate(data["pid"])
             deadline = time.monotonic() + wait_seconds
@@ -298,8 +315,6 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
             except PermissionError as error:
                 if _alive(path, data):
                     raise
-                # Some hosts deny signalling a group after its owner has exited.
-                # Preserve that cleanup limitation without failing an acknowledged stop.
                 with edit(path) as latest:
                     latest['stop_cleanup_error'] = str(error)
         with edit(path) as latest:
@@ -325,14 +340,11 @@ def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any 
             raise RuntimeError("任务已经完成")
         if _alive(path, data):
             raise RuntimeError("任务正在运行")
-        # A killed worker can leave an evaluation in its old process group.
         if data.get("pid") and os.name != "nt" and not process_alive(data["pid"]) \
                 and abs(data.get("boot_time", 0) - (time.time() - time.monotonic())) < 5:
             try:
-                _terminate(data["pid"], force=True)
+                _terminate(data["pid"], force=True, probe=data['pid'] in _evaluation_groups(path))
             except PermissionError as error:
-                # The worker is dead. An orphan evaluation can finish under its request/cache lock;
-                # its replacement waits on that same lock and reuses the saved result.
                 data['resume_cleanup_error'] = str(error)
         data["approve"] = approve
         if approve is not None:
@@ -436,6 +448,9 @@ def step(name: str, execute: Callable[[], Any]) -> Any:
     update(current_step=name)
     if output.is_file():
         result = json.loads(output.read_text(encoding="utf-8"))
+        with edit(path) as data:
+            for old in data.get('previous_project_roots', []):
+                result = rebase(result, old, data['project_root'])
         if isinstance(result, dict) and result.get("ok") is False:
             output.unlink()
             with edit(path) as data:

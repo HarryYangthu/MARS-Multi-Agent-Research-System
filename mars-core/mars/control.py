@@ -10,7 +10,7 @@ from langgraph.types import interrupt
 
 from mars import jobs
 from mars.objectives import numeric
-from mars.project import digest
+from mars.project import digest, rebase
 from mars.llm import ModelStopped
 
 MODES = {"key": "key", "step": "step", "ai": "ai", "key_nodes": "key", "stepwise": "step", "ai_takeover": "ai"}
@@ -34,7 +34,10 @@ def read(run_dir, name="control.json") -> dict:
     path = run_dir / name
     if not path.resolve().is_relative_to(run_dir.resolve()):
         raise ValueError("研究控制文件越过运行目录")
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    snapshot = run_dir / 'execution.json'
+    old = json.loads(snapshot.read_text(encoding='utf-8')).get('project_root') if snapshot.is_file() else None
+    return rebase(data, old, str(run_dir.resolve().parents[1])) if old else data
 
 
 @contextmanager
