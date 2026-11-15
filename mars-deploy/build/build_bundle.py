@@ -65,7 +65,8 @@ NEVER_PACK = {
     "configs/models.yaml",
     "configs/machine.yaml",
     "configs/sources.yaml",
-}  # personal; templates on the target
+    "tests/live_codingagent_check.py",
+}  # Local configuration and developer-only checks.
 EXAMPLE_DATA = {"examples/toy/data/clean.csv", "examples/toy/data/noisy.csv"}
 SKIP_DIRS = {
     ".venv",
