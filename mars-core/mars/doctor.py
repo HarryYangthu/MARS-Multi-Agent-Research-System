@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.metadata
 import json
 import os
 import re
@@ -13,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from mars import jobs
+from mars import api, jobs
 
 LABELS = {
     'Python / dependencies': 'Python / 依赖',
@@ -81,7 +80,7 @@ def diagnose(project_root=None) -> dict:
             detail = (result.stderr.strip().splitlines() or ['未返回错误详情'])[-1]
             missing = re.search(r"No module named ['\"]([^'\"]+)", detail)
             raise RuntimeError('缺少 Python 依赖：' + missing[1] if missing else 'Python 依赖导入失败：' + detail)
-        return f'Python {sys.version.split()[0]} · mars-core {importlib.metadata.version("mars-core")}'
+        return f'Python {sys.version.split()[0]} · mars-core {api.version()}'
 
     check(
         'Python / dependencies',
@@ -183,8 +182,6 @@ def diagnose(project_root=None) -> dict:
         )
 
     def project():
-        from mars import api
-
         if project_root is None:
             raise ValueError('尚未选择项目')
         inspection = api.prepare_project(project_root)
@@ -196,8 +193,6 @@ def diagnose(project_root=None) -> dict:
     check('Project / code / data', project, '运行 mars --project <项目文件夹> project inspect --json 并修正失败项')
 
     def smoke():
-        from mars import api
-
         kernel = api._kernel(project_root)
         kernel.ensure_base()
         from mars.workspace import EvalJob

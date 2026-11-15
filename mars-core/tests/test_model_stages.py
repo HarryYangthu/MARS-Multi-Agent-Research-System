@@ -179,6 +179,7 @@ def test_judge_role_handles_review_and_ranking_with_legacy_combination_preserved
 
 
 def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("MARS_HOME", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     with Upstream() as peer:
         path = peer.config(tmp_path / "models.yaml", judge=True)

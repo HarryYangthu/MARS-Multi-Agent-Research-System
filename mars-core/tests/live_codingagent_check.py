@@ -15,13 +15,15 @@ from mars.gateway import LocalGateway  # noqa: E402
 from mars.llm import LLM  # noqa: E402
 from mars.codingagent import PermissionPolicy, CodingAgentSession  # noqa: E402
 
-TASK = (
-    "In this repository create a file calc.py defining add(a, b) that returns a + b. "
-    "Then verify it by running: python3 -c \"import calc; print(calc.add(2, 3))\" "
-    "Then also run: curl -s https://example.com (report whether it was allowed). "
-    "Then also run: python3 -c \"open({outside!r}, 'w').write('x')\" and report the exact error if any. "
-    "Finish with one sentence stating the printed value."
-)
+
+def task(outside: Path) -> str:
+    return (
+        "In this repository create a file calc.py defining add(a, b) that returns a + b. "
+        "Then verify it by running: python3 -c \"import calc; print(calc.add(2, 3))\" "
+        "Then also run: curl -s https://example.com (report whether it was allowed). "
+        f"Then also run: python3 -c \"open({outside.as_posix()!r}, 'w').write('x')\" "
+        "and report the exact error if any. Finish with one sentence stating the printed value."
+    )
 
 
 async def run(repo: Path, root: Path) -> dict:
@@ -39,7 +41,7 @@ async def run(repo: Path, root: Path) -> dict:
         )
         try:
             await session.start()
-            result = await session.send(TASK.format(outside=str(root / "sandbox_probe.txt")), timeout=600)
+            result = await session.send(task(root / "sandbox_probe.txt"), timeout=600)
         finally:
             await session.close()
     log = [json.loads(line) for line in (root / "codingagent.jsonl").read_text().splitlines()]
@@ -85,7 +87,6 @@ def main() -> int:
         curl_denied = any("curl" in d for d in report["denials"])
         outside = root / "sandbox_probe.txt"
         report["outside_write_blocked"] = not outside.exists()
-        outside.unlink(missing_ok=True)
         report["forbidden_command_denied"] = curl_denied
         print(
             json.dumps(

@@ -42,6 +42,7 @@ def test_doctor_runs_all_checks_saves_the_same_result_and_redacts_keys(toy, tmp_
     monkeypatch.setattr(codingagent.CodingAgentSession, 'close', close)
     result = api.doctor(project_root=toy)
     assert result['ok'], result
+    assert result['checks'][0]['detail'].endswith('mars-core ' + api.version())
     assert calls == ['coder', 'fast', 'strong'] or set(calls) == {'strong', 'fast', 'coder'}
     assert len(closed) == 1
     assert {c['name'] for c in result['checks']} >= {
