@@ -70,6 +70,13 @@ test('negative gaps mean better for lower and higher metrics, with arrows and co
   assert.doesNotMatch(view.html(), /差于基线 -|>-0.0316/);
 });
 
+test('metrics that are neither gated nor primary state the difference without a verdict', async () => {
+  const h = harness(), { MetricTable } = h.load('components/Metrics.tsx');
+  const view = await h.mount(MetricTable, { metrics, entry: { primary: 'loss', gates: { loss: true }, metrics: { loss: .1, score: 11 }, baseline_metrics: { loss: .1316, score: 9 }, worse_by: { loss: -.0316, score: -2 } } });
+  assert.match(view.html(), /↓ 优于基线 0.0316/); assert.match(view.html(), /↑ 比基线高 2/);
+  assert.equal((view.html().match(/tone-good-text/g) ?? []).length, 1);
+});
+
 test('ended research groups survey, each family round and wrap-up, retaining every row', async () => {
   const items = [
     ...Array.from({ length: 6 }, (_, i) => ({ activity_id: `s${i}`, tag: 'step1.fetch', round: 'r0', label: { zh: '读取来源正文', en: 'Read source' }, subject: `Paper ${i}`, started: i + 1, seconds: 1, status: 'completed' })),

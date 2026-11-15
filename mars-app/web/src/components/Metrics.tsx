@@ -1,12 +1,15 @@
 import type { MetricsDecl, StageEntry } from '../api';
 import { metricLabel, relativeText } from '../metrics';
 import { useT } from '../prefs';
+import { formatNumber } from '../format';
 import { num } from './ui';
 
-export function BaselineDelta({ gap, better = 'lower' }: { gap: number | null | undefined; better?: string }) {
+export function BaselineDelta({ gap, better = 'lower', neutral = false }: { gap: number | null | undefined; better?: string; neutral?: boolean }) {
   const t = useT();
   if (typeof gap !== 'number' || !Number.isFinite(gap)) return <span>—</span>;
-  const arrow = gap === 0 ? '=' : (gap < 0) === (better === 'lower') ? '↓' : '↑';
+  const higher = (gap > 0) === (better === 'lower');
+  const arrow = gap === 0 ? '=' : higher ? '↑' : '↓';
+  if (neutral && gap !== 0) return <span>{arrow} {t(higher ? '比基线高 {a}' : '比基线低 {a}', { a: formatNumber(Math.abs(gap), 3) })}</span>;
   return <span className={gap < 0 ? 'tone-good-text' : gap > 0 ? 'tone-bad-text' : ''}>{arrow} {relativeText(gap, t)}</span>;
 }
 
@@ -31,7 +34,7 @@ export function MetricTable({ entry, metrics }: { entry: StageEntry | undefined;
                 <td>{metricLabel(metrics, n)}{primary && <span className="muted small"> · {t('主指标')}</span>}</td>
                 <td className="num">{num(entry.metrics?.[n], 3)}</td>
                 <td className="num">{num(entry.baseline_metrics?.[n], 3)}</td>
-                <td className="num"><BaselineDelta gap={entry.worse_by?.[n]} better={metrics?.fields?.[n]?.better} /></td>
+                <td className="num"><BaselineDelta gap={entry.worse_by?.[n]} better={metrics?.fields?.[n]?.better} neutral={gate === undefined && !primary && (entry.primary !== undefined || entry.gates !== undefined)} /></td>
                 <td className={gate === false || (primary && entry.passed === false) ? 'tone-bad-text' : ''}>{verdict}</td>
               </tr>
             );

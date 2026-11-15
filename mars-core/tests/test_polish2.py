@@ -346,3 +346,12 @@ def test_answer_wrapped_in_malformed_json_is_salvaged_instead_of_discarded():
     assert _salvage_answer('```json\n{"action": "answer", "args": {"text": "好", "experiments": []}}\n```') == '好'
     assert _salvage_answer('{"action": "read", "args": {"section": "ranking"}}') is None
     assert _salvage_answer('not json at all') is None
+
+
+def test_answer_names_keep_one_title_and_mark_pre_revision_references(study):
+    final = display_names(study, 'P00', {'object': 'study'}, {}, {})
+    assert display_names(study, f'方案（标题：{final}，P00）得分最高', {'object': 'study'}, {}, {}) == f'方案（{final}）得分最高'
+    assert display_names(study, f'P00（{final}）得分最高', {'object': 'study'}, {}, {}) == f'{final}得分最高'
+    assert display_names(study, '针对原 P00 的质询', {'object': 'study'}, {}, {}) == f'针对{final}（修订前） 的质询'
+    assert display_names(study, '评审认为P00更稳', {'object': 'study'}, {}, {}) == f'评审认为{final}更稳'
+    assert display_names(study, f'P00（{final}，综合分 7.0）胜出', {'object': 'study'}, {}, {}) == f'{final}（综合分 7.0）胜出'

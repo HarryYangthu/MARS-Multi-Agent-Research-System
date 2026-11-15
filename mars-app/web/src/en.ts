@@ -1102,6 +1102,8 @@ export const EN: Record<string, string> = {
   "追加评测次数": "Additional evaluations",
   "延长 30 分钟并继续": "Extend by 30 minutes and continue",
   "不到 1 秒": "<1s",
+  "比基线高 {a}": "{a} above baseline",
+  "比基线低 {a}": "{a} below baseline",
   "优于基线 {a}": "Better than baseline by {a}",
   "差于基线 {a}": "Worse than baseline by {a}",
   "与基线相同": "Same as baseline",

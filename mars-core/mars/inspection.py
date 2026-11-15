@@ -62,7 +62,7 @@ def display_names(root, text, context, known, candidates, *, max_reads=None):
                 known[identifier] = (datasets.get(row['dataset'], row['dataset']) or '实验记录') + (
                     '（' + '，'.join(details) + '）' if details else '')
     sections = {'P': 'summary', 'S': 'sources', 'D': 'analysis'}
-    identifiers = re.findall(r'(?<!\w)[PSD]\d+(?!\w)', text)
+    identifiers = re.findall(r'(?<![A-Za-z0-9_])[PSD]\d+(?![A-Za-z0-9_])', text)
     missing = {identifier[0] for identifier in identifiers if identifier not in known}
     for prefix in sorted(missing)[:max_reads]:
         try:
@@ -78,10 +78,20 @@ def display_names(root, text, context, known, candidates, *, max_reads=None):
              'budget:evaluations': '评测次数预算用尽', 'budget:tokens': 'Token 预算用尽',
              'budget:step1': '调研时限用尽', 'verified=true': '引用已核验', 'verified=false': '引用未核验'}
     names.update({identifier: labels[identifier[0]] for identifier in identifiers if identifier not in names})
-    pattern = r'(?<!\w)(?:' + '|'.join(re.escape(key) for key in sorted(names, key=len, reverse=True)) + r')(?!\w)'
+    pattern = r'(?<![A-Za-z0-9_])(?:' + '|'.join(re.escape(key) for key in sorted(names, key=len, reverse=True)) + r')(?![A-Za-z0-9_])'
     parts = re.split(r'(\]\([^)]*\)|https?://[^\s<>]+)', text)
-    return ''.join(part if part.startswith(('](', 'http://', 'https://')) else
-                   re.sub(pattern, lambda match: names[match.group(0)], part) for part in parts)
+    def named(part):
+        # "原 P00" means the proposal before revision; the saved title is the final one, so say so instead of mislabelling it.
+        part = re.sub(r'(?:原始|原先|原|最初|修订前)的?\s*([PSD]\d+(?![A-Za-z0-9_]))', r'\1（修订前）', part)
+        part = re.sub(pattern, lambda match: names[match.group(0)], part)
+        for title in sorted({str(v) for v in names.values() if len(str(v)) >= 4}, key=len, reverse=True):
+            # The model often writes "P00（title）" or "title（P00）"; after substitution keep the title once.
+            once = re.escape(title)
+            part = re.sub(once + r'\s*[（(]\s*(?:标题[:：]\s*)?' + once + r'(?:\s*[，,、]\s*' + once + r')*\s*[）)]', title, part)
+            part = re.sub(once + r'\s*([（(])\s*' + once + r'\s*[，,、；;]\s*', title + r'\1', part)
+            part = re.sub(r'(?:标题[:：]\s*)?' + once + r'(?:\s*[，,、:：]\s*' + once + r')+', title, part)
+        return part
+    return ''.join(part if part.startswith(('](', 'http://', 'https://')) else named(part) for part in parts)
 
 
 def load(path):
