@@ -34,12 +34,14 @@ class ErrorPeer(Upstream):
 
 
 @pytest.mark.parametrize('delayed', [False, True])
-def test_gateway_preserves_stream_error_http_status_reason_and_activity(tmp_path, monkeypatch, delayed):
+def test_gateway_preserves_stream_error_http_status_reason_and_activity(tmp_path, monkeypatch, delayed, coding_run):
     monkeypatch.setenv('MARS_LOOPBACK_TEST_KEY', 'fixture-key')
     with ErrorPeer() as peer:
         peer.delayed = delayed
         llm = LLM(peer.config(tmp_path / 'models.yaml', stream=True), tmp_path / 'runs/test/llm_calls.jsonl',
                   profiles_path=tmp_path / 'profiles.json')
+        run, _ = coding_run
+        llm.event_callback = run.llm.event_callback
         llm.roles['coder'].update(timeout=10, idle_timeout=5)
         with LocalGateway(llm, 'coder', tmp_path / 'gateway') as gateway:
             response = httpx.post(gateway.endpoint + '/chat/completions', headers={'Authorization': 'Bearer ' + gateway.token},
@@ -55,6 +57,10 @@ def test_gateway_preserves_stream_error_http_status_reason_and_activity(tmp_path
             assert gateway.errors[-1]['status'] == 400
             assert 'synthetic upstream cause' in gateway.errors[-1]['message']
             assert 'fixture-key' not in (tmp_path / 'gateway/errors.jsonl').read_text()
+        events = [json.loads(line) for line in run.path('events.jsonl').read_text().splitlines()]
+        failure = next(row for row in events if row['message'] == 'coding_model_error')
+        assert failure['error'] == gateway.errors[-1]
+        assert 'fixture-key' not in json.dumps(failure)
         activity = [json.loads(p.read_text()) for p in (tmp_path / 'runs/director/activity').glob('*.json')]
         assert any('synthetic upstream cause' in (item.get('error') or '') for item in activity)
 

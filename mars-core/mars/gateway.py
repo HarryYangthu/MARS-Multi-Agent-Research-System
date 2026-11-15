@@ -149,7 +149,7 @@ class LocalGateway:
                                'code': getattr(cause, 'code', 'upstream_error'), 'type': type(cause).__name__,
                                'retryable': not isinstance(error, ModelStopped) and (status in (408, 409, 425, 429) or status >= 500)}
                     gateway.errors.append(details)
-                    gateway.llm._event('coding_model_error', role=gateway.role, **details)
+                    gateway.llm._event('coding_model_error', role=gateway.role, error=details)
                     with (gateway.root / 'errors.jsonl').open('a', encoding='utf-8') as log:
                         log.write(json.dumps(details, ensure_ascii=False) + '\n')
                     data = {"error": details}
