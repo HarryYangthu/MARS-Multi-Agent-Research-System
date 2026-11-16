@@ -38,7 +38,7 @@ def current(root=None, run=None):
     path = jobs.current_directory()
     if path:
         saved = json.loads((path / 'job.json').read_text(encoding='utf-8'))
-        if saved.get('kind') in {'research', 'refine'} and saved.get('params', {}).get('run_id'):
+        if saved.get('kind') in {'research', 'refine', 'survey'} and saved.get('params', {}).get('run_id'):
             return Scope(saved['project_root']).run(saved['params']['run_id'])
     return path if path else Scope(root).path('runs/director') if root else None
 

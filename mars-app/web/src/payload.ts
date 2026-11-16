@@ -11,6 +11,12 @@ export function shape(value: unknown, schema: Shape): unknown {
 }
 const metrics = { primary: null, fields: {} }, checks = { gates: [{ values: [], field: '', check: '' }] };
 const contract = { title: '', objective: '', constraints: [], targets: { gates: [{}], checks: [{}] }, budget: {}, skills: [] };
+const contractFields = new Set(['title', 'objective', 'constraints', 'targets', 'budget', 'approval_mode', 'human_approval', 'approval_timeout_hours', 'skills', 'context', 'execution', 'external_research']);
+export function reviewContract(value: unknown, projectExternalResearch = true) {
+  const spec = (value ?? {}) as { external_research?: boolean; budget?: { research_sources?: number } };
+  return { external_research: projectExternalResearch && spec.external_research !== false && spec.budget?.research_sources !== 0,
+    project_external_research: projectExternalResearch, unrecognized_fields: Object.keys(spec).filter((key) => !contractFields.has(key)).sort() };
+}
 const iteration = { screen: {}, verify: {}, screen_gap: {}, check_gates: checks, implementation: { files: [] } };
 const round = { round: 'r0', stages: [{ key: '', label: '', done: false }], directions: [], cards: { total: 0, verified: 0 }, ranking: [{ precheck: [] }], handoff: [] };
 const run = { id: '', title: '', state: 'new', kind: 'rsi', contract, metrics, routes: [{ id: '', iterations: [iteration] }], step1: [round], datasets: [], alerts: [] };

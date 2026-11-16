@@ -157,7 +157,13 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
             execution = spec.get("execution")
             spec = {**spec, "execution": {**(execution if isinstance(execution, dict) else {}), "environment": body.environment}}
         errors = validate_contract(spec)
-        return {"contract": spec, "yaml": yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), "errors": errors}
+        review = None
+        if isinstance(spec, dict):
+            try:
+                review = api().review_contract(spec)
+            except ValueError as error:
+                errors.append(str(error))
+        return {"contract": spec, "yaml": yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), "errors": errors, 'review': review}
 
     @router.get("/artifacts")
     def artifacts():

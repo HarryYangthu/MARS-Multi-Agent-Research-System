@@ -16,28 +16,23 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 8  # Project onboarding, readiness, materials, datasets and shared activity records.
-
+API_VERSION = 9  # Contract review includes effective external research access and unknown fields.
 
 def project_readiness(*, project_root=None) -> dict:
     from mars.onboarding import readiness
     return readiness(_scope(project_root).root)
 
-
 def onboard(operation='draft', *, project_root=None) -> str:
     from mars.onboarding import start
     return start(_scope(project_root).root, operation)
-
 
 def confirm_onboarding(job_id: str, card: dict, *, project_root=None) -> dict:
     from mars.onboarding import confirm
     return confirm(_scope(project_root).root, job_id, card)
 
-
 def repair_onboarding(job_id: str, *, project_root=None) -> None:
     from mars.onboarding import repair
     repair(_scope(project_root).root, job_id)
-
 
 def materials(action='list', *, project_root=None, **values):
     from mars.materials import listing, change, preview
@@ -46,52 +41,47 @@ def materials(action='list', *, project_root=None, **values):
         return listing(root)
     return preview(root, values['id']) if action == 'preview' else change(root, action, **values)
 
-
 def datasets(action='list', *, project_root=None, **values):
     from mars.datasets import manage
     return manage(_scope(project_root).root, action, **values)
-
 
 def activity(object_id: str, id: str | None = None, *, project_root=None):
     from mars.activity import read
     return read(_scope(project_root).root, object_id, id)
 
-
 def activity_events(object_id: str, since: int = 0, *, project_root=None):
     from mars.activity import events
     return events(_scope(project_root).root, object_id, since)
 
-
 def summarize_datasets(rows: builtins.list[dict], datasets: dict, *, project_root=None):
     from mars.presentation import dataset_summary
     return dataset_summary(rows, datasets)
-
 
 def read_information(topic: str, *, project_root=None, **options):
     from mars.inspection import read
     options.setdefault('compact_output', False)  # Explicit UI artifact views retain their complete originals.
     return read(_scope(project_root).root, topic, **options)
 
+def review_contract(contract: dict, *, project_root=None) -> dict:
+    from mars.materials import declaration
+    from mars.project import research_settings
+    return research_settings(contract, declaration(_scope(project_root).root))
 
 def command(text: str, context: dict | None = None, *, background: bool = False, project_root=None) -> dict:
     from mars.commands import issue
     return issue(_scope(project_root).root, text, context, background=background)
 
-
 def confirm_command(job_id: str, *, contract=None, name=None, environment=None, project_root=None) -> dict:
     from mars.commands import confirm
     return confirm(_scope(project_root).root, job_id, contract=contract, name=name, environment=environment)
-
 
 def resolve_command(job_id: str, selections: builtins.list[dict], *, project_root=None) -> dict:
     from mars.commands import resolve
     return resolve(_scope(project_root).root, job_id, selections)
 
-
 def task_plan(kind: str, params: dict, *, project_root=None) -> dict:
     from mars.commands import plan
     return plan(kind, params, _scope(project_root).root)
-
 
 def adjust_budget(run_id: str, limits: dict, *, project_root=None) -> dict:
     from mars.control import read
@@ -101,31 +91,25 @@ def adjust_budget(run_id: str, limits: dict, *, project_root=None) -> dict:
     contract = yaml.safe_load((path / 'contract.yaml').read_text(encoding='utf-8'))
     return {**contract.get('budget', {}), **read(path).get('budget', {})}
 
-
 def reports(*, project_root=None) -> builtins.list[dict]:
     from mars.report import listing
     return listing(_scope(project_root).root)
-
 
 def report(id: str, *, project_root=None) -> dict:
     from mars.report import load
     return load(id, _scope(project_root).root)
 
-
 def report_data(spec: dict, *, project_root=None) -> dict:
     from mars.report import prepare
     return prepare(spec, _scope(project_root).root)
-
 
 def save_report(spec: dict, id: str | None = None, *, project_root=None) -> dict:
     from mars.report import save
     return save(spec, _scope(project_root).root, id)
 
-
 def report_templates(*, project_root=None) -> builtins.list[dict]:
     from mars.report import templates
     return templates(_scope(project_root).root)
-
 
 def generate_report(spec: dict, out_path: str, *, project_root=None) -> str:
     from mars.report import generate
@@ -138,16 +122,13 @@ def generate_report(spec: dict, out_path: str, *, project_root=None) -> str:
         activity.finish({'path': out_path})
         return result
 
-
 def ask(project_root: str | Path | None = None, text: str = "", context: dict | None = None, *, registry=None) -> dict[str, Any]:
     from mars.director import ask as direct
     return direct(_scope(project_root).root, text, context, registry=registry)
 
-
 def confirm_contract(name: str, contract: dict, *, project_root: str | Path | None = None) -> dict[str, Any]:
     from mars.director import confirm
     return confirm(_scope(project_root).root, name, contract)
-
 
 def insights(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.insights import refresh_conditions
@@ -160,11 +141,9 @@ def insights(*, project_root: str | Path | None = None) -> builtins.list[dict[st
         refresh_conditions(context)
     return Store(scope.root).rows("insights", limit=10000)
 
-
 def edit_insight(id: str, changes: dict, *, project_root: str | Path | None = None) -> dict[str, Any]:
     from mars.insights import edit
     return edit(_scope(project_root).root, id, changes)
-
 
 def insight_evidence(id: str, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.store import Store
@@ -173,7 +152,6 @@ def insight_evidence(id: str, *, project_root: str | Path | None = None) -> buil
     if not found:
         raise ValueError("经验不存在")
     return [row for eid in found[0]["evidence"] for row in store.rows(id=eid)]
-
 
 def call_context(id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     from mars.store import Store
@@ -185,7 +163,6 @@ def call_context(id: str, *, project_root: str | Path | None = None) -> dict[str
     if not path.resolve().is_relative_to(scope.runs.resolve()) or not path.is_file():
         raise ValueError("上下文清单不在项目运行目录内")
     return json.loads(path.read_text(encoding="utf-8"))
-
 
 def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = False) -> dict[str, Any]:
     """Read model observations through the app's core facade without making upstream calls."""
@@ -201,7 +178,6 @@ def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = 
             llm.roles["judge"], llm.providers[llm.roles["judge"]["provider"]])
     return {"profiles": {role: llm.profile(role) for role in llm.roles}, "same_vendor": same_vendor}
 
-
 def check_models(role: str, config_path: str | Path | None = None, *, skip_thinking: bool = False) -> dict[str, Any]:
     """Run the full six-probe matrix and capability measurements for one configured role."""
     from mars.llm import LLM
@@ -211,18 +187,15 @@ def check_models(role: str, config_path: str | Path | None = None, *, skip_think
         return {name: probe_role(llm, name, skip_thinking) for name in llm.roles}
     return probe_role(llm, role, skip_thinking)
 
-
 def inspect_project(project_root: str | Path) -> dict[str, Any]:
     """Read-only inspection; never creates a checkout or starts a model/training process."""
     from mars.project import inspect
     return {**inspect(project_root)[0], "api_version": API_VERSION}
 
-
 def prepare_project(project_root: str | Path) -> dict:
     from mars.project import prepare_source
     prepare_source(project_root)
     return inspect_project(project_root)
-
 
 def doctor(*, project_root=None, refresh=True) -> dict | None:
     from mars.doctor import diagnose, report_path
@@ -232,11 +205,9 @@ def doctor(*, project_root=None, refresh=True) -> dict | None:
     saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
     return saved if saved and saved['project_root'] == (str(project_root) if project_root else None) else None
 
-
 def tool_catalog(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.tools import catalog
     return catalog(project_root=project_root)
-
 
 def run_tool(name: str, args: dict[str, Any], *, project_root: str | Path | None = None) -> str:
     """Validate and submit a tool task; CLI and web observe the same durable job."""
@@ -247,25 +218,20 @@ def run_tool(name: str, args: dict[str, Any], *, project_root: str | Path | None
         args = arguments(registry.tools[name].parameters, args)
     return submit('tool', {'name': name, 'args': args}, project_root=project_root)
 
-
 def skills(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.skills import discover
     return discover(project_root=project_root)
-
 
 def set_skill_enabled(name: str, enabled: bool, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.skills import Skills
     return Skills(project_root).set_enabled(name, enabled)
 
-
 def _scope(project_root: str | Path | None) -> Scope:
     """The project folder; None means MARS_DEFAULT_PROJECT (there is no workspace outside projects)."""
     return Scope(Path(project_root) if project_root is not None else None)
 
-
 def _run_path(run_id: str, project_root: str | Path | None = None) -> Path:
     return _scope(project_root).run(run_id)
-
 
 def _route_path(run_id: str, route: str, project_root: str | Path | None) -> Path:
     if not re.fullmatch(r"[A-Z][A-Za-z0-9_-]*", route):
@@ -275,7 +241,6 @@ def _route_path(run_id: str, route: str, project_root: str | Path | None) -> Pat
         raise ValueError("路线目录越过运行目录")
     return path
 
-
 def _artifact(run_id: str, name: str, project_root: str | Path | None) -> Path:
     run = _run_path(run_id, project_root)
     path = run / name
@@ -283,14 +248,12 @@ def _artifact(run_id: str, name: str, project_root: str | Path | None) -> Path:
         raise ValueError("运行产物链接到运行目录以外")
     return path
 
-
 def _saved_context(run_id: str, project_root: str | Path | None, validate: bool = False) -> ExecutionContext:
     scope = _scope(project_root)
     snapshot = scope.run(run_id) / "execution.json"
     if not snapshot.is_file():
         raise ValueError(f"项目运行 {run_id} 缺少执行快照 execution.json")
     return ExecutionContext.restore(scope, snapshot, validate=validate)
-
 
 def _kernel(project_root: str | Path | None = None, environment: str | None = None, workdir: Path | None = None):
     from mars.workspace import Workspace
@@ -306,7 +269,6 @@ def _kernel(project_root: str | Path | None = None, environment: str | None = No
         context = resolve(scope.root, environment)
     return Workspace(context)
 
-
 def _preflight(project_root, environment=None):
     from mars.llm import LLM
     from mars.project import resolve
@@ -320,7 +282,6 @@ def _preflight(project_root, environment=None):
     prepare_project(root)
     LLM(config_path=Path(resolve(_scope(project_root).root, environment).binding["models_config"])).preflight()
 
-
 def _prepare_task(task_path: str | Path, run_id: str, project_root: str | Path | None, environment: str | None,
                   auto_approve: bool = False) -> Path:
     from mars.project import prepare_run
@@ -328,7 +289,6 @@ def _prepare_task(task_path: str | Path, run_id: str, project_root: str | Path |
     _preflight(project_root, environment)
     prepare_run(scope.run(run_id), resolve_path(task_path, scope.root), scope.root, environment, auto_approve=auto_approve)
     return scope.run(run_id) / "contract.yaml"
-
 
 def _validate_approval(run_id: str, approve: Any, project_root: str | Path | None = None) -> None:
     if approve is None:
@@ -353,10 +313,8 @@ def _validate_approval(run_id: str, approve: Any, project_root: str | Path | Non
     if not approve or len(set(approve)) != len(approve) or any(a not in allowed for a in approve):
         raise ValueError(f"只能批准当前轮次中的方案 ID：{sorted(allowed)}")
 
-
 def _is_job(identifier: str, project_root: str | Path | None) -> bool:
     return bool(jobs.JOB_ID.fullmatch(identifier) and (jobs.directory(identifier, project_root) / "job.json").is_file())
-
 
 def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None) -> str:
     """Submit one detached task in the selected project."""
@@ -366,10 +324,8 @@ def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None
         _preflight(project_root, params.get("environment"))
     return jobs.submit(kind, params, project_root=project_root)
 
-
 def list(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     return jobs.list(project_root=project_root)
-
 
 def job_detail(job_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     data = jobs.status(job_id, project_root=project_root)
@@ -385,7 +341,6 @@ def job_detail(job_id: str, *, project_root: str | Path | None = None) -> dict[s
         data["result"] = view(jobs.directory(job_id, project_root), data["params"], ready=data.get("study_ready", False))
     return data
 
-
 def legacy_hpo(path: str, spec: dict[str, Any], *, project_root: str | Path | None = None) -> dict[str, Any]:
     """Read an older Optuna study through the facade, leaving its files in place."""
     from mars.job_hpo import view
@@ -394,12 +349,10 @@ def legacy_hpo(path: str, spec: dict[str, Any], *, project_root: str | Path | No
     return {**result, "id": Path(path).name, "state": "completed" if counted >= spec["n_trials"] else "interrupted",
             "running": False, "stopping": False}
 
-
 def _task_for_run(kind: str, run_id: str, params: dict[str, Any], project_root: str | Path | None) -> str:
     job_id = submit(kind, {**params, "run_id": run_id}, project_root=project_root)
     (_run_path(run_id, project_root) / "job_id").write_text(job_id, encoding="utf-8")
     return job_id
-
 
 def start_run(task_path: str | Path, run_id: str = "", auto_approve: bool = False, environment: str | None = None,
               *, project_root: str | Path | None = None, contract_confirmed: bool = False) -> str:
@@ -409,14 +362,12 @@ def start_run(task_path: str | Path, run_id: str = "", auto_approve: bool = Fals
     _task_for_run("research", run_id, {"task": str(task), "auto_approve": auto_approve, "contract_confirmed": contract_confirmed}, project_root)
     return run_id
 
-
 def _new_run_id(run_id: str, suffix: str, project_root: str | Path | None = None) -> str:
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S") + "-" + suffix
     path = _run_path(run_id, project_root)
     if (path / "contract.yaml").exists() or path.exists():
         raise ValueError(f"run {run_id} already exists; use resume() or another run_id")
     return run_id
-
 
 def _text_file(run_id: str, name: str, text_or_path: str | Path, project_root: str | Path | None = None) -> Path:
     """Stage text verbatim or read an explicitly supplied Path for the worker."""
@@ -430,7 +381,6 @@ def _text_file(run_id: str, name: str, text_or_path: str | Path, project_root: s
     staged.write_text(text, encoding="utf-8")
     return staged
 
-
 def start_refine(task_path: str | Path, proposal: str | Path, run_id: str = "", auto_approve: bool = False,
                  environment: str | None = None, *, project_root: str | Path | None = None) -> str:
     """Structure a user proposal and evolve it under the contract budget and approval mode."""
@@ -440,7 +390,6 @@ def start_refine(task_path: str | Path, proposal: str | Path, run_id: str = "", 
     _task_for_run("refine", run_id, {"task": str(task), "proposal": staged.read_text(encoding="utf-8"),
                                   "auto_approve": auto_approve}, project_root)
     return run_id
-
 
 def implement(task_path: str | Path, spec: str | Path, run_id: str = "", parent: str = "mars/base",
               environment: str | None = None, *, project_root: str | Path | None = None) -> str:
@@ -452,17 +401,14 @@ def implement(task_path: str | Path, spec: str | Path, run_id: str = "", parent:
                                   "parent": parent, "implementation_only": True}, project_root)
     return run_id
 
-
 def implementation(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any] | None:
     """Read the saved implementation result, or return None while it is unavailable."""
     path = _artifact(run_id, "implement/result.json", project_root)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
-
 def resume(run_id: str, approve: builtins.list[str] | None = None, *, project_root: str | Path | None = None) -> None:
     """Resume a saved run, preserving the proposal-selection interface for existing callers."""
     _resume_run(run_id, approve, project_root=project_root)
-
 
 def _resume_run(run_id: str, approve: Any = None, *, project_root: str | Path | None = None) -> None:
     """Resume a task or an existing run, including runs created before the task layer."""
@@ -497,7 +443,6 @@ def _resume_run(run_id: str, approve: Any = None, *, project_root: str | Path | 
         params["approve"] = approve
     _task_for_run(kind, run_id, params, project_root)
 
-
 def list_runs(*, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     from mars.store import Store
     Store(_scope(project_root).root)
@@ -507,7 +452,6 @@ def list_runs(*, project_root: str | Path | None = None) -> builtins.list[dict[s
         if path.is_dir() and (path / "contract.yaml").exists():
             runs.append({"run_id": path.name, "title": _contract_title(path), "phase": status(path.name, project_root=project_root)["phase"]})
     return runs
-
 
 def events(run_id: str, since: int = 0, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     """Events with all fields; `since` is the number of events already consumed."""
@@ -521,7 +465,6 @@ def events(run_id: str, since: int = 0, *, project_root: str | Path | None = Non
         except json.JSONDecodeError:  # a line still being written; it is returned on the next call
             break
     return items
-
 
 def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     """phase: starting / step1 / awaiting_approval / step2 / finished; `running` says whether a process is executing it."""
@@ -572,13 +515,11 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     result["binding_id"] = json.loads(snapshot.read_text(encoding="utf-8"))["binding"]["id"] if snapshot.exists() else None
     return result
 
-
 def _research_path(run_id, project_root):
     path = _run_path(run_id, project_root)
     if not (path / "contract.yaml").is_file():
         raise ValueError("此项目中不存在研究运行")
     return path
-
 
 def research_state(run_id: str, *, project_root: str | Path | None = None) -> dict:
     from mars.control import read, mode
@@ -593,9 +534,8 @@ def research_state(run_id: str, *, project_root: str | Path | None = None) -> di
                'goal_progress': view['goal_progress'], 'result_summary': view['result_summary']}
     link = path / 'job_id'
     auto = jobs.status(link.read_text(encoding='utf-8').strip(), project_root=project_root)['params'].get('auto_approve', False) if link.is_file() else False
-    return {**summary, "pending_node": read(path, "pending.json") or None, "controls": controls,
+    return {**summary, 'contract_review': review_contract(contract, project_root=project_root), "pending_node": read(path, "pending.json") or None, "controls": controls,
             "approval_mode": mode(contract, controls, auto), "budget_status": read(path, "budget_status.json")}
-
 
 def approve_research(run_id: str, answer: Any = None, *, approval_id: str | None = None,
                      project_root: str | Path | None = None) -> None:
@@ -614,7 +554,6 @@ def approve_research(run_id: str, answer: Any = None, *, approval_id: str | None
     else:
         _resume_run(run_id, approve=answer, project_root=project_root)
 
-
 def research_note(run_id: str, text: str, family: str = "", *, project_root: str | Path | None = None) -> None:
     from mars.control import edit
     if not text.strip():
@@ -625,7 +564,6 @@ def research_note(run_id: str, text: str, family: str = "", *, project_root: str
     with edit(path) as data:
         data.setdefault("notes", []).append({"text": text.strip(), "family": family, "created": time.time()})
 
-
 def pause_family(run_id: str, family: str, paused: bool = True, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit
     path = _research_path(run_id, project_root)
@@ -634,7 +572,6 @@ def pause_family(run_id: str, family: str, paused: bool = True, *, project_root:
         data.setdefault("families", {})[family] = paused
     if not paused:
         _wake_research(run_id, project_root)
-
 
 def continue_candidate(run_id: str, candidate: str, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit
@@ -647,7 +584,6 @@ def continue_candidate(run_id: str, candidate: str, *, project_root: str | Path 
         data.setdefault("families", {})[rows[0]["family"]] = False
     _wake_research(run_id, project_root)
 
-
 def add_proposal(run_id: str, proposal: str, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit
     if not proposal.strip():
@@ -655,7 +591,6 @@ def add_proposal(run_id: str, proposal: str, *, project_root: str | Path | None 
     with edit(_research_path(run_id, project_root)) as data:
         data.setdefault("proposals", []).append({"text": proposal.strip(), "request": str(time.time_ns())})
     _wake_research(run_id, project_root)
-
 
 def set_budget(run_id: str, values: dict, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit, validate
@@ -668,14 +603,12 @@ def set_budget(run_id: str, values: dict, *, project_root: str | Path | None = N
         data.setdefault("budget", {}).update(values)
         data["suggestions"] = [s for s in data.get("suggestions", []) if s["kind"] != "budget"]
 
-
 def set_approval(run_id: str, mode: str, timeout_hours: float | None = None, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit, validate
     validate({"approval_mode": mode, "approval_timeout_hours": timeout_hours})
     with edit(_research_path(run_id, project_root)) as data:
         data.update(approval_mode=mode, approval_timeout_hours=timeout_hours)
     _wake_research(run_id, project_root)
-
 
 def _wake_research(run_id, project_root):
     path = _run_path(run_id, project_root)
@@ -689,13 +622,11 @@ def _wake_research(run_id, project_root):
         if data["state"] == "awaiting_approval" and not data.get("running"):
             resume(run_id, project_root=project_root)
 
-
 def stop_research(run_id: str, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit
     with edit(_research_path(run_id, project_root)) as data:
         data["stop"] = True
     _wake_research(run_id, project_root)
-
 
 def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | None = None) -> bool:
     """Stop the process executing a run and everything it started (training, gateways, CodingAgent)."""
@@ -735,7 +666,6 @@ def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | No
             pass
     return True
 
-
 def stop_route(run_id: str, route_id: str, reason: str = "", *, project_root: str | Path | None = None) -> None:
     """Legacy entry for pausing a family before its next candidate. Other families continue."""
     route_dir = _route_path(run_id, route_id, project_root)
@@ -743,7 +673,6 @@ def stop_route(run_id: str, route_id: str, reason: str = "", *, project_root: st
         raise ValueError(f"route {route_id} not found in run {run_id}")
     (route_dir / "STOP").write_text(reason or "operator request", encoding="utf-8")
     pause_family(run_id, route_id, True, project_root=project_root)
-
 
 def add_route_note(run_id: str, route: str, text: str, *, project_root: str | Path | None = None) -> None:
     """Save a route note for its next decision and later adoption record."""
@@ -755,7 +684,6 @@ def add_route_note(run_id: str, route: str, text: str, *, project_root: str | Pa
                                                                          "message": f"{route} 收到留言：{text.strip()[:80]}"})):
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(item, ensure_ascii=False) + "\n")
-
 
 def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
     summaries, run = [], _run_path(run_id, project_root)
@@ -781,7 +709,6 @@ def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> b
         summaries.append({"route": route_dir.name, "iterations": iterations, "stop_requested": (route_dir / "STOP").exists()})
     return summaries
 
-
 def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 2026, baseline: bool = False,
              overrides: dict[str, Any] | None = None, details: bool = False, environment: str | None = None,
              *, project_root: str | Path | None = None, source: str = 'verify', task_id: str = '', stage: str = '') -> dict[str, Any]:
@@ -804,15 +731,12 @@ def evaluate(candidate_dir: str | Path, dataset: str, steps: int, seed: int = 20
             result = kernel.evaluate(request)
     return result
 
-
 def experiments(*, project_root: str | Path | None = None, limit: int = 500, offset: int = 0, **filters) -> builtins.list[dict]:
     from mars.store import Store
     return Store(_scope(project_root).root).rows(limit=limit, offset=offset, **filters)
 
-
 def experiment(id: str, *, project_root: str | Path | None = None) -> dict | None:
     return next(iter(experiments(project_root=project_root, id=id)), None)
-
 
 def experiment_data(id: str, name: str = 'manifest.json', *, project_root: str | Path | None = None) -> str | None:
     """Resolve one preserved raw file. The application never follows paths supplied by a manifest."""
@@ -827,12 +751,10 @@ def experiment_data(id: str, name: str = 'manifest.json', *, project_root: str |
         raise ValueError('无效的原始数据路径')
     return str(path) if path.is_file() else None
 
-
 def archive(table: str, *, project_root: str | Path | None = None, limit: int = 500, offset: int = 0, **filters) -> builtins.list[dict]:
     """Saved candidates, insights and model-call usage; no execution binding or model service needed."""
     from mars.store import Store
     return Store(_scope(project_root).root).rows(table, limit=limit, offset=offset, **filters)
-
 
 def record_experiment(result: dict, *, source: str = 'verify', task_id: str = '', candidate_id: str = '',
                       stage: str = '', project_root: str | Path | None = None) -> str:
@@ -843,47 +765,38 @@ def record_experiment(result: dict, *, source: str = 'verify', task_id: str = ''
     return Store(root).record_experiment(result, source=source, task_id=task_id or result.get('task_id', ''),
                                         candidate_id=candidate_id or result.get('candidate_id', ''), stage=stage or result.get('stage', ''))
 
-
 def import_results(path: str | Path, mapping: dict[str, str] | None = None, *, project_root: str | Path | None = None) -> builtins.list[str]:
     from mars.store import import_results as ingest
     root = _scope(project_root).root
     return ingest(root, resolve_path(path, root), mapping)
 
-
 def version() -> str:
     from mars.update import current_version
     return current_version()
-
 
 def figures(*, project_root: str | Path | None = None) -> builtins.list[dict]:
     from mars.figures import listing
     return listing(_scope(project_root).root)
 
-
 def figure(id: str, *, project_root: str | Path | None = None) -> dict:
     from mars.figures import load
     return load(id, _scope(project_root).root)
-
 
 def save_figure(spec: dict, id: str | None = None, *, project_root: str | Path | None = None) -> dict:
     from mars.figures import save
     return save(spec, _scope(project_root).root, id)
 
-
 def figure_data(spec: dict, *, project_root: str | Path | None = None) -> dict:
     from mars.figures import prepare
     return prepare(spec, _scope(project_root).root)
-
 
 def figure_axes(data: dict, *, project_root=None) -> dict:
     from mars.figures import axes
     return axes(data)
 
-
 def figure_presets(*, project_root=None) -> builtins.list[str]:
     from mars.figures import available_presets
     return available_presets(_scope(project_root).root)
-
 
 def figure_export(id: str, format: str, *, project_root: str | Path | None = None) -> str:
     from mars import figures as charts
@@ -901,41 +814,34 @@ def figure_export(id: str, format: str, *, project_root: str | Path | None = Non
         temporary.unlink(missing_ok=True)
     return str(output)
 
-
 def figure_preset(kind: str, experiments: builtins.list[str], x: str | None = None, y: str | None = None,
                   *, project_root: str | Path | None = None) -> dict:
     from mars.figures import preset
     return preset(kind, experiments, _scope(project_root).root, x, y)
-
 
 def correlate(columns: builtins.list[str] | None = None, sources: builtins.list[dict] | None = None,
               filters: dict | None = None, *, project_root: str | Path | None = None) -> dict:
     from mars.figures import correlate as analyze
     return analyze(columns, sources, filters=filters, project_root=_scope(project_root).root)
 
-
 def resolve_figure(name: str, *, project_root: str | Path | None = None) -> builtins.list[dict]:
     from mars.figures import resolve
     return resolve(name, _scope(project_root).root)
 
-
 def save_derived(name: str, values: dict, provenance: dict, *, project_root: str | Path | None = None) -> None:
     from mars.store import Store
     Store(_scope(project_root).root).save_derived(name, values, provenance)
-
 
 def execution_environments(*, project_root: str | Path | None = None) -> dict[str, Any]:
     """Safe execution choices for CLI/app clients; contains no host addresses or credentials."""
     found = inspect_project(_scope(project_root).root)
     return {**found["execution_environments"], "project_root": found["project_root"], "binding_id": found["binding_id"]}
 
-
 def baseline_dir(*, project_root: str | Path | None = None) -> str:
     """Checkout of the bound baseline repository, for evaluate(baseline=True)."""
     kernel = _kernel(project_root)
     kernel.ensure_base()
     return str(kernel.base)
-
 
 def search_space(*, project_root: str | Path | None = None) -> dict[str, Any]:
     """Read the declared editable configuration keys and their search ranges."""
@@ -944,7 +850,6 @@ def search_space(*, project_root: str | Path | None = None) -> dict[str, Any]:
     keys = [{"key": key, **(declared.get(key) or {}), "declared": key in declared} for key in kernel.cfg["editable_config_keys"]]
     return {"datasets": builtins.list(kernel.cfg["datasets"]), "keys": keys, "metrics": kernel.metrics,
             "project_root": str(kernel.scope.root), "binding_id": kernel.context.binding["id"]}
-
 
 def steps_per_epoch(candidate_dir: str | Path | None = None, overrides: dict[str, Any] | None = None,
                     *, project_root: str | Path | None = None) -> dict[str, Any]:
@@ -965,7 +870,6 @@ def steps_per_epoch(candidate_dir: str | Path | None = None, overrides: dict[str
     if not result.get("ok", True) or "datasets" not in result:
         raise RuntimeError(f"无法计算每 epoch 步数：{result.get('error')}")
     return result["datasets"]
-
 
 def iteration_diff(run_id: str, route: str, iteration: int, max_patch_bytes: int = 200_000,
                    *, project_root: str | Path | None = None) -> dict[str, Any]:
@@ -995,7 +899,6 @@ def iteration_diff(run_id: str, route: str, iteration: int, max_patch_bytes: int
     if max_patch_bytes == 200_000:
         cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result
-
 
 def active_jobs(run_id: str | None = None, remote_progress: bool = False,
                 *, project_root: str | Path | None = None) -> builtins.list[dict[str, Any]]:
@@ -1037,7 +940,6 @@ def active_jobs(run_id: str | None = None, remote_progress: bool = False,
         jobs[-1]["project_root"] = str(scope.root)
     return jobs
 
-
 def codingagent_summary(run_id: str, route: str, iteration: int, *, project_root: str | Path | None = None) -> dict[str, Any]:
     """Read or cache coding turns, file changes, tool usage and permission denials."""
     from mars.codingagent import summarize_log
@@ -1063,7 +965,6 @@ def codingagent_summary(run_id: str, route: str, iteration: int, *, project_root
         cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result
 
-
 def _record(run_id: str, route: str, iteration: int, project_root: str | Path | None = None) -> dict[str, Any]:
     if type(iteration) is not int or iteration < 1:
         raise ValueError("iteration 必须是正整数")
@@ -1073,31 +974,25 @@ def _record(run_id: str, route: str, iteration: int, project_root: str | Path | 
         raise ValueError(f"no record for {run_id} {route} i{iteration}")
     return json.loads(path.read_text(encoding="utf-8"))
 
-
 def _snapshot(project_root: str | Path | None, run_id: str | None) -> dict[str, Any] | None:
     """The run's recorded binding, read without validation (views of finished or older runs need no live binding)."""
     path = _scope(project_root).run(run_id) / "execution.json" if run_id else None
     return json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
-
 
 def _workspace(project_root: str | Path | None, run_id: str | None) -> Path:
     """Locate candidates from the saved execution binding, including moved projects."""
     scope, snapshot = _scope(project_root), _snapshot(project_root, run_id)
     return scope.path(f"workspace/bindings/{snapshot['binding']['id']}") if snapshot else scope.workspace / "none"
 
-
 def _repo(project_root: str | Path | None = None, run_id: str | None = None) -> Path:
     return _workspace(project_root, run_id) / "base"
-
 
 def _editable_files(project_root: str | Path | None = None, run_id: str | None = None) -> builtins.list[str]:
     snapshot = _snapshot(project_root, run_id)
     return snapshot["binding"]["config"]["editable_files"] if snapshot else []
 
-
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", check=True).stdout
-
 
 def _lineage(run_id: str, route: str, record: dict[str, Any], project_root: str | Path | None = None) -> dict[str, Any]:
     """Resolve recorded ancestry, using saved events and Git for older runs."""
@@ -1120,7 +1015,6 @@ def _lineage(run_id: str, route: str, record: dict[str, Any], project_root: str 
             base = None
     return {"parent_iteration": parent_iteration, "parent_branch": parent, "base_commit": base}
 
-
 def _candidate_dir(branch: str | None, project_root: str | Path | None = None, run_id: str | None = None) -> str | None:
     if not branch or not branch.startswith("cand/"):
         return None
@@ -1129,7 +1023,6 @@ def _candidate_dir(branch: str | None, project_root: str | Path | None = None, r
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError("候选分支路径越过项目工作区")
     return str(path) if path.exists() else None
-
 
 def _health(items: builtins.list[dict[str, Any]]) -> dict[str, Any]:
     """For alerts: time since the last event and the most recent failure (model API, remote training, crash)."""
@@ -1149,7 +1042,6 @@ def _health(items: builtins.list[dict[str, Any]]) -> dict[str, Any]:
     return {"last_event_ts": last, "seconds_since_last_event": idle,
             "last_failure": {**failure, "kind": kind} if failure else None}
 
-
 def _process(run_id: str, project_root: str | Path | None = None) -> tuple[bool, int | None]:
     """(running, pid): the CLI holds an exclusive flock on runs/<id>/run.lock for as long as it executes the run."""
     path = _run_path(run_id, project_root) / "run.lock"
@@ -1165,7 +1057,6 @@ def _process(run_id: str, project_root: str | Path | None = None) -> tuple[bool,
         unlock(handle)
         return False, None
 
-
 def _descendants(pid: int) -> builtins.list[int]:
     """All descendants of pid, parents before children."""
     table = subprocess.run(["ps", "-ax", "-o", "pid=,ppid="], capture_output=True, text=True, encoding="utf-8").stdout.split()
@@ -1178,7 +1069,6 @@ def _descendants(pid: int) -> builtins.list[int]:
         order.append(current)
         queue += children.get(current, [])
     return order
-
 
 def _contract_title(run: Path) -> str:
     import yaml

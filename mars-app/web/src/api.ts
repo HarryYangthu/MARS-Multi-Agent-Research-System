@@ -13,7 +13,9 @@ export interface ResearchContract {
   approval_mode: 'key_nodes' | 'stepwise' | 'ai_takeover' | 'key' | 'step' | 'ai';
   approval_timeout_hours?: number;
   skills?: string[];
+  external_research?: boolean;
 }
+export interface ContractReview { external_research: boolean; project_external_research: boolean; unrecognized_fields: string[] }
 export interface Insight { id: string; body: string; scope: string; evidence: string[]; status: 'valid' | 'pending_review' | 'refuted'; disabled: boolean | number; user_edited: boolean | number; conditions: string; source: string }
 export interface ContextCall { id: string; context_manifest: string; details: { tag?: string; family?: string; iteration?: number }; created: number }
 export type DirectorResult = { action: 'research'; args: ResearchContract } | { action: 'task' | 'figure' | 'answer' | 'onboard'; args: Record<string, unknown> };
@@ -82,7 +84,7 @@ export interface MetricsDecl { primary: string | null; fields: Record<string, Me
 
 /** A contract gate on a check's output, as the core judged it. */
 export interface CheckGate { check: string; field: string; max?: number; min?: number; stop?: boolean; values: unknown[]; ok: boolean }
-export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; dataset_specs?: import('./projectSetup').Dataset[]; problems: string[]; columns?: Record<string, Label> }
+export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; external_research?: boolean; dataset_specs?: import('./projectSetup').Dataset[]; problems: string[]; columns?: Record<string, Label> }
 export interface CheckGates { all?: boolean | null; stop?: boolean | null; gates: CheckGate[] }
 
 /** One dataset at one stage (screen or verify): metrics, the baseline's, and how much worse (negative = better). */
@@ -199,6 +201,7 @@ export interface Step1Round {
 
 export interface ResearchBudget { limits: Record<string, number>; used: Record<string, number | null>; exhausted: string[]; warning?: string[] }
 export interface RunDetail extends Omit<RunSummary, 'routes'> {
+  contract_review?: ContractReview;
   budget_status?: ResearchBudget;
   pending_node?: { id: string; kind: string; payload: Record<string, unknown> } | null;
   approval_mode?: 'key' | 'step' | 'ai';
@@ -724,7 +727,7 @@ export const api = {
   artifactPreview: (id: string) => request<ArtifactPreview>(`/api/artifacts/${encodeURIComponent(id)}/preview`),
   artifactUrl: (id: string, download = false) => projectUrl(`/api/artifacts/${encodeURIComponent(id)}/file${download ? '?download=true' : ''}`),
   artifactReveal: (id: string) => post<{ opened: boolean }>(`/api/artifacts/${encodeURIComponent(id)}/reveal`),
-  checkContract: (body: { yaml?: string; contract?: Record<string, unknown>; environment?: ExecutionEnvironment }) => post<{ contract: Record<string, unknown>; yaml: string; errors: string[] }>('/api/contracts/check', body),
+  checkContract: (body: { yaml?: string; contract?: Record<string, unknown>; environment?: ExecutionEnvironment }) => post<{ contract: Record<string, unknown>; yaml: string; errors: string[]; review?: ContractReview }>('/api/contracts/check', body),
   saveContract: (pid: string, run_id: string, contract_yaml: string, human_approval: boolean) => post<{ path: string; saved: boolean }>(`/api/projects/${encodeURIComponent(pid)}/contracts`, { run_id, contract_yaml, human_approval }),
   proposals: (id: string, round: string) => request<Approval>(`/api/runs/${encodeURIComponent(id)}/proposals/${encodeURIComponent(round)}`),
   stopRoute: (id: string, route: string) => post<{ requested: boolean }>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/stop`, {}),

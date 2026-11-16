@@ -1,10 +1,4 @@
-"""Literature research: paper APIs (arXiv / OpenAlex / Crossref) + best-effort web search, reading, evidence cards.
-
-Every evidence card must carry a verbatim quote that is checked against the fetched text, so a card cannot be
-written from the model's memory alone. Which sources exist is environment-specific (configs/sources.yaml): public
-engines can be switched off or pointed at mirrors, intranet JSON search APIs added, and full text fetched by DOI
-from subscription libraries (institutional IP access). Proxies come from HTTPS_PROXY / NO_PROXY / DDGS_PROXY.
-"""
+"""Policy-guarded literature search, cached full text and verifiable evidence quotes."""
 from __future__ import annotations
 
 import functools
@@ -26,6 +20,17 @@ DEFAULT_SOURCES = {"engines": {"arxiv": {}, "openalex": {}, "crossref": {}, "web
                    "on_unavailable": "continue"}
 
 
+def _authorize(operation: str) -> None:
+    from mars.tools import ACTIVE, Registry
+    from mars import jobs
+    registry = ACTIVE.get()
+    directory = jobs.current_directory()
+    if registry is None and directory:
+        registry = Registry(json.loads((directory / 'job.json').read_text(encoding='utf-8'))['project_root'])
+    if registry:
+        registry.require_external(operation)
+
+
 def load_sources(path: Path | None = None) -> dict[str, Any]:
     """configs/sources.yaml or MARS_SOURCES_CONFIG; without a file the four public engines are used."""
     import yaml
@@ -33,9 +38,10 @@ def load_sources(path: Path | None = None) -> dict[str, Any]:
     return {**DEFAULT_SOURCES, **(yaml.safe_load(path.read_text(encoding="utf-8")) or {})} if path.is_file() else DEFAULT_SOURCES
 
 
-def _get(url: str, timeout: float = 30, attempts: int = 4) -> bytes:
+def _get(url: str, timeout: float = 30, attempts: int = 4, *, authorize=None) -> bytes:
     """GET with backoff on rate limits and transient TLS/proxy failures."""
     for attempt in range(attempts):
+        (authorize or _authorize)('http_get')
         try:
             request = urllib.request.Request(url, headers=HEADERS)
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -51,10 +57,10 @@ def _norm_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
 
 
-def arxiv(query: str, limit: int = 6, base_url: str = "https://export.arxiv.org/api/query") -> list[dict[str, Any]]:
+def arxiv(query: str, limit: int = 6, base_url: str = "https://export.arxiv.org/api/query", *, authorize=None) -> list[dict[str, Any]]:
     words = [w for w in re.findall(r"[A-Za-z0-9\-]+", query) if len(w) > 2][:6]
     terms = " AND ".join(f"all:{w}" for w in words)
-    data = _get(base_url + "?" + urllib.parse.urlencode({"search_query": terms, "max_results": limit}))
+    data = _get(base_url + "?" + urllib.parse.urlencode({"search_query": terms, "max_results": limit}), authorize=authorize)
     ns = {"a": "http://www.w3.org/2005/Atom"}
     items = []
     for entry in ET.fromstring(data).findall("a:entry", ns):
@@ -66,9 +72,9 @@ def arxiv(query: str, limit: int = 6, base_url: str = "https://export.arxiv.org/
     return items
 
 
-def openalex(query: str, limit: int = 6, base_url: str = "https://api.openalex.org/works") -> list[dict[str, Any]]:
+def openalex(query: str, limit: int = 6, base_url: str = "https://api.openalex.org/works", *, authorize=None) -> list[dict[str, Any]]:
     params = {"search": query, "per-page": limit, "mailto": "research-tooling@localhost"}  # polite pool
-    data = json.loads(_get(base_url + "?" + urllib.parse.urlencode(params)))
+    data = json.loads(_get(base_url + "?" + urllib.parse.urlencode(params), authorize=authorize))
     items = []
     for work in data.get("results", []):
         inverted = work.get("abstract_inverted_index") or {}
@@ -80,8 +86,8 @@ def openalex(query: str, limit: int = 6, base_url: str = "https://api.openalex.o
     return items
 
 
-def crossref(query: str, limit: int = 5, base_url: str = "https://api.crossref.org/works") -> list[dict[str, Any]]:
-    data = json.loads(_get(base_url + "?" + urllib.parse.urlencode({"query": query, "rows": limit})))
+def crossref(query: str, limit: int = 5, base_url: str = "https://api.crossref.org/works", *, authorize=None) -> list[dict[str, Any]]:
+    data = json.loads(_get(base_url + "?" + urllib.parse.urlencode({"query": query, "rows": limit}), authorize=authorize))
     items = []
     for item in data["message"]["items"]:
         abstract = re.sub(r"<[^>]+>", " ", item.get("abstract", ""))
@@ -91,10 +97,11 @@ def crossref(query: str, limit: int = 5, base_url: str = "https://api.crossref.o
     return items
 
 
-def web(query: str, limit: int = 5, attempts: int = 3) -> list[dict[str, Any]]:
+def web(query: str, limit: int = 5, attempts: int = 3, *, authorize=None) -> list[dict[str, Any]]:
     """Scraping-based metasearch; unstable by nature, so retried and treated as supplementary."""
     from ddgs import DDGS
     for attempt in range(attempts):
+        (authorize or _authorize)('web_search')
         try:
             results = DDGS(timeout=20).text(query, max_results=limit)
             return [{"source": "web", "title": r.get("title", ""), "abstract": r.get("body", ""), "year": "",
@@ -105,12 +112,11 @@ def web(query: str, limit: int = 5, attempts: int = 3) -> list[dict[str, Any]]:
             time.sleep(2 * (attempt + 1))
 
 
-def json_api(query: str, limit: int = 6, *, url: str, items: str, fields: dict[str, str], source: str) -> list[dict[str, Any]]:
-    """An intranet literature system with a JSON search API: URL template ({query}, {limit}), dotted path to the
-    result list, and a map from title/abstract/year/url/pdf_url to dotted record fields."""
+def json_api(query: str, limit: int = 6, *, url: str, items: str, fields: dict[str, str], source: str, authorize=None) -> list[dict[str, Any]]:
+    """Search a configured JSON API using its URL template and dotted field mappings."""
     def pick(record: Any, path: str) -> Any:
         return functools.reduce(lambda v, k: v.get(k) if isinstance(v, dict) else None, path.split("."), record) if path else record
-    records = pick(json.loads(_get(url.format(query=urllib.parse.quote(query), limit=limit))), items) or []
+    records = pick(json.loads(_get(url.format(query=urllib.parse.quote(query), limit=limit), authorize=authorize)), items) or []
     return [{"source": source, **{k: str(pick(r, fields[k]) or "") if k in fields else "" for k in
                                   ("title", "abstract", "year", "url", "pdf_url")}} for r in records[:limit]]
 
@@ -118,11 +124,20 @@ def json_api(query: str, limit: int = 6, *, url: str, items: str, fields: dict[s
 class Library:
     """Search, fetch and cache sources for one run."""
 
-    def __init__(self, cache: Path, sources: dict[str, Any] | None = None) -> None:
+    def __init__(self, cache: Path, sources: dict[str, Any] | None = None, *, authorize=None) -> None:
         self.cache = cache
         self.cache.mkdir(parents=True, exist_ok=True)
         self.log: list[dict[str, Any]] = []
         self.sources = sources or load_sources()
+        if authorize is None:
+            from mars.tools import ACTIVE, Registry
+            root = next((p for p in cache.parents if (p / '.mars/project.yaml').is_file()), None)
+            run_dir = next((p for p in cache.parents if (p / 'contract.yaml').is_file()), None)
+            registry = ACTIVE.get()
+            if root and (registry is None or registry.scope.root != root):
+                registry = Registry(root, params={'run_id': run_dir.name} if run_dir else None)
+            authorize = registry.require_external if registry else None
+        self.authorize = authorize or (lambda operation: None)
 
     def engines(self) -> list[tuple[str, bool, Any]]:
         """(name, is_web, search function) for every enabled engine in the source registry."""
@@ -134,21 +149,26 @@ class Library:
             kind = spec.get("kind", name)
             fn = (functools.partial(json_api, url=spec["url"], items=spec.get("items", ""), fields=spec["fields"], source=name)
                   if kind == "json" else functools.partial(builtin[kind], **({"base_url": spec["base_url"]} if spec.get("base_url") else {})))
-            found.append((name, kind == "web", fn))
+            found.append((name, kind == "web", functools.partial(fn, authorize=self.authorize)))
         return found
 
     def search(self, paper_queries: list[str], web_queries: list[str]) -> list[dict[str, Any]]:
+        self.authorize('search_papers')
         failures = {}
         def run(name: str, fn: Any, query: str) -> list[dict[str, Any]]:
             from mars.activity import Action, current
             path = next((p for p in self.cache.parents if (p / 'contract.yaml').is_file()), current())
             activity = Action(path, {'zh': f'在 {name} 检索 {query}', 'en': f'Searching {name} for {query}'}, inputs={'query': query, 'engine': name}, tag='step1.sources')
             try:
+                self.authorize(name)
                 found = fn(query)
                 activity.finish(found)
                 failures[name] = 0
                 self.log.append({"engine": name, "query": query, "hits": len(found)})
                 return [{**item, "query": query} for item in found]
+            except PermissionError:
+                activity.finish(error='外部调研已关闭')
+                raise
             except Exception as error:  # noqa: BLE001 - one engine failing must not stop research
                 activity.finish(error=str(error))
                 failures[name] = failures.get(name, 0) + 1
@@ -183,6 +203,7 @@ class Library:
 
     def fetch(self, item: dict[str, Any]) -> str:
         """Full text when reachable (arXiv/OA PDF or web page); otherwise the abstract only."""
+        self.authorize('read_pdf')
         url = item.get("pdf_url") or item.get("url") or ""
         key = hashlib.sha256(url.encode()).hexdigest()[:16]
         cached = self.cache / f"{key}.txt"
@@ -195,12 +216,14 @@ class Library:
             item["pdf_url"] = item.get("pdf_url") or self.fulltext_url(item)
             if item.get("pdf_url"):
                 import fitz  # PyMuPDF
-                data = _get(item["pdf_url"], timeout=60)
+                data = _get(item["pdf_url"], timeout=60, authorize=self.authorize)
                 with fitz.open(stream=data, filetype="pdf") as doc:
                     text = "\n".join(page.get_text() for page in doc)
             elif item.get("source") == "web" and url:
                 import trafilatura
-                text = trafilatura.extract(_get(url, timeout=30).decode("utf-8", "replace")) or ""
+                text = trafilatura.extract(_get(url, timeout=30, authorize=self.authorize).decode("utf-8", "replace")) or ""
+        except PermissionError:
+            raise
         except Exception as error:  # noqa: BLE001 - unreachable full text falls back to the abstract
             self.log.append({"fetch": url, "error": f"{type(error).__name__}: {error}"[:300]})
         if len(text) < 500:
@@ -212,12 +235,13 @@ class Library:
         return text
 
     def fulltext_url(self, item: dict[str, Any]) -> str:
-        """Subscription full text by DOI (institutional IP access): resolve the DOI, take the id from the landing URL
-        with the rule's regex, fill the rule's pdf_url template ({0} = first group, {doi})."""
+        """Resolve a DOI to a configured subscription PDF URL using the landing URL's regex groups."""
+        self.authorize('fulltext_resolve')
         doi = re.search(r"10\.\d{4,9}/[^\s?#]+", item.get("url") or "")
         for rule in self.sources.get("fulltext") or []:
             if doi and doi.group(0).lower().startswith(rule["doi_prefix"].lower()):
                 request = urllib.request.Request(rule["resolve"].format(doi=doi.group(0)), headers=HEADERS)
+                self.authorize('fulltext_resolve')
                 with urllib.request.urlopen(request, timeout=30) as response:
                     found = re.search(rule["match"], response.url)
                 if found:
@@ -239,8 +263,7 @@ def _normalize(text: str) -> str:
 
 
 def quote_found(quote: str, text: str, coverage: float = 0.9) -> bool:
-    """Verbatim support check: the normalized quote must appear in the source, or at least `coverage` of it must
-    match as one contiguous run (tolerates PDF extraction artefacts such as a dropped glyph, not paraphrase)."""
+    """Require a contiguous normalized verbatim match, allowing PDF extraction loss up to 1-coverage."""
     from difflib import SequenceMatcher
     q, t = _normalize(quote), _normalize(text)
     if len(q) < 25:

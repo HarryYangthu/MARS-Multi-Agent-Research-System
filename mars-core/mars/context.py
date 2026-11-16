@@ -202,7 +202,9 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
             if c["kind"] == "mars_history":
                 continue
             entries.append(Entry(c["id"], "project_material", c["text"], card=c["title"], index=c["title"] or c["id"], source=c["source"]))
-        for path in sorted((run.run_dir / "step1").glob("r*/cards.json")):
+        from mars.api import review_contract
+        paths = sorted((run.run_dir / 'step1').glob('r*/cards.json')) if review_contract(contract, project_root=project_root)['external_research'] else []
+        for path in paths:
             for card in json.loads(path.read_text(encoding="utf-8")):
                 if card.get("verified"):
                     entries.append(Entry(f"literature:{path.parent.name}:{card['id']}", "literature", dump(card),

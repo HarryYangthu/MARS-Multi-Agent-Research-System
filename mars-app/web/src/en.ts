@@ -1,5 +1,10 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '外部调研': 'External research', '外部调研：关闭': 'External research disabled', '外部调研：开启': 'External research enabled',
+  '未识别、不会生效': 'Unrecognized, has no effect',
+  '项目已禁止外部调研，约定开启无效': 'Project forbids external research, contract cannot enable it',
+  '外部调研已关闭，仅使用项目资料': 'External research disabled, using project materials only',
+  '外部调研已关闭，拒绝对外请求': 'External research disabled, request denied',
   '重新定位项目': 'Relocate project',
   '请选择原项目所在的文件夹': 'Select the original project folder',
   '原项目仍存在，请使用移动项目': 'The original folder still exists; use Move project',

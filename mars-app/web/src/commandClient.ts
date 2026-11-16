@@ -1,7 +1,8 @@
-import { projectUrl, request, type ResearchContract, type Task } from './api';
+import { projectUrl, request, type ResearchContract, type Task, type ContractReview } from './api';
 import type { ChartData, ChartSpec } from './workbench';
 
 export interface TaskPlan {
+  contract_review?: ContractReview;
   kind: string; operation: string; params: Record<string, unknown>; consumes_compute: boolean;
   evaluations: number | null; datasets: string[]; estimated_seconds: number | null; median_seconds: number | null;
 }

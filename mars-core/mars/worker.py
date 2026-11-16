@@ -178,7 +178,7 @@ def execute(data: dict[str, Any]) -> dict[str, Any]:
         from mars.commands import issue
         return issue(data['project_root'], data['command']['text'], data['command'].get('context'), job_id=data['id'])
     from mars.tools import Registry
-    with Registry(data['project_root']):
+    with Registry(data['project_root'], params=data.get('params', {})):
         result = _execute(data)
         return result if isinstance(result, dict) else {'result': result}
 

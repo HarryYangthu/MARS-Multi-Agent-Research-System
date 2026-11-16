@@ -13,7 +13,9 @@ from mars.context import Entry, structured
 from mars.knowledge import KnowledgeBase, tokenize
 from mars.research import quote_found
 from mars.run import Run, render
-from mars.schemas import Critique, EvidenceCard, Judgement, ProblemAnalysis, Proposal, Revision, Screening
+from mars.schemas import Critique, EvidenceCard, Judgement, ProblemAnalysis, LocalProblemAnalysis, Proposal, Revision, Screening
+from mars.project import research_settings
+from mars.materials import declaration
 from mars.control import StageBudgetExhausted
 from mars.llm import ModelStopped, ModelUnavailable, StructuredOutputError
 from mars.recovery import attempt, degraded, optional, transient
@@ -70,18 +72,22 @@ def goal(run: Run) -> str:
 
 def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
     target = f"{_dir(round_)}/analysis.json"
+    external = research_settings(run.contract, declaration(run.kernel.scope.root))['external_research']
     if run.has(target):
-        return ProblemAnalysis.model_validate(run.load(target))
+        return ProblemAnalysis.model_validate({**run.load(target), **({} if external else {'research_questions': []})})
     contract = run.contract
     queries = [contract.get("objective", ""), *contract.get("constraints", []), "实验 结论 失败 原因 归因", "结果 对比 基线"]
     excerpts = _kb_excerpts(run, queries, limit=18)
     run.save(f"{_dir(round_)}/analysis_kb_context.json", excerpts)
     prompt = render("analyze", **_common_context(run), kb_excerpts=excerpts,
                     feedback=feedback or "（第一轮，无）")
+    if not external:
+        prompt += '\n外部调研已关闭，仅使用项目资料、本地知识库与历史洞察。不得生成外部检索查询。'
     analysis = optional(run, 'step1.analyze', lambda: structured(run, "strong", [{"role": "user", "content": prompt}],
-        ProblemAnalysis, tag="step1.analyze", query=goal(run)), lambda: ProblemAnalysis.model_validate({
+        ProblemAnalysis if external else LocalProblemAnalysis, tag="step1.analyze", query=goal(run)), lambda: ProblemAnalysis.model_validate({
             'bottlenecks': [], 'knowledge_gaps': [], 'directions': [{'id': 'D0', 'name': goal(run),
             'hypothesis_seed': '依据项目代码与已有资料提出满足研究约定的一项最小改动'}]}), '问题分析未完成，依据研究约定和项目资料继续')
+    analysis = ProblemAnalysis.model_validate({**analysis.model_dump(), **({} if external else {'research_questions': []})})
     valid = {c["id"] for c in excerpts}
     for lesson in analysis.history_lessons:
         lesson.kb_ids = [i for i in lesson.kb_ids if i in valid]
@@ -92,31 +98,35 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
 
 def pick_sources(selected: list[Any], valid_ids: set[str], limit: int) -> list[Any]:
     """Keep the budget without starving a research question: first pick per question, then the rest in model order."""
-    seen: set[str] = set()
-    picks = []
+    unique = {}
     for sel in selected:
-        if sel.source_id in valid_ids and sel.source_id not in seen:
-            seen.add(sel.source_id)
-            picks.append(sel)
-    keep: set[int] = set()
-    covered: set[str] = set()
-    for index, sel in enumerate(picks):
-        if sel.question_id not in covered and len(keep) < limit:
-            covered.add(sel.question_id)
-            keep.add(index)
-    for index in range(len(picks)):
-        if len(keep) >= limit:
-            break
-        keep.add(index)
-    return [sel for index, sel in enumerate(picks) if index in keep]
+        if sel.source_id in valid_ids:
+            unique.setdefault(sel.source_id, sel)
+    first_per_question = {}
+    for sel in unique.values():
+        first_per_question.setdefault(sel.question_id, sel.source_id)
+    kept = list(first_per_question.values())[:limit]
+    remaining = [source_id for source_id in unique if source_id not in kept]
+    kept.extend(remaining[:max(0, limit - len(kept))])
+    return [sel for source_id, sel in unique.items() if source_id in kept]
 
 
 def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str, Any]]:
     target = f"{_dir(round_)}/cards.json"
+    if not research_settings(run.contract, declaration(run.kernel.scope.root))['external_research']:
+        status = f'{_dir(round_)}/research_status.json'
+        message = '外部调研已关闭，仅使用项目资料'
+        if not run.has(status) or run.load(status).get('external_research') is not False:
+            from mars.activity import Action
+            Action(run.run_dir, {'zh': message, 'en': 'External research disabled, using project materials only'},
+                   tag='step1.research.local', round=f'r{round_}').finish({'external_research': False})
+            run.save(status, {'external_research': False, 'local_only': True, 'reason': message})
+        run.save(target, [])
+        return []
     if run.has(target):
         return run.load(target)
     from mars import tools
-    registry = tools.ACTIVE.get() or tools.Registry(run.kernel.scope.root)
+    registry = tools.Registry(run.kernel.scope.root, contract=run.contract, run_dir=run.run_dir)
     cache_dir = (run.kernel.workspace / 'cache/literature').relative_to(run.kernel.scope.root).as_posix()
     library_log: list[dict[str, Any]] = []
     questions = analysis.research_questions

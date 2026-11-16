@@ -1,8 +1,4 @@
-"""Project scope, read-only inspection of .mars/project.yaml and immutable execution bindings.
-
-MARS ships no domain code: the project folder declares the code repository, datasets, the evaluation command, metrics,
-checks and domain prompts (.mars/pack/ holds the project's own scripts). See docs/通用项目接口设计.md.
-"""
+"""Project declarations, read-only inspection and immutable execution bindings. See docs/项目接口.md."""
 from __future__ import annotations
 
 import copy
@@ -126,8 +122,7 @@ def rebase(value: Any, old: str, new: str) -> Any:
 
 
 def binding_id(binding: dict[str, Any], root: str | Path) -> str:
-    """Identity of a binding with the project root factored out, so moving the folder keeps its id, workspace
-    and cached evaluations."""
+    """Factor out the project root so moving a folder preserves bindings and cached evaluations."""
     return digest(rebase({k: v for k, v in binding.items() if k != "id"}, str(root), "<project>"))[:20]
 
 
@@ -215,8 +210,7 @@ class Scope:
 
 
 def machine_config() -> dict[str, Any]:
-    """This machine's settings outside any project (configs/machine.yaml, not in the repository): default python and
-    the SSH profile of a remote GPU server."""
+    """Machine-local Python and SSH settings, outside project declarations."""
     path = Path(os.environ.get("MARS_MACHINE_CONFIG") or ROOT / "configs/machine.yaml")
     return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
 
@@ -342,6 +336,7 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
         require("project_yaml", isinstance(spec, dict), "项目声明必须是 YAML 映射")
         version = spec.get("schema_version")
         require("schema_version", version == SCHEMA_VERSION, f"schema_version 必须为 {SCHEMA_VERSION}（旧版项目请按 docs/通用项目接口设计.md 迁移）")
+        require('external_research', type(spec.get('external_research', True)) is bool, 'external_research 必须是布尔值')
         pack = scope.path(".mars/pack")
         interpreter = Path(str(spec.get("python") or machine_config().get("python") or sys.executable)).expanduser()
         python = Path(os.path.abspath(interpreter if interpreter.is_absolute() else scope.root / interpreter))
@@ -470,7 +465,7 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
               "binding_id": ctx.binding["id"] if ctx else None}
     if ctx:
         cfg = ctx.binding["config"]
-        report["binding"] = {"id": ctx.binding["id"], "workspace_dir": str(ctx.workspace), "name": cfg["name"],
+        report["binding"] = {"id": ctx.binding["id"], "workspace_dir": str(ctx.workspace), "name": cfg["name"], 'external_research': spec.get('external_research', True),
                              "repo": {"path": cfg["repo"]["source"], "commit": cfg["repo"]["commit"], "editable_files": cfg["editable_files"]},
                              "datasets": [{"id": name, **item, "sha256": ctx.binding["data_hashes"][name]} for name, item in cfg["datasets"].items()],
                              "metrics": cfg["metrics"], "checks": sorted(cfg["checks"]), "diagnostics": sorted(cfg["diagnostics"]),
@@ -528,8 +523,7 @@ def prepare_source(project_root) -> None:
 
 def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, environment: str | None = None,
                 *, auto_approve: bool = False) -> None:
-    """Freeze a project run before its CLI process starts: contract with execution binding plus execution.json.
-    No model code is imported here, so callers (mars-app) need not load litellm."""
+    """Freeze the contract and execution binding without importing model code."""
     scope = Scope(Path(project_root))
     if run_dir.resolve() != scope.run(run_dir.name).resolve():
         raise ValueError("运行目录与项目归属不一致")
@@ -538,6 +532,9 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
     contract = yaml.safe_load(task_path.read_text(encoding="utf-8"))
     if not isinstance(contract, dict):
         raise ValueError("研究约定必须是 YAML 映射")
+    project = yaml.safe_load(scope.path('.mars/project.yaml').read_text(encoding='utf-8'))
+    research_settings(contract, project)
+    contract.setdefault('external_research', project.get('external_research', True))
     if auto_approve:
         contract.update(approval_mode="ai", human_approval=False)
     execution = contract.get("execution") or {}
@@ -553,12 +550,10 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
         raise ValueError(f"budget.prequick.dataset={pq['dataset']} 未在本项目的数据集中声明")
     from mars.datasets import select
     targets = contract.get("targets") or {}
-    if targets.get('datasets'):
-        targets['datasets'] = select([{'name': name, **row} for name, row in cfg['datasets'].items()], targets['datasets'])
-    for stage in ('screen', 'verify', 'prequick'):
-        value = (contract.get('budget') or {}).get(stage) or {}
+    dataset_specs = [{'name': name, **row} for name, row in cfg['datasets'].items()]
+    for value in [targets, *((contract.get('budget') or {}).get(stage) or {} for stage in ('screen', 'verify', 'prequick'))]:
         if value.get('datasets'):
-            value['datasets'] = select([{'name': name, **row} for name, row in cfg['datasets'].items()], value['datasets'])
+            value['datasets'] = select(dataset_specs, value['datasets'])
     for gate in targets.get("checks") or []:
         if gate.get("check") not in cfg["checks"]:
             raise ValueError(f"targets.checks 的检查 {gate.get('check')} 未在项目 checks 中声明")
@@ -579,3 +574,20 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
         raise ValueError(f"运行 {run_dir.name} 已存在；请使用 resume 或新的 run_id") from None
     (run_dir / "execution.json").write_text(json.dumps({**context.snapshot(), "contract_hash": digest(contract)}, ensure_ascii=False, indent=1), encoding="utf-8")
     (run_dir / "contract.yaml").write_text(yaml.safe_dump(contract, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+CONTRACT_FIELDS = frozenset(('title', 'objective', 'constraints', 'targets', 'budget', 'approval_mode',
+    'human_approval', 'approval_timeout_hours', 'skills', 'context', 'execution', 'external_research'))
+
+
+def research_settings(contract: dict, project: dict) -> dict:
+    """Resolve research access without allowing a contract to relax project restrictions."""
+    for value in (project, contract):
+        if type(value.get('external_research', True)) is not bool:
+            raise ValueError('external_research 必须是布尔值')
+    sources = (contract.get('budget') or {}).get('research_sources', 6)
+    if type(sources) is not int or sources < 0:
+        raise ValueError('budget.research_sources 必须是非负整数')
+    return {'external_research': project.get('external_research', True) and contract.get('external_research', True) and sources > 0,
+            'project_external_research': project.get('external_research', True),
+            'unrecognized_fields': sorted(str(key) for key in contract if key not in CONTRACT_FIELDS)}

@@ -7,8 +7,7 @@ import re
 import unicodedata
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
+from pydantic import BaseModel, ConfigDict, Field, model_validator, create_model
 
 class ContentModel(BaseModel):
     model_config = ConfigDict(coerce_numbers_to_str=True)
@@ -35,7 +34,6 @@ class ContentModel(BaseModel):
 
 Module = str  # the part of the system a change touches, in the project's own terms (e.g. model, loss, training)
 
-
 class ResearchQuestion(ContentModel):
     id: str
     question: str
@@ -43,11 +41,9 @@ class ResearchQuestion(ContentModel):
     paper_queries: list[str] = Field(min_length=1, max_length=3, description="English academic search queries")
     web_queries: list[str] = Field(default_factory=list, max_length=2, description="blog/tutorial search queries")
 
-
 class Claim(ContentModel):
     claim: str
     kb_ids: list[str] = Field(description="knowledge chunk ids (K....) supporting the claim")
-
 
 class Direction(ContentModel):
     id: str
@@ -55,7 +51,6 @@ class Direction(ContentModel):
     hypothesis_seed: str
     why_promising: str
     risks: str
-
 
 class ProblemAnalysis(ContentModel):
     baseline_understanding: str = Field(default='', description="how the baseline works and where its cost and limitations lie")
@@ -66,15 +61,16 @@ class ProblemAnalysis(ContentModel):
     research_questions: list[ResearchQuestion] = Field(default_factory=list)
 
 
+LocalProblemAnalysis = create_model('LocalProblemAnalysis', __base__=ContentModel,
+    **{key: (field.annotation, field) for key, field in ProblemAnalysis.model_fields.items() if key != 'research_questions'})
+
 class Selection(ContentModel):
     source_id: str
     question_id: str
     reason: str
 
-
 class Screening(BaseModel):
     selected: list[Selection] = Field(max_length=14)
-
 
 class EvidenceCard(ContentModel):
     source_id: str
@@ -84,22 +80,18 @@ class EvidenceCard(ContentModel):
     limitations: str
     quote: str = Field(description="a verbatim sentence copied from the source text supporting the mechanism")
 
-
 class ModuleChange(ContentModel):
     module: Module
     change: str
-
 
 class EvidenceUse(ContentModel):
     id: str = Field(description="evidence card id (E..) or knowledge chunk id (K....)")
     how_used: str
 
-
 class Diagnostic(ContentModel):
     name: str = Field(description="a declared project diagnostic or a registered tool")
     args: dict[str, Any] = Field(default_factory=dict, description="arguments for that diagnostic, as the project describes them")
     question: str = Field(description="what the result decides")
-
 
 class Proposal(ContentModel):
     id: str
@@ -122,7 +114,6 @@ class Proposal(ContentModel):
     diagnostics: list[Diagnostic] = Field(default_factory=list, max_length=2,
                                           description="project diagnostics the system runs before prequick; results land in record evidence")
 
-
 class Issue(ContentModel):
     severity: Literal["fatal", "major", "minor"]
     criterion: str
@@ -140,18 +131,15 @@ class Issue(ContentModel):
                 value['severity'] = 'major'
         return value
 
-
 class Critique(ContentModel):
     proposal_id: str
     strengths: list[str] = Field(default_factory=list)
     issues: list[Issue] = Field(default_factory=list)
     verdict: str = 'revise'
 
-
 class Rebuttal(ContentModel):
     issue: str
     response: str
-
 
 class ProposalEdit(ContentModel):
     model_config = ConfigDict(extra='ignore')
@@ -160,7 +148,6 @@ class ProposalEdit(ContentModel):
                    'falsification', 'training_overrides', 'diagnostics', 'one_sentence', 'title']
     old: Any = Field(description='Exact unique substring for text; the existing JSON value for arrays/objects')
     new: Any = Field(description='Replacement substring or JSON value; only the actual change')
-
 
 def _normalized(text):
     chars, positions = [], []
@@ -172,13 +159,11 @@ def _normalized(text):
                 positions.append(i)
     return ''.join(chars), positions
 
-
 def _matches(value, old):
     normalized, positions = _normalized(value)
     needle, _ = _normalized(old)
     return [(positions[m.start()], positions[m.start() + len(needle) - 1] + 1)
             for m in re.finditer('(?=' + re.escape(needle) + ')', normalized)] if needle else []
-
 
 def _candidates(value, old):
     from difflib import SequenceMatcher
@@ -188,7 +173,6 @@ def _candidates(value, old):
                    for m in sorted(SequenceMatcher(None, old, value, autojunk=False).get_matching_blocks(),
                                    key=lambda m: -m.size)[:3] if m.size]
     return [{'start': start, 'end': end, 'text': value[start:end]} for start, end in matches[:6]]
-
 
 class Revision(ContentModel):
     model_config = ConfigDict(extra='ignore')
@@ -254,7 +238,6 @@ class Revision(ContentModel):
                 return self
         return FieldReplacement
 
-
 class Score(ContentModel):
     proposal_id: str
     innovation: int = Field(ge=1, le=10)
@@ -264,10 +247,8 @@ class Score(ContentModel):
     history_distinct: int = Field(ge=1, le=10)
     rationale: str
 
-
 class Judgement(BaseModel):
     scores: list[Score] = Field(default_factory=list)
-
 
 class NextChange(ContentModel):
     summary: str
@@ -278,11 +259,9 @@ class NextChange(ContentModel):
     diagnostics: list[Diagnostic] = Field(default_factory=list, max_length=2,
                                           description="project diagnostics the system runs before prequick; results land in record evidence")
 
-
 class Suggestion(ContentModel):
     kind: Literal["evaluation", "constraints", "budget"]
     text: str
-
 
 class Decision(ContentModel):
     verdict: Literal["continue", "promote", "refuted", "stop"]

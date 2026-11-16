@@ -496,7 +496,7 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
             route["status"] = "paused" if paused else "active"
         selected = recommended_iteration([route], spec)
         route["recommended_iteration"] = selected["iteration"] if selected else None
-    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir, events if head["state"] == "running" else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events]), "routes": found,
+    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation", "contract_review")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir, events if head["state"] == "running" else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events]), "routes": found,
             "recommended": recommended_iteration(found, spec),
             "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
             "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,

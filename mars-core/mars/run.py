@@ -36,6 +36,8 @@ class Run:
     kb: KnowledgeBase = field(init=False)
 
     def __post_init__(self) -> None:
+        from mars.api import review_contract
+        review_contract(self.contract, project_root=self.kernel.scope.root)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
         self.llm.context_run = self

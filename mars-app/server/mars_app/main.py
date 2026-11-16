@@ -954,6 +954,7 @@ def declaration() -> dict[str, Any]:
     binding = found.get("binding") or {}
     metrics = binding.get("metrics") or {"primary": None, "fields": {}}
     return {"ready": bool(found["ready"].get("local")), "metrics": metrics, 'columns': presentation.columns(metrics),
+            'external_research': _api_for(root).review_contract({})['project_external_research'],
             "checks": binding.get("checks") or [], "datasets": [d["id"] for d in binding.get("datasets") or []],
             "dataset_specs": _api_for(root).datasets(),
             "problems": [c["message"] for c in found["checks"] if c["status"] == "fail" and "local" in c["required_for"]]}

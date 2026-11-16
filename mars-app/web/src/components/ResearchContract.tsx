@@ -1,7 +1,7 @@
-import { normalizeContract } from '../payload';
+import { normalizeContract, reviewContract } from '../payload';
 import { DatasetPicker } from './Datasets';
 import { useEffect, useRef, useState } from 'react';
-import { api, openStartedRun, type ResearchContract } from '../api';
+import { api, openStartedRun, type ResearchContract, type ContractReview } from '../api';
 import { readLocal, useProjects, writeLocal } from '../projects';
 import { useT } from '../prefs';
 import { ErrorNote, OperationProgress } from './ui';
@@ -70,18 +70,33 @@ export function ResearchForm() {
   </div>;
 }
 
+export function ResearchAccess({ review }: { review: ContractReview }) {
+  const t = useT();
+  return <div className="stack small">
+    <span>{t(review.external_research ? '外部调研：开启' : '外部调研：关闭')}</span>
+    {!review.project_external_research && <span className="note-warn">{t('项目已禁止外部调研，约定开启无效')}</span>}
+    {review.unrecognized_fields.map((field) => <span className="note-warn" key={field}>{field} · {t('未识别、不会生效')}</span>)}
+  </div>;
+}
+
 export function ContractCard({ contract, onChange, disabled = false }: { contract: ResearchContract; onChange: (value: ResearchContract) => void; disabled?: boolean }) {
   const t = useT();
   const [datasets, setDatasets] = useState<string[]>([]);
-  useEffect(() => { api.declaration().then((value) => setDatasets(value.datasets), () => {}); }, []);
+  const [projectExternalResearch, setProjectExternalResearch] = useState(true);
+  useEffect(() => { api.declaration().then((value) => { setDatasets(value.datasets); setProjectExternalResearch(value.external_research !== false); }, () => {}); }, []);
   const patch = (value: Partial<ResearchContract>) => onChange({ ...contract, ...value });
   contract = normalizeContract(contract);
+  const review = reviewContract(contract, projectExternalResearch);
   const gates = contract.targets.gates;
   const updateGate = (i: number, value: Partial<ResearchContract['targets']['gates'][number]>) => patch({ targets: { ...contract.targets, gates: gates.map((g, n) => n === i ? { ...g, ...value } : g) } });
   const checks = contract.targets.checks ?? [];
   const updateCheck = (i: number, value: Record<string, unknown>) => patch({ targets: { ...contract.targets, checks: checks.map((g, n) => n === i ? { ...g, ...value } : g) } });
   return <fieldset disabled={disabled} className="form">
     <legend>{t('研究约定草稿')}</legend>
+    <ResearchAccess review={review} />
+    <label>{t('外部调研')}<select value={review.external_research ? 'true' : 'false'} disabled={!projectExternalResearch || contract.budget.research_sources === 0} onChange={(e) => patch({ external_research: e.target.value === 'true' })}>
+      <option value="false">{t('已关闭')}</option><option value="true">{t('已启用')}</option>
+    </select></label>
     <label>{t('研究标题')}<input value={contract.title} onChange={(e) => patch({ title: e.target.value })} /></label>
     <label>{t('研究目标')}<textarea value={contract.objective} onChange={(e) => patch({ objective: e.target.value })} /></label>
     {gates.map((g, i) => {
@@ -108,7 +123,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
     <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
     <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}
       <input type="number" min={1} value={contract.budget[key] ?? ''} onChange={(e) => patch({ budget: { ...contract.budget, [key]: e.target.value ? Number(e.target.value) : undefined } })} /></label>)}</div>
-    <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['step1_minutes', '调研时限（分钟）'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
+    <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['step1_minutes', '调研时限（分钟）'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={key === 'research_sources' ? 0 : 1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
     <label>Skill<input value={(contract.skills ?? []).join(', ')} onChange={(e) => patch({ skills: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} /></label>
     <label>{t('审批方式')}<select value={({ key: 'key_nodes', step: 'stepwise', ai: 'ai_takeover' } as Record<string, string>)[contract.approval_mode] ?? contract.approval_mode} onChange={(e) => patch({ approval_mode: e.target.value as ResearchContract['approval_mode'] })}>
       <option value="key_nodes">{t('关键节点审批')}</option><option value="stepwise">{t('逐步审批')}</option><option value="ai_takeover">{t('AI 接管')}</option>

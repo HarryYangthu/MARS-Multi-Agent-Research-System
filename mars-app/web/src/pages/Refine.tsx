@@ -53,8 +53,6 @@ export function Refine() {
       setError((e as Error).message);
       return;
     }
-    const message = t('启动方案完善 {id}？', { id: runId });
-    if (!(await confirm(message))) return;
     setBusy(true);
     setError('');
     try {
@@ -63,6 +61,12 @@ export function Refine() {
       const contract = { ...checked.contract, targets: { ...(checked.contract as { targets?: object }).targets, datasets } };
       const selected = await api.checkContract({ contract, environment: execution.environment });
       if (selected.errors.length) throw new Error(selected.errors.join('；'));
+      const review = selected.review;
+      const message = [t('启动方案完善 {id}？', { id: runId }),
+        t(review?.external_research === false ? '外部调研：关闭' : '外部调研：开启'),
+        ...(review?.project_external_research === false ? [t('项目已禁止外部调研，约定开启无效')] : []),
+        ...(review?.unrecognized_fields ?? []).map((field) => `${field} · ${t('未识别、不会生效')}`)].join('\n');
+      if (!(await confirm(message))) return;
       const result = await api.refine(runId, selected.yaml, proposal, humanApproval);
       await openStartedRun(result.run_id);
     } catch (e) {

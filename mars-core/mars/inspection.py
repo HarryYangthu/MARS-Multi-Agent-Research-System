@@ -178,7 +178,7 @@ def research_summary(root, run):
         status = load(job) if job.is_file() else {}
     proposals = final_proposals(run)
     routes = {row['id']: row for row in saved('step2/routes_final.json', [])}
-    chosen, stages, sources, cards = set(), [], [], []
+    chosen, stages, sources, cards, searches = set(), [], [], [], []
     for directory in sorted((run / 'step1').glob('r*')):
         if not directory.is_dir():
             continue
@@ -189,6 +189,7 @@ def research_summary(root, run):
         chosen.update(row.get('id') for row in saved(f'step1/{directory.name}/handoff.json', []))
         sources.extend(saved(f'step1/{directory.name}/sources.json', []))
         cards.extend(saved(f'step1/{directory.name}/cards.json', []))
+        searches.extend(saved(f'step1/{directory.name}/search_log.json', []))
     reached = []
     for row in result.get('frontier', []):
         details = row.get('details', {})
@@ -216,7 +217,11 @@ def research_summary(root, run):
                 'consequence': full.get('consequence') or output.get('consequence') or '实际后果未记录'})
     retries = [{k: row.get(k) for k in ('ts', 'message', 'tag', 'attempt', 'error', 'subject')}
                for row in events(root, run.name) if row.get('message') in {'format_retry', 'model_retry', 'step_retry'}]
+    from mars.api import review_contract
     return {'title': spec.get('title', spec.get('objective')), 'state': status.get('state'),
+            'contract_review': review_contract(spec, project_root=root),
+            'external_requests_recorded': bool(sources or cards or any(not row.get('skipped') for row in searches) or any(
+                row.get('tag') in {'step1.sources', 'step1.fetch', 'tool.search_papers'} or '检索完成' in row.get('message', '') for row in events(root, run.name))),
             'current_step': status.get('current_step'), 'error': status.get('error'), 'stages': stages,
             'proposals': list(proposals.values()), 'reached': reached, 'result_level': result.get('result_level'),
             'stop_reason': result.get('stop_reason'), 'exceptions': exceptions, 'retries': retries,
@@ -284,6 +289,8 @@ def fact_blocks(summary):
         seconds = round(seconds)
         return f'{seconds // 3600} 小时 {seconds % 3600 // 60} 分 {seconds % 60} 秒' if seconds >= 3600 else f'{seconds // 60} 分 {seconds % 60} 秒'
     blocks = {'stages': f"调研与提案阶段已记录：{stages or '尚无产物'}。",
+        'external_research': ('外部调研已关闭。' if summary.get('contract_review', {}).get('external_research') is False else '外部调研已开启。') + (
+            '已有对外请求记录，请查看检索与来源产物。' if summary.get('external_requests_recorded') else '未进行外部调研，仅使用项目资料、本地知识库与历史洞察。'),
         'outcomes': '\n'.join(f"- {p['title']}：{'已进入实施，' if p.get('implemented') else ''}{levels.get(p.get('outcome'), '结局未记录')}；{'已交接' if p.get('selected') else '未交接'}。" for p in proposals),
         'reached': '\n'.join(f"{p['title']}：{levels.get(p.get('level'), p.get('level'))}，实施第 {p.get('iteration')} 轮，{'已经多种子确认' if p.get('stage') == 'confirm' else '记录阶段：' + str(p.get('stage'))}。" for p in summary.get('reached', [])) or '尚无确定性达标候选记录。',
         'exceptions': '\n'.join(f"- { {'degraded': '降级', 'skipped': '跳过', 'unmodified': '未修订', 'completed': '提前收尾'}.get(e.get('status'), e.get('status'))} · {e.get('subject')}：{e.get('reason')}；后果：{e.get('consequence')}。" for e in exceptions) or '没有降级、跳过、未修订或提前收尾记录。',

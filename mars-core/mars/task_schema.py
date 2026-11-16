@@ -6,6 +6,7 @@ import copy
 import yaml
 
 from mars.project import Scope
+from mars.materials import declaration
 from mars.tools import arguments, schema
 
 STRING = {'type': 'string', 'minLength': 1}
@@ -56,8 +57,7 @@ SCHEMAS = {'research': RESEARCH, 'survey': RESEARCH, 'refine': {**RESEARCH,
 def evaluation(params: dict, project_root, *, resolve: bool = False) -> dict:
     value = arguments(EVALUATION, params)
     root = Scope(project_root).root
-    path = root / '.mars/project.yaml'
-    cfg = yaml.safe_load(path.read_text()) if path.is_file() else {}
+    cfg = declaration(root)
     if cfg.get('datasets') and value['dataset'] not in [d['name'] for d in cfg['datasets']]:
         raise ValueError('未知数据集：' + value['dataset'])
     if set(value.get('overrides', {})) - set(cfg.get('editable_config_keys', [])):
@@ -79,8 +79,7 @@ def parse(kind: str, params: dict, project_root, *, resolve: bool = False, regis
         params = {key: value for key, value in params.items() if key not in metadata}
     value = arguments(SCHEMAS[kind], params)
     root = Scope(project_root).root
-    path = root / '.mars/project.yaml'
-    cfg = yaml.safe_load(path.read_text()) or {} if path.is_file() else {}
+    cfg = declaration(root)
     if value.get('datasets') and (cfg.get('datasets') or any(name.startswith('tag:') for name in value['datasets'])):
         from mars.datasets import select
         value['datasets'] = select(cfg.get('datasets', []), value['datasets'])

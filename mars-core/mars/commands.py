@@ -10,6 +10,7 @@ import yaml
 
 from mars import figures, jobs
 from mars.project import Scope
+from mars.materials import declaration
 from mars.tools import Registry, arguments
 
 
@@ -28,9 +29,8 @@ def plan(kind: str, params: dict, project_root) -> dict:
             params['args'] = arguments(tool.parameters, params.get('args', {}))
             compute, operation, counted = tool.consumes_compute, tool.name, params['args']
     count, datasets = None, counted.get('datasets', [])
+    cfg = declaration(project_root)
     if operation == 'verify' and not datasets and counted.get('task'):
-        declaration = Scope(project_root).path('.mars/project.yaml')
-        cfg = yaml.safe_load(declaration.read_text(encoding='utf-8')) or {}
         datasets = [d['name'] for d in cfg.get('datasets', [])]
     if operation == 'batch':
         cells = counted.get('cells')
@@ -49,8 +49,6 @@ def plan(kind: str, params: dict, project_root) -> dict:
         task = Scope(project_root).path(counted['task'])
         contract = yaml.safe_load(task.read_text(encoding='utf-8')) or {}
         count = contract.get('budget', {}).get('evaluations')
-        declaration = Scope(project_root).path('.mars/project.yaml')
-        cfg = yaml.safe_load(declaration.read_text(encoding='utf-8')) or {}
         datasets = [d['name'] for d in cfg.get('datasets', [])]
     rows = figures.table(project_root)
     durations = [row.get('details.elapsed_seconds') for row in rows if not row['external_import'] and row['status'] == 'completed']
@@ -62,7 +60,9 @@ def plan(kind: str, params: dict, project_root) -> dict:
         measured = [j['elapsed_seconds'] for j in completed if j.get('elapsed_seconds', 0) > 0]
         if measured:
             estimated = statistics.median(measured)
+    from mars.api import review_contract
     return {'kind': kind, 'params': params, 'operation': operation, 'consumes_compute': compute,
+            **({'contract_review': review_contract(contract, project_root=project_root)} if operation in {'research', 'refine', 'survey'} else {}),
             'evaluations': count, 'datasets': datasets, 'median_seconds': median,
             'estimated_seconds': estimated}
 

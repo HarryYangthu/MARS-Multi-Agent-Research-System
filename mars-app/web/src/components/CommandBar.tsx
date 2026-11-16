@@ -10,7 +10,7 @@ import { commands, reports, type CommandRecord, type CommandResult, type Estimat
 import { useProjects } from '../projects';
 import { useT } from '../prefs';
 import { ChartView } from './ChartView';
-import { ContractCard } from './ResearchContract';
+import { ContractCard, ResearchAccess } from './ResearchContract';
 import { ErrorNote, errorText } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
 import { api, type Artifact, type Task } from '../api';
@@ -120,6 +120,7 @@ export function TaskConfirmation({ plan, onConfirm, disabled }: { plan: TaskPlan
     <div><dt>{t('任务')}</dt><dd>{t(operation)}</dd></div><div><dt>{t('评测次数')}</dt><dd>{plan.evaluations ?? '—'}</dd></div>
     <div><dt>{t('预计耗时')}</dt><dd>{plan.estimated_seconds == null ? '—' : formatDuration(plan.estimated_seconds, t)}</dd></div>
     <div><dt>{t('数据集')}</dt><dd>{(plan.datasets ?? []).join(' · ') || '—'}</dd></div></dl>
+    {plan.contract_review && <ResearchAccess review={plan.contract_review} />}
     <details><summary>{t('参数')}</summary><pre>{JSON.stringify(plan.params, null, 2)}</pre></details>
     <button type="button" className="primary" disabled={disabled} onClick={onConfirm}>{t('确认并运行')}</button>
   </div>;

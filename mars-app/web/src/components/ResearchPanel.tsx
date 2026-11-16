@@ -1,4 +1,4 @@
-import { normalizeRun } from '../payload';
+import { normalizeRun, reviewContract } from '../payload';
 import { useDatasetName } from '../useDatasetName';
 import { formatDuration, formatPercent, formatMetric } from '../format';
 import { useState } from 'react';
@@ -7,7 +7,7 @@ import { ErrorNote, Identifier } from './ui';
 import { formatNumber, startTime } from '../experimentTable';
 import { useT } from '../prefs';
 import { useProjects } from '../projects';
-import { ContractCard } from './ResearchContract';
+import { ContractCard, ResearchAccess } from './ResearchContract';
 
 export function parseResearchBudget(text: string): Record<string, number | null> {
   return Object.fromEntries(text.split(',').map((entry) => {
@@ -55,6 +55,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   const budgetPause = exhausted.length > 0 || /预算|budget:/i.test(run.task_error ?? '');
   return <section className="card stack">
     {error && <ErrorNote error={error} />}
+    <ResearchAccess review={run.contract_review ?? reviewContract(run.contract)} />
     <div className="section-head">
       <strong>{run.result_level && run.state === 'finished' && !run.task_error ? t(levels[run.result_level]) : t('研究')}</strong>
       {current?.connected && run.state !== 'finished' && run.task_state !== 'completed' && <div className="actions">

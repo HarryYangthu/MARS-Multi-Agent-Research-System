@@ -6,7 +6,7 @@ import os
 import sys
 import inspect
 from functools import wraps
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, ExitStack
 from pathlib import Path
 
 import typer
@@ -434,8 +434,13 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
     from mars.graph import build
     lock = _lock(run_dir)
     connection = None
+    resources = ExitStack()
     try:
-        Run.open(run_dir, project_root=project_root, environment=environment).llm.preflight()
+        run = Run.open(run_dir, project_root=project_root, environment=environment)
+        from mars.tools import Registry, ACTIVE
+        if ACTIVE.get() is None:
+            resources.enter_context(Registry(run.kernel.scope.root, contract=run.contract, run_dir=run.run_dir))
+        run.llm.preflight()
         graph, connection = build(run_dir)
         thread = run_dir.name  # each run has its own checkpoint file, so the run id is unique; no absolute path (folders move)
         config = {"configurable": {"thread_id": thread, "run_dir": str(run_dir), "project_root": str(project_root) if project_root else None, "environment": environment}, "recursion_limit": 500}
@@ -463,6 +468,7 @@ def _invoke(run_dir: Path, payload: object, project_root: Path | None = None, en
             typer.echo(f"\n结束：{result.get('outcome')}；报告：{run_dir / 'report.md'}")
         return result
     finally:
+        resources.close()
         if connection:
             connection.close()
         lock.close()

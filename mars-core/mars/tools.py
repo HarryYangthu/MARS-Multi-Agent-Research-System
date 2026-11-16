@@ -17,7 +17,8 @@ from typing import Any, Callable
 import yaml
 from jsonschema import validators, ValidationError, SchemaError
 
-from mars.project import Scope, command_tokens, fill
+from mars.project import Scope, command_tokens, fill, research_settings
+from mars.materials import declaration
 
 ACTIVE: ContextVar['Registry | None'] = ContextVar('mars_tools', default=None)
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,63}\Z')
@@ -68,8 +69,8 @@ def project_tools(value: Any) -> list[dict[str, Any]]:
         if set(parameters.get('properties', {})) & reserved:
             raise ValueError(f'工具参数名不能覆盖占位符：{sorted(reserved)}')
         tokens = command_tokens(spec.get('command'), placeholders=reserved | set(parameters.get('properties', {})))
-        if type(spec.get('consumes_compute', False)) is not bool or type(spec.get('estimate', False)) is not bool:
-            raise ValueError('consumes_compute 和 estimate 必须是布尔值')
+        if any(type(spec.get(key, False)) is not bool for key in ('consumes_compute', 'estimate', 'network')):
+            raise ValueError('consumes_compute、estimate 和 network 必须是布尔值')
         timeout = spec.get('timeout_seconds', 3600)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < float('inf'):
             raise ValueError('工具 timeout_seconds 必须为正数')
@@ -109,23 +110,52 @@ class Tool:
     execute: Callable[[dict[str, Any]], Any]
     entrypoint: str
     origin: str = 'builtin'
+    network: bool = False
 
     def describe(self) -> dict[str, Any]:
-        return {key: getattr(self, key) for key in ('name', 'description', 'parameters', 'consumes_compute', 'entrypoint', 'origin')}
+        return {key: getattr(self, key) for key in ('name', 'description', 'parameters', 'consumes_compute', 'entrypoint', 'origin', 'network')}
 
 
 class Registry:
-    def __init__(self, project_root: str | Path | None = None) -> None:
+    def __init__(self, project_root: str | Path | None = None, *, contract=None, run_dir=None, params=None) -> None:
         self.scope = Scope(project_root)
-        manifest = self.scope.path('.mars/project.yaml')
-        self.config = (yaml.safe_load(manifest.read_text(encoding='utf-8')) or {}) if manifest.is_file() else {}
+        self.config = declaration(self.scope.root)
+        from mars import jobs
+        directory = jobs.current_directory()
+        if params is None and directory:
+            job = json.loads((directory / 'job.json').read_text(encoding='utf-8'))
+            params = job.get('params', {}) if Path(job['project_root']).resolve() == self.scope.root else {}
+        params = params or {}
+        run_id = params.get('research_run') or params.get('run_id')
+        self.run_dir = run_dir or (self.scope.run(run_id) if run_id else None)
+        task = self.run_dir / 'contract.yaml' if self.run_dir else None
+        if (task is None or not task.is_file()) and params.get('task'):
+            task = self.scope.path(params['task'])
+        if contract is None:
+            contract = yaml.safe_load(task.read_text(encoding='utf-8')) if task and task.is_file() else {}
+        self.contract = contract
+        research_settings(self.contract, self.config)
         self.tools: dict[str, Tool] = {}
         self.connections: list[Any] = []
         self.token: Any = None
         self._builtins()
         for spec in project_tools(self.config.get('tools', [])):
             self.add(Tool(spec['name'], spec['description'], spec['parameters'], spec.get('consumes_compute', False),
-                          lambda args, spec=spec: self._command(spec, args), 'project.command', 'project'))
+                          lambda args, spec=spec: self._command(spec, args), 'project.command', 'project', spec.get('network', True)))
+
+    def require_external(self, operation: str) -> None:
+        if research_settings(self.contract, declaration(self.scope.root))['external_research']:
+            return
+        from mars.activity import Action, current
+        from mars import jobs
+        message = '外部调研已关闭，拒绝对外请求'
+        path = self.run_dir
+        if path is None or not (path / 'contract.yaml').is_file():
+            path = jobs.current_directory() or path or current(self.scope.root)
+        item = Action(path, {'zh': message, 'en': 'External research disabled, request denied'},
+                      tag='external_research.blocked', tool=operation, event='external_research_blocked')
+        item.finish(error=message, status='skipped')
+        raise PermissionError(message)
 
     def add(self, tool: Tool) -> None:
         if tool.name in self.tools:
@@ -136,6 +166,10 @@ class Registry:
         return [tool.describe() for tool in self.tools.values()]
 
     def run(self, name: str, args: dict[str, Any]) -> Any:
+        tool = self.tools.get(name)
+        if (name == 'search_papers' or name == 'read_pdf' and isinstance(args, dict) and 'source' in args or tool and tool.network
+                or name.split('.')[0] in self.config.get('mcp_servers', {}) and tool is None):
+            self.require_external(name)
         if name not in self.tools:
             raise ValueError(f'工具未登记：{name}')
         tool = self.tools[name]
@@ -164,14 +198,20 @@ class Registry:
             for name, spec in server_specs(self.config.get('mcp_servers', {})).items():
                 if not spec.get('enabled', True):
                     continue
-                connection = Connection(self.scope, name, spec, python=self.config.get('python'))
+                network = bool(spec.get('url')) or spec.get('network', True)
+                try:
+                    if network:
+                        self.require_external('mcp:' + name)
+                except PermissionError:
+                    continue
+                connection = Connection(self.scope, name, spec, python=self.config.get('python'), authorize=self.require_external)
                 self.connections.append(connection)
                 connection.start()
                 for item in connection.tools:
                     try:
                         self.add(Tool(f'{name}.{item.name}', item.description or item.name, item.input_schema,
                             not bool(item.annotations and item.annotations.read_only_hint),
-                            lambda args, c=connection, n=item.name: c.call(n, args), f'mcp:{name}.{item.name}', 'mcp'))
+                            lambda args, c=connection, n=item.name: c.call(n, args), f'mcp:{name}.{item.name}', 'mcp', network))
                     except ValueError as error:
                         event(self.scope, name, error, connection.secrets)
             self.token = ACTIVE.set(self)
@@ -189,6 +229,8 @@ class Registry:
         self.connections.clear()
 
     def _command(self, spec: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+        if spec.get('network', True):
+            self.require_external(spec['name'])
         from mars import jobs
         invocation = jobs.current_directory().name if jobs.current_directory() else uuid.uuid4().hex
         output = self.scope.path(fill([spec['output_dir']], {'name': spec['name'], 'invocation': invocation})[0])
@@ -361,7 +403,7 @@ runpy.run_path("analysis.py", init_globals={{
 
     def _papers(self, args: dict[str, Any]) -> dict[str, Any]:
         from mars.research import Library
-        library = Library(self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')))
+        library = Library(self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')), authorize=self.require_external)
         return {'sources': library.search(args['paper_queries'], args['web_queries']), 'log': library.log}
 
     def _read(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -372,7 +414,7 @@ runpy.run_path("analysis.py", init_globals={{
             result = {'text': text, 'source': args['path'], 'full_text': True}
         else:
             from mars.research import Library
-            library = Library(self.scope.path(args.get('cache_dir', 'workspace/cache/literature')))
+            library = Library(self.scope.path(args.get('cache_dir', 'workspace/cache/literature')), authorize=self.require_external)
             source = dict(args['source'])
             result = {'text': library.fetch(source), 'source': source, 'log': library.log}
         if 'max_chars' in args:
@@ -397,11 +439,12 @@ runpy.run_path("analysis.py", init_globals={{
         return KnowledgeBase(kernel.knowledge_files(), Store(self.scope.root).history()).search(**args)
 
 
-def catalog(*, project_root: str | Path | None = None) -> list[dict[str, Any]]:
+def catalog(*, project_root: str | Path | None = None, research_run: str | None = None) -> list[dict[str, Any]]:
     current = ACTIVE.get()
-    if current and (project_root is None or current.scope.root == Scope(project_root).root):
+    if (current and (project_root is None or current.scope.root == Scope(project_root).root)
+            and (research_run is None or current.run_dir == current.scope.run(research_run))):
         return current.catalog()
-    with Registry(project_root) as registry:
+    with Registry(project_root, params={'research_run': research_run} if research_run else None) as registry:
         return registry.catalog()
 
 

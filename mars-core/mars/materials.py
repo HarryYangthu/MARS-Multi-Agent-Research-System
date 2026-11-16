@@ -59,7 +59,7 @@ def _extract(value: str, modified: int, size: int) -> str:
 
 def declaration(root):
     path = Scope(root).path('.mars/project.yaml')
-    return yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+    return (yaml.safe_load(path.read_text(encoding='utf-8')) or {}) if path.is_file() else {}
 
 
 def write(root, spec):

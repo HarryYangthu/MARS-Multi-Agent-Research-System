@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import re
 import time
 from collections import Counter
@@ -18,7 +17,9 @@ from mars import jobs
 from mars.jobs import KINDS
 from mars.llm import LLM, ModelUnavailable
 from mars.osutil import lock, unlock
-from mars.project import RUN_ID, Scope
+from mars.project import RUN_ID, Scope, research_settings
+from mars.materials import declaration
+from mars.objectives import numeric as finite
 from mars.store import Store
 from mars.tools import arguments, catalog, schema as object_schema
 from mars.recovery import RETRY_DEFAULTS
@@ -45,6 +46,7 @@ CONTRACT_SCHEMA = {**object_schema({'title': {'type': 'string'}, 'objective': {'
         {'type': 'object'} if key in ('screen', 'verify') else {'type': 'number'}
         for key in [*DEFAULT_BUDGET, 'prequick', 'hours', 'evaluations', 'tokens', 'max_rounds', 'max_families']}),
     'approval_mode': {'enum': list(APPROVAL_MODES)}, 'human_approval': {'type': 'boolean'},
+    'external_research': {'type': 'boolean'}, 'execution': {'type': 'object'}, 'context': {'type': 'object'},
     'approval_timeout_hours': {'type': 'number'}, 'skills': {'type': 'array', 'items': {'type': 'string'}}},
     ('objective', 'targets')), 'additionalProperties': True}
 TASK_RESULT_SCHEMA = object_schema({'kind': {'enum': sorted(KINDS)}, 'params': {'type': 'object'}}, ('kind', 'params'))
@@ -53,7 +55,7 @@ RESULT_SHAPES = {'allOf': [{'if': {'properties': {'action': {'const': 'research'
                           'then': {'properties': {'args': CONTRACT_SCHEMA}}}, TASK_SHAPE,
     {'if': {'properties': {'action': {'const': 'answer'}}}, 'then': {'properties': {'args': {
         'type': 'object', 'properties': {'text': {'type': 'string'}, 'experiments': {'type': 'array', 'items': {'type': 'string'}},
-            'facts': {'type': 'array', 'minItems': 1, 'items': {'enum': ['stages', 'outcomes', 'reached', 'exceptions', 'retries', 'counts', 'time']}}},
+            'facts': {'type': 'array', 'minItems': 1, 'items': {'enum': ['stages', 'outcomes', 'reached', 'exceptions', 'retries', 'counts', 'time', 'external_research']}}},
         'anyOf': [{'required': ['text']}, {'required': ['facts']}]}}}}]}
 
 
@@ -61,10 +63,6 @@ class Result(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=RESULT_SHAPES)
     action: Literal["research", "task", "figure", "answer", "read", "onboard"]
     args: dict[str, Any]
-
-
-def finite(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
@@ -88,29 +86,19 @@ def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
     return result
 
 
-def declaration(root: Path) -> dict:
-    path = Scope(root).path(".mars/project.yaml")
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {} if path.is_file() else {}
-
-
 def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dict:
     """Use the existing gate convention: max_worse is the signed gap from the baseline (zero)."""
     spec = arguments(CONTRACT_SCHEMA, args)
-    if not isinstance(spec.get("objective"), str) or not spec["objective"].strip():
+    if not spec['objective'].strip():
         raise ValueError("研究目标不能为空")
     spec.setdefault("title", spec["objective"].splitlines()[0])
     spec.setdefault("constraints", [])
-    if not isinstance(spec["constraints"], list) or not all(isinstance(x, str) for x in spec["constraints"]):
-        raise ValueError("硬约束必须是文字列表")
     decl = declaration(root)
+    spec.setdefault('external_research', decl.get('external_research', True))
     fields = decl.get("metrics", {}).get("fields", {})
     checks = decl.get("checks", {})
     targets = spec.get("targets")
-    if not isinstance(targets, dict) or not isinstance(targets.get("gates"), list) or not targets["gates"]:
-        raise ValueError("至少需要一个目标或硬约束")
     for gate in targets["gates"]:
-        if not isinstance(gate, dict):
-            raise ValueError("目标字段必须是映射")
         name = gate.get("metric", "")
         if name not in fields:
             check = next((key for key in sorted(checks, key=len, reverse=True) if name.startswith(key + ".")), None)
@@ -126,8 +114,6 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
         if 'relative' in gate and (type(gate['relative']) is not bool or gate['relative'] and (key != 'max_worse' or name not in fields)):
             raise ValueError('百分比目标需要 metric、max_worse 和 relative=true')
         direction = gate.setdefault("direction", fields.get(name, {}).get("better", "higher" if key == "min" else "lower"))
-        if direction not in ("lower", "higher"):
-            raise ValueError("目标方向无效")
         if gate.get("goal", default_goals or "acceptable" in gate):
             if gate.get("acceptable") in (None, ''):
                 if key == "max_worse":
@@ -146,24 +132,18 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
         if not isinstance(gate, dict) or gate.get("check") not in checks or not gate.get("field") or not any(k in gate and finite(gate[k]) for k in ("max", "min")):
             raise ValueError("检查约束需要已声明的检查、字段和有限边界")
     budget = spec.get("budget") or {}
-    if not isinstance(budget, dict):
-        raise ValueError("预算必须是映射")
-    unknown = set(budget) - set(DEFAULT_BUDGET) - {'hours', 'evaluations', 'tokens', 'max_families', 'max_rounds', 'prequick'}
-    if unknown:
-        raise ValueError(f'未知预算字段 {sorted(unknown)}；评测次数使用 evaluations，时长使用 hours，Token 使用 tokens')
     template = root / "tasks/research.yaml"
     base = (yaml.safe_load(template.read_text()) or {}).get("budget", {}) if template.is_file() else {}
     limits = {k: v for k, v in budget.items() if k in ("hours", "evaluations", "tokens") and v is not None}
     if not limits:
         budget["hours"] = 24
     if any(not finite(v) or v <= 0 for v in limits.values()) or any(
-            not finite(v) or v < 0 or v == 0 and k not in ("repair_turns", *RETRY_DEFAULTS)
+            not finite(v) or v < 0 or v == 0 and k not in ("research_sources", "repair_turns", *RETRY_DEFAULTS)
             for k, v in budget.items() if k in DEFAULT_BUDGET and k not in ("screen", "verify")):
         raise ValueError("预算必须是正数")
     spec["budget"] = {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
+    research_settings(spec, decl)
     mode = spec.setdefault("approval_mode", "ai_takeover" if spec.get("human_approval") is False else "key_nodes")
-    if mode not in APPROVAL_MODES:
-        raise ValueError("未知审批方式")
     spec["human_approval"] = mode not in ("ai", "ai_takeover")
     from mars.control import validate
     validate(spec)
@@ -262,7 +242,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             'source_counts': dict(Counter(row['source'] for row in rows)),
             'external_imports': sum(bool(row.get('external_import')) for row in rows)}
     tools = registry() if callable(registry) else registry
-    tools = tools if tools is not None else catalog(project_root=root)
+    tools = tools if tools is not None else catalog(project_root=root, research_run=context.get('object') if context.get('page') == 'run' else None)
     tools = [{k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item} for item in tools]
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
     def parsed(role, messages, schema, *, tag):
@@ -324,6 +304,11 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     from mars.presentation import VOCABULARY, public_text
     from mars.inspection import fact_blocks
     blocks = fact_blocks(summary)
+    if (summary.get('contract_review', {}).get('external_research') is False and not summary.get('external_requests_recorded')
+            and re.search(r'外部|联网|external|internet', text, re.I) and re.search(r'查|调研|来源|搜|source|search|research', text, re.I)):
+        result = {'action': 'answer', 'args': {'text': blocks['external_research'], 'experiments': []}}
+        _history(root, text, context, result)
+        return result
     terminology = "对用户只用以下界面叫法，不输出内部阶段名：" + json.dumps({alias: row["zh"] for row in VOCABULARY["stages"].values() for alias in row["aliases"]}, ensure_ascii=False) + "。"
     prompt = (terminology + "主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
               "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
@@ -332,6 +317,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "询问研究过程先用 read 读取该研究的相关阶段。用户问分析结果、瓶颈、准备的方向、调研问题，优先 read research 的 analysis。"
               "用户问查询词、检索引擎、命中或请求失败，先 read research 的 search。检索引擎与论文是两个不同字段。"
               "用户问调研、文章、精读，优先 read sources 与 search。用户问质询、修订、评审理由，分别 read reviews、revisions、ranking。"
+              "contract_review.external_research 是当前有效开关。关闭且 external_requests_recorded=false 时未进行外部调研；旧记录已有请求时必须如实报告。模型网关调用不属于外部调研。"
               "询问为什么选择当前方案或方向及评审依据，读取 ranking 的评分与评审理由；analysis 仅说明最初提出方向的依据。"
               "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
               "研究摘要已确定性读取最终提案标题、结局、达标候选、异常、重试、计数和预算，足以回答时立即 answer，不要再读 progress。"
@@ -352,7 +338,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
               "onboard: args={}，用户要求接入项目时选择此动作，接下来生成可编辑确认卡。"
               "所有算力操作都经过确认。\n"
               "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
-              "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode)。"
+              "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode,external_research)。"
+              "external_research 默认 true，false 或 research_sources=0 时禁止外部调研；项目禁止时约定不能放宽。"
               "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
               "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
               "检查字段可用 check,field,max/min,acceptable,baseline；baseline 必须来自实测，缺失时先回答要求补充。"

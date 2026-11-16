@@ -31,6 +31,8 @@ def validate_contract(spec: Any) -> list[str]:
             problems.append(f"{key} 必须是映射")
     if "constraints" in spec and not isinstance(spec["constraints"], list):
         problems.append("constraints 必须是列表")
+    if type(spec.get('external_research', True)) is not bool:
+        problems.append('external_research 必须是布尔值')
     execution = spec.get("execution")
     if execution is not None and (not isinstance(execution, dict) or execution.get("environment") not in ("local", "remote")):
         problems.append("execution.environment 必须是 local 或 remote")
@@ -65,8 +67,8 @@ def validate_contract(spec: Any) -> list[str]:
             problems.append(f"budget.{key} 必须为正数，次数必须为整数")
     for key in ("proposers", "routes", "max_iterations_per_route", "max_step1_rounds", "research_sources", "codingagent_minutes"):
         value = spec.get("budget", {}).get(key) if isinstance(spec.get("budget"), dict) else None
-        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
-            problems.append(f"budget.{key} 必须是正整数")
+        if value is not None and (type(value) is not int or value < (0 if key == 'research_sources' else 1)):
+            problems.append(f"budget.{key} 必须是{'非负整数' if key == 'research_sources' else '正整数'}")
     return problems
 
 

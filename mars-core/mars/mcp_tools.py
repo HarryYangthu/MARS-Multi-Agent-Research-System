@@ -25,7 +25,7 @@ def server_specs(value: Any) -> dict[str, dict[str, Any]]:
     for name, spec in value.items():
         if not NAME.fullmatch(str(name)) or not isinstance(spec, dict):
             raise ValueError('MCP 服务名或配置无效')
-        if set(spec) - {'command', 'args', 'url', 'env', 'headers', 'timeout_seconds', 'enabled'}:
+        if set(spec) - {'command', 'args', 'url', 'env', 'headers', 'timeout_seconds', 'enabled', 'network'}:
             raise ValueError(f'MCP {name} 含未知字段；密钥只支持环境变量名引用')
         if bool(spec.get('command')) == bool(spec.get('url')):
             raise ValueError(f'MCP {name} 需要 command 或 url 二选一')
@@ -45,8 +45,8 @@ def server_specs(value: Any) -> dict[str, dict[str, Any]]:
         timeout = spec.get('timeout_seconds', 15)
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 300:
             raise ValueError('MCP timeout_seconds 必须在 0–300 秒内')
-        if type(spec.get('enabled', True)) is not bool:
-            raise ValueError('MCP enabled 必须是布尔值')
+        if any(type(spec.get(key, True)) is not bool for key in ('enabled', 'network')):
+            raise ValueError('MCP enabled 和 network 必须是布尔值')
         found[name] = spec
     return found
 
@@ -73,8 +73,15 @@ def event(scope: Scope, server: str, error: BaseException, secrets: list[str]) -
 
 class Connection:
     """Keep SDK context managers in one event-loop task, including their cancellation scopes."""
-    def __init__(self, scope: Scope, name: str, spec: dict[str, Any], *, python: str | None = None) -> None:
+    def __init__(self, scope: Scope, name: str, spec: dict[str, Any], *, python: str | None = None, authorize=None) -> None:
         self.scope, self.name, self.spec = scope, name, spec
+        if authorize is None:
+            from mars.tools import ACTIVE, Registry
+            registry = ACTIVE.get()
+            if registry is None or registry.scope.root != scope.root:
+                registry = Registry(scope.root)
+            authorize = registry.require_external
+        self.authorize = authorize
         self.timeout = float(spec.get('timeout_seconds', 15))
         self.ready = threading.Event()
         self.tools: list[Any] = []
@@ -87,6 +94,8 @@ class Connection:
         self.python = interpreter if interpreter.is_absolute() else scope.root / interpreter
 
     def start(self) -> None:
+        if self.spec.get('url') or self.spec.get('network', True):
+            self.authorize('mcp:' + self.name)
         self.thread = threading.Thread(target=lambda: asyncio.run(self._serve()), daemon=True, name=f'mcp-{self.name}')
         self.thread.start()
         if not self.ready.wait(self.timeout + 5):
@@ -143,6 +152,8 @@ class Connection:
             self.ready.set()
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self.spec.get('url') or self.spec.get('network', True):
+            self.authorize(f'mcp:{self.name}.{name}')
         if not self.session or not self.loop:
             raise RuntimeError(f'MCP 服务不可用：{self.name}')
         async def invoke() -> dict[str, Any]:

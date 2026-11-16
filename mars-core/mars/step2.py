@@ -267,13 +267,14 @@ class Evolver:
             if spec.get("name") == "hpo" and self.run.llm.profile("strong")["tier"] == "weak":
                 return {**spec, "error": "弱档不自主发起寻优"}
             try:
-                catalog = {item["name"]: item for item in tools.catalog(project_root=self.kernel.scope.root)}
-                if catalog.get(spec["name"], {}).get("consumes_compute"):
-                    result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: self._tool_task(workdir, spec))
-                else:
-                    self.ledger.check()
-                    result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: tools.run(spec["name"], spec.get("args", {}), project_root=self.kernel.scope.root))
-                return {**spec, "result": result}
+                with tools.Registry(self.kernel.scope.root, contract=self.run.contract, run_dir=self.run.run_dir) as registry:
+                    catalog = {item["name"]: item for item in registry.catalog()}
+                    if catalog.get(spec["name"], {}).get("consumes_compute"):
+                        result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: self._tool_task(workdir, spec))
+                    else:
+                        self.ledger.check()
+                        result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: registry.run(spec["name"], spec.get("args", {})))
+                    return {**spec, "result": result}
             except ResearchStopped:
                 raise
             except (ValueError, RuntimeError, OSError) as error:

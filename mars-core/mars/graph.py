@@ -63,7 +63,8 @@ def guarded(function):
 
 @guarded
 def node_contract(state, config, run):
-    answer = approval(run, "contract", "contract", {"contract": run.contract}, auto=state.get("auto_approve", False),
+    from mars.api import review_contract
+    answer = approval(run, "contract", "contract", {"contract": run.contract, 'review': review_contract(run.contract, project_root=run.kernel.scope.root)}, auto=state.get("auto_approve", False),
                       confirmed=state.get("contract_confirmed", False))
     if isinstance(answer, dict) and answer.get("approve") is False:
         from mars.control import edit
