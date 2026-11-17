@@ -6,6 +6,8 @@ import copy
 import json
 import math
 import os
+import re
+from fnmatch import fnmatch
 from pathlib import Path
 
 from mars import jobs
@@ -103,6 +105,9 @@ def readiness(root):
     patterns = repo.get('editable_files') or []
     patterns = patterns.splitlines() if isinstance(patterns, str) else patterns
     editable = [p for pattern in patterns for p in source.glob(pattern) if p.is_file() and not p.is_symlink()]
+    patch = resolve_path(repo['setup_patch'], scope.root) if repo.get('setup_patch') else None  # files the adapter patch adds count too
+    if not editable and patch and patch.is_file():
+        editable = [a for a in re.findall(r'^\+\+\+ b/(.+)$', patch.read_text(errors='replace'), re.M) if any(fnmatch(a, q) for q in patterns)]
     rows, fields = spec.get('datasets', []), spec.get('metrics', {}).get('fields', {})
     domain_path = spec.get('prompts', {}).get('domain')
     domain = resolve_path(domain_path, scope.root).read_text(encoding='utf-8') if domain_path and resolve_path(domain_path, scope.root).is_file() else ''
