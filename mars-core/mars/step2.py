@@ -27,7 +27,7 @@ from mars.run import Run, render
 from mars.schemas import Decision, NextChange, Proposal, Suggestion
 from mars.archive import Archive, merge_pair, select
 from mars.control import Budget, ResearchStopped, notes, read
-from mars.objectives import assess, field, gates as contract_gates, numeric
+from mars.objectives import assess, check_gates, field, gates as contract_gates, numeric
 from mars.codingagent import PermissionPolicy
 from mars.coder import open_agent, TurnResult
 from mars.recovery import attempt, degraded, optional
@@ -49,19 +49,6 @@ ALLOWED_COMMANDS = [
     "find ",
     "pytest",
 ]
-
-
-def check_gates(gates: list[dict[str, Any]], results: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Contract gates on check outputs: {check, field, max|min, stop}. A missing value fails its gate."""
-    rows = []
-    for gate in gates:
-        values = field(results.get(gate["check"], {}), gate["field"])
-        ok = bool(values) and all(
-            numeric(v) and ("max" not in gate or v <= gate["max"]) and ("min" not in gate or v >= gate["min"])
-            for v in values
-        )
-        rows.append({**gate, "values": values, "ok": ok})
-    return {"gates": rows, "all": all(r["ok"] for r in rows), "stop": any(not r["ok"] and r.get("stop") for r in rows)}
 
 
 class Evolver:
@@ -89,7 +76,7 @@ class Evolver:
         self.archive = Archive(run)
 
     def _worse(self, name: str, candidate: float, baseline: float) -> float:
-        return round(worse_by(self.metrics["fields"][name], candidate, baseline), 4)
+        return worse_by(self.metrics["fields"][name], candidate, baseline)
 
     def baseline(self, stage: str) -> dict[str, Any]:
         with self._baseline_lock:
@@ -111,11 +98,16 @@ class Evolver:
                 ]
             )
             for d in self.stage_datasets["screen"]:
-                runs = [r for r in results if r["dataset"] == d and r["ok"]]
-                if not runs:
-                    raise RuntimeError(
-                        f"基线在数据集 {d} 上评测失败：{next(r.get('error') for r in results if r['dataset'] == d)}"
-                    )
+                runs = [r for r in results if r["dataset"] == d]
+                for seed in s["seeds"]:
+                    result = next((r for r in runs if r.get("seed") == seed), None)
+                    if (
+                        result is None
+                        or not result.get("ok")
+                        or not numeric(result.get("metrics", {}).get(self.primary))
+                    ):
+                        reason = result.get("error") or "主指标无效" if result else "缺少评测结果"
+                        raise RuntimeError(f"基线在数据集 {d} 种子 {seed} 上评测失败：{reason}")
                 values = [r["metrics"][self.primary] for r in runs]
                 # Robust statistics: one unconverged seed must not inflate the noise margin (median and 1.4826*MAD).
                 median = statistics.median(values)
@@ -126,11 +118,9 @@ class Evolver:
                     runs,
                     {
                         "metrics": {
-                            name: statistics.median(
-                                r["metrics"][name] for r in runs if isinstance(r["metrics"].get(name), (int, float))
-                            )
+                            name: statistics.median(r["metrics"][name] for r in runs if numeric(r["metrics"].get(name)))
                             for name in self.metrics["fields"]
-                            if any(isinstance(r["metrics"].get(name), (int, float)) for r in runs)
+                            if all(numeric(r["metrics"].get(name)) for r in runs)
                         },
                         "metric_margins": {
                             name: max(
@@ -146,10 +136,10 @@ class Evolver:
                             if all(numeric(r["metrics"].get(name)) for r in runs)
                         },
                         "primary_seeds": values,
-                        "spread": round(spread, 4),
+                        "spread": spread,
                         "statistic": "median/MAD",
                         "outlier_seeds": [v for v in values if abs(v - median) > max(3 * spread, 1e-12) and spread > 0],
-                        "margin": round(max(float(s.get("margin_floor", 0.0)), 2 * spread), 4),
+                        "margin": max(float(s.get("margin_floor", 0.0)), 2 * spread),
                         "run_dir": runs[0]["run_dir"],
                         "plots": runs[0].get("plots", []),
                     },
@@ -541,7 +531,7 @@ class Evolver:
         return {
             name: self._worse(name, result["metrics"][name], reference["metrics"][name])
             for name in self.metrics["fields"]
-            if isinstance(result["metrics"].get(name), (int, float)) and name in reference["metrics"]
+            if numeric(result["metrics"].get(name)) and numeric(reference["metrics"].get(name))
         }
 
     def _measure(

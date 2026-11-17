@@ -1,8 +1,9 @@
 # 项目 API 签名
 
-API_VERSION = 8。所有接口支持项目作用域，应用经 mars.api 调用。字段约定见 [项目接口](项目接口.md)。
+API_VERSION = 12。应用经 mars.api 调用。字段约定与迁移规则见 [项目接口](项目接口.md) 和 [评测迁移](evaluation-migration.md)。
 
 ```python
+compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'
 confirm_command(job_id: 'str', *, contract=None, name=None, environment=None, project_root=None) -> 'dict'
 resolve_command(job_id: 'str', selections: 'builtins.list[dict]', *, project_root=None) -> 'dict'

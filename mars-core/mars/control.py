@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 from contextlib import contextmanager
+from dataclasses import asdict
 
 from langgraph.types import interrupt
 
@@ -269,7 +270,20 @@ class Budget:
         from mars.recovery import attempt, detail, transient
 
         def measure():
-            value = self.run.kernel.evaluate(job)
+            if jobs.current_directory():
+                kernel = self.run.kernel
+                value = jobs.evaluate_step(
+                    "research-evaluate/" + key,
+                    {},
+                    str(kernel.scope.root),
+                    workspace={
+                        "binding": str(kernel.workspace / "binding.json"),
+                        "environment": kernel.environment,
+                        "job": {**asdict(job), "workdir": str(job.workdir)},
+                    },
+                )
+            else:
+                value = self.run.kernel.evaluate(job)
             if not value.get('ok') and transient(EvaluationFailure(value)):
                 raise EvaluationFailure(value)
             return value

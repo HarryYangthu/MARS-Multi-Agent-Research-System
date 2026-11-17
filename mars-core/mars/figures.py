@@ -14,6 +14,7 @@ import numpy as np
 
 from mars.project import Scope
 from mars.store import Store
+from mars_memory.model import finite as _numeric
 
 TYPES = {'line', 'scatter', 'bar', 'heatmap', 'box', 'lineage'}
 OPS = {'select', 'filter', 'diff', 'smooth', 'psd', 'xcorr', 'coherence', 'corr', 'corr_matrix', 'aggregate'}
@@ -90,10 +91,6 @@ def _matches(row: dict, filters: dict) -> bool:
         elif actual != expected:
             return False
     return True
-
-
-def _numeric(value) -> bool:
-    return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def axes(data: dict) -> dict:

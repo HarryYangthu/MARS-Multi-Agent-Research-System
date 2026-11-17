@@ -311,9 +311,10 @@ export function VerifyView({ id }: { id: string }) {
       </ol>
 
       {job.stage === 'done' && (
-        <div className={`alert ${cmp.all_ok ? 'alert-info' : 'alert-warn'}`}>
-          <strong>{cmp.all_ok ? t('所有门槛都满足') : t('有门槛未满足')}</strong>
+        <div className={`alert ${cmp.all_ok === false ? 'alert-warn' : 'alert-info'}`}>
+          <strong>{cmp.all_ok == null ? '—' : cmp.all_ok ? t('所有门槛都满足') : t('有门槛未满足')}</strong>
           <span className="tag" style={{ marginLeft: 8 }}>{cmp.full_budget ? t('完整预算') : t('短预算参考')}</span>
+          {cmp.error && <div className="small">{t('评测条件尚未核对一致')}</div>}
 
           {cmp.check_gates && 'all' in cmp.check_gates && cmp.check_gates.all === false && <div className="small">{t('检查门槛未满足')}</div>}
         </div>

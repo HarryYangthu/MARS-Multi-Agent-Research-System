@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import yaml
 
-from .model import digest, fingerprint
+from .model import digest, fingerprint, finite
 from .source import open_source, scoped
 
 
@@ -148,7 +148,7 @@ def median_results(items, datasets, metrics):
                 'metrics': {
                     m: statistics.median(r['metrics'][m] for r in items if r['dataset'] == d)
                     for m in metrics
-                    if all(isinstance(r.get('metrics', {}).get(m), (int, float)) for r in items if r['dataset'] == d)
+                    if all(finite(r.get('metrics', {}).get(m)) for r in items if r['dataset'] == d)
                 }
             },
         )

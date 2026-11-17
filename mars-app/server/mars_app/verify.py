@@ -52,48 +52,12 @@ def compact_implementation(impl: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def worse_by(better: str, candidate: Any, baseline: Any) -> float | None:
-    """How much the candidate is worse than the baseline in the metric's direction (negative = better)."""
-    if not isinstance(candidate, (int, float)) or not isinstance(baseline, (int, float)):
-        return None
-    return round(candidate - baseline if better == "lower" else baseline - candidate, 6)
-
-
 def compare(job: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any]:
-    """Candidate vs baseline per dataset and declared metric, checked against the contract's metric gates and the
-    implementation's check gates (all numbers come from the core; this only lines them up)."""
-    metrics = job.get("metrics") or {"primary": None, "fields": {}}
-    gates = {g["metric"]: float(g.get("max_worse", 0.0)) for g in (contract.get("targets") or {}).get("gates") or []}
-    check_gates = (job.get("implementation") or {}).get("gates") or {}
-    rows = {}
-    for dataset, pair in (job.get("results") or {}).items():
-        cand, base = pair.get("candidate") or {}, pair.get("baseline") or {}
-        values = {}
-        for name, meta in metrics["fields"].items():
-            c, b = (cand.get("metrics") or {}).get(name), (base.get("metrics") or {}).get(name)
-            delta = worse_by(meta.get("better", "lower"), c, b)
-            values[name] = {
-                "candidate": c,
-                "baseline": b,
-                "worse_by": delta,
-                "max_worse": gates.get(name),
-                "ok": None if name not in gates or delta is None else delta <= gates[name],
-            }
-        rows[dataset] = {
-            "metrics": values,
-            "plots": {
-                role: [str(Path(r["run_dir"]) / n) for n in r.get("plots") or []] if r.get("run_dir") else []
-                for role, r in (("candidate", cand), ("baseline", base))
-            },
-        }
-    oks = [v["ok"] for row in rows.values() for v in row["metrics"].values() if v["ok"] is not None]
-    return {
-        "metrics": metrics,
-        "datasets": rows,
-        "check_gates": check_gates,
-        "all_ok": bool(oks) and all(oks) and check_gates.get("all") is not False,
-        "full_budget": int(job.get("steps", -1)) == 0,
-    }
+    """Compatibility entry point for callers of the old view helper."""
+    from mars_app.core import load
+    from mars_app.settings import Settings
+
+    return load(Settings.from_env().core_root).compare_verification(job, contract)
 
 
 class VerifyManager:
@@ -205,7 +169,10 @@ class VerifyManager:
             contract = yaml.safe_load((runs / job["run_id"] / "contract.yaml").read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             contract = {}
-        return {**job, "targets": contract.get("targets") or {}, "comparison": compare(job, contract)}
+        comparison = self._api(self.project_root).compare_verification(
+            job, contract, historical=job.get("stage") == "done" and not job.get("comparison")
+        )
+        return {**job, "targets": contract.get("targets") or {}, "comparison": comparison}
 
     def list(self) -> list[dict[str, Any]]:
         ids = [job["params"].get("legacy_id", job["id"]) for job in self._jobs()]

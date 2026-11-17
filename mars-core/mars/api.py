@@ -17,7 +17,13 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 11  # Versioned experiment memory, bounded read-only queries and comparison checks.
+API_VERSION = 12  # Shared read-only verification assessment.
+
+
+def compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict:
+    from mars.objectives import compare_verification as compare
+
+    return compare(job, contract, historical=historical)
 
 
 def project_readiness(*, project_root=None) -> dict:

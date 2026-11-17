@@ -1,4 +1,5 @@
 """Strong/weak stage entry points on a real toy workspace and a loopback model peer."""
+
 from __future__ import annotations
 
 import json
@@ -65,8 +66,11 @@ def test_weak_mode_rejects_autonomous_hpo_as_an_action(configured_run):
     peer.force_hpo = True
     evolver = Evolver(run)
     with pytest.raises(RuntimeError, match="hpo"):
-        evolver._weak_decision([{"role": "user", "content": "choose a next action"}],
-                               {"refuted_streak": 0}, {"iteration": 1, "evidence": {}})
+        evolver._weak_decision(
+            [{"role": "user", "content": "choose a next action"}],
+            {"refuted_streak": 0},
+            {"iteration": 1, "evidence": {}},
+        )
     assert len(peer.requests) == 3
     assert not (run.kernel.scope.runs / "hpo").exists()
     assert all("不得自主发起寻优" in json.dumps(r, ensure_ascii=False) for r in peer.requests)
@@ -75,8 +79,9 @@ def test_weak_mode_rejects_autonomous_hpo_as_an_action(configured_run):
 def test_weak_continue_expands_only_one_small_change_schema(configured_run):
     run, peer = configured_run
     peer.choice = "continue"
-    decision = Evolver(run)._weak_decision([{"role": "user", "content": "choose next action"}],
-                                         {"refuted_streak": 0}, {"iteration": 1, "evidence": {}})
+    decision = Evolver(run)._weak_decision(
+        [{"role": "user", "content": "choose next action"}], {"refuted_streak": 0}, {"iteration": 1, "evidence": {}}
+    )
     assert decision["verdict"] == "continue" and decision["next_change"]["implementation_spec"]
     assert len(peer.requests) == 3
     assert '"title": "Outline"' in peer.requests[1]["messages"][-1]["content"]
@@ -93,25 +98,40 @@ def test_toy_round_with_gateway_edit_real_evaluation_and_tier_decision(configure
     evolver = Evolver(run)
     route = evolver.new_route({"id": "P00", "proposal": proposal})
     workdir = run.kernel.create_candidate(f"{run.run_dir.name}-P00-i1")
-    tool = {"type": "function", "function": {"name": "write_file", "description": "Write the candidate file",
-            "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
-                           "required": ["path", "content"]}}}
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write the candidate file",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path", "content"],
+            },
+        },
+    }
     with LocalGateway(run.llm, "coder", run.path("step2/P00/i1/codingagent/gateway")) as gateway:
         headers = {"Authorization": "Bearer " + gateway.token}
         messages = [{"role": "user", "content": "Implement quadratic features in model.py"}]
-        result = httpx.post(gateway.endpoint + "/chat/completions", headers=headers,
-                            json={"model": gateway.model, "messages": messages, "tools": [tool]}).json()
+        result = httpx.post(
+            gateway.endpoint + "/chat/completions",
+            headers=headers,
+            json={"model": gateway.model, "messages": messages, "tools": [tool]},
+        ).json()
         message = result["choices"][0]["message"]
         call = message["tool_calls"][0]
         args = json.loads(call["function"]["arguments"])
         assert args["path"] == "model.py"
         (workdir / args["path"]).write_text(args["content"])
         messages += [message, {"role": "tool", "tool_call_id": call["id"], "content": "written"}]
-        final = httpx.post(gateway.endpoint + "/chat/completions", headers=headers,
-                           json={"model": gateway.model, "messages": messages, "tools": [tool]}).json()
+        final = httpx.post(
+            gateway.endpoint + "/chat/completions",
+            headers=headers,
+            json={"model": gateway.model, "messages": messages, "tools": [tool]},
+        ).json()
         assert final["choices"][0]["message"]["content"] == "written"
     assert run.kernel.check_scope(workdir) == []
-    implementation = {"ok": True, "turns": [{"status": "completed", "checks": run.kernel.checks(workdir, "implement")} ]}
+    implementation = {"ok": True, "turns": [{"status": "completed", "checks": run.kernel.checks(workdir, "implement")}]}
     commit = run.kernel.commit(workdir, "Implement quadratic features through the local gateway")
     # Use the normal post-commit recovery entry. The coding binary itself is not invoked here.
     run.save("step2/P00/i1/implementation.json", {"commit": commit, "implementation": implementation})
@@ -157,10 +177,11 @@ def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatc
         view = api.model_profiles(path, save_tiers=True)
         assert view["same_vendor"] is True and view["profiles"]["strong"]["tier"] == "strong"
         assert (tmp_path / ".mars/model_profiles.json").is_file()
-        assert api.API_VERSION == 11 and peer.requests == []
+        assert api.API_VERSION == 12 and peer.requests == []
 
 
 @pytest.mark.parametrize("elapsed,waiting,remaining", [(35, 30, 5), (15, 0, -5), (60, 60, 10), (0, 0, 10)])
 def test_coding_time_budget_excludes_model_waiting(elapsed: float, waiting: float, remaining: float):
     from mars.codingagent import remaining_budget
+
     assert remaining_budget(10, elapsed, waiting) == remaining

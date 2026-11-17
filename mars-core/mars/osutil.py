@@ -3,8 +3,21 @@
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
 import time
+from contextlib import suppress
 from typing import IO, Any
+
+
+def terminate_tree(pid: int, force: bool = False, *, probe: bool = False) -> None:
+    """Terminate a command's own POSIX session or Windows process tree."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(pid, 0 if probe else signal.SIGKILL if force else signal.SIGTERM)
+
 
 if os.name == "nt":
     import msvcrt

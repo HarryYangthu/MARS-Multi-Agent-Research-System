@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import copy
 import json
-import math
 import os
 import re
 from fnmatch import fnmatch
@@ -14,6 +13,7 @@ from pathlib import Path
 from mars import jobs
 from mars.materials import declaration, documents, write
 from mars.project import ExecutionContext, Scope, digest, inspect, resolve_path
+from mars_memory.model import finite
 
 
 def script(text):
@@ -105,10 +105,7 @@ def archived_baselines(ctx, fields):
             selected = ctx.binding['config']['datasets'].get(row['dataset'], {})
             if previous.get('config') != selected.get('config'):
                 continue
-            if all(
-                isinstance(row['metrics'].get(name), (int, float)) and math.isfinite(row['metrics'][name])
-                for name in fields
-            ):
+            if all(finite(row['metrics'].get(name)) for name in fields):
                 result.append(
                     {
                         'ok': True,
@@ -161,14 +158,7 @@ def readiness(root):
                 item = json.loads(file.read_text(encoding='utf-8'))
                 overrides = file.parent.with_name(file.parent.name + '.overrides.json')
                 configured = json.loads(overrides.read_text()) if overrides.is_file() else item.get('overrides', {})
-                if (
-                    item.get('ok')
-                    and not configured
-                    and all(
-                        isinstance(item.get('metrics', {}).get(k), (int, float)) and math.isfinite(item['metrics'][k])
-                        for k in fields
-                    )
-                ):
+                if item.get('ok') and not configured and all(finite(item.get('metrics', {}).get(k)) for k in fields):
                     baseline.append(item)
             except (ValueError, OSError):
                 continue

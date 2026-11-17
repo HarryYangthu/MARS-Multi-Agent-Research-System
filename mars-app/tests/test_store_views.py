@@ -1,4 +1,5 @@
 """Archive routes and image paths use real project folders and the public kernel facade."""
+
 import json
 from pathlib import Path
 
@@ -16,16 +17,28 @@ def put(path, text):
 
 
 def test_declared_dataset_names_and_arbitrary_nested_images(tmp_path):
-    put(tmp_path / '.mars/project.yaml', 'schema_version: 2\ndatasets: [{name: 80M}, {name: set-a}, {name: "任意 名字"}]\n')
+    put(
+        tmp_path / '.mars/project.yaml',
+        'schema_version: 2\ndatasets: [{name: 80M}, {name: set-a}, {name: "任意 名字"}]\n',
+    )
     assert library.overview(tmp_path / 'runs')['datasets'] == ['80M', 'set-a', '任意 名字']
     run = tmp_path / 'runs/run'
     put(run / 'contract.yaml', 'title: run\n')
     names = ['screen/80M/nested/任意 图.svg', 'verify/set-a/anything.jpg', 'screen/set-a/name.png']
     for name in names:
         put(run / 'step2/A/i1/plots' / name, '<svg></svg>' if name.endswith('svg') else 'image inventory fixture')
-    put(run / 'step2/A/i1/record.json', json.dumps({'iteration': 1, 'evidence': {
-        'screen': {'80M': {'metrics': {'score': 2}}, 'set-a': {'metrics': {'score': 3}}},
-        'plots': {name: 'plots/' + name for name in names}}}))
+    put(
+        run / 'step2/A/i1/record.json',
+        json.dumps(
+            {
+                'iteration': 1,
+                'evidence': {
+                    'screen': {'80M': {'metrics': {'score': 2}}, 'set-a': {'metrics': {'score': 3}}},
+                    'plots': {name: 'plots/' + name for name in names},
+                },
+            }
+        ),
+    )
     found = artifacts.routes(run, [])[0]['iterations'][0]
     assert set(found['plots']) == set(names) and set(found['datasets']) == {'80M', 'set-a'}
     for name in names:
@@ -45,6 +58,7 @@ def test_archive_http_routes_are_project_scoped(tmp_path, monkeypatch):
     monkeypatch.setenv('MARS_APP_DATA', str(tmp_path / 'app-data'))
     monkeypatch.setenv('MARS_CORE_ROOT', str(CORE_ROOT))
     from mars_app import main
+
     store = ProjectStore(tmp_path / 'registry', CORE_ROOT)
     store.supports_projects = lambda: True
     roots = [tmp_path / 'a', tmp_path / 'b']
@@ -64,7 +78,7 @@ def test_archive_http_routes_are_project_scoped(tmp_path, monkeypatch):
     assert client.get('/api/archive/candidates').json()[0]['family'] == 'A'
     assert client.get('/api/health').json()['version']
     # This is an API read, including the kernel-owned one-time legacy import; no evaluation executes.
-    assert core.load(CORE_ROOT).API_VERSION == 11
+    assert core.load(CORE_ROOT).API_VERSION == 12
     assert not (roots[1] / 'runs/mars.db').exists()
     name = 'screen/80M/任意 图.svg'
     put(roots[0] / 'runs/old/contract.yaml', 'title: old')
@@ -72,7 +86,9 @@ def test_archive_http_routes_are_project_scoped(tmp_path, monkeypatch):
     response = client.get('/api/runs/old/plots/A/' + name, params={'iteration': 1})
     assert response.status_code == 200 and 'image/svg+xml' in response.headers['content-type']
     api = core.Scoped(core.load(CORE_ROOT), str(roots[0]))
-    eid = api.record_experiment({'ok': True, 'conditions': 'recorded', 'artifact_dir': 'runs/old/evaluations/one'}, source='verify')
+    eid = api.record_experiment(
+        {'ok': True, 'conditions': 'recorded', 'artifact_dir': 'runs/old/evaluations/one'}, source='verify'
+    )
     put(roots[0] / 'runs/old/evaluations/one/data/manifest.json', '{"series": []}')
     assert client.get(f'/api/experiments/{eid}/data/manifest.json').json() == {'series': []}
 
@@ -80,8 +96,14 @@ def test_archive_http_routes_are_project_scoped(tmp_path, monkeypatch):
 def test_project_settings_keep_storage_and_data_version(tmp_path):
     store = ProjectStore(tmp_path / 'registry', tmp_path / 'engine')
     root = tmp_path / 'project'
-    item = store.create(str(root), {'name': 'Project', 'datasets': [{'name': '80M', 'data': 'a', 'version': 'v1'}],
-                                   'storage': {'raw_data_limit_gb': 3}})
+    item = store.create(
+        str(root),
+        {
+            'name': 'Project',
+            'datasets': [{'name': '80M', 'data': 'a', 'version': 'v1'}],
+            'storage': {'raw_data_limit_gb': 3},
+        },
+    )
     assert item['config']['storage']['raw_data_limit_gb'] == 3
     updated = store.update(item['id'], {**item['config'], 'storage': {'raw_data_limit_gb': 0.5}})
     assert updated['config']['storage']['raw_data_limit_gb'] == 0.5

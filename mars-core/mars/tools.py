@@ -342,33 +342,35 @@ class Registry:
         }
         command = fill(spec['command'], values)
         log = output / 'log.txt'
-        # stdout is both the local audit log and the command's final JSON result; no shell quoting is involved.
-        with log.open('w', encoding='utf-8') as stream:
-            process = subprocess.Popen(
+        from mars.activity import run_command, current
+
+        try:
+            process = run_command(
                 command,
                 cwd=self.scope.root,
+                timeout=float(spec.get('timeout_seconds', 3600)),
+                name={'zh': spec['name'], 'en': spec['name']},
+                inputs={'command': command, 'stage': 'tool'},
+                path=current(self.scope.root),
                 env={
-                    **os.environ,
                     'PATH': str(python.parent) + os.pathsep + os.environ.get('PATH', ''),
                     'PYTHONIOENCODING': 'utf-8',
                 },
-                stdout=stream,
-                stderr=subprocess.STDOUT,
             )
-            try:
-                process.wait(timeout=float(spec.get('timeout_seconds', 3600)))
-            except BaseException:
-                process.kill()
-                process.wait()
-                raise
+        except subprocess.TimeoutExpired as error:
+            log.write_text((error.stdout or '') + (error.stderr or ''), encoding='utf-8')
+            raise
+        log.write_text(process.stdout + process.stderr, encoding='utf-8')
         if process.returncode:
-            raise RuntimeError(f'工具 {spec["name"]} 退出码 {process.returncode}：{log}')
+            raise RuntimeError(
+                f'工具 {spec["name"]} 退出码 {process.returncode}：{process.stderr.strip()[-1500:]}。日志：{log}'
+            )
         saved = output / 'result.json'
         self.scope.path(saved.relative_to(self.scope.root).as_posix())
         raw = (
             saved.read_text(encoding='utf-8')
             if saved.is_file()
-            else next((line for line in reversed(log.read_text(encoding='utf-8').splitlines()) if line.strip()), '')
+            else next((line for line in reversed(process.stdout.splitlines()) if line.strip()), '')
         )
         try:
             result = json.loads(raw)

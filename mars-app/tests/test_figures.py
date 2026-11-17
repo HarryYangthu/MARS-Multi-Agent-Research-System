@@ -1,4 +1,5 @@
 """Figure and table HTTP contracts, with a real scoped archive and actual exports."""
+
 import csv
 import io
 import json
@@ -23,9 +24,14 @@ def archive(tmp_path):
     api = core.Scoped(core.load(ROOT / 'mars-core'), str(tmp_path))
     ids = []
     for index in range(3):
-        result = {'ok': True, 'conditions': 'fixed', 'dataset': '=unsafe' if index == 0 else 'set 任意',
-                  'metrics': {'score': index + 1, 'size': 8 - index}, 'seed': index,
-                  'artifact_dir': f'runs/evaluations/{index}'}
+        result = {
+            'ok': True,
+            'conditions': 'fixed',
+            'dataset': '=unsafe' if index == 0 else 'set 任意',
+            'metrics': {'score': index + 1, 'size': 8 - index},
+            'seed': index,
+            'artifact_dir': f'runs/evaluations/{index}',
+        }
         eid = api.record_experiment(result, stage=str(index))
         ids.append(eid)
         folder = tmp_path / result['artifact_dir'] / 'data'
@@ -34,12 +40,19 @@ def archive(tmp_path):
             writer = csv.writer(handle)
             writer.writerow(['step', 'loss'])
             writer.writerows((x, math.sin(x / 4) + index) for x in range(64))
-        (folder / 'manifest.json').write_text(json.dumps({'series': [{'name': 'training', 'kind': 'curve', 'file': 'training.csv', 'x': 'step', 'y': 'loss'}]}))
+        (folder / 'manifest.json').write_text(
+            json.dumps(
+                {'series': [{'name': 'training', 'kind': 'curve', 'file': 'training.csv', 'x': 'step', 'y': 'loss'}]}
+            )
+        )
     app = FastAPI()
+
     @app.exception_handler(ValueError)
     async def invalid(_request, error):
         from fastapi.responses import JSONResponse
+
         return JSONResponse({'detail': str(error)}, status_code=400)
+
     app.include_router(figure_routes.routes(lambda: api))
     return api, ids, TestClient(app)
 
@@ -64,17 +77,22 @@ def test_chart_lifecycle_actual_image_exports_and_correlations(archive):
     assert len([r for r in response.json() if r['exact']]) == 3
     assert client.get('/api/figures/missing').status_code == 404
     assert client.post('/api/figures/prepare', json={'spec': {'type': 'unsupported', 'series': []}}).status_code == 400
-    assert api.API_VERSION == 11
+    assert api.API_VERSION == 12
 
 
 @pytest.mark.parametrize('fmt', ['csv', 'xlsx'])
 def test_derived_column_merge_and_selected_exports(archive, fmt):
     api, ids, client = archive
-    response = client.post('/api/experiments/derived', json={'name': 'extra', 'values': {ids[0]: 2.5}, 'provenance': {'script': 'runs/analysis/calc.py'}})
+    response = client.post(
+        '/api/experiments/derived',
+        json={'name': 'extra', 'values': {ids[0]: 2.5}, 'provenance': {'script': 'runs/analysis/calc.py'}},
+    )
     assert response.json() == {'saved': True}
     row = api.experiment(ids[0])
     assert row['metrics']['score'] == 1 and row['derived']['extra'] == 2.5
-    response = client.post('/api/experiments/export', json={'ids': ids[:1], 'columns': ['id', 'dataset', 'derived.extra'], 'format': fmt})
+    response = client.post(
+        '/api/experiments/export', json={'ids': ids[:1], 'columns': ['id', 'dataset', 'derived.extra'], 'format': fmt}
+    )
     assert response.status_code == 200
     if fmt == 'csv':
         data = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
@@ -90,6 +108,7 @@ def test_main_project_scope_and_local_structure_previews(tmp_path, monkeypatch):
     monkeypatch.setenv('MARS_APP_DATA', str(tmp_path / 'app'))
     monkeypatch.setenv('MARS_CORE_ROOT', str(ROOT / 'mars-core'))
     from mars_app import main
+
     registry = ProjectStore(tmp_path / 'registry', ROOT / 'mars-core')
     registry.supports_projects = lambda: True
     entries = []
@@ -127,12 +146,18 @@ def test_main_project_scope_and_local_structure_previews(tmp_path, monkeypatch):
     assert client.post('/api/figures/prepare', json={'spec': spec}, headers=headers).status_code == 200
     assert client.post('/api/figures', json={'spec': spec}, headers=headers).status_code == 403
     eid = scoped.experiments()[0]['id']
-    assert client.post('/api/experiments/export', json={'ids': [eid], 'columns': ['id'], 'format': 'csv'}, headers=headers).status_code == 200
+    assert (
+        client.post(
+            '/api/experiments/export', json={'ids': [eid], 'columns': ['id'], 'format': 'csv'}, headers=headers
+        ).status_code
+        == 200
+    )
 
 
 def test_batch_submission_through_existing_task_route_finishes_six_cells(tmp_path, monkeypatch):
     sys.path.insert(0, str(ROOT / 'mars-core/tests'))
     from job_helpers import configure, finish, make_toy
+
     root = make_toy(tmp_path / 'toy')
     configure(root, monkeypatch)
     declaration = root / '.mars/project.yaml'
@@ -144,9 +169,21 @@ def test_batch_submission_through_existing_task_route_finishes_six_cells(tmp_pat
     app = FastAPI()
     app.include_router(job_routes.routes(lambda: scoped, tmp_path / 'preferences.json'))
     client = TestClient(app)
-    response = client.post('/api/jobs', json={'kind': 'batch', 'params': {
-        'configs': [{'candidate_dir': base, 'baseline': True, 'overrides': {'learning_rate': value}} for value in [.1, .2]],
-        'datasets': ['clean', 'set-a', 'noisy'], 'seeds': [7], 'steps': 2}})
+    response = client.post(
+        '/api/jobs',
+        json={
+            'kind': 'batch',
+            'params': {
+                'configs': [
+                    {'candidate_dir': base, 'baseline': True, 'overrides': {'learning_rate': value}}
+                    for value in [0.1, 0.2]
+                ],
+                'datasets': ['clean', 'set-a', 'noisy'],
+                'seeds': [7],
+                'steps': 2,
+            },
+        },
+    )
     assert response.status_code == 200
     job = response.json()['id']
     try:
@@ -154,6 +191,8 @@ def test_batch_submission_through_existing_task_route_finishes_six_cells(tmp_pat
         assert state['state'] == 'completed' and not state.get('error')
         rows = scoped.experiments(task_id=job)
         assert len(rows) == 6 and all(row['source'] == 'batch' for row in rows)
-        assert {name for name in state['completed_steps'] if name.startswith('cell/')} == {f'cell/{i}' for i in range(6)}
+        assert {name for name in state['completed_steps'] if name.startswith('cell/')} == {
+            f'cell/{i}' for i in range(6)
+        }
     finally:
         scoped.stop(job, wait_seconds=1)

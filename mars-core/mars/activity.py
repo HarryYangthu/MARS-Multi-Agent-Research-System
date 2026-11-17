@@ -9,7 +9,7 @@ import time
 import uuid
 import subprocess
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 
 from mars import jobs
 from mars.project import RUN_ID, Scope
@@ -432,18 +432,21 @@ def events(root, object_id, since=0):
     return [{'index': index, **row} for index, row in records(path) if index >= since]
 
 
-def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None):
+def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=None):
     """Persist complete stdout/stderr and publish a throttled tail while a process runs."""
     match = re.search(r'-([A-Za-z]+\d+)-i(\d+)$', str(cwd))
     stage = inputs.get('stage') or ('checks' if name.get('zh', '').startswith('检查 ') else 'command')
-    with action(
-        path,
-        name,
-        inputs=inputs,
-        tag='step2.' + stage,
-        family=inputs.get('route') or (match[1] if match else None),
-        iteration=inputs.get('iteration') or (int(match[2]) if match else None),
-    ) as item:
+    with (
+        action(
+            path,
+            name,
+            inputs=inputs,
+            tag='step2.' + stage,
+            family=inputs.get('route') or (match[1] if match else None),
+            iteration=inputs.get('iteration') or (int(match[2]) if match else None),
+        ) as item,
+        ExitStack() as process_scope,
+    ):
         output, errors = [], []
         child = subprocess.Popen(
             argv,
@@ -454,7 +457,8 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None):
             text=True,
             encoding='utf-8',
             errors='replace',
-            env={**os.environ, 'PYTHONUNBUFFERED': '1'},
+            env={**os.environ, **(env or {}), 'PYTHONUNBUFFERED': '1'},
+            **jobs.process_options(),
         )
 
         def drain(stream, target):
@@ -467,12 +471,15 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None):
         ]
         for thread in threads:
             thread.start()
+        failure = None
+        deadline = time.monotonic() + timeout
         try:
+            process_scope.enter_context(jobs.command_group(child.pid))
             if input is not None:
                 child.stdin.write(input)
                 child.stdin.close()
             while child.poll() is None:
-                if time.time() - item.started > timeout:
+                if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(argv, timeout)
                 if jobs.cancelled.is_set():
                     raise jobs.Stopped()
@@ -491,12 +498,18 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None):
                     child.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
                     pass
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            if child.poll() is None:
-                child.kill()
+            from mars.osutil import terminate_tree
+
+            terminate_tree(child.pid, force=True)
             child.wait()
             for thread in threads:
                 thread.join(timeout=2)
+            if isinstance(failure, subprocess.TimeoutExpired):
+                failure.output, failure.stderr = ''.join(output), ''.join(errors)
         result = subprocess.CompletedProcess(argv, child.returncode, ''.join(output), ''.join(errors))
         item.finish(
             {'stdout': result.stdout, 'stderr': result.stderr, 'returncode': result.returncode},

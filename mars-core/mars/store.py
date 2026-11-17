@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import json
-import math
 import sqlite3
 import time
 import uuid
@@ -15,6 +14,7 @@ import yaml
 
 from mars import osutil
 from mars.project import Scope, digest
+from mars_memory.model import finite
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS experiments (
@@ -185,6 +185,11 @@ class Store:
     ) -> str:
         if source not in {'research', 'verify', 'batch', 'hpo', 'import'}:
             raise ValueError('无效的实验来源')
+        metrics = result.get('metrics') or {}
+        if not isinstance(metrics, dict) or any(
+            not finite(value) and not isinstance(value, dict) for value in metrics.values()
+        ):
+            raise ValueError('实验指标必须是有限实数或结构化估算')
         row = self._experiment(result, source, task_id, candidate_id, stage, id)
         with self.connection() as db:
             self._insert(db, 'experiments', row)
@@ -467,7 +472,7 @@ def import_results(project_root: str | Path, path: Path, mapping: dict[str, str]
             if value is None or value == '':
                 continue
             number = float(value)
-            if not math.isfinite(number):
+            if isinstance(value, bool) or not finite(number):
                 raise ValueError(f'指标 {column} 必须是有限数值')
             metrics[metric] = number
         if not metrics:

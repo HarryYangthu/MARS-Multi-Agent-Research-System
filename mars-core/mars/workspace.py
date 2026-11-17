@@ -22,6 +22,7 @@ from typing import Any, Iterator
 from mars import osutil
 from mars.jobs import atomic_json
 from mars.project import ROOT, ExecutionContext, fill, project_id
+from mars_memory.model import finite
 
 GIT_ID = ["-c", "user.name=MARS", "-c", "user.email=mars@localhost"]
 
@@ -63,6 +64,16 @@ def last_json(text: str) -> dict[str, Any] | None:
         if isinstance(value, dict):
             return value
     return None
+
+
+def command_result(completed: subprocess.CompletedProcess, label: str) -> dict[str, Any]:
+    """Only a successful process may provide protocol evidence through stdout."""
+    if completed.returncode:
+        return {"ok": False, "error": f"{label} 退出码 {completed.returncode}：{completed.stderr.strip()[-1500:]}"}
+    return last_json(completed.stdout) or {
+        "ok": False,
+        "error": f"{label} 没有输出 JSON：{completed.stderr.strip()[-1500:]}",
+    }
 
 
 def worse_by(metric: dict[str, Any], candidate: float, baseline: float) -> float:
@@ -330,10 +341,7 @@ class Workspace:
             )
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             return {"ok": False, "error": f"{kind}.{name} 无法执行：{type(error).__name__}: {error}"[:1500]}
-        value = last_json(result.stdout)
-        if value is None:
-            return {"ok": False, "error": f"{kind}.{name} 没有输出 JSON：{result.stderr.strip()[-1500:]}"}
-        return value
+        return command_result(result, f"{kind}.{name}")
 
     def checks(self, workdir: Path, when: str) -> dict[str, dict[str, Any]]:
         """Run project checks declared for implementation or measurement."""
@@ -432,17 +440,22 @@ class Workspace:
         if (remote["name"], path) in self._verified_remote:
             return
         local = Path(self.cfg["datasets"][dataset]["data"])
-        if local.is_dir():  # directories: content was fingerprinted locally; the remote copy is trusted by path
-            self._verified_remote.add((remote["name"], path))
-            return
-        command = "sha256sum -- " + shlex.quote(path)
-        measured = subprocess.run(
-            [*self._ssh(remote), "bash", "-lc", shlex.quote(command)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=120,
-        )
+        if local.is_dir():
+            from mars.project import fingerprint_program
+
+            command = shlex.join(["python3", "-c", fingerprint_program(), path])
+        else:
+            command = "sha256sum -- " + shlex.quote(path)
+        try:
+            measured = subprocess.run(
+                [*self._ssh(remote), "bash", "-lc", shlex.quote(command)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError(f"无法核验远程数据，未启动评测：{error}") from error
         remote_hash = measured.stdout.split()[0] if measured.returncode == 0 and measured.stdout.strip() else None
         if not remote_hash or not re.fullmatch(r"[a-f0-9]{64}", remote_hash):
             raise ValueError("无法核验远程数据哈希，未启动评测；请检查连接和 remote.data_path")
@@ -454,6 +467,7 @@ class Workspace:
         tail = output.relative_to(self.workspace).parts  # absolute run_dir changes when the folder moves
         return (
             result.get("ok") is True
+            and finite((result.get("metrics") or {}).get(self.metrics["primary"]))
             and result.get("cache_identity") == identity
             and result.get("project_id") == project_id(self.scope)
             and result.get("binding_id") == self.context.binding["id"]
@@ -469,12 +483,16 @@ class Workspace:
             if result.get("ok") and self._cache_matches(result, output, cache_identity):
                 return {
                     **result,
+                    **self._summarize(job, commit, output, result),
                     "run_dir": str(output),
                     "project_root": str(self.scope.root),
                 }  # the folder may have moved
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
         elif output.exists():  # left by an interrupted or failed attempt: the command starts from an empty place
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
+        legacy = self._legacy_cached(job, commit, overrides)
+        if legacy is not None:
+            return {**legacy, "cache_identity": cache_identity, "project_root": str(self.scope.root)}
         remote = self.cfg["remote"]
         if remote.get("enabled"):
             self.verify_remote_data(job.dataset)
@@ -508,14 +526,9 @@ class Workspace:
                         detail = getattr(error, "stderr", "") or ""
                         completed = subprocess.CompletedProcess(
                             [],
-                            1,
-                            stdout=json.dumps(
-                                {
-                                    "ok": False,
-                                    "error": f"远程执行失败：{type(error).__name__}: {error} {str(detail)[-300:]}",
-                                }
-                            ),
-                            stderr="",
+                            getattr(error, "returncode", 1),
+                            stdout="",
+                            stderr=f"远程执行失败：{type(error).__name__}: {error} {str(detail)[-1500:]}",
                         )
             else:
                 argv = fill(
@@ -559,11 +572,8 @@ class Workspace:
                             'en': f"{en} {dataset} · {job.steps or 'full'} steps · seed {job.seed}",
                         },
                     )
-            raw = last_json(completed.stdout) or {
-                "ok": False,
-                "error": f"评测命令没有输出 JSON：{completed.stderr.strip()[-1500:]}",
-            }
-            if self.cfg['evaluate'].get('sandbox') and 'sandbox-exec:' in completed.stderr:
+            raw = command_result(completed, "评测命令")
+            if completed.returncode and self.cfg['evaluate'].get('sandbox') and 'sandbox-exec:' in completed.stderr:
                 raw = {
                     'ok': False,
                     'error': '系统沙箱无法启动评测，请在支持沙箱的本机环境重试：' + completed.stderr.strip()[-1000:],
@@ -582,14 +592,59 @@ class Workspace:
             overrides=overrides,
             elapsed_seconds=round(time.monotonic() - started, 6),
         )
+        identity = self.evaluation_identity(job, commit, overrides)
+        if "config_sha256" in identity:
+            result["config_sha256"] = identity["config_sha256"]
         if result["ok"]:
             self.context.validate()
             after = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")
-            if after != commit or git(job.workdir, "status", "--porcelain"):
-                raise ValueError("评测期间源码发生变化，未缓存此次结果")
+            if after != commit or git(job.workdir, "status", "--porcelain") or digest(identity) != cache_identity:
+                raise ValueError("评测期间源码或配置发生变化，未缓存此次结果")
             output.mkdir(parents=True, exist_ok=True)
             atomic_json(cached, result)
         return result
+
+    def _legacy_cached(self, job: EvalJob, commit: str, overrides: dict) -> dict | None:
+        """Read the pre-checksum cache in place only when configuration predates that result."""
+        identity = self.evaluation_identity(job, commit, overrides)
+        checksum = identity.pop("config_sha256", None)
+        if checksum is None:
+            return None
+        key = digest(identity)
+        output = (
+            self.evals / f"{'baseline' if job.baseline else 'cand'}-{key}" / f"d{job.dataset}-n{job.steps}-s{job.seed}"
+        )
+        if not output.resolve().is_relative_to(self.workspace.resolve()):
+            return None
+        cached = output / "mars_result.json"
+        config = Path(self.cfg["datasets"][job.dataset]["config"])
+        from mars_memory.capture import config_checksum
+
+        try:
+            if config.stat().st_mtime_ns > cached.stat().st_mtime_ns:
+                return None
+            result = json.loads(cached.read_text(encoding="utf-8"))
+            if not isinstance(result, dict):
+                return None
+            if not self._cache_matches(result, output, key) or config_checksum(config) != checksum:
+                return None
+            if config.stat().st_mtime_ns > cached.stat().st_mtime_ns:
+                return None
+            if any(
+                result.get(name) != identity[name]
+                for name in ("commit", "dataset", "steps", "seed", "baseline", "overrides")
+            ):
+                return None
+        except (OSError, ValueError, TypeError):
+            return None
+        return {
+            **result,
+            **self._summarize(job, commit, output, result),
+            "run_dir": str(output),
+            "config_sha256": checksum,
+            "cache_reused_from": str(output),
+            "legacy_cache_identity": key,
+        }
 
     def _summarize(self, job: EvalJob, commit: str, output: Path, raw: dict[str, Any]) -> dict[str, Any]:
         from mars.data import images
@@ -611,13 +666,13 @@ class Workspace:
                 "completed_steps": raw.get("completed_steps"),
             }
         metrics = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else {}
-        missing = [name for name in self.metrics["fields"] if not isinstance(metrics.get(name), (int, float))]
+        missing = [name for name in self.metrics["fields"] if not finite(metrics.get(name))]
         if self.metrics["primary"] in missing:
-            return {**base, "ok": False, "error": f"评测输出缺少主指标 {self.metrics['primary']}"}
+            return {**base, "ok": False, "error": f"评测主指标 {self.metrics['primary']} 必须是有限实数"}
         return {
             **base,
             "ok": True,
-            "metrics": metrics,
+            "metrics": {name: value for name, value in metrics.items() if finite(value)},
             "missing_metrics": missing,
             "number_nature": raw.get("number_nature") or {},
             "curve": raw.get("curve") if isinstance(raw.get("curve"), list) else [],

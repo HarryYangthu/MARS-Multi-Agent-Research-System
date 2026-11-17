@@ -89,6 +89,13 @@ def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
     ]
     if failures:
         raise RuntimeError("; ".join(failures)[:2000])
+    import yaml
+
+    contract = (
+        yaml.safe_load((api._run_path(params["run_id"], project) / "contract.yaml").read_text(encoding="utf-8")) or {}
+    )
+    result["comparison"] = jobs.step("compare", lambda: api.compare_verification({**params, **result}, contract))
+    result["result_level"] = (result["comparison"]["assessment"] or {}).get("level")
     return result
 
 
@@ -339,7 +346,33 @@ def evaluate(request_file: str) -> None:
         lease.truncate(0)
         lease.write(str(os.getpid()))
         lease.flush()
-        jobs.step(request["step"], lambda: api.evaluate(project_root=request["project_root"], **request["params"]))
+
+        def measure():
+            workspace = request.get("workspace")
+            if workspace:
+                from mars.project import ExecutionContext, Scope
+                from mars.workspace import Workspace, EvalJob
+
+                context = ExecutionContext.restore(
+                    Scope(Path(request["project_root"])),
+                    Path(workspace["binding"]),
+                    environment=workspace["environment"],
+                    validate=True,
+                )
+                kernel = Workspace(context)
+                width = int(kernel.cfg["evaluate"]["max_parallel"])
+                if kernel.environment == "remote":
+                    width = min(width, int(kernel.cfg["remote"].get("max_parallel") or 1))
+                with jobs.evaluation_slot(kernel.scope.root, width):
+                    return kernel.evaluate(
+                        EvalJob(**{**workspace["job"], "workdir": Path(workspace["job"]["workdir"])})
+                    )
+            return api.evaluate(project_root=request["project_root"], **request["params"])
+
+        if request.get("workspace"):
+            jobs.atomic_json(request_path.with_suffix(".result.json"), measure())
+        else:
+            jobs.step(request["step"], measure)
 
 
 if __name__ == "__main__":

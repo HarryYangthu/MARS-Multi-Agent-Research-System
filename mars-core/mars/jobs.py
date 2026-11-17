@@ -330,25 +330,37 @@ def list(*, project_root: str | Path | None = None) -> builtins.list[dict[str, A
 
 
 def _terminate(pid: int, force: bool = False, *, probe: bool = False) -> None:
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
-    else:
-        try:
-            os.killpg(pid, 0 if probe else signal.SIGKILL if force else signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    osutil.terminate_tree(pid, force=force, probe=probe)
 
 
 def _evaluation_groups(path):
     groups = set()
-    for file in (path / 'evaluations').glob('*.lock') if os.name != 'nt' else []:
+    leases = [*(path / 'evaluations').glob('*.lock'), *(path / 'commands').glob('*.lock')]
+    for file in leases if os.name != 'nt' else []:
         with file.open('a+') as lease:
             try:
                 osutil.lock(lease)
             except BlockingIOError:
                 with suppress(ValueError, ProcessLookupError, PermissionError):
-                    groups.add(os.getpgid(int(file.read_text())))
+                    pid = int(file.read_text())
+                    groups.add(pid if file.parent.name == 'commands' else os.getpgid(pid))
     return groups
+
+
+@contextmanager
+def command_group(pid: int):
+    """Keep a command session discoverable by stop without changing evaluation recovery."""
+    path = current_directory()
+    if path is None or os.name == "nt":
+        yield
+        return
+    folder = path / "commands"
+    folder.mkdir(exist_ok=True)
+    with (folder / f"{pid}.lock").open("w+", encoding="utf-8") as lease:
+        osutil.lock(lease)
+        lease.write(str(pid))
+        lease.flush()
+        yield
 
 
 def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: float = 5) -> bool:
@@ -605,17 +617,22 @@ def archive_evaluation(stage: str, result: dict[str, Any], params: dict[str, Any
     return saved
 
 
-def evaluate_step(name: str, params: dict[str, Any], project_root: str) -> dict[str, Any]:
+def evaluate_step(
+    name: str, params: dict[str, Any], project_root: str, *, workspace: dict | None = None
+) -> dict[str, Any]:
     """An evaluation child commits its cache and step output even if the task worker is killed."""
     path = current_directory()
-    params = {**params, **evaluation_labels(params.get("stage") or name)}
+    if workspace is None:
+        params = {**params, **evaluation_labels(params.get("stage") or name)}
     requests = path / "evaluations"
     requests.mkdir(exist_ok=True)
     request = requests / (hashlib.sha256(name.encode()).hexdigest() + ".json")
-    atomic_json(request, {"step": name, "params": params, "project_root": project_root})
+    atomic_json(request, {"step": name, "params": params, "project_root": project_root, "workspace": workspace})
     subprocess.run(
-        [sys.executable, "-m", "mars.worker", "--evaluate", str(request)], stdin=subprocess.DEVNULL, check=True
+        [sys.executable, "-m", "mars.worker", "--evaluate", str(request)],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        **process_options(),
     )
-    return json.loads(
-        (path / "steps" / (hashlib.sha256(name.encode()).hexdigest() + ".json")).read_text(encoding="utf-8")
-    )
+    output = request.with_suffix(".result.json") if workspace else path / "steps" / request.name
+    return json.loads(output.read_text(encoding="utf-8"))

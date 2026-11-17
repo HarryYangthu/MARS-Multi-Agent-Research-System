@@ -12,6 +12,7 @@ CORE_ROOT = Path(__file__).resolve().parents[2] / 'mars-core'
 
 def test_skill_http_listing_toggle_persistence_and_project_scope(tmp_path, monkeypatch):
     from mars_app import main
+
     store = ProjectStore(tmp_path / 'registry', CORE_ROOT)
     store.supports_projects = lambda: True
     projects = []
@@ -19,7 +20,9 @@ def test_skill_http_listing_toggle_persistence_and_project_scope(tmp_path, monke
         root = tmp_path / name
         (root / '.mars/skills/process').mkdir(parents=True)
         (root / '.mars/project.yaml').write_text('schema_version: 2\nname: ' + name)
-        (root / '.mars/skills/process/SKILL.md').write_text('---\nname: process\ndescription: Validate measured results\n---\nUse the saved experiment files.')
+        (root / '.mars/skills/process/SKILL.md').write_text(
+            '---\nname: process\ndescription: Validate measured results\n---\nUse the saved experiment files.'
+        )
         store.register(root)
         projects.append(next(item for item in store.list() if item['path'] == str(root)))
     monkeypatch.setattr(main, 'project_store', store)
@@ -34,16 +37,19 @@ def test_skill_http_listing_toggle_persistence_and_project_scope(tmp_path, monke
     assert client.get('/api/skills', headers={'x-mars-project': projects[1]['id']}).json()[0]['enabled']
     assert client.put('/api/skills', headers=header, json={'name': 'missing', 'enabled': True}).status_code == 400
     assert client.put('/api/skills', headers=header, json={'name': 'process', 'enabled': 'yes'}).status_code == 422
-    assert core.load(CORE_ROOT).API_VERSION == 11
+    assert core.load(CORE_ROOT).API_VERSION == 12
 
 
 def test_project_settings_keep_tool_and_mcp_declarations(tmp_path):
     import yaml
+
     store = ProjectStore(tmp_path / 'registry', tmp_path / 'core')
     root = tmp_path / 'project'
     (root / '.mars').mkdir(parents=True)
-    extensions = {'tools': [{'name': 'sample', 'description': 'Sample tool', 'command': ['python']}],
-                  'mcp_servers': {'local': {'command': ['python'], 'env': {'KEY': 'LOCAL_KEY_ENV'}}}}
+    extensions = {
+        'tools': [{'name': 'sample', 'description': 'Sample tool', 'command': ['python']}],
+        'mcp_servers': {'local': {'command': ['python'], 'env': {'KEY': 'LOCAL_KEY_ENV'}}},
+    }
     (root / '.mars/project.yaml').write_text(yaml.safe_dump({'schema_version': 2, 'name': 'Project', **extensions}))
     store.register(root)
     project = store.list()[0]
@@ -52,9 +58,13 @@ def test_project_settings_keep_tool_and_mcp_declarations(tmp_path):
 
 
 def test_coder_agent_field_survives_model_form_and_validates_values(tmp_path):
-    cfg = {'providers': {'p': {'api_base': 'https://example.org/v1', 'api_key_env': 'LOCAL_KEY'}},
-           'roles': {name: {'provider': 'p', 'model': 'model', 'max_tokens': 100, 'timeout': 1}
-                     for name in ('strong', 'fast', 'coder')}}
+    cfg = {
+        'providers': {'p': {'api_base': 'https://example.org/v1', 'api_key_env': 'LOCAL_KEY'}},
+        'roles': {
+            name: {'provider': 'p', 'model': 'model', 'max_tokens': 100, 'timeout': 1}
+            for name in ('strong', 'fast', 'coder')
+        },
+    }
     cfg['roles']['coder']['agent'] = 'zcode'
     assert models_config.merge(cfg, cfg)['roles']['coder']['agent'] == 'zcode'
     assert not models_config.validate(cfg)
@@ -67,12 +77,27 @@ def test_coder_agent_field_survives_model_form_and_validates_values(tmp_path):
 def test_web_catalog_and_run_share_the_public_tool_job(tmp_path, monkeypatch):
     import yaml
     from mars_app import main
+
     root = tmp_path / 'tool project'
     (root / '.mars/pack').mkdir(parents=True)
     (root / '.mars/pack/tool.py').write_text('import json\nprint(json.dumps({"value": 7}))\n')
-    (root / '.mars/project.yaml').write_text(yaml.safe_dump({'schema_version': 2, 'name': 'Tools', 'tools': [{
-        'name': 'sample', 'description': 'Produce one local value.', 'command': ['{python}', '{pack}/tool.py'],
-        'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False}, 'consumes_compute': False}]}))
+    (root / '.mars/project.yaml').write_text(
+        yaml.safe_dump(
+            {
+                'schema_version': 2,
+                'name': 'Tools',
+                'tools': [
+                    {
+                        'name': 'sample',
+                        'description': 'Produce one local value.',
+                        'command': ['{python}', '{pack}/tool.py'],
+                        'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+                        'consumes_compute': False,
+                    }
+                ],
+            }
+        )
+    )
     store = ProjectStore(tmp_path / 'registry', CORE_ROOT)
     store.supports_projects = lambda: True
     store.register(root)

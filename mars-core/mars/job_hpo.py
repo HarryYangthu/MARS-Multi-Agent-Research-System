@@ -11,6 +11,7 @@ import optuna
 from optuna.trial import TrialState
 
 from mars import jobs
+from mars_memory.model import finite
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -84,7 +85,7 @@ def view(path: Path, spec: dict[str, Any], ready: bool = True) -> dict[str, Any]
         },
         "reference": reference,
         "best": best,
-        "best_gain": round((best["value"] - reference["value"]) * (1 if maximize else -1), 6)
+        "best_gain": (best["value"] - reference["value"]) * (1 if maximize else -1)
         if best and reference and reference.get("value") is not None
         else None,
         "trials": trials,
@@ -126,7 +127,11 @@ def run(spec: dict[str, Any], project: str) -> dict[str, Any]:
 
     def aggregate(results: dict[str, Any]) -> float | None:
         values = [(result.get("metrics") or {}).get(spec["metric"]) for result in results.values() if result.get("ok")]
-        return round(statistics.mean(values), 4) if len(values) == len(spec["datasets"]) else None
+        if len(values) != len(spec["datasets"]):
+            return None
+        if not all(finite(value) for value in values):
+            raise ValueError(f"主指标 {spec['metric']} 必须是有限实数")
+        return statistics.mean(values)
 
     def archive(stage: str, dataset: str, result: dict[str, Any]) -> dict[str, Any]:
         return jobs.archive_evaluation(

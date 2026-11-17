@@ -125,7 +125,7 @@ def normalize_spec(
 
 def aggregate(values: list[float]) -> float:
     """Objective of a trial: mean of the project's primary metric over the chosen datasets (direction from the spec)."""
-    return round(statistics.mean(values), 4)
+    return statistics.mean(values)
 
 
 class HpoManager:

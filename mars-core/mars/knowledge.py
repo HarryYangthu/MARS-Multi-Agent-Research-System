@@ -113,7 +113,7 @@ class KnowledgeBase:
             if score > 0:
                 scored.append((score, chunk))
         scored.sort(key=lambda item: -item[0])
-        return [{**chunk, "score": round(score, 2)} for score, chunk in scored[:k]]
+        return [{**chunk, "score": score} for score, chunk in scored[:k]]
 
     def search_many(self, queries: list[str], k: int = 4, limit: int = 16) -> list[dict[str, Any]]:
         seen, found = set(), []

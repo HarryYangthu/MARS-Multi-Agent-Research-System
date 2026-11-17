@@ -858,7 +858,7 @@ def rank(run, round_, revised, judgements):
             {
                 "id": pid,
                 "title": item["proposal"]["title"],
-                "score": round(sum(values) / len(values), 2),
+                "score": sum(values) / len(values),
                 "judge_scores": values,
                 "precheck": item["precheck"],
                 'ranking_status': 'reviewed' if scores.get(pid) else 'default_order',

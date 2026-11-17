@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect as source_inspect
 import json
 import os
 import re
@@ -78,6 +79,22 @@ def fingerprint(path: Path) -> str:
         if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) == signature:
             return result
     raise ValueError(f"文件持续变化，请等待写入完成后重试：{path}")
+
+
+def fingerprint_program() -> str:
+    """Ship the identical canonical fingerprint algorithm to a remote Python interpreter."""
+    return "\n".join(
+        [
+            "from __future__ import annotations",
+            "import hashlib, json, sys, time",
+            "from functools import lru_cache",
+            "from pathlib import Path",
+            source_inspect.getsource(digest),
+            source_inspect.getsource(_hash_file),
+            source_inspect.getsource(fingerprint),
+            "print(fingerprint(Path(sys.argv[1])))",
+        ]
+    )
 
 
 def read_stable(path: Path, *, errors='strict') -> str:

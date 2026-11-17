@@ -469,7 +469,7 @@ export interface VerifyDetail extends VerifySummary {
   results: Record<string, { baseline?: VerifyEval; candidate?: VerifyEval }>;
   targets: { gates?: { metric: string; max_worse?: number }[]; checks?: Omit<CheckGate, 'values' | 'ok'>[] };
   metrics?: MetricsDecl;
-  comparison: { metrics: MetricsDecl; datasets: Record<string, VerifyComparisonRow>; check_gates: CheckGates | Record<string, never>; all_ok: boolean; full_budget: boolean };
+  comparison: { metrics: MetricsDecl; datasets: Record<string, VerifyComparisonRow>; check_gates: CheckGates | Record<string, never>; all_ok: boolean | null; full_budget: boolean; error?: string | null };
 }
 
 export interface VerifyMeta {

@@ -155,7 +155,7 @@ def assemble(
                         "precision": precision,
                         "tokens": cost,
                         "source": e.source,
-                        "score": round(scores.get(e.id, 0) * e.strength * e.recency, 6),
+                        "score": scores.get(e.id, 0) * e.strength * e.recency,
                     }
                 )
                 text.append(rendered)

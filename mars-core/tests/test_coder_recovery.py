@@ -1,4 +1,5 @@
 """Synthetic incidents only: real temporary Git worktrees and loopback HTTP transports."""
+
 import asyncio
 import json
 from pathlib import Path
@@ -28,9 +29,20 @@ class ErrorPeer(Upstream):
     def respond(self, handler, body):
         if self.delayed:
             import time
+
             time.sleep(1.15)
-        self.reply(handler, 200, ('data: ' + json.dumps({'error': {'status': self.status,
-            'message': 'synthetic upstream cause', 'code': 'invalid_request'}}) + '\n\n').encode(), 'text/event-stream')
+        self.reply(
+            handler,
+            200,
+            (
+                'data: '
+                + json.dumps(
+                    {'error': {'status': self.status, 'message': 'synthetic upstream cause', 'code': 'invalid_request'}}
+                )
+                + '\n\n'
+            ).encode(),
+            'text/event-stream',
+        )
 
 
 @pytest.mark.parametrize('delayed', [False, True])
@@ -38,14 +50,21 @@ def test_gateway_preserves_stream_error_http_status_reason_and_activity(tmp_path
     monkeypatch.setenv('MARS_LOOPBACK_TEST_KEY', 'fixture-key')
     with ErrorPeer() as peer:
         peer.delayed = delayed
-        llm = LLM(peer.config(tmp_path / 'models.yaml', stream=True), tmp_path / 'runs/test/llm_calls.jsonl',
-                  profiles_path=tmp_path / 'profiles.json')
+        llm = LLM(
+            peer.config(tmp_path / 'models.yaml', stream=True),
+            tmp_path / 'runs/test/llm_calls.jsonl',
+            profiles_path=tmp_path / 'profiles.json',
+        )
         run, _ = coding_run
         llm.event_callback = run.llm.event_callback
         llm.roles['coder'].update(timeout=10, idle_timeout=5)
         with LocalGateway(llm, 'coder', tmp_path / 'gateway') as gateway:
-            response = httpx.post(gateway.endpoint + '/chat/completions', headers={'Authorization': 'Bearer ' + gateway.token},
-                json={'stream': True, 'messages': [{'role': 'user', 'content': 'synthetic request'}]}, timeout=5)
+            response = httpx.post(
+                gateway.endpoint + '/chat/completions',
+                headers={'Authorization': 'Bearer ' + gateway.token},
+                json={'stream': True, 'messages': [{'role': 'user', 'content': 'synthetic request'}]},
+                timeout=5,
+            )
             if delayed:
                 assert response.status_code == 200
                 with pytest.raises(UpstreamHTTPError, match='synthetic upstream cause') as caught:
@@ -69,15 +88,24 @@ def test_gateway_preserves_stream_error_http_status_reason_and_activity(tmp_path
 def test_coding_turn_reads_gateway_cause_without_marking_recovered_turn_failed(coding_run, monkeypatch, status):
     from mars.coder import open_agent
     from mars.codingagent import CodingAgentResult, PermissionPolicy
+
     run, _ = coding_run
     worktree = run.kernel.create_candidate('error-detail')
     runtime = run.path('error-detail')
     with LocalGateway(run.llm, 'coder', runtime / 'gateway') as gateway:
-        agent = open_agent(worktree=worktree, runtime=runtime, gateway=gateway,
-                           policy=PermissionPolicy([worktree], []), context_window=128000, paused_seconds=lambda: 0)
+        agent = open_agent(
+            worktree=worktree,
+            runtime=runtime,
+            gateway=gateway,
+            policy=PermissionPolicy([worktree], []),
+            context_window=128000,
+            paused_seconds=lambda: 0,
+        )
+
         async def send(*a, **kw):
             gateway.errors.append({'status': 503, 'message': 'synthetic upstream cause', 'retryable': True})
-            return CodingAgentResult(status, .2, error='' if status == 'completed' else 'Model request failed')
+            return CodingAgentResult(status, 0.2, error='' if status == 'completed' else 'Model request failed')
+
         monkeypatch.setattr(agent.session, 'send', send)
         result = asyncio.run(agent.run_turn(worktree, 'synthetic work', ['model.py'], 1))
         assert result.status == status
@@ -109,15 +137,20 @@ def test_business_error_code_is_not_an_http_status_or_a_protocol_fallback():
 
 def agent_sequence(monkeypatch, actions):
     seen, closed = [], []
+
     class Agent:
         denials = []
+
         async def start(self):
             pass
+
         async def run_turn(self, worktree, message, *args, **kwargs):
             seen.append((worktree, message, (worktree / 'model.py').read_text()))
             return actions[len(seen) - 1](worktree)
+
         async def close(self):
             closed.append(True)
+
     monkeypatch.setattr('mars.step2.open_agent', lambda *a, **kw: Agent())
     return seen, closed
 
@@ -133,7 +166,7 @@ def test_no_work_failures_wait_and_recover_without_consuming_route(coding_run, m
     waits, states = [], []
     monkeypatch.setattr(run.llm, '_sleep', waits.append)
     run.llm.state_callback = lambda state, details: states.append(state)
-    actions = [lambda w: TurnResult(status, [], '', {}, '', .2, 'HTTP 503 synthetic coding outage')] * 4 + [success]
+    actions = [lambda w: TurnResult(status, [], '', {}, '', 0.2, 'HTTP 503 synthetic coding outage')] * 4 + [success]
     seen, closed = agent_sequence(monkeypatch, actions)
     result = Evolver(run).implement_once('quadratic feature')
     assert result['ok'] and len(seen) == len(closed) == 5
@@ -146,10 +179,20 @@ def test_no_work_failures_wait_and_recover_without_consuming_route(coding_run, m
 def test_context_failure_restarts_with_worktree_and_progress(coding_run, monkeypatch):
     run, _ = coding_run
     monkeypatch.setattr(run.llm, '_sleep', lambda s: None)
+
     def failed(worktree):
         (worktree / 'model.py').write_text('# partial implementation\ndef features(x): return [1.0, x]\n')
-        return TurnResult('failed', ['model.py'], 'prepared feature routine', {}, '', 610,
-                          'HTTP 413 context_length_exceeded', ['Edit'])
+        return TurnResult(
+            'failed',
+            ['model.py'],
+            'prepared feature routine',
+            {},
+            '',
+            610,
+            'HTTP 413 context_length_exceeded',
+            ['Edit'],
+        )
+
     seen, closed = agent_sequence(monkeypatch, [failed, success])
     result = Evolver(run).implement_once('quadratic feature')
     assert result['ok'] and len(closed) == 2 and seen[0][0] == seen[1][0]
@@ -162,16 +205,20 @@ def test_fast_transport_failure_after_read_still_waits_instead_of_spending_route
     run, _ = coding_run
     waits = []
     monkeypatch.setattr(run.llm, '_sleep', waits.append)
-    seen, _ = agent_sequence(monkeypatch, [lambda w: TurnResult('failed', [], '', {}, '', .5, 'connection reset', ['Read'])] * 4 + [success])
+    seen, _ = agent_sequence(
+        monkeypatch, [lambda w: TurnResult('failed', [], '', {}, '', 0.5, 'connection reset', ['Read'])] * 4 + [success]
+    )
     assert Evolver(run).implement_once('quadratic feature')['ok'] and len(seen) == 5
     assert [w for w in waits if w] == [2, 4, 300, 300]
 
 
 def test_cancellation_during_fast_failure_propagates_without_route_result(coding_run, monkeypatch):
     run, _ = coding_run
+
     def cancelled(worktree):
         run.llm.cancel()
-        return TurnResult('failed', [], '', {}, '', .2, 'model call stopped')
+        return TurnResult('failed', [], '', {}, '', 0.2, 'model call stopped')
+
     seen, closed = agent_sequence(monkeypatch, [cancelled])
     with pytest.raises(ModelStopped):
         Evolver(run).implement_once('quadratic feature')
@@ -181,14 +228,30 @@ def test_cancellation_during_fast_failure_propagates_without_route_result(coding
 def test_exhausted_worked_sessions_count_one_failure_and_later_resume_keeps_changes(coding_run, monkeypatch):
     run, _ = coding_run
     monkeypatch.setattr(run.llm, '_sleep', lambda s: None)
+
     def failed(worktree):
         (worktree / 'model.py').write_text('# preserved partial work\ndef features(x): return [1.0,x]\n')
-        return TurnResult('failed', ['model.py'], 'prepared feature routine', {}, '', 610,
-                          'HTTP 413 context_length_exceeded', ['Edit'])
+        return TurnResult(
+            'failed',
+            ['model.py'],
+            'prepared feature routine',
+            {},
+            '',
+            610,
+            'HTTP 413 context_length_exceeded',
+            ['Edit'],
+        )
+
     seen, _ = agent_sequence(monkeypatch, [failed] * 3)
     evolver = Evolver(run)
-    monkeypatch.setattr(evolver, 'baseline', lambda stage: {d: {'metrics': {'val_mse': 1, 'params': 2}, 'margin': .1} for d in evolver.datasets})
-    route = evolver.new_route({'id': 'A', 'proposal': {'one_sentence': 'quadratic', 'implementation_spec': 'quadratic'}})
+    monkeypatch.setattr(
+        evolver,
+        'baseline',
+        lambda stage: {d: {'metrics': {'val_mse': 1, 'params': 2}, 'margin': 0.1} for d in evolver.datasets},
+    )
+    route = evolver.new_route(
+        {'id': 'A', 'proposal': {'one_sentence': 'quadratic', 'implementation_spec': 'quadratic'}}
+    )
     routes = evolver.round([route], 1)
     assert len(seen) == 3 and len(routes[0]['failures']) == 1
     assert '413' in run.load('step2/A/failure-r1.json')['reason']
@@ -204,7 +267,9 @@ def test_exhausted_worked_sessions_count_one_failure_and_later_resume_keeps_chan
 @pytest.mark.parametrize('tools,summary', [(['Read'], ''), ([], 'prepared an implementation plan')])
 def test_worked_timeout_without_valid_changes_never_commits_or_evaluates(coding_run, monkeypatch, tools, summary):
     run, _ = coding_run
-    seen, closed = agent_sequence(monkeypatch, [lambda w: TurnResult('timeout', [], summary, {}, '', 1800, 'active time exhausted', tools)])
+    seen, closed = agent_sequence(
+        monkeypatch, [lambda w: TurnResult('timeout', [], summary, {}, '', 1800, 'active time exhausted', tools)]
+    )
     with pytest.raises(RuntimeError, match='active time exhausted'):
         Evolver(run).implement_once('quadratic feature')
     assert len(seen) == len(closed) == 1
@@ -218,7 +283,9 @@ def test_parent_changes_are_not_mistaken_for_new_implementation(coding_run, monk
     success(worktree)
     parent = run.kernel.commit(worktree, 'parent features')
     child = run.kernel.create_candidate('child', parent)
-    seen, closed = agent_sequence(monkeypatch, [lambda w: TurnResult('timeout', [], 'inspected existing code', {}, '', 60, tool_events=['Read'])])
+    seen, closed = agent_sequence(
+        monkeypatch, [lambda w: TurnResult('timeout', [], 'inspected existing code', {}, '', 60, tool_events=['Read'])]
+    )
     route = {'id': 'A', 'proposal': {}, 'history': []}
     with pytest.raises(RuntimeError, match='未产生有效改动'):
         Evolver(run)._implement(route, child, {'summary': 'new work'}, 'i1')
@@ -248,7 +315,9 @@ def test_scope_rejects_conflict_copies_and_undeclared_new_files(coding_run):
 def test_moved_job_context_uses_current_root_not_recorded_absolute_path(coding_run, monkeypatch):
     run, _ = coding_run
     root = run.kernel.scope.root
-    job = jobs.submit('verify', {'run_id': run.run_dir.name, 'candidate_dir': str(run.kernel.base)}, project_root=root, launch=False)
+    job = jobs.submit(
+        'verify', {'run_id': run.run_dir.name, 'candidate_dir': str(run.kernel.base)}, project_root=root, launch=False
+    )
     for name in ['budget.json', 'approvals.json']:
         run.save(name, {'path': str(run.kernel.base)})
     candidate = run.kernel.create_candidate('moving')
@@ -268,9 +337,11 @@ def test_moved_job_context_uses_current_root_not_recorded_absolute_path(coding_r
     packed, manifest = prepare_call(restored.llm, 'coder', [{'role': 'user', 'content': 'resume'}], 'coder.gateway', {})
     assert (destination / manifest).is_file() and packed
     monkeypatch.setattr(graph, '_run', lambda config: restored)
+
     @graph.guarded
     def restored_node(state, config, current_run):
         return {'artifact': state['artifact']}
+
     # LangGraph may replay paths already serialized inside its checkpoint, rather than Run.load.
     assert restored_node({'artifact': str(candidate / 'model.py')}, {})['artifact'] == str(moved_candidate / 'model.py')
 
@@ -278,13 +349,16 @@ def test_moved_job_context_uses_current_root_not_recorded_absolute_path(coding_r
 def test_running_worker_moves_then_resumes_without_symlink_or_repeated_evaluations(toy, monkeypatch):
     from mars import api
     from job_helpers import configure, completed, finish, verify_params, wait_for
+
     ledger = configure(toy, monkeypatch)
     monkeypatch.setenv('MARS_JOB_TEST_DELAY', '1')
     identity = api.submit('verify', verify_params(toy), project_root=toy)
     destination = toy.with_name('worker-moved')
     root = toy
     try:
-        wait_for(lambda: len(completed(ledger)) >= 1 and len(api.status(identity, project_root=toy)['completed_steps']) >= 2)
+        wait_for(
+            lambda: len(completed(ledger)) >= 1 and len(api.status(identity, project_root=toy)['completed_steps']) >= 2
+        )
         api.stop(identity, project_root=toy, wait_seconds=2)
         saved = set(api.status(identity, project_root=toy)['completed_steps'])
         toy.rename(destination)
@@ -307,6 +381,7 @@ def test_resume_preserves_orphan_evaluation_but_explicit_stop_ends_it(toy, monke
     import time
     from mars import api
     from job_helpers import configure, completed, records, verify_params, wait_for, kill_worker
+
     ledger = configure(toy, monkeypatch)
     gate = ledger.with_name('block-evaluations')
     gate.touch()
@@ -321,7 +396,7 @@ def test_resume_preserves_orphan_evaluation_but_explicit_stop_ends_it(toy, monke
         api.stop(identity, project_root=toy, wait_seconds=2)
         wait_for(lambda: not jobs._evaluation_groups(path))
         gate.unlink()
-        time.sleep(.6)
+        time.sleep(0.6)
         assert completed(ledger) == [] and len(records(ledger)) == 1
     finally:
         gate.unlink(missing_ok=True)
@@ -333,6 +408,7 @@ def test_empty_result_cache_from_interrupted_write_is_not_treated_as_measured(to
     from mars.workspace import EvalJob
     from mars.project import resolve
     from mars.workspace import Workspace
+
     ws = Workspace(resolve(toy))
     ws.ensure_base()
     job = EvalJob(ws.base, 'clean', 5, 1, baseline=True)
@@ -343,8 +419,10 @@ def test_empty_result_cache_from_interrupted_write_is_not_treated_as_measured(to
 
 
 @pytest.mark.parametrize('synced,conflict', [(True, False), (False, True), (False, False)])
-def test_readiness_warns_for_cloud_folders_and_conflicting_copies(toy, synced, conflict):
+def test_readiness_warns_for_cloud_folders_and_conflicting_copies(toy, synced, conflict, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path / 'synthetic-home'))
     from mars.onboarding import readiness
+
     root = toy
     if synced:
         root = toy.parent / 'OneDrive' / 'project'
@@ -366,7 +444,16 @@ def test_unmeasured_round_does_not_increment_stagnation(coding_run, monkeypatch,
     monkeypatch.setattr(graph, '_run', lambda config: run)
     monkeypatch.setattr(run, 'distill', lambda *a, **kw: None)
     monkeypatch.setattr(Evolver, 'margins', lambda self: [])
-    state = {'routes': [{'id': 'A', 'status': 'active', 'history': [{'iteration': 1, 'evidence': {'screen': {'main': {'metrics': values}}}}]}],
-             'evolution_round': 1, 'stagnant': 1}
+    state = {
+        'routes': [
+            {
+                'id': 'A',
+                'status': 'active',
+                'history': [{'iteration': 1, 'evidence': {'screen': {'main': {'metrics': values}}}}],
+            }
+        ],
+        'evolution_round': 1,
+        'stagnant': 1,
+    }
     result = graph.node_summary(state, {})
     assert result['stagnant'] == (2 if values.get('score') is not None else 1)
