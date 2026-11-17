@@ -7,6 +7,7 @@ import yaml
 
 from mars.project import Scope
 from mars.materials import declaration
+from mars.datasets import defaults, select
 from mars.tools import arguments, schema
 
 STRING = {'type': 'string', 'minLength': 1}
@@ -77,9 +78,11 @@ def parse(kind: str, params: dict, project_root, *, resolve: bool = False, regis
     if kind == 'verify' and isinstance(params, dict) and params.get('legacy_id'):
         metadata = {'id', 'created', 'error', 'implementation', 'metrics', 'results', 'stage'}
         params = {key: value for key, value in params.items() if key not in metadata}
-    value = arguments(SCHEMAS[kind], params)
     root = Scope(project_root).root
     cfg = declaration(root)
+    if isinstance(params, dict) and kind in ('verify', 'hpo', 'batch') and 'datasets' not in params and 'cells' not in params:
+        params = {**params, 'datasets': defaults(cfg)}
+    value = arguments(SCHEMAS[kind], params)
     if value.get('datasets') and (cfg.get('datasets') or any(name.startswith('tag:') for name in value['datasets'])):
         from mars.datasets import select
         value['datasets'] = select(cfg.get('datasets', []), value['datasets'])
@@ -155,6 +158,6 @@ def parse(kind: str, params: dict, project_root, *, resolve: bool = False, regis
         if value.get('run_id'):
             Scope(root).run(value['run_id'])
         if kind == 'verify':
-            value.setdefault('datasets', [d['name'] for d in cfg.get('datasets', [])])
+            value.setdefault('datasets', defaults(cfg))
             value.setdefault('spec', (yaml.safe_load(task.read_text()) or {}).get('objective', ''))
     return value

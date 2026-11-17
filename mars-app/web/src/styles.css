@@ -690,3 +690,11 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .activity-object { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; display: inline-block; vertical-align: bottom; }
 
 .activity-explanation { display: block; line-height: 1.6; color: var(--text); }
+
+.dataset-table input { min-width: 7rem; width: 100%; }
+.dataset-table input[type=checkbox] { width: auto; min-width: 0; }
+.dataset-address { display: block; max-width: min(26vw, 24rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dataset-table td { vertical-align: middle; }
+.dataset-manager fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.dataset-manager .table-wrap { max-height: min(60vh, 640px); overflow: auto; }
+.dataset-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); }

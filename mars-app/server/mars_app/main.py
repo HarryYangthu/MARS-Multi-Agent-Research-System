@@ -724,7 +724,7 @@ class StudyRequest(BaseModel):
 def hpo_meta() -> dict[str, Any]:
     """Search space, the baseline checkout and every candidate iteration that still has a checkout."""
     api = _api()
-    return {"search_space": api.search_space(), "baseline_dir": str(api.baseline_dir()),
+    return {"default_datasets": api.datasets('page', limit=1)['default_datasets'], "search_space": api.search_space(), "baseline_dir": str(api.baseline_dir()),
             "max_parallel": gpu.MAX_PARALLEL, "max_trials": hpo.MAX_TRIALS, "candidates": _candidates(api)}
 
 
@@ -781,7 +781,7 @@ class VerifyRequest(BaseModel):
 @app.get("/api/verify/meta")
 def verify_meta() -> dict[str, Any]:
     api = _api()
-    return {"templates": [{"name": t["name"], "title": t["title"]} for t in launcher.templates(_tasks_dir())],
+    return {"default_datasets": api.datasets('page', limit=1)['default_datasets'], "templates": [{"name": t["name"], "title": t["title"]} for t in launcher.templates(_tasks_dir())],
             "datasets": api.search_space().get("datasets", []), "max_parallel": gpu.MAX_PARALLEL,
             "parents": [{"branch": c["branch"], 'run_title': c['run_title'], "label": c['label'], "change": c["change"],
                          "run_id": c["run_id"], "route": c["route"], "iteration": c["iteration"]}
@@ -950,13 +950,15 @@ def declaration() -> dict[str, Any]:
     root = _project_root()
     if root is None:
         return {"ready": False, "metrics": {"primary": None, "fields": {}}, "checks": [], "datasets": [], "problems": ["请先新建或打开一个项目文件夹"]}
-    found = _api_for(root).inspect_project()  # Scoped passes project_root
+    found = _api_for(root).inspect_project(metadata_only=True)  # UI reads metadata; execution binds full fingerprints.
     binding = found.get("binding") or {}
     metrics = binding.get("metrics") or {"primary": None, "fields": {}}
+    dataset_specs = _api_for(root).datasets()
     return {"ready": bool(found["ready"].get("local")), "metrics": metrics, 'columns': presentation.columns(metrics),
             'external_research': _api_for(root).review_contract({})['project_external_research'],
-            "checks": binding.get("checks") or [], "datasets": [d["id"] for d in binding.get("datasets") or []],
-            "dataset_specs": _api_for(root).datasets(),
+            "checks": binding.get("checks") or [], "datasets": [d["name"] for d in dataset_specs],
+            "default_datasets": _api_for(root).datasets('page', limit=1)['default_datasets'],
+            "dataset_specs": dataset_specs,
             "problems": [c["message"] for c in found["checks"] if c["status"] == "fail" and "local" in c["required_for"]]}
 
 

@@ -24,7 +24,7 @@ def test_overview_and_research_use_the_same_saved_frontier_and_budget_suggestion
     assert row['frontier'] == detail['frontier'] == frontier
     assert row['result_level'] == 'acceptable'
     assert row['controls']['suggestions'][0]['kind'] == 'budget'
-    assert api.API_VERSION == 9 and core.SUPPORTED_API_VERSIONS == {9}
+    assert api.API_VERSION == 10 and core.SUPPORTED_API_VERSIONS == {10}
 
 
 @pytest.mark.parametrize('mode', ['key_nodes', 'stepwise', 'ai_takeover', 'key', 'step', 'ai'])

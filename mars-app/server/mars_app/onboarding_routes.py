@@ -65,12 +65,36 @@ def routes(api):
         return FileResponse(path)
 
     @router.get('/datasets')
-    def datasets():
-        return api().datasets()
+    def datasets(limit: int | None = None, offset: int = 0, search: str = '', tag: str = ''):
+        return api().datasets('list') if limit is None else api().datasets('page', limit=limit, offset=offset, search=search, tag=tag)
 
     @router.post('/datasets/discover')
     def discover(body: dict):
         return api().datasets('discover', **body)
+
+    @router.post('/datasets/import')
+    def import_datasets(body: dict):
+        return api().datasets('import', **body)
+
+    @router.patch('/datasets/{name}')
+    def update_dataset(name: str, body: dict):
+        return api().datasets('update', name=name, changes=body)
+
+    @router.post('/datasets/remove')
+    def remove_datasets(body: dict):
+        return api().datasets('remove', names=body['names'])
+
+    @router.post('/datasets/defaults')
+    def default_datasets(body: dict):
+        return api().datasets('defaults', names=body['names'])
+
+    @router.post('/datasets/inspect')
+    def inspect_datasets(body: dict):
+        return api().datasets('inspect', names=body['names'])
+
+    @router.post('/datasets/contract')
+    def dataset_contract(body: dict):
+        return api().datasets('contract', contract=body)
 
     @router.put('/datasets')
     def save_datasets(body: list[dict]):

@@ -92,7 +92,7 @@ export function VerifyNew() {
     api.verifyMeta().then((m) => {
       setMeta(m);
       setTemplate(m.templates[0]?.name ?? '');
-      setDatasets(m.datasets);
+      setDatasets(m.default_datasets ?? m.datasets);
     }, (e: Error) => setError(e.message));
   }, []);
 

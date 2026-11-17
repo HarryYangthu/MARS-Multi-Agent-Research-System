@@ -24,13 +24,11 @@ from mars.project import ROOT, ExecutionContext, fill, project_id
 
 GIT_ID = ["-c", "user.name=MARS", "-c", "user.email=mars@localhost"]
 
-
 def git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", *GIT_ID, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed in {cwd}: {result.stderr.strip()[:800]}")
     return result.stdout if '-z' in args else result.stdout.strip()
-
 
 @contextmanager
 def running_job(info: dict[str, Any], jobs_dir: Path) -> Iterator[None]:
@@ -44,10 +42,8 @@ def running_job(info: dict[str, Any], jobs_dir: Path) -> Iterator[None]:
     finally:
         path.unlink(missing_ok=True)
 
-
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
-
 
 def last_json(text: str) -> dict[str, Any] | None:
     lines = [line for line in text.splitlines() if line.strip().startswith("{")]
@@ -60,11 +56,9 @@ def last_json(text: str) -> dict[str, Any] | None:
             return value
     return None
 
-
 def worse_by(metric: dict[str, Any], candidate: float, baseline: float) -> float:
     """How much the candidate is worse than the baseline in the metric's own direction (negative = better)."""
     return candidate - baseline if metric["better"] == "lower" else baseline - candidate
-
 
 @dataclass
 class EvalJob:
@@ -77,12 +71,10 @@ class EvalJob:
     label: dict[str, Any] | None = None       # who asked (run_id, route, iteration, stage); shown by active_jobs only
     checks: dict[str, Any] | None = None
 
-
 def sync_original(path: Path) -> Path | None:
     match = re.fullmatch(r'(.+) \d+(\.[^.]+)', path.name)
     original = path.with_name(match[1] + match[2]) if match else None
     return original if original and original.is_file() else None
-
 
 class Workspace:
     def __init__(self, context: ExecutionContext, environment: str | None = None) -> None:
@@ -283,7 +275,7 @@ class Workspace:
             raise ValueError(f"数据集 {job.dataset} 未在本项目声明；可选 {list(self.cfg['datasets'])}")
         if type(job.steps) is not int or job.steps < 0:
             raise ValueError("steps 必须是非负整数（0 表示完整预算）")
-        self.context.validate()
+        self.context.validate([job.dataset])
         if not job.workdir.resolve().is_relative_to(self.workspace.resolve()):
             raise ValueError("评测目录不属于此项目绑定的工作区")
         dirty = git(job.workdir, "status", "--porcelain")

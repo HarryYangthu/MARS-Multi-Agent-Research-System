@@ -54,3 +54,12 @@ def test_split_installer_checks_code_manifest_before_install(tmp_path, monkeypat
     (root / 'code/mars-core/mars/component.py').write_text('# altered')
     with pytest.raises(SystemExit, match='校验失败'):
         installer.verify(True)
+
+
+def test_dataset_metadata_readers_are_in_offline_dependency_manifest(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    builder = load('dataset_dependency_builder', 'build/build_bundle.py')
+    monkeypatch.setattr(builder.subprocess, 'run', lambda *_a, **_k: SimpleNamespace(stdout='numpy==2.3.5\n'))
+    wanted, _ = builder.requirements(tmp_path, Path(__file__).resolve().parents[2])
+    lines = wanted.read_text().splitlines()
+    assert 'scipy>=1.12' in lines and 'h5py>=3.10' in lines

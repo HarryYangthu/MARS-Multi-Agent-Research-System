@@ -1,6 +1,8 @@
+import { withDatasetSelection } from '../components/ResearchContract';
+import { normalizeContract } from '../payload';
 import { DatasetPicker } from '../components/Datasets';
 import { useEffect, useState } from 'react';
-import { api, openStartedRun, type Template } from '../api';
+import { api, openStartedRun, type Template, type ResearchContract } from '../api';
 import { ErrorNote } from '../components/ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from '../components/ExecutionEnvironment';
 import { useT } from '../prefs';
@@ -31,7 +33,7 @@ export function Refine() {
   const execution = useExecutionEnvironment();
 
   useEffect(() => {
-    api.declaration().then((value) => { setAvailable(value.datasets); setDatasets(value.datasets); }, (e: Error) => setError(e.message));
+    api.declaration().then((value) => { setAvailable(value.datasets); setDatasets(value.default_datasets ?? value.datasets); }, (e: Error) => setError(e.message));
     api.templates().then((items) => {
       setTemplates(items);
       const preferred = items[0];
@@ -58,7 +60,7 @@ export function Refine() {
     try {
       const checked = await api.checkContract({ yaml, environment: execution.environment });
       if (checked.errors.length) throw new Error(checked.errors.join('；'));
-      const contract = { ...checked.contract, targets: { ...(checked.contract as { targets?: object }).targets, datasets } };
+      const contract = { ...withDatasetSelection(normalizeContract(checked.contract as unknown as ResearchContract), datasets) };
       const selected = await api.checkContract({ contract, environment: execution.environment });
       if (selected.errors.length) throw new Error(selected.errors.join('；'));
       const review = selected.review;
@@ -86,7 +88,7 @@ export function Refine() {
           {t('你的方案')}
           <textarea rows={10} value={proposal} onChange={(e) => setProposal(e.target.value)} placeholder={t('方案描述')} />
         </label>
-        <DatasetPicker names={available} value={datasets} onChange={setDatasets} />
+        <DatasetPicker factor={null} names={available} value={datasets} onChange={setDatasets} />
         <label className="switch">
           <input type="checkbox" checked={humanApproval} onChange={(e) => setHumanApproval(e.target.checked)} />
           <span>{t('方案审批')}</span>

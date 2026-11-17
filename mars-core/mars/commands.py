@@ -11,6 +11,7 @@ import yaml
 from mars import figures, jobs
 from mars.project import Scope
 from mars.materials import declaration
+from mars.datasets import defaults, select
 from mars.tools import Registry, arguments
 
 
@@ -31,7 +32,7 @@ def plan(kind: str, params: dict, project_root) -> dict:
     count, datasets = None, counted.get('datasets', [])
     cfg = declaration(project_root)
     if operation == 'verify' and not datasets and counted.get('task'):
-        datasets = [d['name'] for d in cfg.get('datasets', [])]
+        datasets = defaults(cfg)
     if operation == 'batch':
         cells = counted.get('cells')
         if cells is not None:
@@ -49,7 +50,7 @@ def plan(kind: str, params: dict, project_root) -> dict:
         task = Scope(project_root).path(counted['task'])
         contract = yaml.safe_load(task.read_text(encoding='utf-8')) or {}
         count = contract.get('budget', {}).get('evaluations')
-        datasets = [d['name'] for d in cfg.get('datasets', [])]
+        datasets = select(cfg.get('datasets', []), contract.get('targets', {}).get('datasets', defaults(cfg)))
     rows = figures.table(project_root)
     durations = [row.get('details.elapsed_seconds') for row in rows if not row['external_import'] and row['status'] == 'completed']
     durations = [v for v in durations if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float('inf')]

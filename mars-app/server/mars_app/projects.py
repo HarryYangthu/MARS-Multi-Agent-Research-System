@@ -175,7 +175,7 @@ class ProjectStore:
     def clean_config(config: dict[str, Any]) -> dict[str, Any]:
         """The fields the project form edits (schema_version 2). API keys, passwords and private keys never enter a
         manifest; evaluation, metrics, checks and the other declarations are kept by update() as they are."""
-        allowed = ("name", "objective", "repo", "datasets", "context_sources", "remote", "storage")
+        allowed = ("name", "objective", "repo", "datasets", "dataset_defaults", "dataset_rules", "default_datasets", "context_sources", "remote", "storage")
         result = {k: config[k] for k in allowed if k in config}
         result["schema_version"] = 2
         storage = result.get('storage')
@@ -195,7 +195,9 @@ class ProjectStore:
         if not isinstance(result.get("datasets", []), list) or any(not isinstance(row, dict) for row in result.get("datasets", [])):
             raise ValueError("数据集声明必须是列表")
         result["remote"] = {k: remote.get(k) for k in ("enabled", "name", "device", "parallel", "data_path")}
-        result["datasets"] = [{k: row[k] for k in ("name", "label", "tags", "config", "data", "version") if row.get(k)} for row in result.get("datasets", [])]
+        result["datasets"] = [{k: row[k] for k in ("name", "label", "tags", "config", "data", "version", "origin", "import_mode")
+                               if row.get(k) or k == 'config' and row.get(k) == '' or k == 'tags' and row.get(k) == []}
+                              for row in result.get("datasets", [])]
         if not isinstance(result.get("context_sources", []), list):
             raise ValueError("背景资料必须是文件或文件夹列表")
         result["context_sources"] = [str(p) for p in result.get("context_sources", [])]

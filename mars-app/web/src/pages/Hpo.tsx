@@ -117,7 +117,7 @@ export function HpoNew() {
   useEffect(() => {
     api.hpoMeta().then((m) => {
       setMeta(m);
-      setDatasets(m.search_space.datasets);  // whatever the project binds
+      setDatasets(m.default_datasets ?? m.search_space.datasets);
       const first = m.search_space.keys.find((k) => k.declared);
       if (first) setRows([defaultRow(first)]);
     }, (e: Error) => setError(e.message));

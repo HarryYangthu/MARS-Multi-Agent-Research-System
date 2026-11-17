@@ -370,7 +370,7 @@ export function ProjectReadiness({
                   {t(item.action === 'baseline' ? '跑一次基线评测' : '补齐')}
                 </button>
               ) : (
-                <a href={item.href}>{t('打开')}</a>
+                <a href={item.href}>{t(item.key === 'datasets' ? '先导入数据' : '打开')}</a>
               )}
             </>
           )}

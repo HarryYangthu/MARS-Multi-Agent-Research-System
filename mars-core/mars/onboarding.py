@@ -14,7 +14,6 @@ from mars import jobs
 from mars.materials import declaration, documents, write
 from mars.project import ExecutionContext, Scope, digest, inspect, resolve_path
 
-
 def script(text):
     """Content survives Markdown/JSON packaging around a generated Python adapter."""
     import re
@@ -27,7 +26,6 @@ def script(text):
         pass
     fence = re.search(r'```(?:python)?\s*\n(.*?)```', text, re.S)
     return fence[1] if fence else text
-
 
 def normalize_card(card):
     value = copy.deepcopy(card)
@@ -51,7 +49,6 @@ def normalize_card(card):
     if value['evaluator'].strip():
         value['pending'] = [item for item in value['pending'] if not ('evaluator' in str(item) and '待' in str(item))]
     return value
-
 
 def archived_baselines(ctx, fields):
     """Material or label edits may create a new workspace while measured evaluation conditions stay equal."""
@@ -77,6 +74,8 @@ def archived_baselines(ctx, fields):
             if previous_context is None:
                 continue
             if row['conditions'] != current:
+                if all(value is None for value in ctx.binding['data_hashes'].values()):
+                    continue
                 try:
                     previous_context.validate()
                     normalized = ExecutionContext(ctx.scope, {**previous_context.binding, 'pack_commands': ctx.binding['pack_commands']}, ctx.environment)
@@ -96,7 +95,6 @@ def archived_baselines(ctx, fields):
     except (OSError, ValueError, KeyError, sqlite3.OperationalError):
         return []
 
-
 def readiness(root):
     scope = Scope(root)
     spec = declaration(root)
@@ -114,7 +112,7 @@ def readiness(root):
     evaluator = scope.path('.mars/pack/evaluate.py')
     implemented = bool(spec.get('evaluate', {}).get('command')) and not (
         evaluator.is_file() and '还没有实现评测' in evaluator.read_text(encoding='utf-8'))
-    inspection, ctx = inspect(root)
+    inspection, ctx = inspect(root, metadata_only=True)
     baseline = []
     if ctx and ctx.workspace.exists():
         for file in (ctx.workspace / 'evals').glob('baseline-*/d*/mars_result.json'):
@@ -157,7 +155,7 @@ def readiness(root):
                        'reason': '' if ok else reason, 'href': href, 'action': action})
     item('code', '代码仓与可改文件', 'Repository and editable files', source.is_dir() and editable,
          '请选择可读代码仓和至少一个可改文件')
-    item('datasets', '数据集', 'Datasets', rows and all(resolve_path(row.get('data', ''), scope.root).exists() for row in rows),
+    item('datasets', '数据集', 'Datasets', any(resolve_path(row.get('data', ''), scope.root).exists() for row in rows),
          '登记至少一份存在的数据', '#/files?tab=datasets')
     item('evaluate', '评测脚本', 'Evaluation script', implemented, '评测脚本仍待实现', action='onboard')
     item('metrics', '指标与研究目标', 'Metrics and research objective', fields and spec.get('metrics', {}).get('primary') in fields and spec.get('objective'),
@@ -167,7 +165,8 @@ def readiness(root):
     item('materials', '背景资料', 'Project materials', background, '添加资料或项目笔记', '#/files')
     item('models', '模型', 'Models', model_ok, model_reason, '#/models')
     item('baseline', '基线评测', 'Baseline evaluation', implemented and rows and {r['name'] for r in rows} <= measured,
-         '尚未测得所有数据集的全部声明指标', action='baseline')
+         '未测', action='baseline')
+    checks[-1]['optional'] = True
     from mars.workspace import sync_original
     synced = any(any(name in part.lower() for name in ('onedrive', 'dropbox', 'icloud', 'com~apple~clouddocs')) for part in scope.root.parts)
     synced |= str(scope.root).startswith(tuple(str(Path.home() / name) + os.sep for name in ('Desktop', 'Documents')))
@@ -175,15 +174,13 @@ def readiness(root):
         item('sync', '项目位于同步目录或含冲突副本', 'Project uses cloud sync or contains conflicting copies', False,
              '迁移到非同步位置')
         checks[-1]['warning'] = True
-    return {'ready': all(c['ok'] or c.get('warning') for c in checks), 'checks': checks, 'baseline': baseline,
-            'problems': [c['label']['zh'] + '：' + c['reason'] for c in checks if not c['ok'] and not c.get('warning')]}
-
+    return {'ready': all(c['ok'] or c.get('warning') or c.get('optional') for c in checks), 'checks': checks, 'baseline': baseline,
+            'problems': [c['label']['zh'] + '：' + c['reason'] for c in checks if not c['ok'] and not c.get('warning') and not c.get('optional')]}
 
 def start(root, operation='draft'):
     if operation not in {'draft', 'baseline'}:
         raise ValueError('未知接入操作')
     return jobs.submit('onboard', {'operation': operation, 'title': '智能接入' if operation == 'draft' else '基线评测'}, project_root=root)
-
 
 def _inventory(root):
     spec = declaration(root)
@@ -199,7 +196,6 @@ def _inventory(root):
             if not path.is_symlink() and not name.startswith('.') and (path.suffix.lower() in text_suffixes or name == 'Makefile'):
                 files.append(path)
     return source, files
-
 
 def draft(root, *, error='', previous=None):
     from mars.llm import LLM, extract_json
@@ -265,7 +261,6 @@ def draft(root, *, error='', previous=None):
     return normalize_card(value)
 
 
-
 def confirm(root, job_id, card):
     card = normalize_card(card)
     path = jobs.directory(job_id, root)
@@ -312,7 +307,6 @@ def confirm(root, job_id, card):
             jobs._launch(path, current)
     return jobs.status(job_id, project_root=root)
 
-
 def execute(root, params):
     if params['operation'] in {'draft', 'repair'}:
         card = jobs.step('onboarding/' + params['operation'], lambda: draft(root, error=params.get('error', ''), previous=params.get('previous')))
@@ -322,7 +316,13 @@ def execute(root, params):
     from mars import api
     api.prepare_project(root)
     results = {}
-    for row in declaration(root).get('datasets', []):
+    from mars.datasets import catalog, defaults
+    spec = declaration(root)
+    selected = set(defaults(spec))
+    sample = next((r for r in catalog(root) if r['evaluable'] and r['name'] in selected), None)
+    if sample is None:
+        raise ValueError('先导入可评测的数据')
+    for row in [sample]:
         request = {'baseline': True, 'candidate_dir': api.baseline_dir(project_root=root),
                    'dataset': row['name'], 'steps': 5, 'seed': 1, 'details': True}
         def evaluate():
@@ -337,7 +337,6 @@ def execute(root, params):
     if failures:
         return {'ok': False, 'error': '；'.join(failures), 'baseline': results, 'repair_available': True}
     return {'ok': True, 'baseline': results, 'readiness': readiness(root)}
-
 
 def repair(root, job_id):
     path = jobs.directory(job_id, root)

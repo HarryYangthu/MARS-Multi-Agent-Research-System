@@ -24,10 +24,8 @@ PLACEHOLDERS = {"python", "pack", "project", "workdir", "dataset", "data", "conf
                 "overrides", "checkpoint", "data_dir"}
 SECRET_KEYS = {"api_key", "password", "private_key", "ssh_key", "api_token", "secret"}
 
-
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
 
 @lru_cache(maxsize=256)
 def _hash_file(path: str, signature: tuple[int, ...]) -> str:
@@ -36,7 +34,6 @@ def _hash_file(path: str, signature: tuple[int, ...]) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(block)
     return value.hexdigest()
-
 
 def fingerprint(path: Path) -> str:
     """SHA-256 of a file, or of a directory's relative names and file hashes (hidden entries skipped)."""
@@ -59,7 +56,6 @@ def fingerprint(path: Path) -> str:
             return result
     raise ValueError(f"文件持续变化，请等待写入完成后重试：{path}")
 
-
 def read_stable(path: Path, *, errors='strict') -> str:
     """Reopen transiently unavailable or changing files; a lasting change still fails binding validation."""
     for attempt in range(3):
@@ -74,7 +70,6 @@ def read_stable(path: Path, *, errors='strict') -> str:
                 raise
         time.sleep(.05 * 2 ** attempt)
     raise ValueError(f'文件持续变化，请等待写入完成后重试：{path}')
-
 
 def pack_files(pack: Path, commands: list) -> set[Path]:
     files = set()
@@ -102,13 +97,11 @@ def pack_files(pack: Path, commands: list) -> set[Path]:
                     pending.append(dependency.resolve())
     return files
 
-
 def pack_fingerprint(pack: Path, commands: list) -> str | None:
     """Bind declared scripts and their local imports. Unreferenced synchronized copies are irrelevant."""
     if not pack.is_dir():
         return None
     return digest([[p.relative_to(pack.resolve()).as_posix(), fingerprint(p)] for p in sorted(pack_files(pack, commands))])
-
 
 def rebase(value: Any, old: str, new: str) -> Any:
     """Replace a project-root prefix in every path string of a snapshot (a project folder may be moved)."""
@@ -120,11 +113,11 @@ def rebase(value: Any, old: str, new: str) -> Any:
         return {k: rebase(v, old, new) for k, v in value.items()}
     return value
 
-
 def binding_id(binding: dict[str, Any], root: str | Path) -> str:
     """Factor out the project root so moving a folder preserves bindings and cached evaluations."""
-    return digest(rebase({k: v for k, v in binding.items() if k != "id"}, str(root), "<project>"))[:20]
-
+    value = copy.deepcopy({k: v for k, v in binding.items() if k != 'id'})
+    value.get('config', {}).pop('default_datasets', None)
+    return digest(rebase(value, str(root), '<project>'))[:20]
 
 def project_id(scope: "Scope", create: bool = False) -> str | None:
     """Stable id stored inside the project (.mars/project_id); travels with the folder."""
@@ -138,18 +131,15 @@ def project_id(scope: "Scope", create: bool = False) -> str | None:
     path.write_text(value + "\n", encoding="utf-8")
     return value
 
-
 def git_read(repo: Path, *args: str) -> str:
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", timeout=30)
     if result.returncode:
         raise ValueError(f"无法读取绑定代码版本：{result.stderr.strip()[:300]}")
     return result.stdout.strip()
 
-
 def resolve_path(value: str | Path, root: Path) -> Path:
     path = Path(value).expanduser()
     return (path if path.is_absolute() else root / path).resolve()
-
 
 def command_tokens(command: Any, *, placeholders: set[str] | None = None) -> list[str]:
     """A declared command as an argument list; a string is split like a POSIX shell (placeholders stay inside tokens)."""
@@ -162,14 +152,12 @@ def command_tokens(command: Any, *, placeholders: set[str] | None = None) -> lis
         raise ValueError(f"命令含未知占位符 {sorted(unknown)}；可用 {sorted(allowed)}")
     return tokens
 
-
 def fill(tokens: list[str], values: dict[str, Any]) -> list[str]:
     def one(match: re.Match[str]) -> str:
         if match.group(1) not in values:
             raise ValueError(f"命令占位符 {{{match.group(1)}}} 在此处没有取值")
         return str(values[match.group(1)])
     return [re.sub(r"\{(\w+)\}", one, t) for t in tokens]
-
 
 @dataclass(frozen=True)
 class Scope:
@@ -208,22 +196,18 @@ class Scope:
             raise ValueError("run_id 只能包含字母、数字、点、下划线和连字符，长度 1–80")
         return self.path(f"runs/{run_id}")
 
-
 def machine_config() -> dict[str, Any]:
     """Machine-local Python and SSH settings, outside project declarations."""
     path = Path(os.environ.get("MARS_MACHINE_CONFIG") or ROOT / "configs/machine.yaml")
     return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
 
-
 def _profile(name: str | None) -> dict[str, Any]:
     remote = machine_config().get("remote") or {}
     return remote if name and remote.get("name") == name else {}
 
-
 def _profile_id(remote: dict[str, Any]) -> str | None:
     keys = ("name", "host", "port", "user", "key", "root")
     return digest({k: remote.get(k) for k in keys}) if all(remote.get(k) for k in keys) else None
-
 
 @dataclass(frozen=True)
 class ExecutionContext:
@@ -258,14 +242,18 @@ class ExecutionContext:
             remote["enabled"] = False
         return cfg
 
-    def validate(self) -> None:
+    def validate(self, datasets=None) -> None:
         binding, cfg = self.binding, self.binding["config"]
         repo = cfg["repo"]
         if git_read(Path(repo["source"]), "rev-parse", "--verify", repo["commit"] + "^{commit}") != repo["commit"]:
             raise ValueError("运行绑定的源代码 commit 已不可用")
         for name, item in cfg["datasets"].items():
             path = Path(item["data"])
-            if not path.exists() or fingerprint(path) != binding["data_hashes"][name]:
+            if datasets is not None and name not in datasets:
+                continue
+            if datasets is None and (not path.exists() or binding["data_hashes"].get(name) is None):
+                continue
+            if not path.exists() or binding['data_hashes'].get(name) is None or fingerprint(path) != binding["data_hashes"][name]:
                 raise ValueError(f"数据集 {name} 缺失或内容与启动快照不一致：{path}")
         pack = Path(cfg["pack"])
         pack_hash = pack_fingerprint(pack, binding['pack_commands']) if 'pack_commands' in binding else fingerprint(pack) if pack.is_dir() else None
@@ -300,7 +288,6 @@ class ExecutionContext:
             ctx.validate()
         return ctx
 
-
 def _commands(field: str, value: Any, require: Any) -> dict[str, dict[str, Any]]:
     """checks / diagnostics: {name: command | {command, ...}} with validated tokens."""
     require(field, value is None or isinstance(value, dict), f"{field} 必须是映射：名称 → 命令")
@@ -316,8 +303,7 @@ def _commands(field: str, value: Any, require: Any) -> dict[str, dict[str, Any]]
         result[str(name)] = {**spec, "command": tokens}
     return result
 
-
-def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext | None]:
+def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str, Any], ExecutionContext | None]:
     scope = Scope(Path(project_root))
     checks: list[dict[str, Any]] = []
     def check(field: str, status: str, message: str, required_for: list[str] | None = None) -> None:
@@ -365,15 +351,18 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
         require("repo.setup_patch", setup_patch is None or setup_patch.is_file(), f"repo.setup_patch 不存在：{setup_patch}")
 
         datasets, data_hashes = {}, {}
-        rows = spec.get("datasets")
-        require("datasets", isinstance(rows, list) and bool(rows), "缺少 datasets：至少声明一个数据集")
+        from mars.datasets import effective, validate_rules, defaults
+        validate_rules(spec)
+        rows = spec.get("datasets", [])
+        require("datasets", isinstance(rows, list), "datasets 必须是列表")
         for i, row in enumerate(rows):
             require(f"datasets[{i}]", isinstance(row, dict) and row.get("name") and row.get("data"), f"datasets[{i}] 需要 name 和 data")
             name = str(row["name"])
             require(f"datasets[{i}].name", re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", name) and name not in datasets, "datasets[].name 只能用字母、数字、._-，且不重复")
+            row = effective(spec, row)
             data = resolve_path(row["data"], scope.root)
-            require(f"datasets[{i}].data", data.exists(), f"数据不存在：{data}")
-            data_hashes[name] = fingerprint(data)
+            check(f"datasets[{i}].data", 'pass' if data.exists() else 'warn', f"数据路径：{data}", [])
+            data_hashes[name] = fingerprint(data) if data.exists() and not metadata_only else None
             datasets[name] = {"data": str(data), "config": str(row.get("config") or ""),
                               **{k: row[k] for k in ('label', 'tags') if k in row}}
             if row.get("version") is not None:
@@ -431,7 +420,7 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
 
         cfg = {"repo": {"source": str(source), "commit": commit, "setup_patch": str(setup_patch) if setup_patch else None,
                         "context_files": context_files},
-               "python": str(python), "pack": str(pack), "datasets": datasets, "evaluate": evaluate,
+               "python": str(python), "pack": str(pack), "datasets": datasets, "default_datasets": defaults(spec), "evaluate": evaluate,
                "metrics": {"primary": metrics["primary"], "fields": fields}, "checks": checks_cfg, "diagnostics": diagnostics,
                "editable_files": patterns, "editable_config_keys": keys, "search_space": search_space, "prompts": prompts,
                "name": str(spec.get("name") or scope.root.name), "objective": str(spec.get("objective") or ""),
@@ -462,16 +451,15 @@ def inspect(project_root: str | Path) -> tuple[dict[str, Any], ExecutionContext 
     report = {"project_root": str(scope.root), "runs_dir": str(scope.runs), "workspace_dir": str(scope.workspace),
               "schema_version": version, "api_version": 3, "checks": checks,  # failures: status "fail", see required_for
               "execution_environments": {"options": options}, "ready": {o["id"]: o["configured"] for o in options},
-              "binding_id": ctx.binding["id"] if ctx else None}
+              "binding_id": ctx.binding["id"] if ctx and not metadata_only else None}
     if ctx:
         cfg = ctx.binding["config"]
-        report["binding"] = {"id": ctx.binding["id"], "workspace_dir": str(ctx.workspace), "name": cfg["name"], 'external_research': spec.get('external_research', True),
+        report["binding"] = {"id": report["binding_id"], "workspace_dir": str(ctx.workspace), "name": cfg["name"], 'external_research': spec.get('external_research', True),
                              "repo": {"path": cfg["repo"]["source"], "commit": cfg["repo"]["commit"], "editable_files": cfg["editable_files"]},
                              "datasets": [{"id": name, **item, "sha256": ctx.binding["data_hashes"][name]} for name, item in cfg["datasets"].items()],
                              "metrics": cfg["metrics"], "checks": sorted(cfg["checks"]), "diagnostics": sorted(cfg["diagnostics"]),
                              "python": cfg["python"], "models_config_ref": ctx.binding["models_config"]}
     return report, ctx
-
 
 def resolve(project_root: str | Path, environment: str | None = None) -> ExecutionContext:
     report, ctx = inspect(project_root)
@@ -480,7 +468,6 @@ def resolve(project_root: str | Path, environment: str | None = None) -> Executi
         errors = [c["message"] for c in report["checks"] if c["status"] == "fail" and selected in c["required_for"]]
         raise ValueError("项目不能执行：" + "；".join(errors or ["执行环境必须是 local 或 remote"]))
     return ExecutionContext(ctx.scope, ctx.binding, selected)
-
 
 def prepare_source(project_root) -> None:
     """Version an unversioned source copy inside the project; the original folder stays read-only."""
@@ -520,7 +507,6 @@ def prepare_source(project_root) -> None:
         spec["repo"] = {**repo, "path": str(target.relative_to(scope.root)), "ref": "HEAD"}
         manifest.write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
-
 def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, environment: str | None = None,
                 *, auto_approve: bool = False) -> None:
     """Freeze the contract and execution binding without importing model code."""
@@ -549,11 +535,17 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
     if pq.get("dataset") is not None and not str(pq["dataset"]).startswith("tag:") and pq["dataset"] not in cfg["datasets"]:
         raise ValueError(f"budget.prequick.dataset={pq['dataset']} 未在本项目的数据集中声明")
     from mars.datasets import select
-    targets = contract.get("targets") or {}
+    targets = contract.setdefault('targets', {})
+    targets.setdefault('datasets', cfg.get('default_datasets', list(cfg['datasets'])))
     dataset_specs = [{'name': name, **row} for name, row in cfg['datasets'].items()]
     for value in [targets, *((contract.get('budget') or {}).get(stage) or {} for stage in ('screen', 'verify', 'prequick'))]:
         if value.get('datasets'):
             value['datasets'] = select(dataset_specs, value['datasets'])
+    selected = list(dict.fromkeys([*targets['datasets'], *[name for stage in ('screen', 'verify', 'prequick')
+        for name in (contract.get('budget', {}).get(stage) or {}).get('datasets', [])]]))
+    if not selected:
+        raise ValueError('先导入数据并选择任务数据集')
+    context.validate(selected)
     for gate in targets.get("checks") or []:
         if gate.get("check") not in cfg["checks"]:
             raise ValueError(f"targets.checks 的检查 {gate.get('check')} 未在项目 checks 中声明")
@@ -575,10 +567,8 @@ def prepare_run(run_dir: Path, task_path: Path, project_root: str | Path, enviro
     (run_dir / "execution.json").write_text(json.dumps({**context.snapshot(), "contract_hash": digest(contract)}, ensure_ascii=False, indent=1), encoding="utf-8")
     (run_dir / "contract.yaml").write_text(yaml.safe_dump(contract, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
-
 CONTRACT_FIELDS = frozenset(('title', 'objective', 'constraints', 'targets', 'budget', 'approval_mode',
     'human_approval', 'approval_timeout_hours', 'skills', 'context', 'execution', 'external_research'))
-
 
 def research_settings(contract: dict, project: dict) -> dict:
     """Resolve research access without allowing a contract to relax project restrictions."""

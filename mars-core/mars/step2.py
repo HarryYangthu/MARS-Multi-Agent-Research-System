@@ -52,10 +52,13 @@ class Evolver:
         self.targets = run.contract.get("targets") or {}
         from mars.datasets import select
         rows = [{'name': name, **row} for name, row in self.kernel.cfg['datasets'].items()]
-        self.datasets = select(rows, self.targets.get('datasets') or [row['name'] for row in rows])
-        self.stage_datasets = {stage: select(rows, (self.budget.get(stage) or {}).get('datasets') or self.datasets)
+        self.datasets = select(rows, self.targets.get('datasets', self.kernel.cfg.get('default_datasets', [row['name'] for row in rows])))
+        self.stage_datasets = {stage: select(rows, (self.budget.get(stage) or {}).get('datasets', self.datasets))
                                for stage in ('screen', 'verify')}
         self.datasets = list(dict.fromkeys([*self.stage_datasets['screen'], *self.stage_datasets['verify']]))
+        if not self.datasets:
+            raise ValueError('先导入数据并选择任务数据集')
+        self.kernel.context.validate(self.datasets)
         self.metrics = self.kernel.metrics
         self.primary = self.metrics["primary"]
         self._baseline_lock = threading.Lock()

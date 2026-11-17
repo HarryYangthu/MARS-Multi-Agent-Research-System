@@ -17,7 +17,7 @@ export function Batch() {
   const [review, setReview] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.hpoMeta().then((value) => { setMeta(value); setConfigs([{ name: '1', candidate_dir: value.baseline_dir, baseline: true, overrides: {} }]); }, (e: Error) => setError(e.message)); }, []);
+  useEffect(() => { api.hpoMeta().then((value) => { setMeta(value); setDatasets(value.default_datasets ?? value.search_space.datasets); setConfigs([{ name: '1', candidate_dir: value.baseline_dir, baseline: true, overrides: {} }]); }, (e: Error) => setError(e.message)); }, []);
   const parsedSeeds = [...new Set(seeds.split(/[,，\s]+/).filter(Boolean).map(Number))];
   const valid = datasets.length > 0 && configs.length > 0 && parsedSeeds.length > 0 && parsedSeeds.every(Number.isSafeInteger) && steps >= 0 && Number.isSafeInteger(steps);
   const count = datasets.length * configs.length * parsedSeeds.length;

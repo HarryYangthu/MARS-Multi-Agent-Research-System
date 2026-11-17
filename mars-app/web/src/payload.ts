@@ -96,6 +96,7 @@ export function normalizePayload(path: string, value: unknown, method = 'GET'): 
   else if (p === '/api/contracts/check') schema = { contract, errors: [], yaml: '' };
   else if (p === '/api/skills') schema = [{ id: '', name: '', description: '', text: '' }];
   else if (p === '/api/materials') schema = [{ id: '', name: '', path: '', description: '' }];
+  else if (p === '/api/datasets' && path.includes('?')) schema = { items: [{ name: '', data: '', tags: [] }], total: 0, filtered: 0, tags: [], default_datasets: [], offset: 0, limit: 50 };
   else if (p === '/api/datasets' || p === '/api/datasets/discover') schema = [{ name: '', data: '', tags: [] }];
   else if (p === '/api/artifacts') schema = [{ id: '', title: '', run_id: '', source: '', path: '', relative_path: '', extension: '', size: null }];
   else if (p === '/api/insights') schema = [{ id: '', body: '', scope: '*', evidence: [] }];

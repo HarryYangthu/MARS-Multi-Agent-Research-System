@@ -78,7 +78,7 @@ def conditions(context) -> str:
     for name, item in sorted(cfg['datasets'].items()):
         path = Path(item['data'])
         files = sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
-        signature = item['version'] if 'version' in item else [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in files]
+        signature = item['version'] if 'version' in item else [[str(p), p.stat().st_size, p.stat().st_mtime_ns] if p.exists() else [str(p), None, None] for p in files]
         data.append([name, str(path), signature])
     pack_hash = context.binding.get('pack_hash')
     if 'pack_commands' in context.binding:

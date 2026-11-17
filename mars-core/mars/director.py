@@ -98,6 +98,11 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     fields = decl.get("metrics", {}).get("fields", {})
     checks = decl.get("checks", {})
     targets = spec.get("targets")
+    if 'datasets' in targets:
+        from mars.datasets import select
+        if not targets['datasets']:
+            raise ValueError('先导入数据并选择任务数据集')
+        targets['datasets'] = select(decl.get('datasets', []), targets['datasets'])
     for gate in targets["gates"]:
         name = gate.get("metric", "")
         if name not in fields:
@@ -312,6 +317,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     terminology = "对用户只用以下界面叫法，不输出内部阶段名：" + json.dumps({alias: row["zh"] for row in VOCABULARY["stages"].values() for alias in row["aliases"]}, ensure_ascii=False) + "。"
     prompt = (terminology + "主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
               "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
+              "查看原始数据结构或内容先调用 inspect_data，args={datasets:[数据集稳定名称]}。项目同名工具优先；外部调研关闭也可查看本机数据。"
+              "context.datasets 是用户选择的数据集；生成任务或研究约定时使用这些名称，未选择时沿用项目默认集。"
               "task_overview 是全项目任务状态统计，等待确认也包括待确认的任务计划。询问后台任务时 read tasks；某次研究结束不代表其他任务都已结束。"
               "在 models 页面提到模型，指 strong/fast/coder 的语言模型服务、连接和体检。先 read environment 再回答可用状态。"
               "询问研究过程先用 read 读取该研究的相关阶段。用户问分析结果、瓶颈、准备的方向、调研问题，优先 read research 的 analysis。"
@@ -391,14 +398,13 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                 "options": dict(zip(ACTIONS, ("研究约定草稿", "任务计划", "图表描述", "直接回答", "按需查阅只读信息", "智能接入项目")))}, ensure_ascii=False)}],
             selection, tag="director.choice")
         head, payload = prompt.split('{"input":', 1)
-        data = json.loads('{"input":' + payload)
+        data = {k: v for k, v in json.loads('{"input":' + payload).items() if k != 'tools'}
         data['context'] = {**context, 'experiments': context['experiments'][-4:],
                            'figures': context['figures'][-6:], 'raw_series': context['raw_series'][-4:]}
         if picked.option != 'answer':
             data['context'].pop('experiment_summary')
             entries = [entry for entry in entries if not entry.id.startswith('director:summary:')]
         if picked.option in ('research', 'answer'):
-            data['tools'] = []
             data['context'] = {k: v for k, v in data['context'].items() if k not in ('figures', 'raw_series', 'columns')}
         for key in ('experiments', 'figures', 'raw_series', 'columns'):
             values = data['context'].pop(key, [])

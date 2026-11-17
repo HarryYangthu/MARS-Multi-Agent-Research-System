@@ -16,7 +16,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 9  # Contract review includes effective external research access and unknown fields.
+API_VERSION = 10  # Dataset links, batched import, defaults and local metadata inspection.
 
 def project_readiness(*, project_root=None) -> dict:
     from mars.onboarding import readiness
@@ -43,7 +43,15 @@ def materials(action='list', *, project_root=None, **values):
 
 def datasets(action='list', *, project_root=None, **values):
     from mars.datasets import manage
-    return manage(_scope(project_root).root, action, **values)
+    root = _scope(project_root).root
+    if action == 'inspect':
+        from mars.tools import Registry
+        with Registry(root) as registry:
+            return registry.run('inspect_data', {'datasets': values['names']})
+    if action == 'contract':
+        from mars.director import contract_draft
+        return contract_draft(root, values['contract'])
+    return manage(root, action, **values)
 
 def activity(object_id: str, id: str | None = None, *, project_root=None):
     from mars.activity import read
@@ -187,10 +195,10 @@ def check_models(role: str, config_path: str | Path | None = None, *, skip_think
         return {name: probe_role(llm, name, skip_thinking) for name in llm.roles}
     return probe_role(llm, role, skip_thinking)
 
-def inspect_project(project_root: str | Path) -> dict[str, Any]:
+def inspect_project(project_root: str | Path, *, metadata_only: bool = False) -> dict[str, Any]:
     """Read-only inspection; never creates a checkout or starts a model/training process."""
     from mars.project import inspect
-    return {**inspect(project_root)[0], "api_version": API_VERSION}
+    return {**inspect(project_root, metadata_only=metadata_only)[0], "api_version": API_VERSION}
 
 def prepare_project(project_root: str | Path) -> dict:
     from mars.project import prepare_source
@@ -834,7 +842,7 @@ def save_derived(name: str, values: dict, provenance: dict, *, project_root: str
 
 def execution_environments(*, project_root: str | Path | None = None) -> dict[str, Any]:
     """Safe execution choices for CLI/app clients; contains no host addresses or credentials."""
-    found = inspect_project(_scope(project_root).root)
+    found = inspect_project(_scope(project_root).root, metadata_only=True)
     return {**found["execution_environments"], "project_root": found["project_root"], "binding_id": found["binding_id"]}
 
 def baseline_dir(*, project_root: str | Path | None = None) -> str:

@@ -7,6 +7,25 @@ import { useT } from '../prefs';
 import { ErrorNote, OperationProgress } from './ui';
 import { ExecutionEnvironmentPicker, useExecutionEnvironment } from './ExecutionEnvironment';
 
+export function withDatasetSelection(contract: ResearchContract, datasets: string[]): ResearchContract {
+  const budget = { ...contract.budget };
+  for (const stage of ['screen', 'verify', 'prequick']) {
+    const settings = budget[stage];
+    if (!settings || typeof settings !== 'object') continue;
+    const next = { ...settings as Record<string, unknown> };
+    if (Array.isArray(next.datasets)) {
+      next.datasets = next.datasets.filter((name) => datasets.includes(String(name)));
+      if (!(next.datasets as string[]).length) delete next.datasets;
+    }
+    if (stage === 'prequick' && (!next.dataset || !datasets.includes(String(next.dataset)))) {
+      delete next.dataset;
+      if (!next.datasets) next.datasets = datasets.slice(0, 1);
+    }
+    budget[stage] = next;
+  }
+  return { ...contract, targets: { ...contract.targets, datasets }, budget };
+}
+
 export function researchBudgetValue(budget: Record<string, unknown> | undefined, key: string): number {
   const defaults: Record<string, unknown> = { max_rounds: budget?.max_iterations_per_route ?? 1000000, max_families: 8, step1_minutes: 45 };
   const value = budget?.[key] ?? defaults[key] ?? 1;
@@ -27,6 +46,9 @@ export function ResearchForm() {
   const key = `mars.director.draft.${current?.id}`;
   const [saved] = useState(() => readLocal<{ text: string; contract: ResearchContract | null; name: string }>(key, { text: '', contract: null, name: '' }));
   const [text, setText] = useState(saved.text);
+  const [available, setAvailable] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  useEffect(() => { let active = true; api.declaration().then((value) => { if (active) { setAvailable(value.datasets); setSelected(value.default_datasets ?? value.datasets); } }, () => {}); return () => { active = false; }; }, []);
   const [contract, setContract] = useState(saved.contract);
   const [name, setName] = useState(saved.name);
   const [busy, setBusy] = useState(false);
@@ -38,10 +60,10 @@ export function ResearchForm() {
   const ask = async () => {
     setBusy(true); setError('');
     try {
-      const result = await api.ask(text, { page: 'new-research' });
+      const result = await api.ask(text, { page: 'new-research', datasets: selected });
       if (!alive.current) return;
       if (result.action !== 'research') throw new Error(String(result.args.text ?? t('需要研究约定草稿')));
-      setContract(result.args);
+      setContract(withDatasetSelection(result.args, selected));
       if (!name) setName(`research-${Date.now()}`);
     } catch (e) { if (alive.current) setError((e as Error).message); }
     finally { if (alive.current) setBusy(false); }
@@ -60,7 +82,8 @@ export function ResearchForm() {
     {error && <ErrorNote error={error} />}
     {busy && <OperationProgress title={text} stage={contract ? '正在提交…' : '理解指令'} />}
     <label>{t('研究目标')}<textarea rows={5} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
-    <button type="button" disabled={busy || !text.trim()} onClick={ask}>{t(busy ? '正在生成…' : '生成约定草稿')}</button>
+    <DatasetPicker factor={null} names={available} value={selected} onChange={setSelected} />
+    <button type="button" disabled={busy || !text.trim() || !selected.length} onClick={ask}>{t(busy ? '正在生成…' : '生成约定草稿')}</button>
     {contract && <>
       <ContractCard contract={contract} onChange={setContract} disabled={busy} />
       <label>{t('运行 id')}<input value={name} disabled={busy} onChange={(e) => setName(e.target.value)} /></label>
@@ -82,8 +105,9 @@ export function ResearchAccess({ review }: { review: ContractReview }) {
 export function ContractCard({ contract, onChange, disabled = false }: { contract: ResearchContract; onChange: (value: ResearchContract) => void; disabled?: boolean }) {
   const t = useT();
   const [datasets, setDatasets] = useState<string[]>([]);
+  const [defaultDatasets, setDefaultDatasets] = useState<string[]>([]);
   const [projectExternalResearch, setProjectExternalResearch] = useState(true);
-  useEffect(() => { api.declaration().then((value) => { setDatasets(value.datasets); setProjectExternalResearch(value.external_research !== false); }, () => {}); }, []);
+  useEffect(() => { api.declaration().then((value) => { setDatasets(value.datasets); setDefaultDatasets(value.default_datasets ?? value.datasets); setProjectExternalResearch(value.external_research !== false); }, () => {}); }, []);
   const patch = (value: Partial<ResearchContract>) => onChange({ ...contract, ...value });
   contract = normalizeContract(contract);
   const review = reviewContract(contract, projectExternalResearch);
@@ -117,8 +141,8 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
       <label>{t('数值')}<input type="number" step="any" value={Number(g.min ?? g.max ?? 0)} onChange={(e) => updateCheck(i, { [g.min !== undefined ? 'min' : 'max']: Number(e.target.value) })} /></label>
       <label className="inline"><input type="checkbox" checked={Boolean(g.stop)} onChange={(e) => updateCheck(i, { stop: e.target.checked })} />{t('检查失败时停止')}</label>
     </div>)}
-    <label>{t('研究数据集')}</label><DatasetPicker names={datasets} value={contract.targets.datasets ?? datasets} onChange={(value) => patch({ targets: { ...contract.targets, datasets: value } })} />
-    {(['screen', 'verify'] as const).map((stage) => { const settings = (contract.budget[stage] ?? {}) as Record<string, unknown>; return <details key={stage}><summary>{t(stage === 'screen' ? '筛选数据集' : '验证数据集')}</summary><DatasetPicker names={datasets} value={settings.datasets as string[] ?? contract.targets.datasets ?? datasets} onChange={(value) => patch({ budget: { ...contract.budget, [stage]: { ...settings, datasets: value } } })} /></details>; })}
+    <label>{t('研究数据集')}</label><DatasetPicker factor={null} names={datasets} value={contract.targets.datasets ?? defaultDatasets} onChange={(value) => onChange(withDatasetSelection(contract, value))} />
+    {(['screen', 'verify'] as const).map((stage) => { const settings = (contract.budget[stage] ?? {}) as Record<string, unknown>; return <details key={stage}><summary>{t(stage === 'screen' ? '筛选数据集' : '验证数据集')}</summary><DatasetPicker factor={stage === 'screen' && Array.isArray(settings.seeds) ? settings.seeds.length : 1} names={datasets} value={settings.datasets as string[] ?? contract.targets.datasets ?? defaultDatasets} onChange={(value) => patch({ budget: { ...contract.budget, [stage]: { ...settings, datasets: value } } })} /></details>; })}
     {Boolean(contract.budget.prequick) && <details><summary>{t('预筛数据集')}</summary><DatasetPicker names={datasets} value={((contract.budget.prequick as { datasets?: string[]; dataset?: string }).datasets ?? [(contract.budget.prequick as { dataset?: string }).dataset ?? '']).filter(Boolean)} onChange={(value) => patch({ budget: { ...contract.budget, prequick: { ...contract.budget.prequick as object, datasets: value } } })} /></details>}
     <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
     <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}

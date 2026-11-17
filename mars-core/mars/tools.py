@@ -23,10 +23,8 @@ from mars.materials import declaration
 ACTIVE: ContextVar['Registry | None'] = ContextVar('mars_tools', default=None)
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,63}\Z')
 
-
 def schema(properties: dict[str, Any], required: tuple[str, ...] = ()) -> dict[str, Any]:
     return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
-
 
 def arguments(parameters: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
     """Validate the full declared JSON schema, then apply only top-level defaults."""
@@ -44,7 +42,6 @@ def arguments(parameters: dict[str, Any], args: dict[str, Any]) -> dict[str, Any
         hint = f'。可用字段 {allowed}' if allowed else ''
         raise ValueError(f'工具参数无效（{path or "参数"}）：{error.message}{hint}') from None
     return result
-
 
 def project_tools(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
@@ -84,7 +81,6 @@ def project_tools(value: Any) -> list[dict[str, Any]]:
         names.add(name)
     return found
 
-
 def validate_estimate(result: Any) -> None:
     """Never accept an estimate whose number has lost its basis, assumptions or bounds."""
     if not isinstance(result, dict) or not isinstance(result.get('basis'), str) or not result['basis'].strip():
@@ -100,7 +96,6 @@ def validate_estimate(result: Any) -> None:
     if not bounds(result.get('range')):
         raise ValueError('估算结果需要有效的 range 上下限')
 
-
 @dataclass
 class Tool:
     name: str
@@ -114,7 +109,6 @@ class Tool:
 
     def describe(self) -> dict[str, Any]:
         return {key: getattr(self, key) for key in ('name', 'description', 'parameters', 'consumes_compute', 'entrypoint', 'origin', 'network')}
-
 
 class Registry:
     def __init__(self, project_root: str | Path | None = None, *, contract=None, run_dir=None, params=None) -> None:
@@ -140,6 +134,10 @@ class Registry:
         self.token: Any = None
         self._builtins()
         for spec in project_tools(self.config.get('tools', [])):
+            if spec['name'] == 'inspect_data':
+                if spec.get('network', True) or spec.get('consumes_compute', False):
+                    raise ValueError('数据查看工具必须 network: false 且不消耗算力')
+                self.tools.pop('inspect_data')
             self.add(Tool(spec['name'], spec['description'], spec['parameters'], spec.get('consumes_compute', False),
                           lambda args, spec=spec: self._command(spec, args), 'project.command', 'project', spec.get('network', True)))
 
@@ -280,6 +278,10 @@ class Registry:
         add('read_pdf', '读取项目 PDF 或已检索来源的正文。', {**schema({'path': string, 'source': obj,
             'max_chars': {'type': 'integer', 'minimum': 1}, 'cache_dir': string}), 'oneOf': [{'required': ['path']}, {'required': ['source']}]},
             False, 'mars.research.Library.fetch', self._read)
+        from mars.dataset_view import inspect_data
+        add('inspect_data', '只读查看指定数据集的文件信息与结构；不联网，不载入大数组。项目同名工具优先。',
+            schema({'datasets': {**strings, 'minItems': 1}}, ('datasets',)), False,
+            'mars.dataset_view.inspect_data', lambda args: inspect_data(self.scope.root, args['datasets']))
         add('evaluate', '按项目声明评测基线或已提交的候选。', EVALUATION, True, 'mars.api.evaluate', self._evaluate)
         add('batch', '运行配置、数据集和种子组成的批量评测。', BATCH, True, 'mars.worker.batch')
         add('hpo', '按项目搜索空间运行超参数寻优。', HPO, True, 'mars.job_hpo.run')
@@ -438,7 +440,6 @@ runpy.run_path("analysis.py", init_globals={{
         kernel.ensure_base()
         return KnowledgeBase(kernel.knowledge_files(), Store(self.scope.root).history()).search(**args)
 
-
 def catalog(*, project_root: str | Path | None = None, research_run: str | None = None) -> list[dict[str, Any]]:
     current = ACTIVE.get()
     if (current and (project_root is None or current.scope.root == Scope(project_root).root)
@@ -446,7 +447,6 @@ def catalog(*, project_root: str | Path | None = None, research_run: str | None 
         return current.catalog()
     with Registry(project_root, params={'research_run': research_run} if research_run else None) as registry:
         return registry.catalog()
-
 
 def run(name: str, args: dict[str, Any], *, project_root: str | Path | None = None) -> Any:
     current = ACTIVE.get()

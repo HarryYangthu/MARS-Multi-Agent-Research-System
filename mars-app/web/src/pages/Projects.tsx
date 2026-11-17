@@ -1,3 +1,4 @@
+import { DatasetEditor } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig } from '../api';
 import { PathPicker } from '../components/PathPicker';
@@ -68,7 +69,6 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const repo = config.repo ?? EMPTY.repo!;
   const remote = config.remote ?? EMPTY.remote!;
   const datasets = config.datasets ?? [];
-  const updateDataset = (i: number, field: string, value: string) => patch({ datasets: datasets.map((d, n) => n === i ? { ...d, [field]: value } : d) });
   const choosePath = (choose: (p: string) => void, files = false, initial?: string) => setPicker({ choose, files, initial });
   const preflight = async () => {
     setBusy(true); setError('');
@@ -145,16 +145,8 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         {step === 3 && <>
           {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}
             copy="复制数据" link="引用数据" />}
-          {datasets.slice(0, 6).map((row, i) => <fieldset className="form" key={i}><legend>{row.name || t('数据集')}</legend>
-            <label>{t('数据集名称')}<input value={row.name} onChange={(e) => updateDataset(i, 'name', e.target.value)} /></label>
-            {(['config', 'data'] as const).map((field) => <label key={field}>{t(field === 'config' ? '训练配置' : '数据文件')}<div className="path-bar">
-              <input value={row[field]} onChange={(e) => updateDataset(i, field, e.target.value)} /><button type="button" onClick={() => choosePath((p) => updateDataset(i, field, p), true)}>{t('浏览…')}</button>
-            </div></label>)}
-            {editing && <a href="#/files?tab=datasets">{t('数据集管理')} · {datasets.length} →</a>}
-          <button type="button" onClick={() => patch({ datasets: datasets.filter((_, n) => n !== i) })}>{t('移除数据集')}</button>
-          </fieldset>)}
+          <DatasetEditor rows={datasets} onChange={(rows) => patch({ datasets: rows })} />
           {editing && <a href="#/files?tab=datasets">{t('数据集管理')} · {datasets.length} →</a>}
-          <button type="button" onClick={() => patch({ datasets: [...datasets, { name: '', config: '', data: '' }] })}>+ {t('添加数据集')}</button>
           <label>{t('原始数据上限 (GB)')}<input type="number" min={0} step="any" value={config.storage?.raw_data_limit_gb ?? ''}
             onChange={(e) => patch({ storage: e.target.value === '' ? null : { raw_data_limit_gb: Number(e.target.value) } })} /></label>
         </>}

@@ -84,7 +84,7 @@ export interface MetricsDecl { primary: string | null; fields: Record<string, Me
 
 /** A contract gate on a check's output, as the core judged it. */
 export interface CheckGate { check: string; field: string; max?: number; min?: number; stop?: boolean; values: unknown[]; ok: boolean }
-export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; external_research?: boolean; dataset_specs?: import('./projectSetup').Dataset[]; problems: string[]; columns?: Record<string, Label> }
+export interface Declaration { ready: boolean; metrics: MetricsDecl; checks: string[]; datasets: string[]; default_datasets?: string[]; external_research?: boolean; dataset_specs?: import('./projectSetup').Dataset[]; problems: string[]; columns?: Record<string, Label> }
 export interface CheckGates { all?: boolean | null; stop?: boolean | null; gates: CheckGate[] }
 
 /** One dataset at one stage (screen or verify): metrics, the baseline's, and how much worse (negative = better). */
@@ -284,7 +284,10 @@ export interface ProjectConfig {
   name: string;
   objective?: string;
   repo?: { path: string; ref: string; commit: string; editable_files: string[] | string };
-  datasets?: { name: string; config: string; data: string; label?: string; tags?: string[] }[];
+  dataset_defaults?: { config?: string; tags?: string[] };
+  dataset_rules?: { match: string; config?: string; tags?: string[] }[];
+  default_datasets?: string[];
+  datasets?: { name: string; config?: string; data: string; label?: string; tags?: string[] }[];
   context_sources?: string[];
   storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
@@ -347,6 +350,7 @@ export interface HpoCandidate {
 }
 
 export interface HpoMeta {
+  default_datasets?: string[];
   search_space: { datasets: string[]; keys: SearchKey[]; metrics: MetricsDecl };
   baseline_dir: string;
   max_parallel: number;
@@ -469,6 +473,7 @@ export interface VerifyDetail extends VerifySummary {
 }
 
 export interface VerifyMeta {
+  default_datasets?: string[];
   templates: { name: string; title: string }[];
   datasets: string[];
   max_parallel: number;

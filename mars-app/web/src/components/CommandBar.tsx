@@ -1,3 +1,5 @@
+import { DatasetPicker } from './Datasets';
+import { setup, type Dataset } from '../projectSetup';
 import { formatNumber, formatDuration } from '../format';
 import { publicText } from '../vocabulary';
 import type { RunSummary } from '../api';
@@ -139,6 +141,13 @@ export function CommandBar({ page, objectId, run }: { page: string; objectId?: s
   const { selected } = useContext(Selection);
   const execution = useExecutionEnvironment();
   const [text, setText] = useState('');
+  const [datasetRows, setDatasetRows] = useState<Dataset[]>([]);
+  const [datasetNames, setDatasetNames] = useState<string[]>([]);
+  const [datasetOpen, setDatasetOpen] = useState(false);
+  useEffect(() => { if (!datasetOpen) return; let active = true; setup.datasets().then((rows) => { if (active) setDatasetRows(rows); }, () => {}); return () => { active = false; }; }, [datasetOpen]);
+  useEffect(() => { const insert = (event: Event) => { const names = (event as CustomEvent<{ names: string[] }>).detail.names;
+    setDatasetNames(names); setText(t('分析数据集') + ' ' + names.join(', ')); input.current?.focus();
+  }; window.addEventListener('mars:ask-datasets', insert); return () => window.removeEventListener('mars:ask-datasets', insert); }, [t]);
   const [focused, setFocused] = useState(false);
   const [result, setResult] = useState<CommandResult | null>(null);
   const [history, setHistory] = useState<CommandRecord[]>([]);
@@ -184,11 +193,11 @@ export function CommandBar({ page, objectId, run }: { page: string; objectId?: s
     cancelled.current = false;
     setPending({ text: original, started: Date.now() }); setInstruction(original); setResult(null); setExpanded(true);
     try {
-      const value = await commands.issue(original, { page, selected, ...(objectId ? { object: objectId } : {}) }, {
+      const value = await commands.issue(original, { page, selected, ...(datasetNames.length ? { datasets: datasetNames } : {}), ...(objectId ? { object: objectId } : {}) }, {
         onTask: (task) => { if (alive.current) setPending((old) => old ? { ...old, task } : old); },
         cancelled: () => !alive.current || cancelled.current,
       });
-      if (alive.current) { setResult(value); setExpanded(true); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); }
+      if (alive.current) { setResult(value); setExpanded(true); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
     } finally { if (alive.current) setPending(null); }
   });
   const cancel = async () => {
@@ -229,8 +238,10 @@ export function CommandBar({ page, objectId, run }: { page: string; objectId?: s
     </div>}
     {result && !expanded && <button className="command-collapsed" type="button" onClick={() => setExpanded(true)}><span>{task?.title || t('指令结果')}</span><span className="small muted">{task?.result_summary || t('展开')} ↑</span></button>}
     {focused && !busy && <div className="command-examples actions">{examples.map((example) => <button type="button" key={example} onPointerDown={(e) => e.preventDefault()} onClick={() => { setText(t(example)); input.current?.focus(); }}>{t(example)}</button>)}</div>}
+    {datasetOpen && <div className="command-output stack"><DatasetPicker factor={null} names={datasetRows.map((r) => r.name)} metadata={datasetRows} value={datasetNames} onChange={setDatasetNames} /><button type="button" onClick={() => { setText((old) => `${old} ${datasetNames.join(', ')}`.trim()); setDatasetOpen(false); input.current?.focus(); }}>{t('插入数据集')}</button></div>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy && !current?.demo) void issue(); }}>
       <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>{t('指令记录')}</button>
+      <button type="button" aria-pressed={datasetOpen} onClick={() => setDatasetOpen(!datasetOpen)}>{t('数据集')}</button>
       <input ref={input} onFocus={() => setFocused(true)} aria-label={t('输入指令')} placeholder={t('输入指令')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} readOnly={current?.demo} />
       <button type="submit" className="primary" disabled={busy || !text.trim() || current?.demo}>{t(busy ? '正在生成…' : '发送')}</button>
     </form>

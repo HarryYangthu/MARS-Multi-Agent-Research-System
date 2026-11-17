@@ -1,7 +1,8 @@
 import { request, type Task } from './api';
 import type { Label } from './prefs';
 
-export interface Dataset { name: string; data: string; config?: string; label?: string; tags?: string[] }
+export interface Dataset { path?: string; origin?: string; import_mode?: string; name: string; data: string; config?: string; label?: string; tags?: string[]; size?: number | null; modified?: number | null; missing?: boolean; baseline?: boolean; evaluable?: boolean }
+export interface DatasetPage { items: Dataset[]; total: number; filtered: number; offset: number; limit: number; tags: string[]; default_datasets: string[] }
 export interface Material { id: string; path: string; name: string; description: string; automatic: boolean; enabled: boolean; indexed: boolean; image: boolean; image_readable?: boolean; image_status?: string; text?: string; error?: string }
 export interface Readiness { ready: boolean; checks: { key: string; label: Label; ok: boolean; reason: string; href: string; action?: string; warning?: boolean }[]; problems: string[]; baseline: { dataset: string; metrics: Record<string, number> }[] }
 export interface SetupCard { spec: { objective?: string; metrics?: { primary: string; fields: Record<string, { label: string; better: string }> }; repo?: { editable_files?: string[]; context_files?: string[] }; datasets?: Dataset[] }; evaluator: string; domain: string; pending: string[] }
@@ -20,6 +21,11 @@ export const setup = {
   update: (id: string, body: unknown) => send<Material[]>(`/api/materials/${id}`, body, 'PATCH'),
   remove: (id: string) => request<Material[]>(`/api/materials/${id}`, { method: 'DELETE' }),
   datasets: () => request<Dataset[]>('/api/datasets'),
+  datasetPage: (values: { offset?: number; limit?: number; search?: string; tag?: string }) => request<DatasetPage>(`/api/datasets?${new URLSearchParams(Object.entries(values).map(([k, v]) => [k, String(v)]))}`),
+  importDatasets: (body: unknown) => send<{ imported: number; names: string[]; total: number }>('/api/datasets/import', body),
+  updateDataset: (name: string, changes: Partial<Dataset>) => send(`/api/datasets/${encodeURIComponent(name)}`, changes, 'PATCH'),
+  removeDatasets: (names: string[]) => send('/api/datasets/remove', { names }),
+  defaultDatasets: (names: string[]) => send('/api/datasets/defaults', { names }),
   saveDatasets: (rows: Dataset[]) => send<Dataset[]>('/api/datasets', rows, 'PUT'),
   discover: (body: unknown) => send<Dataset[]>('/api/datasets/discover', body),
   activities: (id: string) => request<ActivityRecord[]>(`/api/activity/${encodeURIComponent(id)}`),
