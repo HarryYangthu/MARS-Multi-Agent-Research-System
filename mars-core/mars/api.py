@@ -16,7 +16,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 10  # Dataset links, batched import, defaults and local metadata inspection.
+API_VERSION = 11  # Versioned experiment memory, bounded read-only queries and comparison checks.
 
 def project_readiness(*, project_root=None) -> dict:
     from mars.onboarding import readiness
@@ -1081,3 +1081,38 @@ def _descendants(pid: int) -> builtins.list[int]:
 def _contract_title(run: Path) -> str:
     import yaml
     return str((yaml.safe_load((run / "contract.yaml").read_text(encoding="utf-8")) or {}).get("title", ""))
+
+
+def memory_query(*, project_root=None, **options) -> dict:
+    from mars_memory.service import query
+    return query(_scope(project_root).root, **options)
+
+
+def memory_read(layer='index', *, project_root=None, **options):
+    from mars_memory.service import read
+    return read(_scope(project_root).root, layer, **options)
+
+
+def memory_check(change_signature: str, condition_fingerprint: str, *, condition_difference='', project_root=None):
+    from mars_memory.service import check_refuted
+    return check_refuted(_scope(project_root).root, change_signature, condition_fingerprint, condition_difference=condition_difference)
+
+
+def memory_delta(left: dict, right: dict, *, project_root=None):
+    from mars_memory.model import deltas
+    return deltas(left, right)
+
+
+def rebuild_memory(*, project_root=None):
+    from mars_memory.service import rebuild
+    return rebuild(_scope(project_root).root)
+
+
+def correct_memory(id: str, changes: dict, *, actor: str, reason: str, project_root=None):
+    from mars_memory.service import correct
+    return correct(_scope(project_root).root, id, changes, actor=actor, reason=reason)
+
+
+def archive_memory_conditions(fingerprints: builtins.list[str], *, reason: str, project_root=None):
+    from mars_memory.service import expire_conditions
+    return expire_conditions(_scope(project_root).root, fingerprints, reason=reason)

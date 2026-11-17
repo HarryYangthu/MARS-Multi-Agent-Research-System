@@ -156,6 +156,7 @@ def main() -> int:
         run([python, "-m", "pip", "install", "--no-index", "--find-links", wheels, "--require-hashes", "--no-cache-dir",
              "--disable-pip-version-check", "--quiet", "-r", requirements])
     run([python, "-m", "pip", "check", "--disable-pip-version-check"])
+    run([python, '-c', "import sys; sys.path.insert(0, sys.argv[1]); import mars_memory; from mars import api; assert hasattr(api, 'memory_query')", CODE / 'mars-core'])
     if WINDOWS and manifest.get("training") == "CPU":
         # Reuse the app-local C++ runtime already authenticated inside the pinned NumPy wheel.
         runtime = next((venv / "Lib/site-packages/numpy.libs").glob("msvcp140-*.dll"))

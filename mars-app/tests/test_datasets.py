@@ -52,7 +52,7 @@ def test_api_version_and_rejected_import_do_not_change_manifest(archive, tmp_pat
     manifest.write_text('schema_version: 2\nname: Empty\n')
     client.app.include_router(onboarding_routes.routes(lambda: scoped))
     before = manifest.read_bytes()
-    assert api.API_VERSION == 10
+    assert api.API_VERSION == 11
     bad = client.post('/api/datasets/import', json={'folder': str(tmp_path / 'absent'), 'mode': 'move'})
     assert bad.status_code == 400 and manifest.read_bytes() == before
     assert client.get('/api/datasets', params={'limit': 0}).json()['items'] == []

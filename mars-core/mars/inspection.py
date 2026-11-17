@@ -335,6 +335,8 @@ def _read(root, topic, *, object_id='', section='progress', path='', query='', c
     from mars.materials import declaration, listing, preview
     scope = Scope(root)
     context = context or {}
+    if topic == 'memory':
+        return api.memory_read(section if section != 'progress' else 'index', id=object_id, direction=query, project_root=root)
     if topic == 'project':
         return declaration(root)
     if topic == 'experiments':

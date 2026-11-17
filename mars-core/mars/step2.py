@@ -74,7 +74,7 @@ class Evolver:
 
     def _baseline(self, stage: str) -> dict[str, Any]:
         cache = f"step2/baseline_{stage}.json"
-        if self.run.has(cache):
+        if self.run.has(cache) and all(r.get("condition_fingerprint") for r in self.run.load(cache).values()):
             return self.run.load(cache)
         base = self.kernel.base
         summary = {}
@@ -90,20 +90,22 @@ class Evolver:
                 # Robust statistics: one unconverged seed must not inflate the noise margin (median and 1.4826*MAD).
                 median = statistics.median(values)
                 spread = 1.4826 * statistics.median(abs(v - median) for v in values)
-                summary[d] = {"metrics": {name: statistics.median(r["metrics"][name] for r in runs if isinstance(r["metrics"].get(name), (int, float)))
+                from mars_memory.capture import baseline_summary
+                summary[d] = baseline_summary(runs, {"metrics": {name: statistics.median(r["metrics"][name] for r in runs if isinstance(r["metrics"].get(name), (int, float)))
                                           for name in self.metrics["fields"] if any(isinstance(r["metrics"].get(name), (int, float)) for r in runs)},
                               "metric_margins": {name: max(float(s.get("margin_floor", 0)), 2 * 1.4826 * statistics.median(abs(r["metrics"][name] - statistics.median(x["metrics"][name] for x in runs)) for r in runs)) for name in self.metrics["fields"] if all(numeric(r["metrics"].get(name)) for r in runs)},
                               "primary_seeds": values, "spread": round(spread, 4), "statistic": "median/MAD",
                               "outlier_seeds": [v for v in values if abs(v - median) > max(3 * spread, 1e-12) and spread > 0],
                               "margin": round(max(float(s.get("margin_floor", 0.0)), 2 * spread), 4), "run_dir": runs[0]["run_dir"],
-                              "plots": runs[0].get("plots", [])}
+                              "plots": runs[0].get("plots", [])})
         else:
             v = self.budget["verify"]
             for r in self.ledger.evaluate_many([EvalJob(base, d, v["steps"], v["seed"], baseline=True, label=self._label("baseline", None, stage))
                                                 for d in self.stage_datasets["verify"]]):
                 if not r["ok"]:
                     raise RuntimeError(f"完整基线在数据集 {r['dataset']} 上评测失败：{r.get('error')}")
-                summary[r["dataset"]] = {"metrics": r["metrics"], "run_dir": r["run_dir"], "plots": r.get("plots", [])}
+                from mars_memory.capture import baseline_summary
+                summary[r["dataset"]] = baseline_summary([r], {"metrics": r["metrics"], "run_dir": r["run_dir"], "plots": r.get("plots", [])})
         self.run.save(cache, summary)
         self.run.event("step2", f"基线 {stage} 就绪", summary={k: v["metrics"] for k, v in summary.items()})
         return summary
@@ -334,9 +336,11 @@ class Evolver:
             if jobs.status(identity, project_root=root)["state"] != "completed":
                 jobs.stop(identity, project_root=root)
 
-    def _metric_rows(self, result: dict[str, Any], reference: dict[str, float]) -> dict[str, Any]:
-        return {name: self._worse(name, result["metrics"][name], reference[name])
-                for name in self.metrics["fields"] if isinstance(result["metrics"].get(name), (int, float)) and name in reference}
+    def _metric_rows(self, result: dict[str, Any], reference: dict[str, Any]) -> dict[str, Any]:
+        from mars_memory.model import require_comparable
+        require_comparable(result, reference)
+        return {name: self._worse(name, result["metrics"][name], reference["metrics"][name])
+                for name in self.metrics["fields"] if isinstance(result["metrics"].get(name), (int, float)) and name in reference["metrics"]}
 
     def _measure(self, route: dict[str, Any], workdir: Path, tag: str, task: dict[str, Any] | None = None, *, defer_verify: bool = False) -> dict[str, Any]:
         task = task or {}
@@ -384,9 +388,9 @@ class Evolver:
                 screen[r["dataset"]] = {"ok": False, "error": r.get("error")}
                 passed = False
                 continue
-            worse = self._metric_rows(r, b["metrics"])
+            worse = self._metric_rows(r, b)
             ok = worse[self.primary] <= b["margin"]
-            screen[r["dataset"]] = {"metrics": r["metrics"], "baseline_metrics": b["metrics"], "worse_by": worse,
+            screen[r["dataset"]] = {"condition_fingerprint": r["condition_fingerprint"], "metrics": r["metrics"], "baseline_metrics": b["metrics"], "worse_by": worse,
                                     "primary": self.primary, "margin": b["margin"], "passed": ok,
                                     "curve_tail": r.get("curve", [])[-5:], "info": r.get("info"), "run_dir": r["run_dir"], "plots": r.get("plots", [])}
             passed &= ok
@@ -424,6 +428,7 @@ class Evolver:
         return max(bounds)
 
     def _verify(self, workdir: Path, label: dict[str, Any] | None = None, checks: dict | None = None) -> dict[str, Any]:
+        label = label or self._label("standalone", None, "verify")
         checks = self.kernel.checks(workdir, "measure") if checks is None else checks
         v = self.budget["verify"]
         base = self.baseline("verify")
@@ -432,7 +437,7 @@ class Evolver:
         assessment = assess(self.targets, self.metrics, report, checks or {}, base)
         for d, item in report.items():
             if item["ok"]:
-                item.update(baseline_metrics=base[d]["metrics"], worse_by=self._metric_rows(item, base[d]["metrics"]),
+                item.update(baseline_metrics=base[d]["metrics"], worse_by=self._metric_rows(item, base[d]),
                             gates={g["metric"]: g["expected"] for g in assessment["gates"] if "metric" in g},
                             passed=assessment["level"] == "expected")
         return {**report, "passed": all(r["ok"] for r in results) and assessment["level"] == "expected"}
@@ -448,9 +453,8 @@ class Evolver:
                     for d in self.stage_datasets["verify"] for s in seeds])
 
         def median(items):
-            return {d: {"metrics": {m: statistics.median(r["metrics"][m] for r in items if r["dataset"] == d)
-                        for m in self.metrics["fields"] if all(numeric(r.get("metrics", {}).get(m)) for r in items if r["dataset"] == d)}}
-                    for d in self.stage_datasets["verify"]}
+            from mars_memory.capture import median_results
+            return median_results(items, self.stage_datasets["verify"], self.metrics["fields"])
 
         if not all(r["ok"] for r in [*base_results, *results]):
             return {"passed": False, "seeds": seeds, "results": results, "baseline": base_results}
@@ -627,13 +631,15 @@ class Evolver:
         record["result_level"] = assessment["level"]
         screen = e.get("verify") or e.get("screen", {})
         improvements = [-x["worse_by"][self.primary] for x in screen.values() if isinstance(x, dict) and numeric(x.get("worse_by", {}).get(self.primary))]
+        from mars_memory.integration import candidate_metadata
         self.archive.store.record_candidate(record["branch"].removeprefix("cand/"), parents=record.get("parents", []), family=route["id"],
             summary=record["task"].get("summary", ""), commit_hash=record["commit"], stage=stage,
             card=record.get("decision", {}).get("card", ""), details={"run": self.run.run_dir.name, **assessment,
                 "iteration": record["iteration"], "decision": record.get("decision", {}).get("verdict"),
                 "stopped_at": e.get("stopped_at"),
                 "primary_improvement": statistics.mean(improvements) if improvements else None, "parent_commit": record["base_commit"],
-                "record": f"step2/{route['id']}/i{record['iteration']}/record.json"})
+                "record": f"step2/{route['id']}/i{record['iteration']}/record.json",
+                "memory": candidate_metadata(self, route, record)})
         self.run.save(f"step2/{route['id']}/i{record['iteration']}/record.json", record)
 
     def _decide(self, route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:

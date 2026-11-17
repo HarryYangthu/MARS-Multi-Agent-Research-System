@@ -1,3 +1,4 @@
+import { ExperimentMemory } from '../components/ExperimentMemory';
 import { PopupMenu } from '../components/ui';
 import { formatMetric } from '../format';
 import { DatasetPicker } from '../components/Datasets';
@@ -86,12 +87,14 @@ export function Experiments() {
     finally { setBusy(false); }
   };
   return <section className="stack experiments-page">
-    <div className="page-head"><h1>{t('实验')} <span className="small muted">{experiments.length}</span></h1><div className="actions">
+    <div className="page-head"><h1>{t('实验')}</h1><div className="actions">
       <button onClick={() => reload().catch((e: Error) => setError(e.message))}>{t('刷新')}</button>
       {!current?.demo && <PopupMenu className="new-menu"><summary className="button primary">+ {t('新建')}</summary><div className="card stack">
         {[['verify/new', '仿真验证'], ['batch/new', '批量仿真'], ['hpo/new', '超参寻优'], ['refine', '方案完善']].map(([path, label]) => <a key={path} href={`#/${path}`}>{t(label)}</a>)}
       </div></PopupMenu>}</div></div>
     {error && <ErrorNote error={error} />}
+    {!current?.demo && <ExperimentMemory />}
+    <details open className="stack"><summary>{t('评测明细')} · {experiments.length}</summary>
     {datasetNames.length > 6 && <details><summary>{t('数据集')}</summary><DatasetPicker names={datasetNames} value={datasetScope ?? datasetNames} onChange={setDatasetScope} factor={0} /></details>}
     <div className="table-tools actions"><PopupMenu><summary className="button">{t('列')}</summary><div className="column-picker card">
       {columns.map((column) => <label key={column}><input type="checkbox" checked={!hiddenColumns.includes(column)} onChange={() => setHidden(hiddenColumns.includes(column) ? hiddenColumns.filter((c) => c !== column) : [...hiddenColumns, column])} />{label(column)}</label>)}
@@ -128,6 +131,7 @@ export function Experiments() {
       </div> : t('选择实验')}</aside>
     </div>
     {compare && <div className="card stack"><h2>{t('对比')}</h2><div className="table-wrap"><table><thead><tr><th>{t('指标')}</th>{selectedRows.map((row) => <th key={row.id}>{shortId(row.id)}</th>)}</tr></thead><tbody>{numeric.map((column) => <tr key={column}><th>{label(column)}</th>{selectedRows.map((row) => <td key={row.id}>{cell(row.id, column, row[column])}</td>)}</tr>)}</tbody></table></div><ComparisonCharts ids={selected} available={available} /></div>}
+    </details>
   </section>;
 }
 

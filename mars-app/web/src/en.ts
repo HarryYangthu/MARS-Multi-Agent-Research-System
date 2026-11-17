@@ -1,5 +1,10 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '实验卡片': 'Experiment cards', '评测明细': 'Evaluation details', '归档': 'Archived', '部件': 'Component',
+  '结论类别': 'Conclusion category', '支持': 'Supported', '无定论': 'Inconclusive',
+  '被门限中止': 'Stopped by gate', '未跑满': 'Incomplete',
+  '崩溃': 'Crashed', '跑满': 'Completed', '展开评测': 'Show evaluations', '收起评测': 'Hide evaluations',
+
   '外部调研': 'External research', '外部调研：关闭': 'External research disabled', '外部调研：开启': 'External research enabled',
   '未识别、不会生效': 'Unrecognized, has no effect',
   '项目已禁止外部调研，约定开启无效': 'Project forbids external research, contract cannot enable it',

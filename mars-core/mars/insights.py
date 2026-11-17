@@ -18,6 +18,8 @@ def refresh_conditions(context) -> str:
     store = Store(context.scope.root)
     with store.connection() as db:
         db.execute("UPDATE insights SET status='pending_review' WHERE conditions!=?", (current,))
+    from mars_memory.integration import notify
+    notify(store, epoch=current)
     return current
 
 

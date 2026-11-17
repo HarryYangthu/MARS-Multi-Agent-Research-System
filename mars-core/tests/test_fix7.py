@@ -408,6 +408,7 @@ def test_stage_dataset_tags_change_actual_baseline_evaluation_inputs(toy, monkey
     def evaluate(requests):
         recorded.extend(requests)
         return [{'ok': True, 'dataset': r.dataset, 'run_dir': str(toy / 'runs/measured'),
+                 'condition_fingerprint': 'synthetic-protocol', 'experiment_id': f'synthetic-{r.dataset}-{r.seed}',
                  'metrics': {'val_mse': 1, 'params': 4}} for r in requests]
     monkeypatch.setattr(evolver.ledger, 'evaluate_many', evaluate)
     evolver.baseline('screen')

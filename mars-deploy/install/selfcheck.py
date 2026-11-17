@@ -43,11 +43,12 @@ if os.environ.get("MARS_TRAINING_CPU") == "1":
     mods.update({m: getattr(importlib.import_module(m), "__version__", "ok") for m in
                  ("torch", "numpy", "scipy", "matplotlib", "seaborn", "pandas", "tensorboard")})
 from mars import codingagent, llm, research
-import mars.api
+import mars.api, mars_memory
 patch = {"windows_and_locks": os.path.exists(os.path.join(os.environ["MARS_CORE_ROOT"], "mars", "osutil.py")),
          "non_stream": os.path.exists(os.path.join(os.environ["MARS_CORE_ROOT"], "mars", "nostream.py")),
          "sandbox_hook": "MARS_SANDBOX_COMMAND" in open(codingagent.__file__, encoding="utf-8").read(),
-         "source_registry": hasattr(research, "load_sources")}
+         "source_registry": hasattr(research, "load_sources"),
+         "experiment_memory": mars_memory.SCHEMA_VERSION == 1 and hasattr(mars.api, "memory_query")}
 print(json.dumps({"python": sys.version.split()[0], "modules": {k: str(v) for k, v in mods.items()}, "core_patch": patch}))
 """
 LOCKS = """

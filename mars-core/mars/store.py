@@ -84,7 +84,8 @@ def conditions(context) -> str:
     if 'pack_commands' in context.binding:
         from mars.project import pack_fingerprint
         pack_hash = pack_fingerprint(Path(cfg['pack']), context.binding['pack_commands'])
-    return digest([cfg['repo']['commit'], context.binding.get('setup_patch_hash'), cfg['evaluate']['command'], pack_hash, data])
+    from mars_memory.capture import configured_conditions
+    return configured_conditions(context, digest([cfg['repo']['commit'], context.binding.get('setup_patch_hash'), cfg['evaluate']['command'], pack_hash, data]))
 
 
 def experiment_id(result: dict, source: str, task_id: str, candidate_id: str, stage: str = '') -> str:
@@ -107,6 +108,8 @@ class Store:
                 if db.execute('PRAGMA user_version').fetchone()[0] == 0:
                     self._import_history(db)
                     db.execute('PRAGMA user_version=1')
+        from mars_memory.integration import notify
+        notify(self)
 
     @contextmanager
     def connection(self):
@@ -135,6 +138,8 @@ class Store:
         row = self._experiment(result, source, task_id, candidate_id, stage, id)
         with self.connection() as db:
             self._insert(db, 'experiments', row)
+        from mars_memory.integration import notify
+        notify(self, 'evaluation')
         return row['id']
 
     @staticmethod
@@ -154,6 +159,9 @@ class Store:
             raise ValueError('候选字段、父版本数量或记录卡长度无效')
         with self.connection() as db:
             self._insert(db, 'candidates', {'id': id, **fields}, update=bool(fields))
+        if set(fields) - {'frontier'}:
+            from mars_memory.integration import notify
+            notify(self, 'candidate', candidate_id=id)
 
     def record_insight(self, id: str, **fields) -> None:
         if not isinstance(fields.get('body'), str) or not fields['body'].strip() or len(fields['body']) > 200 or not fields.get('evidence'):

@@ -304,11 +304,12 @@ class Workspace:
         if self.environment == "remote":  # the remote copy is checked against data_hash before training (verify_remote_data)
             target.update(name=remote["name"], device=remote.get("device"), profile=digest({k: remote.get(k) for k in ("host", "port", "user", "root")}),
                           data=remote["data"][job.dataset])
-        return {"commit": commit, "dataset": job.dataset, "steps": job.steps, "seed": job.seed, "baseline": job.baseline,
+        from mars_memory.capture import with_config_identity
+        return with_config_identity({"commit": commit, "dataset": job.dataset, "steps": job.steps, "seed": job.seed, "baseline": job.baseline,
                 "overrides": overrides, "data_sha256": self.context.binding["data_hashes"][job.dataset],
                 "config": self.cfg["datasets"][job.dataset]["config"], "command": self.cfg["evaluate"]["command"],
                 "pack": self.context.binding["pack_hash"], "python": self.cfg["python"], "target": target,
-                "binding_id": self.context.binding["id"]}
+                "binding_id": self.context.binding["id"]}, self.cfg["datasets"][job.dataset]["config"])
 
     def verify_remote_data(self, dataset: str) -> None:
         """Verify remote dataset fingerprints once per process before an evaluation."""
@@ -411,12 +412,14 @@ class Workspace:
         base = {"dataset": job.dataset, "steps": job.steps, "seed": job.seed, "baseline": job.baseline,
                 "commit": commit, "run_dir": str(output)}
         if not raw.get("ok"):
-            return {**base, "ok": False, "error": str(raw.get("error", "评测命令报告失败"))[:2000]}
+            return {**base, "ok": False, "error": str(raw.get("error", "评测命令报告失败"))[:2000],
+                    "info": raw.get("info") if isinstance(raw.get("info"), dict) else {}, "completed_steps": raw.get("completed_steps")}
         metrics = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else {}
         missing = [name for name in self.metrics["fields"] if not isinstance(metrics.get(name), (int, float))]
         if self.metrics["primary"] in missing:
             return {**base, "ok": False, "error": f"评测输出缺少主指标 {self.metrics['primary']}"}
         return {**base, "ok": True, "metrics": metrics, "missing_metrics": missing,
+                "number_nature": raw.get("number_nature") or {},
                 "curve": raw.get("curve") if isinstance(raw.get("curve"), list) else [],
                 "info": raw.get("info") if isinstance(raw.get("info"), dict) else {},
                 "plots": images(output)}

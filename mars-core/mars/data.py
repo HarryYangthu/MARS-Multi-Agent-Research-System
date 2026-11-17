@@ -27,6 +27,8 @@ def preserve(workspace, job, result: dict) -> dict:
     store.record_candidate(candidate, commit_hash=result['commit'])
     result = {**result, 'conditions': result.get('conditions') or conditions(workspace.context),
               'checks': job.checks or {}, 'overrides': job.overrides or {}}
+    from mars_memory.integration import enrich
+    result = enrich(workspace, job, result)
     if not result['ok']:
         result['attempt_id'] = time.time_ns()
     eid = experiment_id(result, source, task_id, candidate, label.get('stage', ''))

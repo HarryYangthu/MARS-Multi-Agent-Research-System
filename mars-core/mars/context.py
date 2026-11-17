@@ -131,7 +131,15 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
     store = Store(project_root)
     contract = run.contract if run else {}
     entries = [Entry("contract", "contract", dump(contract), index="研究约定: " + str(contract.get("objective", "")), required=True)]
-    candidates = store.rows("candidates", limit=10000)
+    from mars_memory.integration import prompt_material
+    memory_index, memory_records = prompt_material(project_root)
+    memory_cards = {key: item["card"] for key, item in memory_records.items() if item["active"]}
+    parents = {p.removeprefix("cand/") for p in ([parent] if isinstance(parent, str) and parent else parent or [])}
+    if not fixed_only:
+        entries.append(Entry('memory:index', 'family_history', memory_index, card=memory_index,
+                             index=memory_index, source='runs/memory/memory.sqlite#index', required=True))
+    candidates = [c for c in store.rows("candidates", limit=10000)
+                  if c["id"] not in memory_records or c["id"] in memory_cards or c["id"] in parents]
     frontier = [c for c in candidates if c["frontier"] and (not run or c["details"].get("run") == run.run_dir.name)]
     experiments = store.rows(limit=10000)
     by_candidate: dict[str, list[dict]] = {}
@@ -139,17 +147,15 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
         by_candidate.setdefault(experiment["candidate_id"], []).append(experiment)
         if not fixed_only and not experiment["candidate_id"]:
             entries.append(Entry("experiment:" + experiment["id"], "family_history",
-                                 dump({k: experiment[k] for k in ("id", "metrics", "checks", "dataset", "status")}),
-                                 card=dump(experiment["metrics"]), index=experiment["id"],
+                                 memory_cards.get("evaluation:" + experiment["id"], experiment["status"]),
+                                 card=experiment["status"], index=experiment["id"],
                                  source=experiment["artifact_dir"], strength=1 if experiment["external_import"] else 2))
     entries.append(Entry("frontier", "frontier", dump([
-        {"id": c["id"], "family": c["family"], "card": c["card"] or c["summary"],
-         "metrics": [{"id": e["id"], "metrics": e["metrics"]} for e in by_candidate.get(c["id"], [])]} for c in frontier]),
+        {"id": c["id"], "family": c["family"], "card": memory_cards.get(c["id"], c["summary"])} for c in frontier]),
         card=dump([{k: c[k] for k in ("id", "family", "summary")} for c in frontier]),
         index="前沿: " + ", ".join(c["id"] for c in frontier), source="runs/mars.db#candidates"))
     recent = sorted(candidates, key=lambda c: (max((e["created"] for e in by_candidate.get(c["id"], [])), default=0), c["id"]))
     recency = {c["id"]: 1 + pos / max(1, len(recent)) for pos, c in enumerate(recent)}
-    parents = {p.removeprefix("cand/") for p in ([parent] if isinstance(parent, str) and parent else parent or [])}
     for c in candidates:
         details = c["details"]
         current_family = c["family"] or details.get("route", "")
@@ -159,12 +165,12 @@ def collect(project_root: Path, *, run=None, family: str = "", parent: str | lis
         kind = "parent_card" if c["id"] in parents else "failed_attempt" if failed else "family_history"
         path = (Path("runs") / str(details.get("run", run.run_dir.name if run else "")) / "step2" /
                 current_family / f"i{details.get('iteration', '')}" / "record.json").as_posix() if details.get("iteration") else "runs/mars.db#candidates/" + c["id"]
-        card = c["card"] or c["summary"]
+        card = memory_cards.get(c["id"], c["summary"] if c["id"] in memory_records else c["card"] or c["summary"])
         # Never replay raw diagnostics, diffs, coding transcripts or tool output from details.
-        full = dump({"card": card, "metrics": [{"id": e["id"], "metrics": e["metrics"], "checks": e["checks"]} for e in evidence],
+        full = dump({"card": card,
                      "commit": c["commit_hash"], "stage": c["stage"], "family": current_family})
         entries.append(Entry("candidate:" + c["id"], kind, full, card=card, index=f"{c['id']} {current_family} {c['stage']}",
-                             source=path, strength={"screen": 2, "verify": 3, "confirm": 4}[c["stage"]],
+                             source=memory_records.get(c["id"], {}).get("reference") or path, strength={"screen": 2, "verify": 3, "confirm": 4}[c["stage"]],
                              recency=recency[c["id"]], family=current_family, failed=failed))
     for missing in sorted(parents - {c["id"] for c in candidates}):
         entries.append(Entry("parent:" + missing, "parent_card", missing, index=missing, source="runs/mars.db#candidates"))

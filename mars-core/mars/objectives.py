@@ -49,6 +49,11 @@ def validate(targets: dict, cfg: dict) -> None:
 
 def assess(targets: dict, metrics: dict, results: dict, checks: dict, baseline: dict) -> dict:
     """Every dataset/wildcard must pass. Vectors minimize the worst dataset for each objective."""
+    from mars_memory.model import require_comparable
+    for dataset, result in results.items():
+        reference = baseline.get(dataset)
+        if isinstance(result, dict) and result.get('metrics') and reference and reference.get('metrics') and (result.get('condition_fingerprint') or reference.get('condition_fingerprint') or result.get('conditions') or reference.get('conditions')):
+            require_comparable(result, reference)
     rows, vector, violations = [], [], []
     for index, gate in enumerate(gates(targets, metrics["primary"])):
         bounds = [name for name in ("min", "max", "max_worse") if name in gate] or ["max_worse"]

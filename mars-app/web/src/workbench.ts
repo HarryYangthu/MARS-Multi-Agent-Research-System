@@ -8,6 +8,11 @@ export interface Experiment {
   created: number; status: string; external_import: number; artifact_dir: string; details: Record<string, unknown>;
   derived?: Record<string, unknown>; derived_provenance?: Record<string, unknown>;
 }
+export interface MemoryExperiment {
+  id: string; object_id: string; candidate_id: string; direction: string; card: string; card_en?: string; evaluation_count: number;
+  completion: { status: string; reason: string }; conclusion: { text: string; category: string }; archived: boolean; folded: boolean;
+}
+export interface MemoryPage<T> { items: T[]; total: number; offset: number; limit: number; next_offset: number | null }
 export interface Candidate { id: string; parents: string[]; family: string; frontier: number; summary: string }
 export type Source = { experiment: string; series: string } | { table: string; filter?: Record<string, unknown>; x?: string; columns?: string[]; join?: boolean | string[] };
 export type ChartType = 'line' | 'scatter' | 'bar' | 'heatmap' | 'box' | 'lineage';
@@ -29,6 +34,8 @@ export interface RawSeries { name: string; label?: string; kind?: string }
 export interface FigureItem { id: string; title: string; type: ChartType }
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const workbench = {
+  memoryQuery: (options: Record<string, string | number | boolean>) => request<MemoryPage<MemoryExperiment>>(`/api/memory/experiments?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
+  memoryRead: <T,>(layer: string, options: Record<string, string | number> = {}) => request<T>(`/api/memory/${layer}?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
   experiments: async () => {
     const rows: Experiment[] = [];
     for (let offset = 0; ; offset += 500) {

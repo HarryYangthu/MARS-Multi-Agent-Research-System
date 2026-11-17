@@ -199,6 +199,9 @@ class Budget:
         key = digest([str(job.workdir), job.dataset, job.steps, job.seed, job.baseline, job.label])
         saved = read(self.run.run_dir, "budget.json").get("evaluations", {}).get(key)
         if saved and (saved.get("result") or {}).get('ok'):
+            if not saved["result"].get("condition_fingerprint"):
+                from mars_memory.integration import enrich
+                return enrich(self.run.kernel, job, dict(saved["result"]))
             return saved["result"]
         self.check(include_evaluations=False)
         # Reserve under the cross-process lock, before any evaluation starts.

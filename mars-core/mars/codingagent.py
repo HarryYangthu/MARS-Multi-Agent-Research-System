@@ -156,9 +156,9 @@ def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Pa
         return [*json.loads(os.environ["MARS_SANDBOX_COMMAND"]), *(f"--write={p.resolve()}" for p in writable),
                 *(f"--read={p.resolve()}" for p in readable or []),
                 *(f"--deny-read={p}" for p in secrets), f"--port={gateway_port}", "--"]
+    if readable is None and os.environ.get("MARS_ALLOW_UNSANDBOXED_AGENT") == "1":
+        return []
     if not Path("/usr/bin/sandbox-exec").exists():
-        if readable is None and os.environ.get("MARS_ALLOW_UNSANDBOXED_AGENT") == "1":
-            return []
         raise RuntimeError("当前系统没有可用的编码 Agent 沙箱（macOS sandbox-exec）。请用 MARS_SANDBOX_COMMAND 配置等价的系统沙箱；"
                            "确需无沙箱运行时显式设置 MARS_ALLOW_UNSANDBOXED_AGENT=1")
     roots = " ".join(f'(subpath "{p.resolve()}")' for p in writable)
@@ -262,6 +262,7 @@ class CodingAgentSession:
         self.counter = 0
         self.session_id = ""
         self.denials: list[str] = []
+        self.stderr_tail = ""
 
     def _log(self, kind: str, payload: Any) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -392,15 +393,23 @@ class CodingAgentSession:
             else:
                 self._log("event", message)
                 await self.events.put(message)
+        if hasattr(self.process, 'wait'):
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.process.wait(), 2)
+        await asyncio.sleep(0)
+        code, stderr = getattr(self.process, 'returncode', None), getattr(self, 'stderr_tail', '')[-1200:]
+        diagnostic = f"编码代理已退出（退出码 {code}）：{stderr}。请检查 ZCode 安装和系统沙箱权限。日志：{self.log_path}"
+        self._log('process_exit', {'returncode': code, 'stderr': stderr})
         for future in self.pending.values():
             if not future.done():
-                future.set_exception(RuntimeError(f"编码代理已退出，请检查 ZCode 安装和系统沙箱权限。日志：{self.log_path}"))
-        await self.events.put({"method": "mars/processExited", "params": {}})
+                future.set_exception(RuntimeError(diagnostic))
+        await self.events.put({"method": "mars/processExited", "params": {"error": diagnostic, "returncode": code}})
 
     async def _drain_stderr(self) -> None:
         assert self.process is not None and self.process.stderr is not None
         while chunk := await self.process.stderr.read(8192):
-            self._log("stderr", chunk.decode(errors="replace")[-2000:])
+            self.stderr_tail = (self.stderr_tail + chunk.decode(errors="replace"))[-4000:]
+            self._log("stderr", self.stderr_tail[-2000:])
 
     async def send(self, prompt: str, timeout: float) -> CodingAgentResult:
         started = time.monotonic()
@@ -432,9 +441,10 @@ class CodingAgentSession:
                 continue
             count += 1
             if event.get("method") == "mars/processExited":
-                self.activity.finish(self.activity.record.get('output'), error='编码 Agent 已退出，请检查日志后重试')
+                reason = event.get('params', {}).get('error') or '编码 Agent 已退出，请检查日志后重试'
+                self.activity.finish(self.activity.record.get('output'), error=reason)
                 self._finish_tools()
-                return CodingAgentResult("error", time.monotonic() - started, last_text, "CodingAgent process exited", count, tools)
+                return CodingAgentResult("error", time.monotonic() - started, last_text, reason, count, tools)
             params = event.get("params") or {}
             payload = params.get('payload') or {}
             kind = str(params.get("type") or payload.get("type") or payload.get('kind') or '')

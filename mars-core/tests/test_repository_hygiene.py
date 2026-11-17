@@ -30,7 +30,7 @@ def test_readme_toy_runs_from_clean_source_copy_without_local_configs(tmp_path):
     checkout = tmp_path / 'clean checkout'
     checkout.mkdir()
     # Copy working source contents only. Existing runs, caches and local configs cannot enter the checkout.
-    for folder in ('mars', 'examples/toy'):
+    for folder in ('mars', 'mars_memory', 'examples/toy'):
         shutil.copytree(REPO / 'mars-core' / folder, checkout / 'mars-core' / folder,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.git', 'runs', 'workspace'))
     source = checkout / 'mars-core/examples/toy/source'

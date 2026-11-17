@@ -50,7 +50,7 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
         if (path.startsWith('/api/activity/')) return [];
         throw new Error('Unmocked request ' + path);
       }) };
-      if (/\/workbench$/.test(name)) return { workbench: { presets: async () => [], ...workbench } };
+      if (/\/workbench$/.test(name)) return { workbench: { presets: async () => [], memoryQuery: async () => ({ items: [], total: 0, offset: 0, limit: 24, next_offset: null }), memoryRead: async () => ({ items: [], total: 0, offset: 0, limit: 24, next_offset: null }), ...workbench } };
       if (/\/commandClient$/.test(name)) return { reports, commands: api.commands ?? {} };
       if (/\/activity$/.test(name)) return { useInbox: () => ({ items: [], dismiss() {} }), markSeen() {}, needsAttention: () => false };
       if (/\/notify$/.test(name)) return { useAlertNotifications() {}, useNotificationPermission: () => ({ permission: 'denied', canRequest: true, request() {}, ...notifications }) };
