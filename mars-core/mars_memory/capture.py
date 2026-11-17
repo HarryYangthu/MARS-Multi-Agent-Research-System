@@ -123,7 +123,9 @@ def enrich(workspace, job, result):
     result['condition_fingerprint'] = fingerprint(result['memory_conditions'])
     result['memory_change'] = {
         'patch_sha256': patch(str(job.workdir), parent_row.get('commit_hash', ''), result['commit']),
-        'configuration': configuration(workspace, job.overrides or {}),
+        'configuration': configuration(workspace, job.overrides or {})
+        or old.get('details', {}).get('configuration')
+        or [],
         'paths': changed_paths(job.workdir, parent_row.get('commit_hash', ''), result['commit']),
     }
     result['metric_definitions'] = workspace.metrics.get('fields', {})
@@ -189,7 +191,8 @@ def candidate_metadata(evolver, route, record):
             'hypothesis': route.get('proposal', {}).get('mechanism_hypothesis', ''),
             'hypothesis_ids': route.get('proposal', {}).get('hypothesis_ids', []),
         },
-        'configuration': [
+        'configuration': record['implementation'].get('assignments')
+        or [
             {'key': key, 'old': None, 'old_known': False, 'new': value}
             for key, value in sorted(task.get('training_overrides', {}).items())
         ],
@@ -212,6 +215,7 @@ def candidate_metadata(evolver, route, record):
         'completion': {
             'stopped_at': evidence.get('stopped_at', ''),
             'reason': evidence.get('stop_reason')
+            or record['implementation'].get('error')
             or next((t['error'] for t in reversed(record['implementation'].get('turns', [])) if t.get('error')), ''),
             'implementation_ok': record['implementation']['ok'],
         },

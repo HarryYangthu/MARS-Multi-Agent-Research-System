@@ -82,6 +82,9 @@ def _common_context(run: Run) -> dict[str, Any]:
         "lessons": "",
         "baseline_facts": baseline_facts(run),
         "goal": goal(run),
+        "config_scope": {
+            key: cfg.get(key, {}) for key in ('editable_files', 'editable_config_keys', 'editable_configs')
+        },
     }
 
 

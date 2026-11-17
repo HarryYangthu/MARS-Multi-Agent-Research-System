@@ -11,7 +11,7 @@ from copy import deepcopy
 from decimal import Decimal
 
 SCHEMA_VERSION = 2
-DERIVATION_VERSION = 3
+DERIVATION_VERSION = 4
 CARD_LIMIT = 150
 GLOBAL_LIMIT = 1800
 DIRECTION_LIMIT = 1800
@@ -240,54 +240,22 @@ def completion_description(record, *, english=False, compact=False):
     if completion['status'] not in labels:
         return ''
     label = labels[completion['status']][english]
-    reason = completion.get('reason')
-    reason = reason if isinstance(reason, dict) else {}
-    done = next(
-        (
-            value
-            for source in (completion, reason)
-            for key in ('steps_done', 'completed_steps')
-            if finite(value := source.get(key)) and value >= 0
-        ),
-        None,
-    )
-    planned = next(
-        (
-            value
-            for value in (
-                completion.get('steps_planned'),
-                reason.get('steps_planned'),
-                record['conditions'].get('protocol', {}).get('steps'),
-            )
-            if finite(value) and value >= 0
-        ),
-        None,
-    )
-    rows = record.get('external_evaluations', [])
-    if done is None:
-        done = max(
-            (
-                value
-                for row in rows
-                for value in (row.get('steps_done'), (row.get('info') or {}).get('completed_steps'))
-                if finite(value) and value >= 0
-            ),
-            default=None,
-        )
-    if planned is None:
-        planned = max(
-            (value for row in rows if finite(value := (row.get('budget') or {}).get('steps')) and value >= 0),
-            default=None,
-        )
+    done = completion.get('steps_done')
+    planned = completion.get('steps_planned')
+    done = done if finite(done) and done >= 0 else None
+    planned = planned if finite(planned) and planned >= 0 else None
     unit = ' steps' if english else '步'
     done_text = step_text(done, compact=compact)
     planned_text = step_text(planned, compact=compact)
     if planned == 0:
-        progress = (f'{done_text}{unit}/' if done is not None else '') + ('full budget' if english else '全预算')
-    elif planned is not None:
+        progress = (f'at {done_text}{unit}, ' if english else f'到{done_text}{unit}·') if done is not None else ''
+        progress += 'full budget planned' if english else '计划全预算'
+    elif planned is not None and done is not None:
         progress = f'{done_text}/{planned_text}{unit}'
+    elif planned is not None:
+        progress = f'planned {planned_text}{unit}' if english else f'计划{planned_text}{unit}'
     else:
-        progress = f'{done_text}{unit}' if done is not None else ''
+        progress = (f'at {done_text}{unit}' if english else f'到{done_text}{unit}') if done is not None else ''
     return label + (' ' + progress if progress else '')
 
 
@@ -403,10 +371,13 @@ def english_card(record):
 
 
 def intent_signature(change):
-    configuration = [{'key': item['key'], 'new': item['new']} for item in change.get('configuration', [])]
+    configuration = [
+        {'key': item['key'], 'new': item['new'], **({'file': item['file']} if item.get('file') else {})}
+        for item in change.get('configuration', [])
+    ]
     value = {
         'components': sorted(change.get('components', [])),
-        'configuration': sorted(configuration, key=lambda item: item['key']),
+        'configuration': sorted(configuration, key=lambda item: (item.get('file', ''), item['key'])),
     }
     if not configuration:
         value.update(paths=sorted(change.get('paths', [])), summary=change.get('summary', ''))

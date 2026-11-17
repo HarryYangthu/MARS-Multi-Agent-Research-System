@@ -324,6 +324,10 @@ def build(source, rows, candidate, *, empty_conditions=None):
             'states': dict(states),
             'expected_evaluations': len(expected_pairs) if expected_pairs else None,
             'missing_evaluations': len(missing_pairs) if expected_pairs else None,
+            'steps_done': next(
+                (value for key in ('steps_done', 'completed_steps') if finite(value := stop.get(key))),
+                max((s for s in observed_steps if finite(s)), default=None),
+            ),
             'completed_steps': next(
                 (value for key in ('steps_done', 'completed_steps') if finite(value := stop.get(key))),
                 max((s for s in observed_steps if finite(s)), default=None),
@@ -333,7 +337,6 @@ def build(source, rows, candidate, *, empty_conditions=None):
                     value
                     for value in (
                         stop.get('steps_planned'),
-                        cond.get('protocol', {}).get('steps'),
                         first.get('budget', {}).get('steps'),
                     )
                     if finite(value)

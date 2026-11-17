@@ -46,5 +46,6 @@
 6. operator_notes：按上下文中 user_note 条目的顺序逐条给出 {"note": 留言原文, "adopted": true/false, "reason": 理由}；采纳的要体现在 next_change 里，不采纳要说明依据（例如与实测证据或硬约束冲突）。没有留言时为空列表。
 7. card：同时输出一张不超过 300 字的记录卡，包含改了什么、实测数字、原因判断和下一步建议。
 8. 如需改评测口径或数据、放宽硬约束、追加预算，只能在 suggestions 中提出建议，不得实施，仍在当前约定内工作。
+9. next_change 仅修改配置时，用 config_change.assignments 的 file/key/value 表达全部赋值，key 为点分键路径，requires_code=false；仍需修改代码或不确定时 requires_code=true。程序会核验，不能只在说明文字中声明仅配置。
 
 conclusion 给出一句话 text（最多80字）、category（supported/refuted/inconclusive）、适用范围 scope、保留意见 caveats。否定结论必须写明适用范围。

@@ -295,6 +295,7 @@ class ExecutionContext:
 
     def config(self) -> dict[str, Any]:
         cfg = copy.deepcopy(self.binding["config"])
+        cfg.setdefault('editable_configs', {})
         remote = cfg["remote"]
         if self.environment == "remote":
             profile = _profile(remote.get("name"))
@@ -563,6 +564,9 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             isinstance(keys, list) and all(isinstance(k, str) for k in keys),
             "editable_config_keys 必须是字符串列表",
         )
+        from mars.config_edit import declarations
+
+        editable_configs = declarations(spec.get('editable_configs'), patterns)
         search_space = spec.get("search_space") or {}
         require(
             "search_space",
@@ -651,6 +655,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             "diagnostics": diagnostics,
             "editable_files": patterns,
             "editable_config_keys": keys,
+            **({'editable_configs': editable_configs} if editable_configs else {}),
             "search_space": search_space,
             "prompts": prompts,
             "name": str(spec.get("name") or scope.root.name),

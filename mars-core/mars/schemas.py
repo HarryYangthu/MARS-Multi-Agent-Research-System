@@ -8,7 +8,7 @@ import re
 import unicodedata
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator, create_model
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator, create_model
 
 
 class ContentModel(BaseModel):
@@ -128,6 +128,21 @@ class Diagnostic(ContentModel):
     question: str = Field(description="what the result decides")
 
 
+class ConfigAssignment(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    file: StrictStr = Field(description='editable repository-relative YAML, JSON or TOML configuration file')
+    key: StrictStr = Field(
+        description='existing mapping key path, separated by dots; lists are assigned as whole values'
+    )
+    value: Any = Field(description='new JSON value; no expressions or code')
+
+
+class ConfigChange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    requires_code: StrictBool = Field(default=True, description='false only if assignments express the ENTIRE change')
+    assignments: list[ConfigAssignment] = Field(default_factory=list)
+
+
 class Proposal(ContentModel):
     id: str
     title: str
@@ -171,6 +186,9 @@ class Proposal(ContentModel):
     )
     training_overrides: dict[str, Any] = Field(
         default_factory=dict, description="values for the project's editable_config_keys"
+    )
+    config_change: ConfigChange | None = Field(
+        default=None, description='optional complete configuration assignment plan'
     )
     diagnostics: list[Diagnostic] = Field(
         default_factory=list,
@@ -224,6 +242,7 @@ class ProposalEdit(ContentModel):
         'expected_effect',
         'falsification',
         'training_overrides',
+        'config_change',
         'diagnostics',
         'one_sentence',
         'title',
@@ -396,6 +415,9 @@ class NextChange(ContentModel):
     implementation_spec: str
     expected_observation: str
     discriminates_between: str = Field(description="which competing explanations this change tells apart")
+    config_change: ConfigChange | None = Field(
+        default=None, description='optional complete configuration assignment plan'
+    )
     diagnostics: list[Diagnostic] = Field(
         default_factory=list,
         max_length=2,

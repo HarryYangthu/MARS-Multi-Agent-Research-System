@@ -13,7 +13,7 @@ from mars import api, step1
 from mars.gateway import LocalGateway
 from mars.model_profiles import ModelProfiles
 from mars.run import Run
-from mars.schemas import ProblemAnalysis
+from mars.schemas import NextChange, ProblemAnalysis
 from mars.step2 import Evolver
 from model_upstream import Upstream, schema_value
 
@@ -76,17 +76,23 @@ def test_weak_mode_rejects_autonomous_hpo_as_an_action(configured_run):
     assert all("不得自主发起寻优" in json.dumps(r, ensure_ascii=False) for r in peer.requests)
 
 
-def test_weak_continue_expands_only_one_small_change_schema(configured_run):
+def test_weak_continue_expands_one_change_in_two_small_schema_parts(configured_run):
     run, peer = configured_run
     peer.choice = "continue"
     decision = Evolver(run)._weak_decision(
         [{"role": "user", "content": "choose next action"}], {"refuted_streak": 0}, {"iteration": 1, "evidence": {}}
     )
     assert decision["verdict"] == "continue" and decision["next_change"]["implementation_spec"]
-    assert len(peer.requests) == 3
+    assert len(peer.requests) == 4
     assert '"title": "Outline"' in peer.requests[1]["messages"][-1]["content"]
-    schema = json.loads(peer.requests[-1]["messages"][-1]["content"].split("JSON Schema：\n")[1])
-    assert len(schema["properties"]) == 6
+    schemas = [
+        json.loads(request['messages'][-1]['content'].split('JSON Schema：\n')[1]) for request in peer.requests[2:]
+    ]
+    assert [schema['title'] for schema in schemas] == ['NextChangePart1', 'NextChangePart2']
+    assert [len(schema['properties']) for schema in schemas] == [4, 3]
+    assert set(schemas[0]['properties']).isdisjoint(schemas[1]['properties'])
+    assert set(schemas[0]['properties']) | set(schemas[1]['properties']) == set(NextChange.model_fields)
+    assert 'config_change' in decision['next_change']
 
 
 @pytest.mark.parametrize("tier", ["strong", "weak"])

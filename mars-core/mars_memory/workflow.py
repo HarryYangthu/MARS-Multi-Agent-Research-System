@@ -35,12 +35,19 @@ def transfer(run, stage, value):
 
 
 def proposal_change(proposal):
+    assigned = (proposal.get('config_change') or {}).get('assignments') or []
+    assigned_keys = {row['key'] for row in assigned}
     return {
         'components': proposal.get('components', []),
-        'paths': [],
+        'paths': sorted({row['file'] for row in assigned}),
         'summary': proposal.get('one_sentence', ''),
         'configuration': [
-            {'key': key, 'new': value} for key, value in sorted(proposal.get('training_overrides', {}).items())
+            *({'file': row['file'], 'key': row['key'], 'new': row['value']} for row in assigned),
+            *(
+                {'key': key, 'new': value}
+                for key, value in sorted(proposal.get('training_overrides', {}).items())
+                if key not in assigned_keys
+            ),
         ],
     }
 

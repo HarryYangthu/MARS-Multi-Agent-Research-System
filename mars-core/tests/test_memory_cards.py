@@ -12,7 +12,7 @@ from mars_memory import database, model, projection, service, summaries
 from mars_memory.database import connect
 from mars_memory.importing import normalize
 from mars_memory.integration import notify
-from mars_memory.model import card, change_description, condition_description, english_card
+from mars_memory.model import card, change_description, completion_description, condition_description, english_card
 from test_memory1 import candidate, evaluation
 from test_memory2 import manifest, project
 
@@ -120,13 +120,12 @@ def test_unknown_and_completed_do_not_add_failure_markers(record, status):
         assert not any(word in text for word in ('未跑满', '门槛中止', '崩溃', 'Incomplete', 'Gate stop', 'Crashed'))
 
 
-def test_progress_uses_legacy_completed_steps_conditions_and_evaluation_budget(record):
+def test_legacy_counters_conditions_and_evaluation_budget_do_not_infer_progress(record):
     record['completion'].update(status='crashed', completed_steps=7)
-    assert '崩溃 7/15200步' in card(record)
-    record['conditions']['protocol'].pop('steps')
     record['external_evaluations'][0]['budget']['steps'] = 25
-    assert '崩溃 7/25步' in card(record)
-    assert 'Crashed 7/25 steps' in english_card(record)
+    record['external_evaluations'][0]['info'] = {'completed_steps': 9}
+    assert completion_description(record) == '崩溃'
+    assert completion_description(record, english=True) == 'Crashed'
     record['completion'].update(steps_done=0, steps_planned=50)
     assert '崩溃 0/50步' in card(record)
     record['completion']['steps_planned'] = 0
@@ -136,14 +135,41 @@ def test_progress_uses_legacy_completed_steps_conditions_and_evaluation_budget(r
     assert '崩溃' in card(record) and 'Crashed' in english_card(record)
 
 
-def test_progress_uses_structured_reason_and_never_parses_free_text(record):
+def test_progress_does_not_infer_counters_from_reason_or_free_text(record):
     record['completion'].update(status='incomplete', reason={'steps_done': 9, 'steps_planned': 40})
-    assert '未跑满 9/40步' in card(record)
+    assert completion_description(record) == '未跑满'
+    assert completion_description(record, english=True) == 'Incomplete'
     record['completion']['reason'] = 'Stopped after 123 of 456 steps'
     record['conditions']['protocol'].clear()
     record['external_evaluations'].clear()
     for text in (card(record), english_card(record)):
         assert '123' not in text and '456' not in text
+
+
+@pytest.mark.parametrize(
+    'status,zh,en',
+    [('incomplete', '未跑满', 'Incomplete'), ('gate_stopped', '门槛中止', 'Gate stop'), ('crashed', '崩溃', 'Crashed')],
+)
+@pytest.mark.parametrize(
+    'progress,zh_progress,en_progress',
+    [
+        ({}, '', ''),
+        ({'steps_done': 300}, ' 到300步', ' at 300 steps'),
+        ({'steps_planned': 15200}, ' 计划15200步', ' planned 15200 steps'),
+        ({'steps_done': 300, 'steps_planned': 15200}, ' 300/15200步', ' 300/15200 steps'),
+        ({'steps_done': 0}, ' 到0步', ' at 0 steps'),
+        ({'steps_planned': 0}, ' 计划全预算', ' full budget planned'),
+    ],
+)
+def test_progress_uses_only_explicit_completion_fields(record, status, zh, en, progress, zh_progress, en_progress):
+    record['completion'] = {'status': status, **progress}
+    record['conditions']['protocol']['steps'] = 3800
+    assert completion_description(record) == zh + zh_progress
+    assert completion_description(record, english=True) == en + en_progress
+    assert zh + zh_progress in card(record)
+    assert en + en_progress in english_card(record)
+    for text in (card(record), english_card(record)):
+        assert '?/' not in text and '/3800' not in text
 
 
 def test_internal_progress_keeps_structured_stop_fields_and_raw_budget(project):
@@ -263,16 +289,18 @@ def test_card_budget_uses_marked_scientific_progress_when_counters_exhaust_the_c
 
 
 def test_version_recomputation_updates_existing_internal_and_external_cards_without_migration(project, monkeypatch):
-    assert model.DERIVATION_VERSION > 2
+    assert model.DERIVATION_VERSION > 3
     with monkeypatch.context() as old:
         for module in (model, database, projection, service, summaries):
-            old.setattr(module, 'DERIVATION_VERSION', 2)
+            old.setattr(module, 'DERIVATION_VERSION', 3)
         old.setattr(database, 'card', lambda value: 'Legacy card')
         old.setattr(database, 'english_card', lambda value: 'Legacy English card')
         store = Store(project)
         candidate(store)
         evaluation(store)
         data = manifest(2)
+        data['experiments'][0]['completion'] = {'status': 'incomplete'}
+        data['experiments'][0]['conditions']['protocol']['steps'] = 3800
         data['experiments'][1]['completion'].update(status='incomplete', steps_done=3, steps_planned=50)
         api.import_memory(data, project_root=project)
     path = project / 'runs/memory/memory.sqlite'
@@ -284,6 +312,7 @@ def test_version_recomputation_updates_existing_internal_and_external_cards_with
     items = api.memory_query(project_root=project)['items']
     assert len(items) == 3
     assert any('未跑满 3/50步' in item['card'] for item in items)
+    assert all('?/' not in item['card'] and '?/' not in item['card_en'] for item in items)
     assert all('Legacy' not in item['card'] and 'Legacy' not in item['card_en'] for item in items)
     assert path.read_bytes() == saved_bytes and store.rows() == raw_rows
     assert 'error' not in notify(store)

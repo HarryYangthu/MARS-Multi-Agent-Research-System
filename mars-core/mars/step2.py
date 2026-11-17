@@ -13,6 +13,7 @@ import shutil
 import statistics
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from pathlib import Path
@@ -31,6 +32,13 @@ from mars.objectives import assess, check_gates, field, gates as contract_gates,
 from mars.codingagent import PermissionPolicy
 from mars.coder import open_agent, TurnResult
 from mars.recovery import attempt, degraded, optional
+from mars.config_edit import (
+    InvalidConfigChange,
+    apply as apply_config,
+    identity as task_identity,
+    plan as config_plan,
+    verify as verify_config,
+)
 
 ALLOWED_COMMANDS = [
     "python ",
@@ -371,8 +379,125 @@ class Evolver:
                 and not turns[-1]['violations']
                 and all(c.get('ok') for c in turns[-1]['checks'].values()),
                 'turns': turns,
+                'method': 'codingagent',
             }
             activity.finish(result, error='候选代码未通过检查' if not result['ok'] else None)
+            return result
+
+    def _configuration_plan(self, route, workdir, task, tag):
+        """Reject provably invalid assignments before writing, with two durable correction attempts."""
+        prefix = f"step2/{route['id']}/{tag}"
+        journal = prefix + '/config-write.json'
+        if self.run.has(journal):
+            receipt = self.run.load(journal)
+            if receipt['task'] != task_identity(task):
+                raise ValueError('配置直写检查点与任务不一致，已保留工作区')
+            return task, receipt, ''
+        validation_path = prefix + '/config-validation.json'
+        validation = (
+            self.run.load(validation_path) if self.run.has(validation_path) else {'repairs': 0, 'rejections': []}
+        )
+        while True:
+            try:
+                receipt, reason = config_plan(self.kernel, workdir, task)
+                if receipt and self.kernel.changed_files(workdir, against='HEAD'):
+                    return task, None, '已有未提交改动，交由编码代理继续'
+                return task, receipt, reason
+            except InvalidConfigChange as error:
+                validation['rejections'].append({'task': task, 'error': str(error)})
+                self.run.save(validation_path, validation)
+                self.run.event(
+                    'step2',
+                    '配置赋值无效，重新提出本轮改动',
+                    route=route['id'],
+                    iteration=route['iteration'] + 1,
+                    reason=str(error),
+                )
+                if validation['repairs'] >= 2:
+                    raise InvalidConfigChange('配置赋值重提两次仍无效：' + str(error)) from error
+                validation['repairs'] += 1
+                self.run.save(validation_path, validation)
+                corrected = structured(
+                    self.run,
+                    'strong',
+                    [
+                        {
+                            'role': 'user',
+                            'content': '程序拒绝了本轮配置赋值。修正后重新给出完整改动；本次不计候选轮次。\n'
+                            + json.dumps(
+                                {
+                                    'change': task,
+                                    'error': str(error),
+                                    'editable_files': self.kernel.cfg['editable_files'],
+                                    'editable_config_keys': self.kernel.cfg['editable_config_keys'],
+                                    'editable_configs': self.kernel.cfg.get('editable_configs', {}),
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
+                    ],
+                    NextChange,
+                    tag='step2.change.repair',
+                    family=route['id'],
+                    parent=route['parent'],
+                    iteration=route['iteration'] + 1,
+                )
+                task = {**task, **corrected.model_dump()}
+                self.run.save(prefix + '/task.json', task)
+
+    def _write_configuration(self, route, workdir, tag, receipt):
+        from mars.activity import action
+
+        journal = f"step2/{route['id']}/{tag}/config-write.json"
+        self.run.save(journal, receipt)  # durable before the first file is touched
+        with action(
+            self.run.run_dir, {'zh': '配置直写', 'en': 'Writing configuration'}, inputs=receipt['assignments']
+        ) as activity:
+            started = time.monotonic()
+            apply_config(workdir, receipt)
+            if 'result' not in receipt:
+                violations = self.kernel.check_scope(workdir)
+                checks = self.kernel.checks(workdir, 'implement')
+                # Checks may execute arbitrary project commands. Check their writes as well.
+                violations = list(dict.fromkeys([*violations, *self.kernel.check_scope(workdir)]))
+                verify_config(self.kernel, workdir, receipt)
+                ok = not violations and all(check.get('ok') for check in checks.values())
+                error = (
+                    ''
+                    if ok
+                    else '配置直写未通过项目检查：'
+                    + '；'.join(
+                        [
+                            *violations,
+                            *(
+                                f"{name}: {check.get('error') or check}"
+                                for name, check in checks.items()
+                                if not check.get('ok')
+                            ),
+                        ]
+                    )
+                )
+                receipt['result'] = {
+                    'ok': ok,
+                    'method': 'config_direct',
+                    'turns': [],
+                    'checks': checks,
+                    'violations': violations,
+                    'assignments': receipt['assignments'],
+                    'error': error,
+                    'seconds': round(time.monotonic() - started, 6),
+                }
+                self.run.save(journal, receipt)
+                self.run.event(
+                    'step2',
+                    '配置直写完成' if ok else '配置直写实现失败',
+                    route=route['id'],
+                    iteration=int(tag[1:]),
+                    **receipt['result'],
+                )
+            result = receipt['result']
+            verify_config(self.kernel, workdir, receipt)
+            activity.finish(result, error=result['error'] or None)
             return result
 
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
@@ -882,6 +1007,7 @@ class Evolver:
                 "implementation_spec": p["implementation_spec"],
                 "operator_notes": notes(self.run.run_dir, route["id"]),
                 "training_overrides": p.get("training_overrides", {}),
+                "config_change": p.get("config_change"),
                 "diagnostics": p.get("diagnostics", []),
                 "kind": "initial",
             }
@@ -898,6 +1024,16 @@ class Evolver:
         proposal_ref, proposal_entry = transfer(self.run, "proposal", p)
         prompt = (
             "根据上下文中的父版本记录卡、家族历史和当前方案提出一项改动。不得改评测、数据、硬约束或追加预算。\n"
+            + '仅修改配置时，config_change.requires_code=false，并用 assignments 的 file/key/value 表达全部改动；还需代码或无法确定时 requires_code=true。\n'
+            + json.dumps(
+                {
+                    'editable_files': self.kernel.cfg['editable_files'],
+                    'editable_config_keys': self.kernel.cfg['editable_config_keys'],
+                    'editable_configs': self.kernel.cfg.get('editable_configs', {}),
+                },
+                ensure_ascii=False,
+            )
+            + '\n'
             + json.dumps(proposal_ref, ensure_ascii=False)
         )
         change = structured(
@@ -927,6 +1063,7 @@ class Evolver:
         else:
             task_path = f"step2/{route['id']}/{tag}/task.json"
             task = self.run.load(task_path) if self.run.has(task_path) else self._task(route)
+            implementation_started = time.monotonic()
             self.run.save(task_path, task)
             selection = f'step2/{route["id"]}/{tag}/selection.json'
             if self.run.has(selection):
@@ -952,10 +1089,24 @@ class Evolver:
                     parent=route["parent"],
                     status="implementing",
                 )
-                implementation = self._implement(route, workdir, task, tag)
+                task, receipt, reason = self._configuration_plan(route, workdir, task, tag)
+                if receipt:
+                    implementation = self._write_configuration(route, workdir, tag, receipt)
+                else:
+                    if task.get('config_change'):
+                        self.run.event('step2', '配置改动使用编码路径', route=route['id'], iteration=k, reason=reason)
+                    implementation = self._implement(route, workdir, task, tag)
+                    implementation.setdefault('method', 'codingagent')
                 commit = self.kernel.commit(workdir, f"MARS {route['id']} {tag}: {task.get('summary', '')[:60]}")
+                if implementation.get('method') == 'config_direct':
+                    implementation['seconds_to_commit'] = round(time.monotonic() - implementation_started, 6)
                 self.run.save(done, {"commit": commit, "implementation": implementation})
             self._archive_candidate(name, route["parent"], commit, task.get("summary", ""), route["id"])
+            if implementation.get('method') == 'config_direct':
+                self.archive.store.record_candidate(
+                    name,
+                    details={'implementation_method': 'config_direct', 'configuration': implementation['assignments']},
+                )
             try:
                 evidence = (
                     self._measure(route, workdir, tag, task, defer_verify=defer_verify)
@@ -1114,6 +1265,8 @@ class Evolver:
                 "primary_improvement": statistics.mean(improvements) if improvements else None,
                 "parent_commit": record["base_commit"],
                 "record": f"step2/{route['id']}/i{record['iteration']}/record.json",
+                "implementation_method": record['implementation'].get('method', 'codingagent'),
+                "configuration": record['implementation'].get('assignments', []),
                 "memory": candidate_metadata(self, route, record),
             },
         )
@@ -1282,7 +1435,7 @@ class Evolver:
                     *messages,
                     {
                         "role": "user",
-                        "content": f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性代码改动，禁止自主发起寻优。",
+                        "content": f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性改动，禁止自主发起寻优。仅配置时用 config_change 完整赋值并声明 requires_code=false；还需代码或不确定时声明 true。",
                     },
                 ],
                 NextChange,

@@ -65,7 +65,7 @@ memories:
 
 completion.status 支持 completed、incomplete、gate_stopped、crashed、unknown。可选 steps_done 表示实际已执行步数，steps_planned 表示计划步数，均为非负整数，省略或 null 表示未知。steps_planned 为 0 表示全预算。reason 可填写完成原因文字。例如 `completion: {status: incomplete, steps_done: 300, steps_planned: 15200, reason: Budget exhausted}`。
 
-卡片从 completion 的结构化步数字段、conditions.protocol.steps 及 evaluations 中的 budget.steps 读取进度。旧记录中的 completed_steps 继续可读。incomplete、gate_stopped、crashed 分别显示未跑满、门槛中止、崩溃，并显示已知进度。unknown 省略状态标记。缺失步数按未知处理，进度数值仅取结构化字段。
+卡片进度只读取 completion.steps_done 与 completion.steps_planned。两项都有时显示“300/15200步”；只有实际步数显示“到300步”，只有计划步数显示“计划15200步”，都没有时只显示状态词。英文对应为“300/15200 steps”“at 300 steps”“planned 15200 steps”。steps_planned=0 保留全预算的既有含义，显示“计划全预算”。不从条件步数、逐次评测预算、reason 或旧 completed_steps 字段推断卡片进度；这些历史原始字段继续可读。incomplete、gate_stopped、crashed 分别显示未跑满、门槛中止、崩溃；unknown 省略状态标记。派生版本 4 自动更新卡片，原始导入无需迁移。
 
 条件指纹由 conditions 确定性计算。显式提供 condition_fingerprint 时程序核对一致性。否定实验必须声明 conditions，并提供 conclusion.scope。独立 refutation 必须提供 condition_fingerprint 和 conclusion.scope，正文最多 80 字。经验正文最多 200 字。来源保留 manual 或 external。
 
