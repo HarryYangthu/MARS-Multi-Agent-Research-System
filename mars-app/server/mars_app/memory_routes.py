@@ -27,6 +27,27 @@ class CommandConfirm(BaseModel):
     environment: str | None = None
 
 
+class MemoryCorrection(BaseModel):
+    changes: dict[str, Any]
+    actor: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class MemoryObjectWrite(BaseModel):
+    kind: str
+    payload: dict[str, Any]
+    id: str = ''
+    actor: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class MemoryImport(BaseModel):
+    manifest: dict[str, Any] | str
+    dry_run: bool = True
+    actor: str = 'human'
+    reason: str = 'External import'
+
+
 def routes(api: Callable) -> APIRouter:
     router = APIRouter()
 
@@ -80,11 +101,55 @@ def routes(api: Callable) -> APIRouter:
         dataset: str | None = None,
         condition_fingerprint: str | None = None,
         conclusion_category: str | None = None,
+        hypothesis_id: str | None = None,
+        text: str | None = None,
         include_archived: bool = False,
         include_folded: bool = False,
     ):
         filters = {key: value for key, value in locals().items() if key != 'api' and value is not None}
         return api().memory_query(**filters)
+
+    @router.post('/api/memory/import')
+    def import_memory(body: MemoryImport):
+        return api().import_memory(**body.model_dump())
+
+    @router.put('/api/memory/experiments/{id}')
+    def correct_memory(id: str, body: MemoryCorrection):
+        return api().correct_memory(id, **body.model_dump())
+
+    @router.get('/api/memory/objects')
+    def memory_objects(
+        kind: str = '',
+        source: str = '',
+        status: str = '',
+        component: str = '',
+        text: str = '',
+        experiment_id: str = '',
+        limit: int = 24,
+        offset: int = 0,
+    ):
+        filters = {key: value for key, value in locals().items() if key != 'api'}
+        return api().memory_objects(**filters)
+
+    @router.post('/api/memory/objects')
+    def write_memory_object(body: MemoryObjectWrite):
+        return api().write_memory_object(**body.model_dump())
+
+    @router.post('/api/memory/assemble/{stage}')
+    def assemble_memory(stage: str, options: dict[str, Any]):
+        return api().assemble_memory(stage, **options)
+
+    @router.get('/api/memory/settings')
+    def memory_settings():
+        return api().memory_settings()
+
+    @router.put('/api/memory/settings')
+    def update_memory_settings(changes: dict[str, Any]):
+        return api().memory_settings(changes)
+
+    @router.get('/api/memory/artifacts/{reference}')
+    def memory_artifact(reference: str, offset: int = 0, max_chars: int = 20000):
+        return api().read_memory_artifact(reference, offset=offset, max_chars=max_chars)
 
     @router.get('/api/memory/{layer}')
     def memory_layer(

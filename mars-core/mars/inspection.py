@@ -543,6 +543,16 @@ def read(
             ],
             'remaining_requests': max(0, len(queries) - 12),
         }
+    if topic in {'memory_query', 'memory_objects', 'memory_artifact'}:
+        from mars import api
+
+        if topic == 'memory_query':
+            return api.memory_query(project_root=root, limit=limit, offset=offset, **options.get('filters', {}))
+        if topic == 'memory_objects':
+            return api.memory_objects(project_root=root, limit=limit, offset=offset, **options.get('filters', {}))
+        return api.read_memory_artifact(
+            options.get('object_id', ''), project_root=root, offset=offset, max_chars=options.get('max_chars', 20000)
+        )
     value = _read(root, topic, **options)
     if fields:
         selected = {}
@@ -586,6 +596,11 @@ def _read(root, topic, *, object_id='', section='progress', path='', query='', c
                     {key: json.loads(value) if key in JSON_FIELDS else value for key, value in dict(row).items()}
                     for row in db.execute('SELECT * FROM experiments ORDER BY created, id')
                 ]
+        if section == 'statistics':
+            from mars.director import experiment_summary
+            from mars.figures import table
+
+            return experiment_summary(table(root), declaration(root).get('metrics', {}).get('fields', {}))
         if section == 'all':
             return rows
         return [row for row in rows if row['id'] == object_id] if object_id else experiment_index(rows)

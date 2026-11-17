@@ -198,6 +198,10 @@ class Evolver:
             config_keys=cfg["editable_config_keys"],
             domain_rules=cfg["prompts"].get("implement") or "（项目未提供编码规则）",
         )
+        from mars_memory.workflow import options as memory_options, transfer
+
+        task_ref, _ = transfer(self.run, 'coding_task', task)
+        prompt += '\n' + json.dumps(task_ref, ensure_ascii=False)
         if self.run.llm.profile("strong")["tier"] == "weak":
             prompt += "\n当前使用弱档模型。只执行给定改动、诊断和评测，不得自主发起寻优任务。"
         data_roots = [
@@ -223,6 +227,10 @@ class Evolver:
             failures, continuations, turn, waiting = 0, 0, 0, False
             deadline = getattr(self.run.llm._local, 'recovery_deadline', float('inf'))
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
+                gateway.context_request = {
+                    'parent': route.get('parent', ''),
+                    'memory_options': memory_options(route.get('proposal', {})),
+                }
                 try:
                     while turn <= int(self.budget['repair_turns']):
                         self.run.llm._sleep(0)
@@ -604,6 +612,16 @@ class Evolver:
                 return evidence
         s = self.budget["screen"]
         screen_base = self.baseline("screen")
+        from mars_memory.integration import stage_material
+        from mars_memory.workflow import options as memory_options
+
+        evidence['memory_screening'] = stage_material(
+            self.kernel.scope.root,
+            'screening',
+            settings=self.run.contract.get('memory', {}),
+            condition_fingerprint=next(iter(screen_base.values()), {}).get('condition_fingerprint', ''),
+            **memory_options(route.get('proposal', {})),
+        )
         results = self.ledger.evaluate_many(
             [
                 EvalJob(
@@ -655,7 +673,9 @@ class Evolver:
         if (passed or near) and gates["all"]:
             evidence["needs_verify"] = True
             if not defer_verify:
-                evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), checks)
+                label = self._label(route["id"], tag, "verify")
+                label['memory_components'] = route.get('proposal', {}).get('components', [])
+                evidence["verify"] = self._verify(workdir, label, checks)
         evidence["plots"] = optional(
             self.run,
             f'step2.plots.{route["id"]}.{tag}',
@@ -690,6 +710,19 @@ class Evolver:
         checks = self.kernel.checks(workdir, "measure") if checks is None else checks
         v = self.budget["verify"]
         base = self.baseline("verify")
+        from mars_memory.integration import stage_material
+
+        historical = stage_material(
+            self.kernel.scope.root,
+            'validation',
+            settings=self.run.contract.get('memory', {}),
+            condition_fingerprint=next(iter(base.values()), {}).get('condition_fingerprint', ''),
+            components=(label or {}).get('memory_components', []),
+        )
+        self.run.save(
+            f"step2/{label.get('route', 'standalone')}/{label.get('iteration', 'verify')}/memory-validation.json",
+            historical,
+        )
         results = self.ledger.evaluate_many(
             [
                 EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks)
@@ -793,6 +826,7 @@ class Evolver:
         return {
             "id": package["id"],
             "proposal": package["proposal"],
+            "proposal_ref": package.get("proposal_ref"),
             "score": package.get("score"),
             "iteration": 0,
             "parent": "mars/base",
@@ -843,6 +877,8 @@ class Evolver:
         if not route["history"] and route.get("selected_parent", {}).get("id", "baseline:").startswith("baseline:"):
             return {
                 "summary": p["one_sentence"],
+                "components": p.get("components", []),
+                "hypothesis_ids": p.get("hypothesis_ids", []),
                 "implementation_spec": p["implementation_spec"],
                 "operator_notes": notes(self.run.run_dir, route["id"]),
                 "training_overrides": p.get("training_overrides", {}),
@@ -857,9 +893,12 @@ class Evolver:
             and last.get("decision", {}).get("next_change")
         ):
             return {**last["decision"]["next_change"], "kind": "evolve"}
+        from mars_memory.workflow import transfer, options as memory_options
+
+        proposal_ref, proposal_entry = transfer(self.run, "proposal", p)
         prompt = (
             "根据上下文中的父版本记录卡、家族历史和当前方案提出一项改动。不得改评测、数据、硬约束或追加预算。\n"
-            + json.dumps(p, ensure_ascii=False)
+            + json.dumps(proposal_ref, ensure_ascii=False)
         )
         change = structured(
             self.run,
@@ -867,6 +906,8 @@ class Evolver:
             [{"role": "user", "content": prompt}],
             NextChange,
             tag="step2.change",
+            entries=[proposal_entry],
+            memory_options=memory_options(p),
             family=route["id"],
             parent=route.get("parent", ""),
             iteration=route["iteration"] + 1,
@@ -964,9 +1005,9 @@ class Evolver:
         evidence, workdir = record["evidence"], self.kernel.candidates / record["branch"].removeprefix("cand/")
         try:
             if evidence.get("needs_verify") and "verify" not in evidence:
-                evidence["verify"] = self._verify(
-                    workdir, self._label(route["id"], tag, "verify"), evidence.get("checks")
-                )
+                label = self._label(route["id"], tag, "verify")
+                label['memory_components'] = route.get('proposal', {}).get('components', [])
+                evidence["verify"] = self._verify(workdir, label, evidence.get("checks"))
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if evidence.get("verify", {}).get("passed") and "confirm" not in evidence:
                 evidence["confirm"] = self._confirm(workdir, route, record)
@@ -1149,6 +1190,24 @@ class Evolver:
                             :300
                         ]
                     )
+                conclusion_stage = 'verify' if record['evidence'].get('verify') else 'screen'
+                conclusion_steps = self.budget[conclusion_stage]['steps']
+                conclusion_budget = '全预算' if conclusion_steps == 0 else f'{conclusion_steps}步'
+                conclusion_scope = conclusion_budget + '，' + '/'.join(self.stage_datasets[conclusion_stage])
+                if not decision.get('conclusion'):
+                    decision['conclusion'] = {
+                        'category': {'promote': 'supported', 'refuted': 'refuted'}.get(
+                            decision.get('verdict'), 'inconclusive'
+                        ),
+                        'text': str(decision.get('mechanism_assessment') or decision.get('rationale') or '')[:80],
+                        'scope': conclusion_scope,
+                        'caveats': decision.get('alternative_explanations') or [],
+                    }
+                if decision['conclusion']['category'] == 'refuted' and not decision['conclusion']['scope'].strip():
+                    decision['conclusion']['scope'] = conclusion_scope
+                from mars_memory.workflow import transfer
+
+                decision['reference'] = transfer(self.run, 'decision', decision)[0]['reference']
                 for suggestion in decision.get("suggestions", []):
                     suggest(self.run.run_dir, suggestion["kind"], suggestion["text"])
                 for answer, note in zip(decision.get("operator_notes") or [], pending_notes):

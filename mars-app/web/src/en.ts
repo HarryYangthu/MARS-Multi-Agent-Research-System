@@ -1,5 +1,8 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '记忆配额': 'Memory quotas',
+  '写代码': 'Coding',
+
   '评测条件尚未核对一致': 'Evaluation conditions require verification',
   '实验卡片': 'Experiment cards', '评测明细': 'Evaluation details', '归档': 'Archived', '部件': 'Component',
   '结论类别': 'Conclusion category', '支持': 'Supported', '无定论': 'Inconclusive',

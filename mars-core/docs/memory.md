@@ -1,58 +1,133 @@
-# 实验记忆 v1（API 11）
+# 实验记忆 v2
 
-API 10 的逐次评测、候选、经验与项目 schema_version 2 保持原义。API 11 新增实验对象；应用须与 API 11 内核配套升级。无需手工迁移，不改写旧评测或历史文件。新包 `mars_memory` 与 `mars` 同级，由同一个 mars-core wheel 分发，不增加运行依赖；离线安装与 selfcheck 会检查它。
+API 13。项目声明的 schema_version 仍为 2。记忆记录 schema_version 与 derivation_version 均为 2。应用与内核配套升级后，旧项目和研究检查点可直接读取。
 
-## 存储与版本
+## 实验与方向
 
-原始评测仍在 `runs/mars.db:experiments`，结果与中间产物仍在各评测的 `evaluations/<id>/`。`runs/memory/memory.sqlite` 保存 JSON 实验修订、后继链接、人工更正日志，以及可重算的 head、成员、统计、参数表和摘要。records、links、annotations 有禁止 UPDATE/DELETE 的触发器。
+原始逐次评测保存在 runs/mars.db 的 experiments 表。记忆库 runs/memory/memory.sqlite 将同一改动、同一协议下的多份数据和多个种子归为实验对象。协议包含预算、步数、种子计划、数据版本、配置校验、评价窗、精度、门限和环境。逐次结果、曲线和日志保留在文件中，记忆对象保存汇总与证据路径、校验值。
 
-`schema_version=1` 表示记录结构，`derivation_version=1` 表示归纳规则。实验 ID 稳定，修订 ID 为内容哈希。新增评测更新同一实验的 head，并追加不可变修订；问题或结论的人工更正必须有操作者与理由。
+方向使用部件或主题标签。一条实验可属于多个方向，成员、摘要、参数响应表均按全部标签索引。提案编号和家族编号继续用于运行编排。归类优先使用提案明确声明的 components，其次匹配项目映射，余项进入“未归类”。
 
-实验按来源、任务、候选、代码内容身份和条件指纹分组；同一工作目录后续提交的不同改动不会混为一条。代码身份未知时不把不同候选当成相同改动。预算、协议、已声明种子计划、数据版本、配置文件校验、评价命令、精度、评价窗、门限版本和环境参与指纹。实际观测的数据与种子集合不参与，允许持续增加成员；已知任务计划另记 expected_members，成员尚未到齐时为未跑满。筛选的基线种子池与候选单种子属于同一比较协议，实际计划成员单独记录。单步调用没有声明种子计划时保留观测集合，不推测计划。改动记录父候选、配置旧值与新值、提交号、内容补丁校验和与部件；能获取补丁时签名使用内容校验。配置文件内容校验也进入评测缓存身份与项目条件；修改同一路径的配置不会把旧缓存重新标成新条件的实测。能读取的声明配置会记录旧值与按数据集的旧值；未知旧值为 null 且 old_known=false。实际评测 overrides 优先于提案配置，未执行的请求另存 requested_configuration，避免把计划写成已发生的改动。
+```yaml
+memory:
+  components:
+    - name: encoder
+      match: ['config:width*', 'path:src/encoder/*']
+    - name: optimizer
+      match: ['config:rate*', 'path:src/update.py']
+  quotas:
+    analysis: 2000
+    proposal: 1000
+    critique: 300
+    review: 300
+    coding: 500
+    screening: 1000
+    validation: 1000
+    summary: 4000
+```
 
-历史缺少协议时标为 legacy，保留未知项。仅有历史摘要而无完成证据时显示状态未记录，不推断成崩溃。非文本配置仍计算内容校验，无法解析的旧值保持未知。统计数字附实验或评测 ID。证据记录结果 JSON 和中间文件的 SHA-256，原始数据库行另有规范 JSON 校验值。全局“当前观测最优”按相同条件分别统计，不表示研究约定验收通过。
+match 采用区分大小写的通配模式。带 config 前缀匹配配置键，带 path 前缀匹配改动文件，也可直接写配置键或文件模式。新提案的 components 选择已有标签，新增标签同时写入 new_components。程序检查名称格式、已有名称和新增声明。历史缺少部件标签时按映射重新归类。改动文件来自提交差异或旧产物中的文件列表。
 
-## 写入、兼容与重算
+内容签名 change_signature 保留代码身份、父方案和实际配置。intent_signature 补充按部件、配置键与新值匹配提案意图，配置为空时使用改动摘要与路径。评审检查同时识别两类签名。
 
-Store 打开时检查未回填的原始评测；评测落库与候选总结时增量更新。投影使用独立事务和跨进程锁，失败只记日志，不撤销原始评测；上下文有降级保护。查询发现旧记录尚未回填时，在内存里投影，不向项目写文件，也不初始化模型客户端。
+## 卡片与结论
 
-`mars.api.rebuild_memory(project_root=...)` 从原始评测、候选元数据与人工更正日志重算派生层，保留历史修订、更正链和人工结论。重算可重复执行，不调用模型。候选明确在评测前失败时也产生零评测实验。
+中英文卡片各不超过 150 字，确定性生成。卡片显示改动摘要或配置旧值到新值、基线、条件描述、主指标的基线差值中位数与最差值和数据名称，以及结论。缺少同条件对照时显示“无同条件基线”。卡片差值使用候选减基线，响应表正值表示变差。相同当前协议显示“当前条件”，旧协议指出步数、种子、数据或其他协议字段的差别。指纹和签名保留在结构化记录和界面折叠区。
 
-同签名、同指纹的较早实验折叠，仍可查。项目当前条件变化后，旧条件归档；明确的当前条件不会被旧 worker 的迟到结果重新激活。归档和折叠不删除否定记录；方向检查始终考虑历史否定。
+当前条件描述在读取时根据最新协议渲染。原始修订中的条件事实和卡片快照仍可通过 revisions 读取。外部导入不会改变项目当前协议。
 
-## 上限与分页
+决策的 conclusion 包含 text、category、scope、caveats。正文最多 80 字，类别为 supported、refuted、inconclusive。新决策可直接返回这个字段。旧决策及未返回该字段的新决策使用下表的确定性映射。
 
-全局文本上限 1,800 字，方向文本上限 1,800 字，中英文实验卡片各上限 150 字，索引最多 200 行。全局最多 6 个指标与条件组合、12 个方向；方向最多 6 个指标与条件组合、4 类结论代表、12 行参数，每行最多 6 个值。未展示内容通过结构化分页获取；索引超限有方向分页入口。计数、引用、完整证据和保留意见不会因摘要裁剪被删除。不同条件下的参数响应分别统计。numeric_nature 为每个数值路径记录 measured/estimated/unknown、来源性质与证据；历史未知不冒充实测，声明的预算与配置单独注明 declared。
+| 既有 verdict | 结论类别 | 正文来源 |
+| --- | --- | --- |
+| promote | supported | mechanism_assessment，其次 rationale |
+| refuted | refuted | mechanism_assessment，其次 rationale |
+| continue、stop、其他或缺失 | 历史保持待结论 | 不从停止状态推测科学结论 |
 
-## 公开接口
+运行中新决策明确完成评估且使用 continue 或 stop 时，兼容输出映射为 inconclusive。历史已有 memory.conclusion 时保留该结论。历史否定缺少文字范围时，范围只描述已保存的协议参数，条件指纹来自原始评测。保留意见来自 alternative_explanations。人工更正只追加修订，需 actor 与 reason。
+
+## 不可变记忆对象
+
+records、links 和 annotations 共同保存实验、假设、否定结论、候选方向、经验及环节产物的修订。数据库触发器禁止更新或删除记录、更正链和批量导入源。heads、entity_heads、成员、统计和摘要属于派生索引。更正产生新记录，保留 previous、操作者与理由。
+
+| kind | 主要字段 |
+| --- | --- |
+| hypothesis | content、basis、status、status_override、derived_status、experiment_ids、source |
+| refutation | content、conclusion、condition_fingerprint、change_signature、components、experiment_ids |
+| direction | content、priority、expected_benefit、validation_cost、risk、components、hypothesis_ids |
+| insight | content、basis、components、experiment_ids、source |
+
+来源支持 proposal、manual、external、discussion。新提案自动登记假设与候选方向，实验通过 question.hypothesis_ids 回填状态。实验引用归一为稳定对象 ID。关联实验全部支持时为 supported，全部否定时为 refuted，全未结论时为 pending，其余组合为 inconclusive。status_override 优先，清空后恢复确定性推导。人工覆盖也追加修订。
+
+新否定结论必须同时带条件指纹和非空的人话适用范围，否则写入失败。实验否定会生成可独立查询的 refutation 对象。实验更正为其他类别时，旧否定留在修订链，当前对象标记为无定论，停止推送。
+
+metadata、hypothesis_ids、components、多父方案、来源 discussion 与通用环节产物引用可承接后续讨论、组合、消融和整理。当前版本没有这些流程。
+
+## 定额装配
+
+assemble_memory 返回 text、chars、quota、references、nearest、index。references 的每项给出段落字符区间、对应对象与采用精度。字符数按 Python len 计数，读取、检索、统计与装配均不初始化模型。
+
+段落的引用编号与正文共同计入配额，保持编号完整。提案可使用已保存的记忆对象、修订和摘要编号作为 evidence.id，程序核对引用存在。
+
+| 环节 | 默认正文配额 | 顺序 |
+| --- | --- | --- |
+| 主控 | 仅方向目录，上限 2000 | 按需查询正文 |
+| 分析 | 2000 | 全局摘要、各方向摘要与其参数汇总 |
+| 提案 | 1000 | 相关否定、参数响应、最近 3 张卡片、上层摘要 |
+| 质询 | 每提案 300 | 按配置、部件、路径与签名检索最近 3 条 |
+| 评审 | 每提案 300 | 同上 |
+| 写代码 | 500 | 父方案改动与配置、同类失败原因 |
+| 筛选 | 1000 | 同指纹基线、同类曲线证据指针 |
+| 验证 | 1000 | 同指纹基线、同类曲线证据指针 |
+| 总结 | 4000 | 本轮全部实验引用、相关历史卡片、方向摘要 |
+
+项目 memory.quotas 提供默认覆盖，研究约定 memory.quotas 再覆盖项目。单次 API 的 quota 优先级最高。筛选、验证和总结在清单中没有数值配额，这里提供有限默认值，并允许调节。
+
+装配使用已保存的摘要、卡片和索引。空间不足时降到上层摘要，最后使用保留引用的摘要片段。目录正文不含实验计数及结论，长度随方向数变化。完整索引仍保留各方向说明与条数，通过 memory_read 获取。质询和评审的共享目录单独加载，每个提案的正文使用独立配额。写代码没有性能历史。
+
+实际模型调用的最终上下文入口使用本装配器，清单保存于原有 calls.context_manifest，包含采用段落及引用。筛选与验证把装配的数据保存在当轮证据和 memory-validation.json 中，原有判定代码继续负责门限、差值和停止。
+
+编码网关携带父方案与部件检索参数，在最终调用处装配一次记忆，任务卡中保存产物引用。验证沿候选部件标签检索同类曲线。
+
+编码网关携带父方案与部件检索参数，在最终调用处装配一次记忆，任务卡中保存产物引用。验证沿候选部件标签检索同类曲线。
+
+当前任务的父方案卡片、最多三条前沿条目和当前环节产物继续作为当前输入提供，单独记录在上下文清单。历史信息配额统计装配器提供的历史段落。读取记忆库与原始实验库均使用只读事务，查询期间保持各库内部快照一致。
+
+评审前执行 memory_check。同条件重复否定或不同条件缺少差异说明时，给提案者一次补写机会。再次不通过时标记预检问题，评审必须返回 memory_verdict 和非空 memory_rationale 才能明确接受，否则自动交接排除该提案。不同条件的数值相减仍由 memory_delta 拒绝。
+
+## 环节引用
+
+提案、质询、评审、任务卡和决策以内容寻址方式写入记忆库。下游提示词传 reference、summary、stage，消费当前产物时由上下文装配展开。后续读取工具 memory_artifact 按引用分页取原文，每次最多 50000 字。
+
+已有 proposals、debate、handoff 和运行检查点的字段保留用于旧记录与恢复。新交接包增加 proposal_ref、critique_ref、review_ref。旧交接包仍可直接恢复。索引或存储暂不可用时，原始评测和当前产物继续保留，既有流程可降级运行。
+
+## 读写接口
 
 ```python
 from mars import api
-page = api.memory_query(project_root=root, component="component", dataset="set-a",
-                        conclusion_category="refuted", limit=24, offset=0)
-index = api.memory_read("index", project_root=root)
-summary = api.memory_read("direction", direction="component", project_root=root)
-card = api.memory_read("card", id=page["items"][0]["id"], project_root=root)
+
+page = api.memory_query(project_root=root, component='encoder', limit=24, offset=0)
+record = api.memory_read('record', id=page['items'][0]['object_id'], project_root=root)
+summary = api.memory_read('direction', direction='encoder', project_root=root)
+response = api.memory_read('parameters', direction='encoder', project_root=root)
+context = api.assemble_memory('proposal', components=['encoder'], project_root=root)
+hypotheses = api.memory_objects(kind='hypothesis', limit=24, project_root=root)
 ```
 
-memory_query 支持 change_signature、component、dataset、condition_fingerprint、conclusion_category、candidate_id、task_id、object_id；include_archived 和 include_folded 默认 false。返回 items、total、全量筛选结果的状态与结论计数、按条件与数字性质分组的指标中位数/最差值及证据、limit、offset、next_offset。每页 1–100 条。
+memory_query 支持 change_signature、component、dataset、condition_fingerprint、conclusion_category、candidate_id、task_id、object_id、hypothesis_id、text。返回有界卡片页、总数、状态和结论汇总、同协议指标统计、next_offset。默认排除归档与折叠项。文本检索补充结构化过滤。
 
-memory_read 的层为 index、global、direction、directions、parameters、card、record、evaluations、revisions。id 可用实验 ID 或修订 ID；修订 ID 读取对应版本的证据成员。方向与参数可分页，参数值使用 id=参数名、value_offset=... 翻页。完整记录保留全部证据，列表只返回卡片与简要字段。应用提供 GET `/api/memory/experiments` 和 GET `/api/memory/{layer}`，没有写入 HTTP 路由。
+memory_read 支持 index、global、direction、directions、parameters、card、record、evaluations、revisions、object。响应表分别记录中位数与最差数的实验引用。没有同条件基线的配置值仍列出，差值留空。外部数字与内部数字共用追溯机制，保留外部标记。
 
-memory_delta(left,right) 接受 evaluate 返回值或 experiments/evaluations 的逐次记录（包括 details 中的协议元数据），要求一致且非空的条件指纹，返回候选减对照的逐指标差值；研究差值入口与相对门限也检查指纹。参数表统一以正值表示变差。两侧都没有指纹的旧纯指标门限输入保留原有兼容，继续研究时会补充缓存评测的协议元数据。
+memory_objects 提供对象类型、来源、状态、部件、实验和文本筛选。write_memory_object 支持新增与按稳定 ID 更正。correct_memory 支持实验问题与结论更正。memory_settings 读写项目映射及配额。import_memory 接受清单对象、JSON/YAML 文件或清单文本，详见 external-memory.md。
 
-archive_memory_conditions(fingerprints,reason=...) 可显式归档仍属于当前项目条件的个别协议指纹。短预算和全预算允许同时有效，不能互相自动取代。过期登记在重算后保留，没有新增网页写操作。
+HTTP 提供 GET /api/memory/experiments、各只读层、objects、settings、artifacts，以及 PUT experiments/{id}、POST objects、POST import、PUT settings、POST assemble/{stage}。主控的 read 动作支持 memory_query、memory_objects、memory_artifact，注册工具表也提供同名只读工具。
 
-memory_check(signature,fingerprint,condition_difference=...) 检查已有否定：同条件拒绝，不同条件仍须有差异说明。尚未接入评审流程。
+## 兼容与重算
 
-correct_memory(id,{"conclusion":...},actor=...,reason=...) 为显式 Python 写接口；类别为 supported/refuted/inconclusive 或空，正文最多 80 字，可记录适用范围与保留意见。网页只读。
+API 12 升至 13，应用只接受配套的 API 13。升级增加 entity_heads 和 external_inputs，沿用不可变 records 和 links。旧 schema_version 2 项目声明无须修改。旧派生版本在首次读取时可于内存重新投影，写入或 rebuild_memory 会持久化新派生层。只读查询不写项目。
 
-## 后续边界
+rebuild_memory 重算成员、方向、统计与摘要，保留原始评测、外部导入源、修订、更正日志和人工状态覆盖。memory.components 变化自动使旧归类失效。外部源重算会重新核验证据文件校验值。证据缺失保留 unknown，校验不匹配报错，原有功能保留原始产物。
 
-question.hypothesis_ids、origin、原始与派生版本、稳定实验引用、独立读取接口、prompt_material 和 memory_check 为假设对象、外部来源、模型润色和阶段配额保留接口。本期不实现这些后续流程。现有上下文组装器读取索引与实验卡片，历史候选不再展开逐次评测指标；每阶段的定额与排序留待下一期。既有经验提炼仍使用原有模型路径，本期新增的记忆归纳与所有读取路径没有模型调用。
+旧版本自动生成且等于家族编号的部件标签，以及旧 general 标签，在重算时重新按项目映射归类。新采集记录带标签版本，显式主题标签保留。实施阶段失败而未产生评测的实验也保存结论，人工更正与重算沿用同一条更正链。
 
-## 编码沙箱
-
-默认仍使用系统沙箱；MARS_SANDBOX_COMMAND 显式包装器优先。MARS_ALLOW_UNSANDBOXED_AGENT=1 现可在系统 launcher 存在但启动被拒绝时显式选择降级，日志记录 sandbox.enabled=false。不自动降级，严格只读分析不接受此开关。网关临时凭据、PermissionPolicy 与候选范围检查保留，但不能替代系统隔离。
-
-进程退出日志、启动异常与执行失败会包含退出码和 stderr 尾部。自动化使用返回 71 的假 launcher 验证，不证明本机系统沙箱已恢复。既有 CodingAgent 协议与 open_agent 工厂是替换执行器的边界，本期没有新增外部写代码服务。
+条件归档与同签名折叠继续可查询。已有独立任务与在运行研究检查点无需手工迁移。派生失败记录错误，并通过集成入口降级，原始评测事务不受影响。

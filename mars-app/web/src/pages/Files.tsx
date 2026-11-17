@@ -9,6 +9,7 @@ import { ProjectMaterials } from '../components/ProjectMaterials';
 import { DatasetManager } from '../components/Datasets';
 import { Skills } from '../components/Skills';
 import { Insights } from '../components/Insights';
+import { MemoryView } from '../components/MemoryView';
 import { MermaidView, StructureView } from '../components/StructureView';
 
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
@@ -23,7 +24,7 @@ export function Files({ readOnly = false }: { readOnly?: boolean }) {
   const [selected, setSelected] = useState(() => new URLSearchParams((globalThis.location?.hash ?? '').split('?')[1]).get('artifact') ?? '');
   const [error, setError] = useState('');
   const [tab, setTab] = useState(() => new URLSearchParams((globalThis.location?.hash ?? '').split('?')[1]).get('tab') ?? 'materials');
-  const [insightRevision, setInsightRevision] = useState(0);
+  const [contentRevision, setContentRevision] = useState(0);
   const viewer = useSplit('mars.files.viewer', 440, 300, () => Math.max(300, window.innerWidth - 690), 'after');
   const refresh = () => api.artifacts().then((data) => { setItems(data); setError(''); }, (e: Error) => setError(e.message));
   useEffect(() => { void refresh(); }, []);
@@ -44,8 +45,8 @@ export function Files({ readOnly = false }: { readOnly?: boolean }) {
     return [...byRun.entries()];
   }, [filtered]);
   return <section className="library-page">
-    <div className="page-head"><h1>{t('资料')}</h1><div className="pills"><button type="button" aria-pressed={tab === 'materials'} onClick={() => setTab('materials')}>{t('项目资料')}</button><button type="button" aria-pressed={tab === 'datasets'} onClick={() => setTab('datasets')}>{t('数据集')}</button><button type="button" aria-pressed={tab === 'insights'} onClick={() => setTab('insights')}>{t('经验')}</button></div><button type="button" onClick={() => tab === 'insights' ? setInsightRevision((v) => v + 1) : refresh()}>{t('刷新')}</button></div>
-    {tab === 'datasets' ? <DatasetManager /> : tab === 'insights' ? <Insights key={insightRevision} /> : <>
+    <div className="page-head"><h1>{t('资料')}</h1><div className="pills"><button type="button" aria-pressed={tab === 'materials'} onClick={() => setTab('materials')}>{t('项目资料')}</button><button type="button" aria-pressed={tab === 'datasets'} onClick={() => setTab('datasets')}>{t('数据集')}</button><button type="button" aria-pressed={tab === 'memory'} onClick={() => setTab('memory')}>{t({ zh: '记忆', en: 'Memory' })}</button><button type="button" aria-pressed={tab === 'insights'} onClick={() => setTab('insights')}>{t('经验')}</button></div><button type="button" onClick={() => ['insights', 'memory'].includes(tab) ? setContentRevision((v) => v + 1) : refresh()}>{t('刷新')}</button></div>
+    {tab === 'memory' ? <MemoryView key={contentRevision} /> : tab === 'datasets' ? <DatasetManager /> : tab === 'insights' ? <Insights key={contentRevision} /> : <>
     <ProjectMaterials readOnly={readOnly} />
     {error && <ErrorNote error={error} />}
     <Skills />

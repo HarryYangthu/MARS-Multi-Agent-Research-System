@@ -34,3 +34,5 @@
 - implementation_spec 要具体到能直接写代码（只能改项目允许的文件），并说明如何在所有数据集上用同一实现。
 - falsification 写清哪种实测结果会否定该方案的核心机制。
 - training_overrides 只在用户方案明确要求时填写，键只能来自项目允许的配置键。
+
+components 给出部件/主题标签，新建名称同时声明 new_components。

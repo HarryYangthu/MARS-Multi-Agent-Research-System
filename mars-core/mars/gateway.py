@@ -24,6 +24,7 @@ class LocalGateway:
         self.stopped = threading.Event()
         self.usage_records: list[dict[str, int | None]] = []
         self.errors: list[dict[str, Any]] = []
+        self.context_request: dict[str, Any] = {}
 
     @property
     def endpoint(self) -> str:
@@ -98,6 +99,7 @@ class LocalGateway:
 
                 def call() -> None:
                     try:
+                        request = dict(gateway.context_request)
                         iteration = next(
                             (
                                 p
@@ -107,11 +109,14 @@ class LocalGateway:
                             None,
                         )
                         if iteration and hasattr(gateway.llm, '_local'):
-                            gateway.llm._local.context_request = {
+                            request = {
                                 'family': iteration.parent.name,
                                 'iteration': int(iteration.name[1:]),
                                 'subject': iteration.parent.name,
+                                **request,
                             }
+                        if hasattr(gateway.llm, '_local'):
+                            gateway.llm._local.context_request = request
                         result = gateway.llm.chat(
                             gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body
                         )

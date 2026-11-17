@@ -17,7 +17,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 12  # Shared read-only verification assessment.
+API_VERSION = 13  # Versioned memory objects, scoped imports and per-stage context assembly.
 
 
 def compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict:
@@ -1626,3 +1626,62 @@ def archive_memory_conditions(fingerprints: builtins.list[str], *, reason: str, 
     from mars_memory.service import expire_conditions
 
     return expire_conditions(_scope(project_root).root, fingerprints, reason=reason)
+
+
+def assemble_memory(stage: str, *, project_root=None, **options):
+    from mars_memory.assembly import assemble
+
+    return assemble(_scope(project_root).root, stage, **options)
+
+
+def memory_objects(*, project_root=None, **options):
+    from mars_memory.entities import query
+    from mars_memory.service import snapshot
+
+    with snapshot(_scope(project_root).root) as (db, _):
+        return query(db, **options)
+
+
+def memory_object(id: str, *, project_root=None):
+    from mars_memory.entities import get
+    from mars_memory.service import snapshot
+
+    with snapshot(_scope(project_root).root) as (db, _):
+        return get(db, id)
+
+
+def write_memory_object(kind: str, payload: dict, *, id='', actor: str, reason: str, project_root=None):
+    from mars_memory.entities import put
+
+    return put(_scope(project_root).root, kind, payload, id=id, actor=actor, reason=reason)
+
+
+def import_memory(manifest, *, dry_run=False, actor='human', reason='External import', project_root=None):
+    from mars_memory.importing import import_manifest
+
+    return import_manifest(_scope(project_root).root, manifest, dry_run=dry_run, actor=actor, reason=reason)
+
+
+def read_memory_artifact(reference: str, *, offset=0, max_chars=20000, project_root=None):
+    from mars_memory.artifacts import read
+
+    return read(_scope(project_root).root, reference, offset=offset, max_chars=max_chars)
+
+
+def memory_settings(changes: dict | None = None, *, project_root=None):
+    from mars.materials import declaration, write
+    from mars_memory.assembly import DEFAULT_QUOTAS
+    from mars_memory.components import validate_settings
+    from mars_memory.integration import write_lock
+
+    root = _scope(project_root).root
+    if changes is None:
+        value = declaration(root).get('memory', {})
+    else:
+        if set(changes) - {'components', 'quotas'}:
+            raise ValueError('记忆设置只接受 components 与 quotas')
+        with write_lock(root):
+            spec = declaration(root)
+            value = validate_settings({**spec.get('memory', {}), **changes})
+            write(root, {**spec, 'memory': value})
+    return {**value, 'quotas': {**DEFAULT_QUOTAS, **value.get('quotas', {})}}

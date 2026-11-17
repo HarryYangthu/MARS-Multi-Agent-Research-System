@@ -10,7 +10,8 @@ export interface Experiment {
 }
 export interface MemoryExperiment {
   id: string; object_id: string; candidate_id: string; direction: string; card: string; card_en?: string; evaluation_count: number;
-  completion: { status: string; reason: string }; conclusion: { text: string; category: string }; archived: boolean; folded: boolean;
+  directions?: string[]; origin?: { kind: string }; condition_fingerprint?: string; change_signature?: string;
+  completion: { status: string; reason: string }; conclusion: { text: string; category: string; scope?: string; caveats?: string[] }; archived: boolean; folded: boolean;
 }
 export interface MemoryPage<T> { items: T[]; total: number; offset: number; limit: number; next_offset: number | null }
 export interface Candidate { id: string; parents: string[]; family: string; frontier: number; summary: string }
@@ -36,6 +37,11 @@ const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'PO
 export const workbench = {
   memoryQuery: (options: Record<string, string | number | boolean>) => request<MemoryPage<MemoryExperiment>>(`/api/memory/experiments?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
   memoryRead: <T,>(layer: string, options: Record<string, string | number> = {}) => request<T>(`/api/memory/${layer}?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
+  correctMemory: (id: string, conclusion: MemoryExperiment['conclusion'], reason: string) => request<MemoryExperiment>(`/api/memory/experiments/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { conclusion }, actor: 'human', reason }) }),
+  importMemory: (manifest: string, dryRun: boolean) => request<{ added: number; skipped: number; conflicts: number }>('/api/memory/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manifest, dry_run: dryRun }) }),
+  memoryObjects: (options: Record<string, string | number>) => request<MemoryPage<Record<string, unknown>>>(`/api/memory/objects?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
+  writeMemoryObject: (kind: string, payload: Record<string, unknown>, reason: string, id = '') => request<Record<string, unknown>>('/api/memory/objects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, payload, reason, actor: 'human', id }) }),
+  memorySettings: (changes?: Record<string, unknown>) => changes ? request<{ quotas: Record<string, number> }>('/api/memory/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) }) : request<{ quotas: Record<string, number> }>('/api/memory/settings'),
   experiments: async () => {
     const rows: Experiment[] = [];
     for (let offset = 0; ; offset += 500) {

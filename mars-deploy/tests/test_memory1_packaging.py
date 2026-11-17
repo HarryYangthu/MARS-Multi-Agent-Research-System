@@ -84,7 +84,7 @@ def test_memory_package_builds_and_installs_without_network(tmp_path):
     script = (
         'from pathlib import Path; import mars_memory; from mars import api; assert Path(mars_memory.__file__).is_relative_to(Path('
         + repr(str(target))
-        + ')); assert api.API_VERSION == 12; print(api.memory_query(project_root='
+        + ')); assert api.API_VERSION == 13; print(api.memory_query(project_root='
         + repr(str(tmp_path / 'empty-project'))
         + '))'
     )

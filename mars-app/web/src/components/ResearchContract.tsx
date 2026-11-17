@@ -118,6 +118,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
   return <fieldset disabled={disabled} className="form">
     <legend>{t('研究约定草稿')}</legend>
     <ResearchAccess review={review} />
+    <details><summary>{t('记忆配额')}</summary><div className="target-grid">{[['analysis', '分析', 2000], ['proposal', '提案', 1000], ['critique', '质询', 300], ['review', '评审', 300], ['coding', '写代码', 500], ['screening', '筛选', 1000], ['validation', '验证', 1000], ['summary', '总结', 4000]].map(([stage, label, fallback]) => <label key={stage}>{t(String(label))}<input type="number" min={0} max={100000} value={contract.memory?.quotas?.[stage] ?? Number(fallback)} onChange={(e) => patch({ memory: { quotas: { ...contract.memory?.quotas, [stage]: Number(e.target.value) } } })} /></label>)}</div></details>
     <label>{t('外部调研')}<select value={review.external_research ? 'true' : 'false'} disabled={!projectExternalResearch || contract.budget.research_sources === 0} onChange={(e) => patch({ external_research: e.target.value === 'true' })}>
       <option value="false">{t('已关闭')}</option><option value="true">{t('已启用')}</option>
     </select></label>

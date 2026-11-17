@@ -97,6 +97,7 @@ CONTRACT_SCHEMA = {
             'external_research': {'type': 'boolean'},
             'execution': {'type': 'object'},
             'context': {'type': 'object'},
+            'memory': {'type': 'object'},
             'approval_timeout_hours': {'type': 'number'},
             'skills': {'type': 'array', 'items': {'type': 'string'}},
         },
@@ -372,7 +373,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
 
     selected = context.get('selected', [])
     process_page = context.get('page') in {'run', 'job', 'models', 'settings', 'files'}
-    rows = figures.table(root) if selected or not process_page else []
+    rows = figures.table(root) if selected else []
     from mars.presentation import candidate_reference
 
     candidate_names = {
@@ -382,10 +383,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     }
     rows = [{**row, 'candidate': candidate_names.get(row.get('candidate_id'))} for row in rows]
     decl = declaration(root)
-    chosen = [row for row in rows if row['id'] in selected] or ([] if process_page else rows[-10:])
-    summaries = (
-        [] if process_page and not selected else experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
-    )
+    chosen = [row for row in rows if row['id'] in selected]
     context = {
         **context,
         'columns': sorted({key for row in rows for key in row}),
@@ -398,14 +396,14 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             }
             for row in chosen
         ],
-        'experiment_summary': {'groups': len(summaries), 'scope': '全部已完成的项目内部实测，按数据集与指标分组'},
+        'experiment_summary': {'on_demand': True, 'topic': 'experiments', 'section': 'statistics'},
         'figures': figures.listing(root),
         'tasks': [p.relative_to(root).as_posix() for p in sorted((root / 'tasks').glob('*.yaml'))],
         'raw_series': [
             {'experiment': row['id'], **entry} for row in chosen[-6:] for entry in figures.manifest(row['id'], root)
         ],
     }
-    if not process_page or selected:
+    if selected:
         context['experiment_overview'] = {
             'count': len(rows),
             'recent_window': len(chosen),
@@ -500,22 +498,6 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             Entry('director:task:' + kind, 'project_material', dump(spec), card=dump(spec), index=kind)
             for kind, spec in SCHEMAS.items()
         ]
-    entries += [
-        Entry(
-            f'director:summary:{index}',
-            'current_evidence',
-            dump(item),
-            card=dump(item),
-            index=dump(
-                {
-                    **item,
-                    **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')},
-                }
-            ),
-            strength=3,
-        )
-        for index, item in enumerate(summaries)
-    ]
     from mars.inspection import index as research_index, read as inspect_read, compact
     from mars.store import records
 
@@ -523,6 +505,9 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         {'text': row['text'], 'action': row.get('result', {}).get('action')}
         for _, row in records(root / 'runs/director.jsonl')
     ][-6:]
+    from mars_memory.integration import stage_material
+
+    context['memory_index'] = stage_material(root, 'director')['text']
     context['research'] = research_index(root)
     context['conversation'] = conversation
     context['task_overview'] = dict(Counter(row['state'] for row in inspect_read(root, 'tasks')))
@@ -584,7 +569,9 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "可以选多个。只有问题需要分析原文、机制或上述事实项以外的信息时才补充 read 并用 text 回答。流式输出时 action 必须在 args 前面。"
         "路线达标只能引用 reached，标题用 proposals 的最终 title；exceptions 才是降级/跳过/未修订/提前收尾，retries 仅是重试，成功重试不叫降级。"
         "用时只取 elapsed_seconds/budget 的字段，篇数只取 counts，禁止从长文推断。摘要未给出的内容才补充读取。"
-        "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact,object_id:可选对象,"
+        "记忆正文按需读取。read 的 topic=memory_query 时传 filters={component,dataset,hypothesis_id,change_signature,condition_fingerprint,conclusion_category,text}，limit<=100，offset 可翻页。"
+        "topic=memory_objects 查询假设与否定，filters={kind,source,status,component,text}。topic=memory_artifact 用 object_id 读取引用。"
+        "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact/memory,object_id:可选对象,"
         "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
         "一次 read 可用 sections:[多个阶段]、object_ids:[多个对象] 或 requests:[{topic,object_id,section,fields}]。"
         "fields 用 / 分隔的字段路径按需选取，长文本已截断并标注可继续读。最多读取三轮（含已给摘要），到上限必须作答并说明未查到什么。"
@@ -625,7 +612,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "answer: args={text:文字,experiments:[引用的实验id]}。名字对不上就回答列出候选，不猜。"
         "正文用 Markdown，引用候选必须用上下文 candidate 显示名，不输出内部候选 id；实验 id 只放 experiments 出处列表。"
         "实验预算中的 steps=0 表示完整预算。external_import 标记外部导入记录。"
-        "director:summary 条目是全量已完成内部实测的逐数据集统计，experiments 是选中或最近记录。"
+        "experiments 只含当前选中记录。全项目最优与范围先 read experiments 的 statistics，按部件、条件、假设查询优先 read memory_query。"
         "回答全项目最优或范围时依据全量统计，配置取 overrides；比较时说明种子和训练步数。"
         "统计的 overrides 非空就必须说明所用配置；候选使用基线代码不代表使用默认训练配置。不要擅自写无超参覆盖。"
         "experiments 仅为选中或最近窗口，不能据此断言全项目没有其他来源或导入。总量和来源分类使用 experiment_overview 或 read experiments。"
@@ -796,6 +783,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                                 'fields',
                                 'offset',
                                 'limit',
+                                'filters',
+                                'max_chars',
                             )
                         }
                         topic = value.args.get('topic', 'research')

@@ -1,0 +1,169 @@
+"""Research-stage references, proposal topic validation and executable review checks."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from types import SimpleNamespace
+
+from . import artifacts
+from .components import labels, resolve
+from .model import fingerprint, intent_signature
+from .service import check_refuted, snapshot
+
+
+def transfer(run, stage, value):
+    from mars.context import Entry
+
+    root = run.kernel.scope.root
+    try:
+        reference = artifacts.store(root, stage, value)
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        logging.getLogger(__name__).warning('环节引用存储不可用，保留本次产物：%s', error)
+        reference = {'reference': 'unavailable:' + stage, 'summary': stage, 'stage': stage}
+    entry = Entry(
+        'artifact:' + reference['reference'],
+        'current_evidence',
+        json.dumps(value, ensure_ascii=False),
+        card=reference['summary'],
+        index=reference['summary'],
+        source=reference['reference'],
+        required=True,
+    )
+    return reference, entry
+
+
+def proposal_change(proposal):
+    return {
+        'components': proposal.get('components', []),
+        'paths': [],
+        'summary': proposal.get('one_sentence', ''),
+        'configuration': [
+            {'key': key, 'new': value} for key, value in sorted(proposal.get('training_overrides', {}).items())
+        ],
+    }
+
+
+def options(proposal):
+    change = proposal_change(proposal)
+    return {'components': change['components'], 'change': change, 'change_signature': intent_signature(change)}
+
+
+def normalize_topics(proposal, run):
+    root = run.kernel.scope.root
+    from mars.materials import declaration
+
+    spec = declaration(root)
+    new = labels(proposal.new_components)
+    names = {item['name'] for item in spec.get('memory', {}).get('components', [])}
+    try:
+        with snapshot(root) as (db, _):
+            names.update(row[0] for row in db.execute('SELECT DISTINCT component FROM components'))
+            names.update(
+                row[0]
+                for row in db.execute(
+                    "SELECT DISTINCT j.value FROM entity_heads e JOIN records r ON r.id=e.record_id,json_each(r.payload,'$.components') j"
+                )
+            )
+            known_hypotheses = {
+                row[0] for row in db.execute("SELECT object_id FROM entity_heads WHERE kind='hypothesis'")
+            }
+            proposal.hypothesis_ids = [
+                reference for reference in proposal.hypothesis_ids if reference in known_hypotheses
+            ]
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        logging.getLogger(__name__).warning('部件索引不可用，使用项目声明：%s', error)
+    if not proposal.components:
+        proposal.components = resolve(
+            spec,
+            (),
+            proposal_change(proposal.model_dump())['configuration'],
+            [change.module for change in proposal.changes],
+        )
+    chosen = labels(proposal.components)
+    if proposal.id in chosen:
+        raise ValueError('部件标签不能使用当前提案编号')
+    unknown = set(chosen) - names - set(new) - {'未归类'}
+    if unknown:
+        raise ValueError('新部件标签须在 new_components 声明：' + '、'.join(sorted(unknown)))
+    if set(new) - set(chosen):
+        raise ValueError('new_components 必须包含在 components 中')
+    proposal.components = chosen
+    return proposal
+
+
+def register_proposal(run, proposal):
+    try:
+        return _register_proposal(run, proposal)
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        logging.getLogger(__name__).warning('提案记忆写入未完成，保留原提案：%s', error)
+        return proposal
+
+
+def _register_proposal(run, proposal):
+    from .entities import put, query
+
+    root = run.kernel.scope.root
+    metadata = {'research': run.run_dir.name, 'proposal': proposal.id}
+    if proposal.mechanism_hypothesis and not proposal.hypothesis_ids:
+        with snapshot(root) as (db, _):
+            old = query(db, kind='hypothesis', text=proposal.mechanism_hypothesis, limit=100)['items']
+        existing = next((item for item in old if item.get('metadata') == metadata), None)
+        item = existing or put(
+            root,
+            'hypothesis',
+            {
+                'content': proposal.mechanism_hypothesis,
+                'basis': proposal.history_relation,
+                'source': 'proposal',
+                'components': proposal.components,
+                'metadata': metadata,
+            },
+            actor='proposal',
+            reason='Proposal hypothesis',
+        )
+        proposal.hypothesis_ids = [item['object_id']]
+    with snapshot(root) as (db, _):
+        old = query(db, kind='direction', text=proposal.one_sentence or proposal.title, limit=100)['items']
+    if not any(item.get('metadata') == metadata for item in old):
+        put(
+            root,
+            'direction',
+            {
+                'content': proposal.one_sentence or proposal.title,
+                'source': 'proposal',
+                'components': proposal.components,
+                'priority': proposal.priority,
+                'expected_benefit': proposal.expected_effect,
+                'validation_cost': proposal.validation_cost,
+                'risk': proposal.risk,
+                'hypothesis_ids': proposal.hypothesis_ids,
+                'metadata': metadata,
+            },
+            actor='proposal',
+            reason='Candidate direction',
+        )
+    return proposal
+
+
+def proposal_check(run, proposal):
+    from .capture import conditions
+    from mars.store import conditions as epoch
+
+    budget = run.contract['budget']['screen']
+    job = SimpleNamespace(
+        label={'run_id': run.run_dir.name, 'stage': 'screen'},
+        steps=budget['steps'],
+        overrides=proposal.get('training_overrides') or {},
+        baseline=False,
+        dataset='',
+        seed=(budget.get('seeds') or [1])[0],
+    )
+    protocol = conditions(run.kernel, job, epoch(run.kernel.context))
+    return check_refuted(
+        run.kernel.scope.root,
+        intent_signature(proposal_change(proposal)),
+        fingerprint(protocol),
+        condition_difference=proposal.get('condition_difference', ''),
+    )

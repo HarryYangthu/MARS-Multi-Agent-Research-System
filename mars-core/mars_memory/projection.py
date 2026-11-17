@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import statistics
+import re
 from collections import Counter, defaultdict
 
-from .database import append, get_meta, load_record, put_meta
+from .database import append, get_meta, put_meta
 from .model import DERIVATION_VERSION, conclusion, deltas, digest, finite, fingerprint, signature
 from .source import checksum, scoped
 from .summaries import refresh
+from .components import resolve
 
 
 def protocol(row):
@@ -75,7 +77,7 @@ def measurement_kind(row, name):
         nature
         if nature in {'measured', 'estimated'}
         else 'unknown'
-        if row['status'].startswith('legacy')
+        if row['status'].startswith('legacy') or row.get('external_import')
         else 'measured'
     )
 
@@ -126,7 +128,7 @@ def baselines(source, task):
 
 def build(source, rows, candidate, *, empty_conditions=None):
     rows = sorted(rows, key=lambda row: row['id'])
-    meta = candidate.get('details', {}).get('memory') or {}
+    meta = historical_metadata(source, candidate)
     first = (
         rows[0]
         if rows
@@ -157,11 +159,15 @@ def build(source, rows, candidate, *, empty_conditions=None):
         ),
         'requested_configuration': meta.get('configuration') or [],
         'commit': first.get('details', {}).get('commit') or candidate.get('commit_hash', ''),
-        'components': sorted(set(meta.get('components') or [candidate.get('family') or 'general'])),
+        'components': [],
+        'paths': captured_change.get('paths') or meta.get('paths') or [],
         'summary': candidate.get('summary', ''),
         'unknown_identity': first['candidate_id'] or first['id'],
         'patch_sha256': first.get('details', {}).get('memory_change', {}).get('patch_sha256', ''),
     }
+    change['components'] = resolve(
+        source.spec(), meta.get('components') or [], change['configuration'], change['paths']
+    )
     definitions = first.get('details', {}).get('metric_definitions') or source.metrics()
     points, by_dataset, numeric_events, evidence = defaultdict(list), defaultdict(lambda: defaultdict(list)), [], []
     for row in rows:
@@ -192,7 +198,7 @@ def build(source, rows, candidate, *, empty_conditions=None):
         for name, values in sorted(points.items())
     }
     controls, delta_points, dataset_deltas = [], defaultdict(list), defaultdict(lambda: defaultdict(list))
-    if rows and not first['candidate_id'].startswith('baseline:'):
+    if rows and not first['candidate_id'].startswith('baseline:') and not first.get('external_import'):
         base = baselines(source, first['task_id'])
         for row in rows:
             matches = [
@@ -285,6 +291,10 @@ def build(source, rows, candidate, *, empty_conditions=None):
         'conditions': cond,
         'condition_fingerprint': fp,
         'direction': change['components'][0],
+        'directions': change['components'],
+        'is_baseline': first['candidate_id'].startswith('baseline:') or first.get('details', {}).get('baseline', False),
+        'primary_metric': source.spec().get('metrics', {}).get('primary') or next(iter(metrics), ''),
+        'condition_relation': condition_relation(cond, getattr(source, 'current_conditions', None)),
         'control': {
             'evaluation_ids': sorted(set(controls)),
             'count': len(set(controls)),
@@ -321,9 +331,12 @@ def build(source, rows, candidate, *, empty_conditions=None):
             if status != 'completed'
             else '',
         },
-        'conclusion': conclusion(meta.get('conclusion')),
+        'conclusion': scoped_conclusion(meta.get('conclusion'), cond, fp),
         'evidence': evidence,
-        'origin': {'kind': 'internal', 'derivation_version': DERIVATION_VERSION},
+        'origin': {
+            'kind': 'external' if first.get('external_import') else 'internal',
+            'derivation_version': DERIVATION_VERSION,
+        },
         'revision': {
             'kind': 'projection',
             'source_digest': digest(
@@ -331,12 +344,15 @@ def build(source, rows, candidate, *, empty_conditions=None):
             ),
         },
     }
+    from .model import intent_signature
+
+    value['intent_signature'] = intent_signature(change)
     value['numeric_nature'] = annotate_numbers(value)
     return value
 
 
 def apply_archival(db):
-    expression = '(epoch!=? OR EXISTS (SELECT 1 FROM expired_conditions x WHERE x.fingerprint=heads.fingerprint))'
+    expression = "((epoch!=? AND NOT EXISTS (SELECT 1 FROM records r WHERE r.id=heads.record_id AND json_extract(r.payload,'$.origin.kind')='external')) OR EXISTS (SELECT 1 FROM expired_conditions x WHERE x.fingerprint=heads.fingerprint))"
     epoch = get_meta(db, 'epoch', '')
     affected = [
         r[0] for r in db.execute('SELECT DISTINCT direction FROM heads WHERE archived!=' + expression, (epoch,))
@@ -346,14 +362,29 @@ def apply_archival(db):
 
 
 def project(db, source, *, candidate_id=None, force=False):
-    force = force or get_meta(db, 'derivation_version') != DERIVATION_VERSION
+    settings_digest = digest(source.spec().get('memory', {}))
+    force = (
+        force
+        or get_meta(db, 'derivation_version') != DERIVATION_VERSION
+        or get_meta(db, 'settings_digest') != settings_digest
+    )
+    latest = source.db.execute(
+        "SELECT * FROM experiments WHERE external_import=0 AND conditions!='' ORDER BY created DESC,id DESC LIMIT 1"
+    ).fetchone()
+    if latest:
+        from .source import decode
+
+        source.current_conditions = protocol(decode(latest))
+        if get_meta(db, 'epoch_authoritative') and source.current_conditions.get('epoch') != get_meta(db, 'epoch'):
+            source.current_conditions = {'epoch': get_meta(db, 'epoch'), 'protocol': {}}
+    else:
+        source.current_conditions = None
+    put_meta(db, 'current_conditions', source.current_conditions)
     cursor = 0 if force else get_meta(db, 'source_cursor', 0)
     fresh = source.rows(after=cursor)
     dirty, changed = set(), set()
     candidates = {c['id']: c for c in source.candidates()} if force or not cursor else {}
     for row in fresh:
-        if row.get('external_import'):
-            continue  # External experiment ingestion belongs to a later phase.
         oid = object_id(row)
         db.execute('INSERT OR IGNORE INTO members VALUES (?,?,?)', (row['id'], oid, row['dataset']))
         changed.add(oid)
@@ -387,21 +418,29 @@ def project(db, source, *, candidate_id=None, force=False):
         )
         old = db.execute('SELECT direction FROM heads WHERE object_id=?', (oid,)).fetchone()
         if old:
-            dirty.add(old[0])
+            dirty.update(r[0] for r in db.execute('SELECT component FROM components WHERE object_id=?', (oid,)))
         value = build(source, rows, candidate)
-        for annotation in db.execute('SELECT changes FROM annotations WHERE object_id=? ORDER BY seq', (oid,)):
-            value.update(json.loads(annotation[0]))
+        value = apply_annotations(db, value)
         if append(db, value):
-            dirty.add(value['direction'])
+            dirty.update(value['change']['components'])
     # Candidates stopped before the first evaluation are experiments too.
     for candidate in candidates.values():
         meta = candidate.get('details', {}).get('memory') or {}
-        if (
-            meta.get('completion', {}).get('implementation_ok') is False or meta.get('completion', {}).get('stopped_at')
-        ) and not db.execute('SELECT 1 FROM heads WHERE candidate=?', (candidate['id'],)).fetchone():
-            value = build(source, [], candidate)
-            if append(db, value):
-                dirty.add(value['direction'])
+        stopped = meta.get('completion', {}).get('implementation_ok') is False or meta.get('completion', {}).get(
+            'stopped_at'
+        )
+        if not stopped:
+            continue
+        existing = db.execute('SELECT 1 FROM heads WHERE candidate=?', (candidate['id'],)).fetchone()
+        members = db.execute(
+            'SELECT 1 FROM members m JOIN heads h ON h.object_id=m.object_id WHERE h.candidate=? LIMIT 1',
+            (candidate['id'],),
+        ).fetchone()
+        if members or existing and not force and candidate_id != candidate['id']:
+            continue
+        value = apply_annotations(db, build(source, [], candidate))
+        if append(db, value):
+            dirty.update(value['change']['components'])
     if fresh:
         put_meta(db, 'source_cursor', max(r['sequence'] for r in fresh))
         current = max(
@@ -431,6 +470,93 @@ def project(db, source, *, candidate_id=None, force=False):
                 db.execute('UPDATE heads SET folded=? WHERE object_id=?', (int(i > 0), row[0]))
                 dirty.add(row[1])
     if dirty or affected or force or not get_meta(db, 'derivation_version'):
-        refresh(db, dirty | set(affected), all_directions=force)
+        if force:
+            from .importing import restore
+
+            restore(db, source.spec())
+        from .entities import sync_hypotheses, sync_refutations
+
+        sync_hypotheses(db)
+        sync_refutations(db)
+        refresh(db, dirty | set(affected), all_directions=True)
     put_meta(db, 'derivation_version', DERIVATION_VERSION)
+    put_meta(db, 'settings_digest', settings_digest)
     return {'evaluations': len(fresh), 'objects_updated': len(changed), 'derivation_version': DERIVATION_VERSION}
+
+
+def historical_metadata(source, candidate):
+    details = candidate.get('details', {})
+    meta = dict(details.get('memory') or {})
+    legacy_family = candidate.get('family', '')
+    if (
+        not meta.get('component_labels_version')
+        and meta.get('components') == [legacy_family]
+        and (re.fullmatch(r'P\d+', legacy_family) or legacy_family == 'general')
+    ):
+        meta['components'] = []
+    record = {}
+    if details.get('record') and details.get('run'):
+        from .source import read_json
+
+        record = read_json(source.root, 'runs/' + details['run'] + '/' + details['record'], {}) or {}
+    decision = record.get('decision') or {}
+    if not meta.get('conclusion', {}).get('category'):
+        verdict = decision.get('verdict') or details.get('decision')
+        category = {'promote': 'supported', 'refuted': 'refuted'}.get(verdict, '')
+        if category:
+            meta['conclusion'] = {
+                'category': category,
+                'text': str(decision.get('mechanism_assessment') or decision.get('rationale') or '')[:80],
+                'scope': '',
+                'caveats': decision.get('alternative_explanations') or [],
+            }
+    if not meta.get('components'):
+        meta['components'] = record.get('task', {}).get('components', [])
+    if not meta.get('paths'):
+        meta['paths'] = record.get('implementation', {}).get('files') or []
+    return meta
+
+
+def scoped_conclusion(value, cond, fp):
+    result = conclusion(value)
+    if result['category'] == 'refuted' and not result['scope']:
+        from .model import condition_description
+
+        result['scope'] = condition_description({'conditions': cond})
+    return conclusion(result, condition_fingerprint=fp, validate_scope=True)
+
+
+def apply_annotations(db, value):
+    for annotation in db.execute(
+        'SELECT changes FROM annotations WHERE object_id=? ORDER BY seq', (value['object_id'],)
+    ):
+        value.update(json.loads(annotation[0]))
+    value['conclusion'] = scoped_conclusion(
+        value.get('conclusion'), value['conditions'], value['condition_fingerprint']
+    )
+    return value
+
+
+def condition_relation(conditions, current):
+    if current is None:
+        return {}
+    if fingerprint(conditions) == fingerprint(current):
+        return {'current': True, 'differences': []}
+    names = {
+        'steps': '步数',
+        'seeds': '种子',
+        'datasets': '数据',
+        'parameters': '协议参数',
+        'precision': '精度',
+        'evaluation_window': '评价窗',
+        'threshold_version': '门限',
+        'configs': '配置',
+    }
+    differences = [
+        label
+        for key, label in names.items()
+        if conditions.get('protocol', {}).get(key) != current.get('protocol', {}).get(key)
+    ]
+    if conditions.get('epoch') != current.get('epoch'):
+        differences.append('项目条件')
+    return {'current': False, 'differences': differences or ['协议']}

@@ -40,3 +40,5 @@
 - implementation_spec 要具体到能直接写代码（只能改项目允许的文件），包括结构、形状、初始化方式，以及如何在所有数据集上用同一实现。
 - diagnostics：方案若依赖训练前的诊断，从项目声明的诊断中选择（name 与 args 按项目说明填写），系统会在 prequick 前执行并写入证据；只写在 implementation_spec 里不会被执行。最多 2 条，不需要就留空。
 - training_overrides 只在有明确理由时填写，键只能来自项目允许的配置键。
+
+- components 必须给出部件/主题标签，从记忆索引或项目声明中选择。新建名称同时列入 new_components，不使用提案编号。condition_difference 写与历史否定实验相比改变的协议条件。

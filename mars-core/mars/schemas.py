@@ -114,7 +114,9 @@ class ModuleChange(ContentModel):
 
 
 class EvidenceUse(ContentModel):
-    id: str = Field(description="evidence card id (E..) or knowledge chunk id (K....)")
+    id: str = Field(
+        description="evidence card id (E..), knowledge chunk id (K....), or stored memory object/revision id"
+    )
     how_used: str
 
 
@@ -130,6 +132,16 @@ class Proposal(ContentModel):
     id: str
     title: str
     direction_id: str
+    components: list[str] = Field(
+        default_factory=list,
+        description='Required for new proposals. Select existing project topic labels or declare them in new_components.',
+    )
+    new_components: list[str] = Field(default_factory=list)
+    hypothesis_ids: list[str] = Field(default_factory=list)
+    condition_difference: str = ''
+    priority: int = 0
+    validation_cost: str = 'unknown'
+    risk: str = 'unknown'
     one_sentence: str = ''
     mechanism_hypothesis: str = ''
     changes: list[ModuleChange] = Field(default_factory=list)
@@ -215,6 +227,9 @@ class ProposalEdit(ContentModel):
         'diagnostics',
         'one_sentence',
         'title',
+        'components',
+        'new_components',
+        'condition_difference',
     ]
     old: Any = Field(description='Exact unique substring for text; the existing JSON value for arrays/objects')
     new: Any = Field(description='Replacement substring or JSON value; only the actual change')
@@ -360,6 +375,8 @@ class Revision(ContentModel):
 
 
 class Score(ContentModel):
+    memory_verdict: Literal['', 'accept', 'reject'] = ''
+    memory_rationale: str = ''
     proposal_id: str
     innovation: int = Field(ge=1, le=10)
     evidence: int = Field(ge=1, le=10)
@@ -391,7 +408,15 @@ class Suggestion(ContentModel):
     text: str
 
 
+class ExperimentConclusion(ContentModel):
+    text: str = Field(max_length=80)
+    category: Literal['supported', 'refuted', 'inconclusive']
+    scope: str
+    caveats: list[str] = Field(default_factory=list)
+
+
 class Decision(ContentModel):
+    conclusion: ExperimentConclusion | None = None
     verdict: Literal["continue", "promote", "refuted", "stop"]
     mechanism_assessment: str
     evidence_for: list[str] = Field(default_factory=list)

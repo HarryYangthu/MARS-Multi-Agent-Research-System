@@ -1,4 +1,5 @@
 """A loopback-only OpenAI protocol peer used by model and gateway integration tests."""
+
 from __future__ import annotations
 
 import json
@@ -127,7 +128,12 @@ class Upstream(AbstractContextManager):
             return
         if self.malformed:
             self.malformed -= 1
-            self.reply(handler, 200, b"data: {broken\n\n" if streaming else b"{broken", "text/event-stream" if streaming else "application/json")
+            self.reply(
+                handler,
+                200,
+                b"data: {broken\n\n" if streaming else b"{broken",
+                "text/event-stream" if streaming else "application/json",
+            )
             return
         schema = None
         marker = "JSON 必须符合下面的 JSON Schema：\n"
@@ -141,8 +147,13 @@ class Upstream(AbstractContextManager):
             answer = schema_value(schema)
             if 'edits' in answer and '# 你的原方案' in prompt:
                 original = extract_json(prompt.split('# 你的原方案', 1)[1])
+                if 'reference' in original:
+                    marker = '[current_evidence artifact:' + original['reference'] + ']\n'
+                    original = extract_json(prompt.split(marker, 1)[1])
                 old = original['implementation_spec']
-                answer['edits'] = [{'field': 'implementation_spec', 'old': old, 'new': old + ' Local fixture revision.'}]
+                answer['edits'] = [
+                    {'field': 'implementation_spec', 'old': old, 'new': old + ' Local fixture revision.'}
+                ]
             if self.force_hpo and "option" in answer:
                 answer["option"] = "hpo"
             elif self.choice and "option" in answer:
@@ -153,25 +164,52 @@ class Upstream(AbstractContextManager):
                 message["content"] = body["messages"][-1]["content"]
             else:
                 name = body["tools"][0]["function"]["name"]
-                args = {"a": 2, "b": 3} if name == "add" else {"path": "model.py", "content": "def features(x):\n    return [1.0, x, x * x]\n"}
-                message.update(content="", tool_calls=[{"id": "local-tool-call", "type": "function", "function": {
-                    "name": name, "arguments": json.dumps(args)}}])
+                args = (
+                    {"a": 2, "b": 3}
+                    if name == "add"
+                    else {"path": "model.py", "content": "def features(x):\n    return [1.0, x, x * x]\n"}
+                )
+                message.update(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "local-tool-call",
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                )
                 finish = "tool_calls"
         elif body.get("response_format") or "Return the JSON object" in prompt:
             self.json_count += 1
-            message["content"] = '{"answer":"pong"}' if streaming in self.json_modes and self.json_count not in self.bad_json_calls else "invalid json"
-        usage = {"prompt_tokens": prompt.count(" x") + 16 if prompt.startswith("Context capacity probe") else 20,
-                 "completion_tokens": 5, "total_tokens": 25}
+            message["content"] = (
+                '{"answer":"pong"}'
+                if streaming in self.json_modes and self.json_count not in self.bad_json_calls
+                else "invalid json"
+            )
+        usage = {
+            "prompt_tokens": prompt.count(" x") + 16 if prompt.startswith("Context capacity probe") else 20,
+            "completion_tokens": 5,
+            "total_tokens": 25,
+        }
         if self.echo_key:
             message["content"] = "local-test-token"
-        data = {"id": "loopback-answer", "model": body["model"], "object": "chat.completion", "choices": [
-            {"index": 0, "message": message, "finish_reason": finish}], "usage": usage}
+        data = {
+            "id": "loopback-answer",
+            "model": body["model"],
+            "object": "chat.completion",
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+            "usage": usage,
+        }
         if streaming or self.sse_for_nonstream:
             delta = dict(message)
             if delta.get("tool_calls"):
                 delta["tool_calls"] = [{**call, "index": i} for i, call in enumerate(delta["tool_calls"])]
-            frame = {**data, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta,
-                "finish_reason": None if self.truncated else finish}]}
+            frame = {
+                **data,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None if self.truncated else finish}],
+            }
             if self.truncated:
                 self.truncated -= 1
             encoded = ("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode()
@@ -179,21 +217,52 @@ class Upstream(AbstractContextManager):
         else:
             self.reply(handler, 200, json.dumps(data).encode())
 
-    def config(self, path: Path, *, stream="auto", tier="auto", context=131072, window=0, judge=False, fallbacks=None) -> Path:
-        roles = {name: {"provider": "loopback", "model": f"local-{name}", "max_tokens": 1024, "timeout": 2,
-                       "idle_timeout": 1, "stream": stream, "tier": tier} for name in ("strong", "fast", "coder")}
+    def config(
+        self, path: Path, *, stream="auto", tier="auto", context=131072, window=0, judge=False, fallbacks=None
+    ) -> Path:
+        roles = {
+            name: {
+                "provider": "loopback",
+                "model": f"local-{name}",
+                "max_tokens": 1024,
+                "timeout": 2,
+                "idle_timeout": 1,
+                "stream": stream,
+                "tier": tier,
+            }
+            for name in ("strong", "fast", "coder")
+        }
         if context is not None:
             for role in roles.values():
                 role["context_length"] = context
-        providers = {"loopback": {"api_base": self.endpoint, "api_key_env": "MARS_LOOPBACK_TEST_KEY", "vendor": "proposal-vendor"}}
+        providers = {
+            "loopback": {
+                "api_base": self.endpoint,
+                "api_key_env": "MARS_LOOPBACK_TEST_KEY",
+                "vendor": "proposal-vendor",
+            }
+        }
         if judge:
             providers["review"] = {**providers["loopback"], "vendor": "review-vendor"}
             roles["judge"] = {**roles["strong"], "provider": "review", "model": "local-judge"}
-        path.write_text(yaml.safe_dump({"providers": providers, "roles": roles, "retry_window_minutes": window,
-                                        "fallbacks": fallbacks or {}}))
+        path.write_text(
+            yaml.safe_dump(
+                {"providers": providers, "roles": roles, "retry_window_minutes": window, "fallbacks": fallbacks or {}}
+            )
+        )
         return path
 
     def llm(self, path: Path, **kwargs: Any) -> LLM:
-        config_options = {key: kwargs.pop(key) for key in list(kwargs) if key in {"stream", "tier", "context", "window", "judge", "fallbacks"}}
-        return LLM(self.config(path, **config_options), log_path=path.with_suffix(".jsonl"),
-                   profiles_path=path.with_suffix(".profiles.json"), wait_probe_seconds=0.01, backoff_seconds=0.001, **kwargs)
+        config_options = {
+            key: kwargs.pop(key)
+            for key in list(kwargs)
+            if key in {"stream", "tier", "context", "window", "judge", "fallbacks"}
+        }
+        return LLM(
+            self.config(path, **config_options),
+            log_path=path.with_suffix(".jsonl"),
+            profiles_path=path.with_suffix(".profiles.json"),
+            wait_probe_seconds=0.01,
+            backoff_seconds=0.001,
+            **kwargs,
+        )

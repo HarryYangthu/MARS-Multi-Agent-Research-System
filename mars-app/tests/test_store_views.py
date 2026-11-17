@@ -78,7 +78,7 @@ def test_archive_http_routes_are_project_scoped(tmp_path, monkeypatch):
     assert client.get('/api/archive/candidates').json()[0]['family'] == 'A'
     assert client.get('/api/health').json()['version']
     # This is an API read, including the kernel-owned one-time legacy import; no evaluation executes.
-    assert core.load(CORE_ROOT).API_VERSION == 12
+    assert core.load(CORE_ROOT).API_VERSION == 13
     assert not (roots[1] / 'runs/mars.db').exists()
     name = 'screen/80M/任意 图.svg'
     put(roots[0] / 'runs/old/contract.yaml', 'title: old')

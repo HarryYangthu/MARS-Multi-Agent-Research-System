@@ -14,6 +14,7 @@ export interface ResearchContract {
   approval_timeout_hours?: number;
   skills?: string[];
   external_research?: boolean;
+  memory?: { quotas?: Record<string, number> };
 }
 export interface ContractReview { external_research: boolean; project_external_research: boolean; unrecognized_fields: string[] }
 export interface Insight { id: string; body: string; scope: string; evidence: string[]; status: 'valid' | 'pending_review' | 'refuted'; disabled: boolean | number; user_edited: boolean | number; conditions: string; source: string }

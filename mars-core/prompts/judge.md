@@ -28,3 +28,5 @@
 - mechanism_clarity：机制与新增能力讲得是否清楚、在领域原理上是否讲得通
 - history_distinct：与历史方案/已否决方向的区别是否实质
 每个方案都要打分并写一段理由；致命问题没有被有效回应的，相关维度要明显扣分。
+
+对 memory_check.allowed=false 的每个提案，必须填写 memory_verdict=accept/reject 与非空 memory_rationale，明确裁决重复否定与条件差异。

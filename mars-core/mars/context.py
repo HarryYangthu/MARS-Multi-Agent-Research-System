@@ -8,7 +8,7 @@ import uuid
 import hashlib
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -89,6 +89,7 @@ class Entry:
     family: str = ""
     failed: bool = False
     required: bool = False
+    references: tuple = ()
 
     def forms(self):
         if self.kind == "skill" and self.required:
@@ -156,6 +157,7 @@ def assemble(
                         "tokens": cost,
                         "source": e.source,
                         "score": scores.get(e.id, 0) * e.strength * e.recency,
+                        'references': list(e.references),
                     }
                 )
                 text.append(rendered)
@@ -469,6 +471,60 @@ def prepare_call(
             root, run=run, family=family, parent=parent, fixed_only=request.get("fixed_only", False), query=query
         )
     )
+    for index, entry in enumerate(entries):
+        if entry.kind == 'frontier':
+            current = json.loads(entry.full)[:3]
+            text = dump(current)
+            entries[index] = replace(entry, full=text, card=text, index=dump([item['id'] for item in current]))
+    memory = None
+    if not tag.startswith('director.') and not request.get('fixed_only'):
+        from mars_memory.assembly import stage_for
+        from mars_memory.integration import stage_material
+
+        stage = stage_for(tag, requested_role or role)
+        memory = stage_material(
+            root,
+            stage,
+            **{
+                'settings': run.contract.get('memory', {}) if run else {},
+                'parent': parent,
+                'task_id': run.run_dir.name if run else '',
+                **request.get('memory_options', {}),
+            },
+        )
+        if not memory.get('error'):
+            entries = [
+                entry
+                for entry in entries
+                if entry.kind not in {'family_history', 'failed_attempt', 'insight', 'pending_insight'}
+            ]
+        if stage in {'critique', 'review', 'coding'} and memory.get('index'):
+            entries.append(
+                Entry(
+                    'memory:index',
+                    'current_evidence',
+                    memory['index'],
+                    card=memory['index'],
+                    index=memory['index'],
+                    required=True,
+                )
+            )
+        proposal_panels = [entry for entry in request.get('entries', []) if entry.id.startswith('memory:review:')]
+        if proposal_panels:
+            memory['proposal_references'] = {entry.id: list(entry.references) for entry in proposal_panels}
+        if memory['text'] and not proposal_panels:
+            entries.append(
+                Entry(
+                    'memory:' + stage,
+                    'current_evidence',
+                    memory['text'],
+                    card=memory['text'],
+                    index=memory['text'],
+                    source='runs/memory/memory.sqlite',
+                    required=True,
+                    references=tuple(memory['references']),
+                )
+            )
     if not coding and not request.get("fixed_only"):
         entries.extend(request.get("entries", []))
     budget = llm.context_budget(role)
@@ -512,6 +568,7 @@ def prepare_call(
     result["entries"].insert(
         0, {"id": "current_call", "kind": "current_evidence", "precision": "full", "tokens": reserve, "source": tag}
     )
+    result["memory"] = memory
     result.update(role=role, tag=tag, family=family, parent=parent, iteration=request.get("iteration"))
     path = directory / "context" / (uuid.uuid4().hex + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -544,6 +601,7 @@ def structured(
     draft=False,
     entries=(),
     subject="",
+    memory_options=None,
 ):
     """Attach task-local retrieval options; weak proposal/change calls expand a fixed-context draft first."""
     llm = run.llm
@@ -555,6 +613,7 @@ def structured(
         "iteration": iteration,
         "entries": list(entries),
         "subject": subject,
+        "memory_options": memory_options or {},
     }
     try:
         llm._local.context_request = request

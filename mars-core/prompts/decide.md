@@ -46,3 +46,5 @@
 6. operator_notes：按上下文中 user_note 条目的顺序逐条给出 {"note": 留言原文, "adopted": true/false, "reason": 理由}；采纳的要体现在 next_change 里，不采纳要说明依据（例如与实测证据或硬约束冲突）。没有留言时为空列表。
 7. card：同时输出一张不超过 300 字的记录卡，包含改了什么、实测数字、原因判断和下一步建议。
 8. 如需改评测口径或数据、放宽硬约束、追加预算，只能在 suggestions 中提出建议，不得实施，仍在当前约定内工作。
+
+conclusion 给出一句话 text（最多80字）、category（supported/refuted/inconclusive）、适用范围 scope、保留意见 caveats。否定结论必须写明适用范围。

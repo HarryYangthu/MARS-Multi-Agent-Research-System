@@ -13,7 +13,21 @@ MAX_VALUES = 6
 MAX_METRICS = 6
 
 
+def conditions_text(db, reference, *, english=False):
+    from .model import condition_description
+    from .projection import condition_relation
+
+    record = json.loads(db.execute('SELECT payload FROM records WHERE id=?', (reference,)).fetchone()[0])
+    record['condition_relation'] = condition_relation(record['conditions'], get_meta(db, 'current_conditions'))
+    return condition_description(record, english=english)
+
+
+def in_direction():
+    return 'EXISTS (SELECT 1 FROM components c WHERE c.object_id=h.object_id AND c.component=?)'
+
+
 def median(db, table, column, where, args):
+    where += f' AND {column} IS NOT NULL'
     count = db.execute(f'SELECT count(*) FROM {table} WHERE {where}', args).fetchone()[0]
     if not count:
         return None
@@ -35,7 +49,7 @@ def counts(db, where=ACTIVE, args=()):
 
 
 def response_table(db, direction, *, limit=MAX_PARAMETERS, offset=0, parameter="", value_offset=0):
-    where = ACTIVE + ' AND h.direction=?'
+    where = ACTIVE + ' AND ' + in_direction()
     groups = 'parameters p JOIN heads h ON p.object_id=h.object_id'
     total = db.execute(
         f'SELECT count(*) FROM (SELECT p.name FROM {groups} WHERE {where} GROUP BY p.name)', (direction,)
@@ -70,14 +84,39 @@ def response_table(db, direction, *, limit=MAX_PARAMETERS, offset=0, parameter="
                 f'SELECT p.worst,h.record_id,p.evidence FROM {groups} WHERE {selected} ORDER BY p.worst DESC,h.object_id LIMIT 1',
                 arguments,
             ).fetchone()
+            median_count = db.execute(
+                f'SELECT count(*) FROM {groups} WHERE {selected} AND p.delta IS NOT NULL', arguments
+            ).fetchone()[0]
+            median_sources = (
+                [
+                    r[0]
+                    for r in db.execute(
+                        f'SELECT h.record_id FROM {groups} WHERE {selected} AND p.delta IS NOT NULL ORDER BY p.delta,h.object_id LIMIT ? OFFSET ?',
+                        [*arguments, 2 if median_count % 2 == 0 else 1, max(0, (median_count - 1) // 2)],
+                    )
+                ]
+                if median_count
+                else []
+            )
             values.append(
                 {
                     'value': json.loads(value),
                     'metric': metric,
                     'condition_fingerprint': fp,
+                    'conditions_text': conditions_text(db, worst[1]),
+                    'conditions_text_en': conditions_text(db, worst[1], english=True),
                     'median_worse_by': median(db, groups, 'p.delta', selected, arguments),
                     'worst_worse_by': worst[0],
+                    'has_control': worst[0] is not None,
                     'experiment': worst[1],
+                    'median_experiments': median_sources,
+                    'external': bool(
+                        db.execute(
+                            f'SELECT 1 FROM {groups} JOIN records r ON r.id=h.record_id WHERE {selected} '
+                            "AND json_extract(r.payload,'$.origin.kind')='external' LIMIT 1",
+                            arguments,
+                        ).fetchone()
+                    ),
                     'evidence': json.loads(worst[2]),
                     'number_nature': 'estimated'
                     if db.execute(
@@ -115,7 +154,7 @@ def response_table(db, direction, *, limit=MAX_PARAMETERS, offset=0, parameter="
 
 
 def direction_summary(db, direction):
-    where, args = ACTIVE + ' AND h.direction=?', [direction]
+    where, args = ACTIVE + ' AND ' + in_direction(), [direction]
     count = db.execute(f'SELECT count(*) FROM heads h WHERE {where}', args).fetchone()[0]
     statistics = []
     observations = 'observations o JOIN heads h ON o.object_id=h.object_id'
@@ -136,6 +175,8 @@ def direction_summary(db, direction):
             {
                 'metric': metric,
                 'condition_fingerprint': fp,
+                'conditions_text': conditions_text(db, low[1]),
+                'conditions_text_en': conditions_text(db, low[1], english=True),
                 'number_nature': nature,
                 'median': median(db, observations, 'o.value', subset, params),
                 'min': {'value': low[0], 'experiment': low[1]},
@@ -144,7 +185,7 @@ def direction_summary(db, direction):
         )
     conclusions = []
     for category in ('refuted', 'supported', 'inconclusive', ''):
-        conclusion_where = 'h.archived=0 AND h.direction=?' if category == 'refuted' else where
+        conclusion_where = 'h.archived=0 AND ' + in_direction() if category == 'refuted' else where
         row = db.execute(
             f'SELECT r.payload FROM heads h JOIN records r ON r.id=h.record_id WHERE {conclusion_where} AND h.category=? '
             'ORDER BY h.created DESC,h.object_id LIMIT 1',
@@ -155,7 +196,7 @@ def direction_summary(db, direction):
             conclusions.append({'experiment': record['id'], 'conclusion': record['conclusion']})
     tally = counts(db, where, args)
     lines = [
-        f'方向：{clip(direction, 64)}；实验：{count}；结论：{encode(tally["category"])}；状态：{encode(tally["status"])}。'
+        f'方向：{clip(direction, 64)}；实验：{count}；外部：{db.execute("SELECT count(*) FROM heads h JOIN records r ON r.id=h.record_id WHERE " + where + " AND json_extract(r.payload,'$.origin.kind')='external'", args).fetchone()[0]}；结论：{encode(tally["category"])}；状态：{encode(tally["status"])}。'
     ]
     for item in statistics:
         lines.append(
@@ -172,8 +213,15 @@ def direction_summary(db, direction):
         'direction': direction,
         'count': count,
         'counts': tally,
+        'external_count': db.execute(
+            'SELECT count(*) FROM heads h JOIN records r ON r.id=h.record_id WHERE '
+            + where
+            + " AND json_extract(r.payload,'$.origin.kind')='external'",
+            args,
+        ).fetchone()[0],
         'refuted_history_count': db.execute(
-            'SELECT count(*) FROM heads WHERE direction=? AND archived=0 AND category="refuted"', (direction,)
+            'SELECT count(*) FROM heads h WHERE ' + in_direction() + ' AND archived=0 AND category="refuted"',
+            (direction,),
         ).fetchone()[0],
         'text': clip('\n'.join(lines), DIRECTION_LIMIT),
         'metrics': statistics,
@@ -202,12 +250,17 @@ def save(db, name, value):
 
 
 def refresh(db, dirty=(), *, all_directions=False):
-    directions = [r[0] for r in db.execute('SELECT DISTINCT direction FROM heads ORDER BY direction')]
+    directions = [r[0] for r in db.execute('SELECT DISTINCT component FROM components ORDER BY component')]
     for direction in directions if all_directions else sorted(set(dirty)):
         save(db, 'direction:' + direction, direction_summary(db, direction))
     count = db.execute(f'SELECT count(*) FROM heads h WHERE {ACTIVE}').fetchone()[0]
+    external_count = db.execute(
+        f"SELECT count(*) FROM heads h JOIN records r ON r.id=h.record_id WHERE {ACTIVE} AND json_extract(r.payload,'$.origin.kind')='external'"
+    ).fetchone()[0]
     direction_counts = list(
-        db.execute(f'SELECT direction,count(*) FROM heads h WHERE {ACTIVE} GROUP BY direction ORDER BY direction')
+        db.execute(
+            f'SELECT c.component,count(*) FROM heads h JOIN components c ON c.object_id=h.object_id WHERE {ACTIVE} GROUP BY c.component ORDER BY c.component'
+        )
     )
     best = []
     # Metric direction is carried by each record. Compare only within one condition fingerprint.
@@ -227,20 +280,47 @@ def refresh(db, dirty=(), *, all_directions=False):
             f'WHERE {ACTIVE} AND h.status="completed" AND o.nature="measured" AND h.fingerprint=? AND o.metric=? ORDER BY o.value {order},h.object_id LIMIT 1',
             (fp, metric),
         ).fetchone()
-        best.append({'metric': metric, 'condition_fingerprint': fp, 'value': found[0], 'experiment': found[1]})
+        result_record = json.loads(db.execute('SELECT payload FROM records WHERE id=?', (found[1],)).fetchone()[0])
+        best.append(
+            {
+                'metric': metric,
+                'condition_fingerprint': fp,
+                'value': found[0],
+                'experiment': found[1],
+                'conditions_text': conditions_text(db, found[1]),
+                'conditions_text_en': conditions_text(db, found[1], english=True),
+                'external': result_record['origin']['kind'] == 'external',
+            }
+        )
     refuted = [
         r[0]
         for r in db.execute(
-            f'SELECT record_id FROM heads h WHERE h.archived=0 AND category="refuted" ORDER BY created DESC,object_id LIMIT 6'
+            'SELECT record_id FROM heads h WHERE h.archived=0 AND category="refuted" ORDER BY created DESC,object_id LIMIT 6'
         )
     ]
-    text = f'实验：{count}；方向：{len(direction_counts)}；结论：{encode(counts(db)["category"])}。\n'
+    text = f'实验：{count}；外部：{external_count}；方向：{len(direction_counts)}；结论：{encode(counts(db)["category"])}。\n'
     text += '\n'.join(f'{clip(d, 50)}：{n} 条' for d, n in direction_counts[:12])
     text += '\n' + '\n'.join(
         f'{clip(b["metric"], 40)} 当前观测最优 {b["value"]:.6g} 条件 {b["condition_fingerprint"][:8]} [{b["experiment"]}]'
         for b in best
     )
     text += '\n否定：' + ','.join(refuted)
+    negative_conclusions = []
+    for reference in refuted:
+        record = json.loads(db.execute('SELECT payload FROM records WHERE id=?', (reference,)).fetchone()[0])
+        verdict = record['conclusion']
+        negative_conclusions.append(
+            {
+                'experiment': reference,
+                'external': record['origin']['kind'] == 'external',
+                'conclusion': {
+                    'category': verdict['category'],
+                    'text': clip(verdict['text'], 80),
+                    'scope': clip(verdict['scope'], 60),
+                    'caveats': clip('、'.join(verdict['caveats']), 110),
+                },
+            }
+        )
     save(
         db,
         'global',
@@ -248,10 +328,12 @@ def refresh(db, dirty=(), *, all_directions=False):
             'derivation_version': DERIVATION_VERSION,
             'text': clip(text, GLOBAL_LIMIT),
             'count': count,
+            'external_count': external_count,
             'direction_count': len(direction_counts),
             'counts': counts(db),
             'best': best,
             'refuted': refuted,
+            'conclusions': negative_conclusions,
             'epoch': get_meta(db, 'epoch', ''),
             'details': {'offset': 0, 'limit': 100},
         },

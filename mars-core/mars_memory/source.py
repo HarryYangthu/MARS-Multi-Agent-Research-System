@@ -78,12 +78,16 @@ class Source:
             )
         ]
 
+    def spec(self):
+        if not hasattr(self, '_spec'):
+            path = scoped(self.root, '.mars/project.yaml')
+            self._spec = (yaml.safe_load(path.read_text(encoding='utf-8')) or {}) if path.is_file() else {}
+        return self._spec
+
     def metrics(self):
         if hasattr(self, '_metrics'):
             return self._metrics
-        path = scoped(self.root, '.mars/project.yaml')
-        spec = yaml.safe_load(path.read_text(encoding='utf-8')) if path.is_file() else {}
-        self._metrics = (spec or {}).get('metrics', {}).get('fields', {})
+        self._metrics = self.spec().get('metrics', {}).get('fields', {})
         return self._metrics
 
 
@@ -134,7 +138,9 @@ def open_source(root):
                             0,
                         ),
                     )
+        db.commit()
         db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN')
         yield Source(root, db)
     finally:
         db.close()

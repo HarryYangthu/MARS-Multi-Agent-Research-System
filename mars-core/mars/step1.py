@@ -6,11 +6,20 @@ Each stage writes its artifact under step1/r{round}/ and is skipped when the art
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from mars.context import Entry, structured
+from mars_memory.workflow import (
+    transfer,
+    options as memory_options,
+    normalize_topics,
+    register_proposal,
+    proposal_check,
+)
 from mars.knowledge import KnowledgeBase, tokenize
 from mars.research import quote_found
 from mars.run import Run, render
@@ -389,6 +398,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
 
 def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[str]:
     from mars.store import Store
+    from mars_memory.service import snapshot
 
     store = Store(run.kernel.scope.root)
     materials = {key for key in valid_ids if key.startswith('K')}
@@ -398,6 +408,13 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
     for record in store.rows(limit=10000):
         if record['status'] == 'completed' and not record['external_import']:
             materials.update((record['id'], 'experiment:' + record['id'], 'record:' + record['id']))
+    try:
+        with snapshot(run.kernel.scope.root) as (db, _):
+            for row in db.execute('SELECT id,object_id FROM records'):
+                materials.update(row)
+            materials.update(row[0] for row in db.execute('SELECT name FROM summaries'))
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        logging.getLogger(__name__).warning('记忆证据索引不可用，保留原证据校验：%s', error)
     valid_ids = valid_ids | materials
     problems = []
     unknown = [e.id for e in proposal.evidence if e.id not in valid_ids]
@@ -410,7 +427,7 @@ def normalize_overrides(proposal: Proposal, run: Run) -> Proposal:
     """Training overrides outside the project's editable_config_keys cannot be applied; they are dropped."""
     allowed = set(run.kernel.cfg["editable_config_keys"])
     proposal.training_overrides = {k: v for k, v in proposal.training_overrides.items() if k in allowed}
-    return proposal
+    return normalize_topics(proposal, run)
 
 
 def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -447,6 +464,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         )
         proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
         normalize_overrides(proposal, run)
+        register_proposal(run, proposal)
         if not proposal.evidence:
             run.event('step1', f'{proposal.id} 未列出引用，作为待实测假设继续，不视为已有证据支持', status='degraded')
         elif not any(e.id.startswith('E') for e in proposal.evidence):
@@ -526,13 +544,15 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             }
             for h in history[proposal["id"]]
         ]
+        proposal_ref, proposal_entry = transfer(run, "proposal", proposal)
+        peer_ref = transfer(run, "proposal", peer)[0] if peer else {}
         prompt = render(
             "critique",
             **context,
-            proposal=proposal,
+            proposal=proposal_ref,
             role=role,
             previous=previous or "（第一轮，无）",
-            peer=peer or {},
+            peer=peer_ref,
             others=[
                 {"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                 for o in current.values()
@@ -549,6 +569,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 [{"role": "user", "content": prompt}],
                 Critique,
                 tag=f"step1.critique.{role}",
+                entries=[proposal_entry],
+                memory_options=memory_options(proposal),
                 subject=proposal['title'],
             ),
             lambda: None,
@@ -584,11 +606,13 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 )
             return normalize_overrides(value, run)
 
+        proposal_ref, proposal_entry = transfer(run, 'proposal', proposal)
+        critique_ref, critique_entry = transfer(run, 'critique', mine)
         prompt = render(
             "revise",
             **context,
-            proposal=proposal,
-            critiques=mine,
+            proposal=proposal_ref,
+            critiques=critique_ref,
             cards=[],
             previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]]
             or "（第一轮，无）",
@@ -600,6 +624,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 [{"role": "user", "content": prompt}],
                 Revision.for_proposal(proposal),
                 tag="step1.revise",
+                entries=[proposal_entry, critique_entry],
+                memory_options=memory_options(proposal),
                 subject=proposal['title'],
             )
             revised = checked(revision.apply(proposal))
@@ -626,6 +652,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         [{'role': 'user', 'content': prompt}, {'role': 'user', 'content': correction}],
                         Revision.replacement_schema(proposal),
                         tag='step1.revise.replace',
+                        entries=[proposal_entry, critique_entry],
+                        memory_options=memory_options(proposal),
                     )
                     checked(Proposal.model_validate({**proposal, **result.fields}))
                     return result
@@ -744,11 +772,60 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
     }
     if run.has(f"{_dir(round_)}/analysis_kb_context.json"):
         valid.update(c['id'] for c in run.load(f"{_dir(round_)}/analysis_kb_context.json"))
+    for item in revised:
+        try:
+            check = proposal_check(run, item['proposal'])
+        except Exception as error:
+            run.event('step1', '记忆预检暂不可用，保留原评审流程', error=str(error))
+            continue
+        pid = item['proposal']['id']
+        correction_path = f'{_dir(round_)}/memory-revision-{pid}.json'
+        if not check['allowed']:
+            if run.has(correction_path):
+                item['proposal'] = run.load(correction_path)
+            else:
+                original = item['proposal']
+                reference, entry = transfer(run, 'proposal', original)
+                replacement = optional(
+                    run,
+                    'step1.memory.revise',
+                    lambda: structured(
+                        run,
+                        'strong',
+                        [
+                            {
+                                'role': 'user',
+                                'content': '该提案重复已有否定结论。补写 condition_difference，明确改变的协议条件。已有条件相同须调整方案。\n'
+                                + json.dumps({'proposal': reference, 'check': check}, ensure_ascii=False),
+                            }
+                        ],
+                        Proposal,
+                        tag='step1.memory.revise',
+                        entries=[entry],
+                        memory_options=memory_options(original),
+                    ),
+                    lambda: None,
+                    '条件差异未补全，交由评审显式裁决',
+                )
+                if replacement is not None:
+                    replacement.id = pid
+                    try:
+                        item['proposal'] = normalize_overrides(replacement, run).model_dump()
+                    except ValueError:
+                        item['proposal'] = original
+                run.save(correction_path, item['proposal'])
+            check = proposal_check(run, item['proposal'])
+        item['memory_check'] = check
     for item in revised:  # re-derive prechecks with the current rules; debate.json stays as the debate wrote it
         proposal = normalize_overrides(Proposal.model_validate(item["proposal"]), run)
         item["proposal"], item["precheck"] = proposal.model_dump(), _check_proposal(proposal, run, valid)
+    for item in revised:
+        if not item.get('memory_check', {}).get('allowed', True):
+            item['precheck'].append('记忆重复未解决，须显式裁决')
     run.save(f"{_dir(round_)}/judged_proposals.json", revised)
     if run.has(target):
+        if run.has(f'{_dir(round_)}/judgements.json'):
+            return rank(run, round_, revised, run.load(f'{_dir(round_)}/judgements.json'))
         ranking = run.load(target)
         for row in ranking:
             item = next(p for p in revised if p['proposal']['id'] == row['id'])
@@ -760,6 +837,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
     debates = [
         {
             "id": r["proposal"]["id"],
+            "memory_check": r.get('memory_check'),
             "unresolved_fatal": [i["issue"] for c in r["critiques"] for i in c["issues"] if i["severity"] == "fatal"],
             "rebuttals": r["rebuttals"],
         }
@@ -771,7 +849,17 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         Entry(
             f"judge:{p['id']}",
             "current_evidence",
-            json.dumps({"proposal": p, "debate": d}, ensure_ascii=False),
+            json.dumps(
+                {
+                    "proposal": p,
+                    "debate": d,
+                    "references": {
+                        "proposal": transfer(run, "proposal", p)[0],
+                        "debate": transfer(run, "critique", d)[0],
+                    },
+                },
+                ensure_ascii=False,
+            ),
             card=json.dumps(
                 {
                     key: str(p[key])[:240]
@@ -792,6 +880,25 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         )
         for p, d in zip(proposals, debates)
     ]
+    from mars_memory.integration import stage_material
+
+    for proposal in proposals:
+        memory = stage_material(
+            run.kernel.scope.root, 'review', settings=run.contract.get('memory', {}), **memory_options(proposal)
+        )
+        if memory['text']:
+            panels.append(
+                Entry(
+                    'memory:review:' + proposal['id'],
+                    'current_evidence',
+                    memory['text'],
+                    card=memory['text'],
+                    index=memory['text'],
+                    source='runs/memory/memory.sqlite',
+                    required=True,
+                    references=tuple(memory['references']),
+                )
+            )
     for role in ("judge",) if "judge" in run.llm.roles else ("strong", "fast"):
         # Older runs saved successful calls before per-reviewer checkpoints existed. Reuse only an exact input match.
         if role not in judgements:
@@ -865,6 +972,25 @@ def rank(run, round_, revised, judgements):
                 'revision_status': item.get('revision_status', 'unchanged'),
             }
         )
+    for row in ranking:
+        item = next(item for item in revised if item['proposal']['id'] == row['id'])
+        if not item.get('memory_check', {}).get('allowed', True):
+            rulings = [
+                score
+                for judgement in judgements.values()
+                for score in judgement.get('scores', [])
+                if score.get('proposal_id') == row['id']
+            ]
+            accepted = bool(rulings) and all(
+                score.get('memory_verdict') == 'accept' and score.get('memory_rationale', '').strip()
+                for score in rulings
+            )
+            row['memory_rulings'] = [
+                {'verdict': score.get('memory_verdict', ''), 'reason': score.get('memory_rationale', '')}
+                for score in rulings
+            ]
+            if accepted:
+                row['precheck'] = [problem for problem in row['precheck'] if problem != '记忆重复未解决，须显式裁决']
     ranking.sort(key=lambda r: (bool(r["precheck"]), -r["score"]))
     for i, a in enumerate(ranking):
         for b in ranking[:i]:
@@ -905,6 +1031,9 @@ def handoff(
                 "rebuttals": item["rebuttals"],
                 "critiques": item["critiques"],
                 "score": next(r["score"] for r in ranking if r["id"] == pid),
+                "proposal_ref": transfer(run, "proposal", item["proposal"])[0],
+                "critique_ref": transfer(run, "critique", item["critiques"])[0],
+                "review_ref": transfer(run, "review", next(r for r in ranking if r["id"] == pid))[0],
             }
         )
     run.save(f"{_dir(round_)}/handoff.json", packages)

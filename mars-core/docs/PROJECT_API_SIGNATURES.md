@@ -1,6 +1,6 @@
 # 项目 API 签名
 
-API_VERSION = 12。应用经 mars.api 调用。字段约定与迁移规则见 [项目接口](项目接口.md) 和 [评测迁移](evaluation-migration.md)。
+API_VERSION = 13。应用经 mars.api 调用。字段约定与迁移规则见 [项目接口](项目接口.md) 和 [评测迁移](evaluation-migration.md)。
 
 ```python
 compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict
@@ -82,3 +82,17 @@ codingagent_summary(run_id: 'str', route: 'str', iteration: 'int', *, project_ro
 ```
 
 新项目接口包括 `project_readiness`、`onboard`、`confirm_onboarding`、`repair_onboarding`、`materials`、`datasets`、`summarize_datasets`、`activity`、`activity_events`、`read_information`。它们均接受 `project_root`，应用通过 `core.Scoped` 绑定项目。
+
+## 记忆管理第二期
+
+```python
+assemble_memory(stage: str, *, project_root=None, **options)
+memory_objects(*, project_root=None, **options)
+memory_object(id: str, *, project_root=None)
+write_memory_object(kind: str, payload: dict, *, id='', actor: str, reason: str, project_root=None)
+import_memory(manifest, *, dry_run=False, actor='human', reason='External import', project_root=None)
+read_memory_artifact(reference: str, *, offset=0, max_chars=20000, project_root=None)
+memory_settings(changes: dict | None = None, *, project_root=None)
+```
+
+升级规则与派生层迁移见 memory.md，外部清单见 external-memory.md。

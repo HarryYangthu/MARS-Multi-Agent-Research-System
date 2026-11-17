@@ -124,9 +124,23 @@ def enrich(workspace, job, result):
     result['memory_change'] = {
         'patch_sha256': patch(str(job.workdir), parent_row.get('commit_hash', ''), result['commit']),
         'configuration': configuration(workspace, job.overrides or {}),
+        'paths': changed_paths(job.workdir, parent_row.get('commit_hash', ''), result['commit']),
     }
     result['metric_definitions'] = workspace.metrics.get('fields', {})
     return result
+
+
+def changed_paths(workdir, parent, commit):
+    if not parent or not commit:
+        return []
+    result = subprocess.run(
+        ['git', 'diff', '--name-only', '-z', parent, commit, '--'], cwd=workdir, capture_output=True, timeout=15
+    )
+    return (
+        sorted(path for path in result.stdout.decode('utf-8', errors='replace').split('\0') if path)
+        if result.returncode == 0
+        else []
+    )
 
 
 def baseline_summary(runs, value):
@@ -173,14 +187,17 @@ def candidate_metadata(evolver, route, record):
         'question': {
             'text': route.get('proposal', {}).get('title', ''),
             'hypothesis': route.get('proposal', {}).get('mechanism_hypothesis', ''),
-            'hypothesis_ids': [],
+            'hypothesis_ids': route.get('proposal', {}).get('hypothesis_ids', []),
         },
         'configuration': [
             {'key': key, 'old': None, 'old_known': False, 'new': value}
             for key, value in sorted(task.get('training_overrides', {}).items())
         ],
-        'components': task.get('components') or [route['id']],
-        'conclusion': {
+        'components': task.get('components') or route.get('proposal', {}).get('components') or [],
+        'component_labels_version': 2,
+        'paths': task.get('paths') or [],
+        'conclusion': decision.get('conclusion')
+        or {
             'text': str(decision.get('mechanism_assessment') or '')[:80],
             'category': 'refuted'
             if decision.get('verdict') == 'refuted'
@@ -189,7 +206,7 @@ def candidate_metadata(evolver, route, record):
             else 'inconclusive'
             if decision
             else '',
-            'scope': '',
+            'scope': decision.get('conclusion', {}).get('scope', ''),
             'caveats': decision.get('alternative_explanations') or [],
         },
         'completion': {

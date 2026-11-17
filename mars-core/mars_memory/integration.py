@@ -76,3 +76,13 @@ def candidate_metadata(*args):
     except Exception as error:
         log.warning('实验元数据记录未完成，保留候选档案：%s: %s', type(error).__name__, error)
         return {}
+
+
+def stage_material(root, stage, **options):
+    try:
+        from .assembly import assemble
+
+        return assemble(root, stage, **options)
+    except Exception as error:
+        log.warning('记忆装配未完成，保留当前任务：%s: %s', type(error).__name__, error)
+        return {'stage': stage, 'text': '', 'references': [], 'chars': 0, 'error': str(error)}

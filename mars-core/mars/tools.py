@@ -448,6 +448,79 @@ class Registry:
             'mars.store.Store.rows',
             self._experiments,
         )
+        from mars_memory import service as memory
+        from mars_memory import entities, artifacts
+
+        memory_filters = schema(
+            {
+                key: string
+                for key in (
+                    'change_signature',
+                    'component',
+                    'dataset',
+                    'condition_fingerprint',
+                    'conclusion_category',
+                    'hypothesis_id',
+                    'text',
+                )
+            }
+        )
+        add(
+            'memory_query',
+            '结构化查询实验记忆，返回总数、汇总与分页。',
+            schema({'filters': memory_filters, 'limit': {**integer(24, 1), 'maximum': 100}, 'offset': integer(0)}),
+            False,
+            'mars_memory.service.query',
+            lambda args: memory.query(
+                self.scope.root, **args.get('filters', {}), **{k: args[k] for k in ('limit', 'offset') if k in args}
+            ),
+        )
+        add(
+            'memory_read',
+            '按引用读取实验卡片、摘要、响应表或记忆对象。',
+            schema(
+                {
+                    'layer': string,
+                    'id': string,
+                    'direction': string,
+                    'limit': {**integer(24, 1), 'maximum': 100},
+                    'offset': integer(0),
+                },
+                ('layer',),
+            ),
+            False,
+            'mars_memory.service.read',
+            lambda args: memory.read(self.scope.root, **args),
+        )
+        add(
+            'memory_objects',
+            '只读查询假设、否定结论、候选方向与经验。',
+            schema(
+                {
+                    'kind': string,
+                    'component': string,
+                    'status': string,
+                    'source': string,
+                    'text': string,
+                    'limit': {**integer(24, 1), 'maximum': 100},
+                    'offset': integer(0),
+                }
+            ),
+            False,
+            'mars_memory.entities.query',
+            lambda args: self._memory_objects(args),
+        )
+        add(
+            'memory_artifact',
+            '按环节产物引用只读展开原文，可翻页。',
+            schema(
+                {'reference': string, 'offset': integer(0), 'max_chars': {**integer(20000, 1), 'maximum': 50000}},
+                ('reference',),
+            ),
+            False,
+            'mars_memory.artifacts.read',
+            lambda args: artifacts.read(self.scope.root, **args),
+        )
         add(
             'search_knowledge',
             '检索项目资料与已有研究经验。',
@@ -679,6 +752,13 @@ runpy.run_path("analysis.py", init_globals={{
 
         labels = {'source': 'verify', 'task_id': jobs.current_directory().name} if jobs.current_directory() else {}
         return api.evaluate(**args, **labels, project_root=self.scope.root)
+
+    def _memory_objects(self, args):
+        from mars_memory.service import snapshot
+        from mars_memory.entities import query
+
+        with snapshot(self.scope.root) as (db, _):
+            return query(db, **args)
 
     def _experiments(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         from mars.store import Store

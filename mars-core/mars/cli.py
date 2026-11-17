@@ -475,6 +475,37 @@ def import_(ctx: typer.Context, path: Path, map_: list[str] = typer.Option([], '
     _emit(ctx, {'ids': ids, 'status': 'external_unverified'})
 
 
+memory = typer.Typer(help='实验记忆')
+app.add_typer(memory, name='memory')
+
+
+@command(memory, 'import')
+def memory_import(
+    ctx: typer.Context,
+    path: Path,
+    dry_run: bool = typer.Option(False, '--dry-run'),
+    actor: str = 'human',
+    reason: str = 'External import',
+):
+    _emit(
+        ctx,
+        api.import_memory(
+            _given(ctx, path), dry_run=dry_run, actor=actor, reason=reason, project_root=ctx.obj['project_root']
+        ),
+    )
+
+
+@command(memory, 'query')
+def memory_query(ctx: typer.Context, component: str = '', text: str = '', limit: int = 24, offset: int = 0):
+    filters = {key: value for key, value in {'component': component, 'text': text}.items() if value}
+    _emit(ctx, api.memory_query(project_root=ctx.obj['project_root'], limit=limit, offset=offset, **filters))
+
+
+@command(memory, 'assemble')
+def memory_assemble(ctx: typer.Context, stage: str, quota: int = typer.Option(None)):
+    _emit(ctx, api.assemble_memory(stage, quota=quota, project_root=ctx.obj['project_root']))
+
+
 @command(app, 'update')
 def update(ctx: typer.Context, path: Path = typer.Argument(None), rollback: bool = False):
     from mars.update import apply_update, rollback as undo

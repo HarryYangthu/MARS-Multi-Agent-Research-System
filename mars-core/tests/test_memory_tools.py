@@ -1,4 +1,5 @@
 """Memory/tools integration through project files, MCP, HTTP calls and task workers."""
+
 import json
 from pathlib import Path
 
@@ -18,13 +19,16 @@ from test_tools import configure_tool
 
 class DirectorPeer(Upstream):
     def respond(self, handler, body):
-        data = {"choices": [{"message": {"content": json.dumps(self.result)}}],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 8}}
+        data = {
+            "choices": [{"message": {"content": json.dumps(self.result)}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+        }
         self.reply(handler, 200, json.dumps(data).encode())
 
 
-@pytest.mark.parametrize("name,args", [("echo_text", {"text": "confirmed project task"}),
-                                      ("local.add", {"a": 4, "b": 7})])
+@pytest.mark.parametrize(
+    "name,args", [("echo_text", {"text": "confirmed project task"}), ("local.add", {"a": 4, "b": 7})]
+)
 def test_director_uses_actual_builtin_project_and_mcp_catalog_and_plan_can_run(toy, tmp_path, monkeypatch, name, args):
     configure_tool(toy, compute=True)
     marker = tmp_path / "mcp-closed"
@@ -33,10 +37,14 @@ def test_director_uses_actual_builtin_project_and_mcp_catalog_and_plan_can_run(t
     monkeypatch.setenv("MARS_LOOPBACK_TEST_KEY", "local-test-token")
     with DirectorPeer() as peer:
         peer.result = {"action": "task", "args": {"kind": "tool", "params": {"name": name, "args": args}}}
-        monkeypatch.setenv("MARS_MODELS_CONFIG", str(peer.config(tmp_path / "models.yaml", tier="strong", stream=False)))
+        monkeypatch.setenv(
+            "MARS_MODELS_CONFIG", str(peer.config(tmp_path / "models.yaml", tier="strong", stream=False))
+        )
         result = api.ask(project_root=toy, text="Plan the selected tool", context={"selected_tool": name})
-        prompt = next(message["content"] for message in peer.requests[-1]["messages"] if '"tools":' in message["content"])
-        catalog = json.loads(prompt[prompt.index('{"input":'):])["tools"]
+        prompt = next(
+            message["content"] for message in peer.requests[-1]["messages"] if '"tools":' in message["content"]
+        )
+        catalog = json.loads(prompt[prompt.index('{"input":') :])["tools"]
         by_name = {item["name"]: item for item in catalog}
         assert {"experiments", "evaluate", "echo_text", "local.add"} <= by_name.keys()
         assert by_name["local.add"]["parameters"]["required"] == ["a", "b"]
@@ -72,10 +80,20 @@ def test_skills_are_retrieved_per_call_with_required_body_and_manifest_receipts(
         write_skill(root, name, "Pruning redundant features", "PRUNING_BODY_" + name)
     write_skill(root, "cache", "Caching compiled artifacts", "CACHE_PROCEDURE_BODY")
     run.contract["skills"] = ["required"]
-    for query, expected in [("pruning", {"skill:required", "skill:one", "skill:three"}),
-                            ("caching", {"skill:required", "skill:cache"})]:
-        structured(run, "strong", [{"role": "user", "content": "Use the relevant project procedure"}], Answer,
-                   tag="skills." + query, query=query, family="F", iteration=3)
+    for query, expected in [
+        ("pruning", {"skill:required", "skill:one", "skill:three"}),
+        ("caching", {"skill:required", "skill:cache"}),
+    ]:
+        structured(
+            run,
+            "strong",
+            [{"role": "user", "content": "Use the relevant project procedure"}],
+            Answer,
+            tag="skills." + query,
+            query=query,
+            family="F",
+            iteration=3,
+        )
         call = Store(root).rows("calls")[-1]
         manifest = api.call_context(call["id"], project_root=root)
         selected = [entry for entry in manifest["entries"] if entry["kind"] == "skill"]
@@ -87,17 +105,20 @@ def test_skills_are_retrieved_per_call_with_required_body_and_manifest_receipts(
     draft = collect(root, run=run, query="pruning", fixed_only=True)
     assert {entry.id for entry in draft if entry.kind == "skill"} == {"skill:required"}
     coder, path = prepare_call(run.llm, "coder", [{"role": "user", "content": "Edit model.py"}], "coder.gateway", {})
-    assert coder == [{"role": "user", "content": "Edit model.py"}]
+    assert coder[1:] == [{"role": "user", "content": "Edit model.py"}]
+    assert '[current_evidence memory:index]' in coder[0]['content']
     assert all(entry["kind"] != "skill" for entry in json.loads((root / path).read_text())["entries"])
 
 
 def test_required_skill_is_deduplicated_and_its_body_survives_budget_pressure(tmp_path):
     body = "Required instructions\n" * 30
     write_skill(tmp_path, "required", "Pruning procedure", body)
+
     class Run:
         contract = {"skills": ["required"]}
         run_dir = tmp_path / "runs/r"
         kb = type("Knowledge", (), {"chunks": []})()
+
     selected = [entry for entry in collect(tmp_path, run=Run(), query="pruning") if entry.kind == "skill"]
     assert len(selected) == 1 and selected[0].required
     required = selected[0]
@@ -120,7 +141,9 @@ def test_coder_fallback_preserves_task_only_context_and_both_call_manifests(memo
     run.llm.retry_window_minutes = 0
     peer.failed_models.add(run.llm.roles["coder"]["model"])
     run.llm._local.context_request = {"entries": [Entry("research", "project_material", "PRIVATE_RESEARCH_ENTRY")]}
-    result = run.llm.text("coder", [{"role": "user", "content": "Edit model.py to pass the project check"}], tag="coder.fallback")
+    result = run.llm.text(
+        "coder", [{"role": "user", "content": "Edit model.py to pass the project check"}], tag="coder.fallback"
+    )
     assert result
     calls = Store(root).rows("calls")
     assert [call["role"] for call in calls] == ["coder", "fast"]
@@ -128,7 +151,8 @@ def test_coder_fallback_preserves_task_only_context_and_both_call_manifests(memo
     assert len({call["context_manifest"] for call in calls}) == 2
     for call in calls:
         manifest = api.call_context(call["id"], project_root=root)
-        assert {entry["id"] for entry in manifest["entries"]} == {"current_call"}
+        assert {entry["id"] for entry in manifest["entries"]} == {"current_call", "memory:index"}
+        assert all(entry['kind'] == 'current_evidence' for entry in manifest['entries'])
         assert manifest["tokens"] <= run.llm.context_budget(call["role"])
     for request in peer.requests:
         assert "PRIVATE_RESEARCH" not in json.dumps(request)
@@ -149,6 +173,7 @@ def test_missing_or_disabled_required_skill_fails_before_model_request(memory_ru
 
 def test_pdf_tool_preserves_late_pages_and_obeys_an_explicit_character_limit(tmp_path):
     import pymupdf
+
     with pymupdf.open() as doc:
         for _ in range(40):
             page = doc.new_page()

@@ -424,6 +424,9 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         require("project_yaml", manifest.is_file(), f"缺少项目声明：{manifest}")
         spec = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         require("project_yaml", isinstance(spec, dict), "项目声明必须是 YAML 映射")
+        from mars_memory.components import validate_settings
+
+        validate_settings(spec.get('memory', {}))
         version = spec.get("schema_version")
         require(
             "schema_version",
@@ -913,6 +916,7 @@ CONTRACT_FIELDS = frozenset(
         'approval_timeout_hours',
         'skills',
         'context',
+        'memory',
         'execution',
         'external_research',
     )
@@ -924,6 +928,9 @@ def research_settings(contract: dict, project: dict) -> dict:
     for value in (project, contract):
         if type(value.get('external_research', True)) is not bool:
             raise ValueError('external_research 必须是布尔值')
+    from mars_memory.components import validate_settings
+
+    validate_settings(contract.get('memory', {}))
     sources = (contract.get('budget') or {}).get('research_sources', 6)
     if type(sources) is not int or sources < 0:
         raise ValueError('budget.research_sources 必须是非负整数')

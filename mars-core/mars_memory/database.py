@@ -12,6 +12,14 @@ from .model import DERIVATION_VERSION, SCHEMA_VERSION, card, digest, encode, eng
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,object_id TEXT NOT NULL,payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS entity_heads(object_id TEXT PRIMARY KEY,record_id TEXT NOT NULL,kind TEXT NOT NULL,
+ source TEXT NOT NULL,status TEXT NOT NULL,created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS entity_kind ON entity_heads(kind,status,created);
+CREATE TABLE IF NOT EXISTS external_inputs(external_id TEXT PRIMARY KEY,digest TEXT NOT NULL,payload TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS immutable_external_update BEFORE UPDATE ON external_inputs
+ BEGIN SELECT RAISE(ABORT,'external inputs are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_external_delete BEFORE DELETE ON external_inputs
+ BEGIN SELECT RAISE(ABORT,'external inputs are immutable'); END;
 CREATE TABLE IF NOT EXISTS links(previous TEXT PRIMARY KEY,successor TEXT NOT NULL,kind TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS heads(object_id TEXT PRIMARY KEY,record_id TEXT NOT NULL,signature TEXT NOT NULL,
  fingerprint TEXT NOT NULL,epoch TEXT NOT NULL,direction TEXT NOT NULL,candidate TEXT NOT NULL,
@@ -57,6 +65,7 @@ def connect(path, *, readonly=False):
     if readonly:
         db = sqlite3.connect(Path(path).as_uri() + '?mode=ro', uri=True, timeout=30)
         db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN')
     else:
         db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
@@ -68,7 +77,10 @@ def connect(path, *, readonly=False):
 
 
 def initialize(db):
-    db.executescript(SCHEMA + f"\nINSERT OR IGNORE INTO meta VALUES ('schema_version','{SCHEMA_VERSION}');")
+    db.executescript(
+        SCHEMA
+        + f"\nINSERT INTO meta VALUES ('schema_version','{SCHEMA_VERSION}') ON CONFLICT(key) DO UPDATE SET value=excluded.value;"
+    )
 
 
 def get_meta(db, key, default=None):
@@ -94,6 +106,8 @@ def load_record(db, id):
 
 def append(db, value):
     value = {**value, 'schema_version': SCHEMA_VERSION, 'derivation_version': DERIVATION_VERSION}
+    if value.get('kind', 'experiment') != 'experiment':
+        return append_entity(db, value)
     value['card'] = card(value)
     value['card_en'] = english_card(value)
     value['id'] = 'R' + digest(value)[:32]
@@ -145,7 +159,8 @@ def append(db, value):
         )
     db.execute('DELETE FROM parameters WHERE object_id=?', (value['object_id'],))
     for config in value['change']['configuration']:
-        for name, metric in value['control'].get('deltas', {}).items():
+        for name, result in value['results']['metrics'].items():
+            metric = value['control'].get('deltas', {}).get(name)
             db.execute(
                 'INSERT OR REPLACE INTO parameters VALUES (?,?,?,?,?,?,?,?)',
                 (
@@ -153,10 +168,29 @@ def append(db, value):
                     config['key'],
                     encode(config['new']),
                     name,
-                    metric['median'],
-                    metric['worst'],
-                    encode(metric['evidence']),
-                    metric['number_nature']['median'],
+                    metric['median'] if metric else None,
+                    metric['worst'] if metric else None,
+                    encode((metric or result)['evidence']),
+                    (metric or result)['number_nature']['median'],
                 ),
             )
+    return True
+
+
+def append_entity(db, value):
+    value['id'] = 'R' + digest(value)[:32]
+    old = db.execute('SELECT record_id FROM entity_heads WHERE object_id=?', (value['object_id'],)).fetchone()
+    if old and old[0] == value['id']:
+        return False
+    db.execute('INSERT OR IGNORE INTO records VALUES (?,?,?)', (value['id'], value['object_id'], encode(value)))
+    if old:
+        db.execute(
+            'INSERT OR IGNORE INTO links VALUES (?,?,?)',
+            (old[0], value['id'], value.get('revision', {}).get('kind', 'derived')),
+        )
+    db.execute(
+        'INSERT INTO entity_heads VALUES (?,?,?,?,?,?) ON CONFLICT(object_id) DO UPDATE SET '
+        'record_id=excluded.record_id,status=excluded.status',
+        (value['object_id'], value['id'], value['kind'], value['source'], value.get('status', ''), value['created']),
+    )
     return True

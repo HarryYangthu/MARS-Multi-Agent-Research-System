@@ -177,7 +177,7 @@ def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatc
         view = api.model_profiles(path, save_tiers=True)
         assert view["same_vendor"] is True and view["profiles"]["strong"]["tier"] == "strong"
         assert (tmp_path / ".mars/model_profiles.json").is_file()
-        assert api.API_VERSION == 12 and peer.requests == []
+        assert api.API_VERSION == 13 and peer.requests == []
 
 
 @pytest.mark.parametrize("elapsed,waiting,remaining", [(35, 30, 5), (15, 0, -5), (60, 60, 10), (0, 0, 10)])

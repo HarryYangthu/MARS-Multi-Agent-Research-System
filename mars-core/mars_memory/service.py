@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from contextlib import contextmanager
 
 from .database import append, connect, get_meta, initialize, load_record, put_meta
-from .model import DERIVATION_VERSION, corrected, encode
+from .model import DERIVATION_VERSION, corrected, digest, encode
 from .projection import project
 from .source import open_source, scoped
 from .summaries import ACTIVE, counts, refresh, response_table, query_metrics
@@ -28,11 +27,13 @@ def snapshot(root):
                 if (
                     get_meta(saved, 'source_cursor', 0) == latest
                     and get_meta(saved, 'derivation_version') == DERIVATION_VERSION
+                    and get_meta(saved, 'settings_digest') == digest(source.spec().get('memory', {}))
                 ):
                     yield saved, source
                     return
                 with connect(':memory:') as db:
                     saved.backup(db)
+                    initialize(db)
                     project(db, source, force=get_meta(saved, 'derivation_version') != DERIVATION_VERSION)
                     yield db, source
         else:
@@ -52,6 +53,8 @@ def where_clause(filters, *, include_archived=False, include_folded=False):
         'candidate_id': 'h.candidate',
         'task_id': 'h.task',
         'object_id': 'h.object_id',
+        'hypothesis_id': 'hypothesis_id',
+        'text': 'text',
     }
     if set(filters) - set(allowed):
         raise ValueError('无效的记忆筛选字段')
@@ -63,7 +66,15 @@ def where_clause(filters, *, include_archived=False, include_folded=False):
     for key, value in filters.items():
         if not isinstance(value, str):
             raise ValueError('记忆筛选值必须是字符串')
-        if key == 'component':
+        if key == 'hypothesis_id':
+            terms.append(
+                "EXISTS (SELECT 1 FROM records r,json_each(r.payload,'$.question.hypothesis_ids') j WHERE r.id=h.record_id AND j.value=?)"
+            )
+        elif key == 'text':
+            terms.append(
+                'EXISTS (SELECT 1 FROM records r WHERE r.id=h.record_id AND instr(lower(r.payload),lower(?))>0)'
+            )
+        elif key == 'component':
             terms.append('EXISTS (SELECT 1 FROM components c WHERE c.object_id=h.object_id AND c.component=?)')
         elif key == 'dataset':
             terms.append('EXISTS (SELECT 1 FROM members m WHERE m.object_id=h.object_id AND m.dataset=?)')
@@ -83,7 +94,7 @@ def query(root, *, limit=24, offset=0, include_archived=False, include_folded=Fa
             f'SELECT * FROM heads h WHERE {where} ORDER BY created DESC,object_id DESC LIMIT ? OFFSET ?',
             [*args, limit, offset],
         ):
-            record = load_record(db, row['record_id'])
+            record = present(db, load_record(db, row['record_id']))
             # The list is bounded even when one experiment has thousands of raw evaluations.
             items.append(
                 {
@@ -94,6 +105,8 @@ def query(root, *, limit=24, offset=0, include_archived=False, include_folded=Fa
                         'candidate_id',
                         'task_id',
                         'direction',
+                        'directions',
+                        'origin',
                         'card',
                         'card_en',
                         'condition_fingerprint',
@@ -131,13 +144,16 @@ def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_
                 raise ValueError('记忆摘要不存在')
             return json.loads(row[0])
         if layer == 'directions':
-            total = db.execute('SELECT count(DISTINCT direction) FROM heads h WHERE ' + ACTIVE).fetchone()[0]
+            total = db.execute(
+                'SELECT count(DISTINCT c.component) FROM heads h JOIN components c ON c.object_id=h.object_id WHERE '
+                + ACTIVE
+            ).fetchone()[0]
             rows = [
                 dict(r)
                 for r in db.execute(
-                    'SELECT direction,count(*) AS count FROM heads h WHERE '
+                    'SELECT c.component AS direction,count(*) AS count FROM heads h JOIN components c ON c.object_id=h.object_id WHERE '
                     + ACTIVE
-                    + ' GROUP BY direction ORDER BY direction LIMIT ? OFFSET ?',
+                    + ' GROUP BY c.component ORDER BY c.component LIMIT ? OFFSET ?',
                     (limit, offset),
                 )
             ]
@@ -150,14 +166,20 @@ def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_
             }
         if layer == 'parameters':
             return response_table(db, direction, limit=limit, offset=offset, parameter=id, value_offset=value_offset)
+        if layer == 'object':
+            from .entities import get
+
+            return get(db, id)
         if layer not in {'card', 'record', 'evaluations', 'revisions'}:
             raise ValueError('未知记忆层')
         head = db.execute('SELECT record_id FROM heads WHERE object_id=?', (id,)).fetchone()
-        record = load_record(db, head[0] if head else id)
+        entity = db.execute('SELECT record_id FROM entity_heads WHERE object_id=?', (id,)).fetchone()
+        record = load_record(db, head[0] if head else entity[0] if entity else id)
         if layer == 'card':
+            record = present(db, record)
             return {'id': record['id'], 'object_id': record['object_id'], 'card': record['card']}
         if layer == 'record':
-            return record
+            return present(db, record) if record.get('kind', 'experiment') == 'experiment' else record
         if layer == 'revisions':
             total = db.execute('SELECT count(*) FROM records WHERE object_id=?', (record['object_id'],)).fetchone()[0]
             rows = [
@@ -168,9 +190,12 @@ def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_
                 )
             ]
         else:
-            ids = [e['evaluation_id'] for e in record['evidence']]
+            ids = [e['evaluation_id'] for e in record['evidence'] if e.get('evaluation_id')]
             total = len(ids)
             rows = source.rows(ids=ids[offset : offset + limit])
+            if 'external_evaluations' in record:
+                total = len(record.get('external_evaluations', []))
+                rows = record.get('external_evaluations', [])[offset : offset + limit]
             rows.sort(key=lambda row: row['id'])
         return {
             'items': rows,
@@ -191,10 +216,30 @@ def check_refuted(root, change_signature, condition_fingerprint, *, condition_di
                 'same_conditions': row['fingerprint'] == condition_fingerprint,
             }
             for row in db.execute(
-                'SELECT * FROM heads WHERE signature=? AND category="refuted" ORDER BY created DESC,object_id',
-                (change_signature,),
+                "SELECT h.* FROM heads h JOIN records r ON r.id=h.record_id WHERE (h.signature=? OR json_extract(r.payload,'$.intent_signature')=?) AND h.category='refuted' ORDER BY h.created DESC,h.object_id",
+                (change_signature, change_signature),
             )
         ]
+        for row in db.execute(
+            "SELECT r.payload FROM entity_heads e JOIN records r ON r.id=e.record_id WHERE e.kind='refutation' AND e.status='refuted'"
+        ):
+            value = json.loads(row[0])
+            # Experiment-backed refutations are already represented by their current heads above.
+            if value.get('experiment_revision'):
+                continue
+            from .model import intent_signature
+
+            sig = value.get('change_signature') or (intent_signature(value['change']) if value.get('change') else '')
+            if sig != change_signature:
+                continue
+            matches.append(
+                {
+                    'experiment': value['id'],
+                    'condition_fingerprint': value['condition_fingerprint'],
+                    'archived': False,
+                    'same_conditions': value['condition_fingerprint'] == condition_fingerprint,
+                }
+            )
     same = any(row['same_conditions'] for row in matches)
     allowed = not matches or not same and bool(condition_difference.strip())
     return {
@@ -203,6 +248,17 @@ def check_refuted(root, change_signature, condition_fingerprint, *, condition_di
         'condition_difference': condition_difference,
         'reason': '' if allowed else '该改动已有否定结论；需要不同的条件指纹与条件差异说明',
     }
+
+
+def present(db, record):
+    from .model import card, english_card
+    from .projection import condition_relation
+
+    current = get_meta(db, 'current_conditions')
+    record['condition_relation'] = condition_relation(record['conditions'], current)
+    record['card'] = card(record)
+    record['card_en'] = english_card(record)
+    return record
 
 
 def correct(root, id, changes, *, actor, reason):
@@ -223,7 +279,11 @@ def correct(root, id, changes, *, actor, reason):
             (old['object_id'], encode({**changes, 'revision': value['revision']}), actor, reason),
         )
         append(db, value)
-        refresh(db, [value['direction']])
+        from .entities import sync_hypotheses, sync_refutations
+
+        sync_hypotheses(db)
+        sync_refutations(db)
+        refresh(db, all_directions=True)
         return load_record(
             db, db.execute('SELECT record_id FROM heads WHERE object_id=?', (old['object_id'],)).fetchone()[0]
         )
