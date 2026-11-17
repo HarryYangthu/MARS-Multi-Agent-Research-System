@@ -1,4 +1,5 @@
 """Local model observations, keyed by provider and model, with atomic cross-process updates."""
+
 from __future__ import annotations
 
 import json
@@ -18,16 +19,24 @@ def effective_profile(spec: dict[str, Any], observed: dict[str, Any]) -> dict[st
     measured = observed.get('context_length') if observed.get('context_source') not in ('config', 'default') else None
     context = int(spec.get("context_length") or measured or 32768)
     checked = bool(observed.get("checked_at") or 'json_successes' in observed)
-    automatic = ("strong" if observed.get("json_successes", 0) >= 4 and context >= 100000 else "weak") if checked else None
+    automatic = (
+        ("strong" if observed.get("json_successes", 0) >= 4 and context >= 100000 else "weak") if checked else None
+    )
     override = spec.get("tier", "auto")
     tier = override if override in ("strong", "weak") else automatic or "weak"
     source = observed.get('context_source', 'default') if measured else 'default'
     if spec.get('context_length'):
         source = 'config'
-    return {**observed, "context_length": context, "context_source": source,
-            "checked": checked, "automatic_tier": automatic, "tier": tier,
-            "supports_images": bool(spec.get("supports_images", observed.get("supports_images", False))),
-            "context_budget_ratio": 0.6 if tier == "strong" else 0.4}
+    return {
+        **observed,
+        "context_length": context,
+        "context_source": source,
+        "checked": checked,
+        "automatic_tier": automatic,
+        "tier": tier,
+        "supports_images": bool(spec.get("supports_images", observed.get("supports_images", False))),
+        "context_budget_ratio": 0.6 if tier == "strong" else 0.4,
+    }
 
 
 def context_budget(profile: dict[str, Any]) -> int:
@@ -39,9 +48,16 @@ def vendor(spec: dict[str, Any], provider: dict[str, Any]) -> str:
     if provider.get("vendor"):
         return str(provider["vendor"]).lower()
     model = str(spec.get("model", "")).lower()
-    for prefix, name in (("glm", "zhipu"), ("qwen", "alibaba"), ("deepseek", "deepseek"),
-                         ("gpt", "openai"), ("o1", "openai"), ("o3", "openai"),
-                         ("claude", "anthropic"), ("gemini", "google")):
+    for prefix, name in (
+        ("glm", "zhipu"),
+        ("qwen", "alibaba"),
+        ("deepseek", "deepseek"),
+        ("gpt", "openai"),
+        ("o1", "openai"),
+        ("o3", "openai"),
+        ("claude", "anthropic"),
+        ("gemini", "google"),
+    ):
         if model.startswith(prefix):
             return name
     return str(provider.get("api_base", spec["provider"])).rstrip("/").lower()
@@ -74,8 +90,9 @@ class ModelProfiles:
                     observations.pop('context_length', None)
                     observations.pop('context_source')
                 data[key] = {**data.get(key, {}), **observations}
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
-                                                 prefix="model-profiles-", delete=False) as temporary:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self.path.parent, prefix="model-profiles-", delete=False
+                ) as temporary:
                     tmp = Path(temporary.name)
                     json.dump(data, temporary, ensure_ascii=False, indent=1)
                 try:

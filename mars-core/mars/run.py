@@ -1,4 +1,5 @@
 """Per-run context: artifacts, journal, event log and shared services."""
+
 from __future__ import annotations
 
 import json
@@ -37,6 +38,7 @@ class Run:
 
     def __post_init__(self) -> None:
         from mars.api import review_contract
+
         review_contract(self.contract, project_root=self.kernel.scope.root)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
@@ -44,13 +46,20 @@ class Run:
         self.kernel.ensure_base()
         self.refresh_kb()
         from mars.control import Budget
+
         self.budget = Budget(self)
         self.llm.before_call = self.budget.check
         self.llm.cancel_check = self.budget.check
 
     @classmethod
-    def open(cls, run_dir: Path, task_path: Path | None = None, *, project_root: str | Path | None = None,
-             environment: str | None = None) -> "Run":
+    def open(
+        cls,
+        run_dir: Path,
+        task_path: Path | None = None,
+        *,
+        project_root: str | Path | None = None,
+        environment: str | None = None,
+    ) -> "Run":
         run_dir = run_dir.resolve()  # child processes (CodingAgent) run in other directories
         scope = Scope(Path(project_root) if project_root is not None else None)
         if run_dir != scope.run(run_dir.name).resolve():
@@ -71,19 +80,28 @@ class Run:
         if contract.get("execution", {}).get("binding_id") != context.binding["id"]:
             raise ValueError("研究约定与执行快照的 binding_id 不一致")
         contract = rebase(contract, context.moved_from or str(scope.root), str(scope.root))
-        return cls(run_dir, contract, LLM(config_path=Path(context.binding["models_config"]), log_path=run_dir / "llm_calls.jsonl"),
-                   Workspace(context))
+        return cls(
+            run_dir,
+            contract,
+            LLM(config_path=Path(context.binding["models_config"]), log_path=run_dir / "llm_calls.jsonl"),
+            Workspace(context),
+        )
 
     def refresh_kb(self) -> None:
         from mars.insights import refresh_conditions
+
         refresh_conditions(self.kernel.context)
         self.kb = KnowledgeBase(self.kernel.knowledge_files())
-        sources = {str(self.kernel.workspace / 'knowledge' / (digest(doc)[:12] + '.md')): doc['source'] for doc in self.kernel.context.binding['documents']}
+        sources = {
+            str(self.kernel.workspace / 'knowledge' / (digest(doc)[:12] + '.md')): doc['source']
+            for doc in self.kernel.context.binding['documents']
+        }
         for chunk in self.kb.chunks:
             chunk['source'] = sources.get(chunk['source'], chunk['source'])
 
     def distill(self, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
         from mars.insights import distill
+
         previous = getattr(self.llm._local, "research_finalizing", False)
         self.llm._local.research_finalizing = True
         try:
@@ -112,23 +130,37 @@ class Run:
             target.write_text(str(value), encoding="utf-8")
         else:
             from mars.jobs import atomic_json
+
             serialized = json.loads(json.dumps(value, ensure_ascii=False, default=str))
             atomic_json(target, serialized)
-        names = {'analysis': ('问题分析', 'Problem analysis'), 'sources': ('检索来源', 'Search sources'),
-                 'cards': ('证据卡', 'Evidence cards'), 'proposals': ('研究提案', 'Research proposals'),
-                 'critiques': ('方案质询', 'Proposal reviews'), 'debate': ('答辩与修订', 'Rebuttals and revisions'),
-                 'ranking': ('方案排序', 'Proposal ranking'), 'handoff': ('实施交接包', 'Implementation handoff')}
+        names = {
+            'analysis': ('问题分析', 'Problem analysis'),
+            'sources': ('检索来源', 'Search sources'),
+            'cards': ('证据卡', 'Evidence cards'),
+            'proposals': ('研究提案', 'Research proposals'),
+            'critiques': ('方案质询', 'Proposal reviews'),
+            'debate': ('答辩与修订', 'Rebuttals and revisions'),
+            'ranking': ('方案排序', 'Proposal ranking'),
+            'handoff': ('实施交接包', 'Implementation handoff'),
+        }
         if target.stem in names and relative.startswith('step1/'):
             from mars.activity import Action
+
             zh, en = names[target.stem]
-            activity = Action(self.run_dir, {'zh': zh, 'en': en}, artifact=str(target.relative_to(self.run_dir.parent.parent)))
+            activity = Action(
+                self.run_dir, {'zh': zh, 'en': en}, artifact=str(target.relative_to(self.run_dir.parent.parent))
+            )
             activity.finish({'artifact': str(target.relative_to(self.run_dir.parent.parent))})
         return target
 
     def load(self, relative: str) -> Any:
         text = (self.run_dir / relative).read_text(encoding="utf-8")
         value = text if relative.endswith('.md') else json.loads(text)
-        return rebase(value, self.kernel.context.moved_from, str(self.kernel.scope.root)) if getattr(self, 'kernel', None) and self.kernel.context.moved_from else value
+        return (
+            rebase(value, self.kernel.context.moved_from, str(self.kernel.scope.root))
+            if getattr(self, 'kernel', None) and self.kernel.context.moved_from
+            else value
+        )
 
     def event(self, stage: str, message: str, **data: Any) -> None:
         record = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "stage": stage, "message": message, **data}

@@ -1,4 +1,5 @@
 """Read-only access to the existing evaluation archive and legacy journals."""
+
 from __future__ import annotations
 
 import hashlib
@@ -54,15 +55,28 @@ class Source:
         if ids is not None:
             result = []
             for start in range(0, len(ids), 500):
-                batch = ids[start:start + 500]
-                result.extend(decode(r) for r in self.db.execute('SELECT rowid AS sequence,* FROM experiments WHERE id IN (' + ','.join('?' for _ in batch) + ')', batch))
+                batch = ids[start : start + 500]
+                result.extend(
+                    decode(r)
+                    for r in self.db.execute(
+                        'SELECT rowid AS sequence,* FROM experiments WHERE id IN ('
+                        + ','.join('?' for _ in batch)
+                        + ')',
+                        batch,
+                    )
+                )
             return result
         where, args = ['rowid>?'], [after]
         for key, value in [('candidate_id', candidate), ('task_id', task)]:
             if value is not None:
                 where.append(key + '=?')
                 args.append(value)
-        return [decode(r) for r in self.db.execute('SELECT rowid AS sequence,* FROM experiments WHERE ' + ' AND '.join(where) + ' ORDER BY rowid', args)]
+        return [
+            decode(r)
+            for r in self.db.execute(
+                'SELECT rowid AS sequence,* FROM experiments WHERE ' + ' AND '.join(where) + ' ORDER BY rowid', args
+            )
+        ]
 
     def metrics(self):
         if hasattr(self, '_metrics'):
@@ -81,9 +95,11 @@ def open_source(root):
     try:
         if not path.is_file():
             # A journal-only project can be queried before its first kernel write, without migration.
-            db.executescript('CREATE TABLE candidates(id TEXT,parents TEXT,family TEXT,summary TEXT,commit_hash TEXT,details TEXT);'
-                             'CREATE TABLE experiments(id TEXT,source TEXT,task_id TEXT,candidate_id TEXT,dataset TEXT,seed INTEGER,'
-                             'budget TEXT,metrics TEXT,checks TEXT,status TEXT,artifact_dir TEXT,conditions TEXT,created REAL,details TEXT,external_import INTEGER);')
+            db.executescript(
+                'CREATE TABLE candidates(id TEXT,parents TEXT,family TEXT,summary TEXT,commit_hash TEXT,details TEXT);'
+                'CREATE TABLE experiments(id TEXT,source TEXT,task_id TEXT,candidate_id TEXT,dataset TEXT,seed INTEGER,'
+                'budget TEXT,metrics TEXT,checks TEXT,status TEXT,artifact_dir TEXT,conditions TEXT,created REAL,details TEXT,external_import INTEGER);'
+            )
             journal = scoped(root, 'runs/history.jsonl')
             for i, line in enumerate(journal.read_text(encoding='utf-8').splitlines() if journal.is_file() else []):
                 if not line.strip():
@@ -93,10 +109,31 @@ def open_source(root):
                 except ValueError:
                     continue
                 cid = 'legacy-' + digest([i, row])[:24]
-                db.execute('INSERT INTO candidates VALUES (?,?,?,?,?,?)', (cid, '[]', row.get('route', ''), row.get('change', ''), '', json.dumps(row)))
+                db.execute(
+                    'INSERT INTO candidates VALUES (?,?,?,?,?,?)',
+                    (cid, '[]', row.get('route', ''), row.get('change', ''), '', json.dumps(row)),
+                )
                 for dataset in row.get('screen') or {'': {}}:
-                    db.execute('INSERT INTO experiments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (digest([cid, dataset])[:32], 'research', row.get('run', ''), cid,
-                        dataset, None, '{}', json.dumps(row.get('metrics') or {}), '{}', 'legacy_summary', '', '', float(i), '{}', 0))
+                    db.execute(
+                        'INSERT INTO experiments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (
+                            digest([cid, dataset])[:32],
+                            'research',
+                            row.get('run', ''),
+                            cid,
+                            dataset,
+                            None,
+                            '{}',
+                            json.dumps(row.get('metrics') or {}),
+                            '{}',
+                            'legacy_summary',
+                            '',
+                            '',
+                            float(i),
+                            '{}',
+                            0,
+                        ),
+                    )
         db.execute('PRAGMA query_only=ON')
         yield Source(root, db)
     finally:

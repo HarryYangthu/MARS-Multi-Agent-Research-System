@@ -1,4 +1,5 @@
 """Loopback OpenAI-compatible gateway sharing the core model entry point and local-only agent token."""
+
 from __future__ import annotations
 
 import json
@@ -59,7 +60,9 @@ class LocalGateway:
                 elif not self.authorized():
                     self.reply(401, {"error": {"message": "invalid local token"}})
                 elif self.path == "/v1/models":
-                    self.reply(200, {"object": "list", "data": [{"id": gateway.model, "object": "model", "owned_by": "mars"}]})
+                    self.reply(
+                        200, {"object": "list", "data": [{"id": gateway.model, "object": "model", "owned_by": "mars"}]}
+                    )
                 else:
                     self.reply(404, {"error": {"message": "unknown endpoint"}})
 
@@ -75,7 +78,11 @@ class LocalGateway:
                     messages = body.pop("messages")
                     streaming = body.pop("stream", False)
                     model = body.pop("model", gateway.model)
-                    if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) and "role" in m for m in messages):
+                    if (
+                        not isinstance(messages, list)
+                        or not messages
+                        or not all(isinstance(m, dict) and "role" in m for m in messages)
+                    ):
                         raise ValueError("messages must be a nonempty list of role messages")
                     if not isinstance(streaming, bool):
                         raise ValueError("stream must be a boolean")
@@ -91,10 +98,23 @@ class LocalGateway:
 
                 def call() -> None:
                     try:
-                        iteration = next((p for p in gateway.root.parents if p.name.startswith('i') and p.name[1:].isdigit() and p.parent.parent.name == 'step2'), None)
+                        iteration = next(
+                            (
+                                p
+                                for p in gateway.root.parents
+                                if p.name.startswith('i') and p.name[1:].isdigit() and p.parent.parent.name == 'step2'
+                            ),
+                            None,
+                        )
                         if iteration and hasattr(gateway.llm, '_local'):
-                            gateway.llm._local.context_request = {'family': iteration.parent.name, 'iteration': int(iteration.name[1:]), 'subject': iteration.parent.name}
-                        result = gateway.llm.chat(gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body)
+                            gateway.llm._local.context_request = {
+                                'family': iteration.parent.name,
+                                'iteration': int(iteration.name[1:]),
+                                'subject': iteration.parent.name,
+                            }
+                        result = gateway.llm.chat(
+                            gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body
+                        )
                         gateway.usage_records.append(token_usage(result.get('usage')))
                         results.put(result)
                     except Exception as error:
@@ -121,8 +141,13 @@ class LocalGateway:
                                 self.wfile.flush()
                     if isinstance(result, Exception):
                         raise result
-                    result = {**result, "id": "mars-" + secrets.token_hex(8), "model": gateway.model,
-                              "object": "chat.completion", "created": int(time.time())}
+                    result = {
+                        **result,
+                        "id": "mars-" + secrets.token_hex(8),
+                        "model": gateway.model,
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                    }
                     if not streaming:
                         self.reply(200, result)
                         return
@@ -134,9 +159,14 @@ class LocalGateway:
                     delta = dict(choice["message"])
                     if delta.get("tool_calls"):
                         delta["tool_calls"] = [{**call, "index": i} for i, call in enumerate(delta["tool_calls"])]
-                    chunk = {**result, "object": "chat.completion.chunk", "choices": [
-                        {"index": 0, "delta": delta, "finish_reason": choice.get("finish_reason")}]}
-                    self.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode())
+                    chunk = {
+                        **result,
+                        "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, "delta": delta, "finish_reason": choice.get("finish_reason")}],
+                    }
+                    self.wfile.write(
+                        ("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode()
+                    )
                     self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     cancelled.set()
@@ -145,16 +175,23 @@ class LocalGateway:
                     while cause.__cause__:
                         cause = cause.__cause__
                     status = getattr(cause, 'status_code', 503 if isinstance(error, ModelStopped) else 500)
-                    details = {'message': safe_error(error, gateway.llm.deployment(gateway.role)), 'status': status,
-                               'code': getattr(cause, 'code', 'upstream_error'), 'type': type(cause).__name__,
-                               'retryable': not isinstance(error, ModelStopped) and (status in (408, 409, 425, 429) or status >= 500)}
+                    details = {
+                        'message': safe_error(error, gateway.llm.deployment(gateway.role)),
+                        'status': status,
+                        'code': getattr(cause, 'code', 'upstream_error'),
+                        'type': type(cause).__name__,
+                        'retryable': not isinstance(error, ModelStopped)
+                        and (status in (408, 409, 425, 429) or status >= 500),
+                    }
                     gateway.errors.append(details)
                     gateway.llm._event('coding_model_error', role=gateway.role, error=details)
                     with (gateway.root / 'errors.jsonl').open('a', encoding='utf-8') as log:
                         log.write(json.dumps(details, ensure_ascii=False) + '\n')
                     data = {"error": details}
                     if headers_sent:
-                        self.wfile.write(("data: " + json.dumps(data, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode())
+                        self.wfile.write(
+                            ("data: " + json.dumps(data, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode()
+                        )
                         self.wfile.flush()
                     else:
                         self.reply(status, data)

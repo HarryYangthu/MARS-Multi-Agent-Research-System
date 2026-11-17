@@ -13,6 +13,7 @@ PYTHONPATH, MARS_CORE_ROOT, MARS_MODELS_CONFIG / MARS_SOURCES_CONFIG (local/), M
 (MinGit enables CRLF conversion, which would make checkouts differ from the GPU server), plus local/mars.env.
 On Windows the machine is kept from idle sleep while the command runs (no administrator rights needed).
 """
+
 from __future__ import annotations
 
 import json
@@ -48,11 +49,19 @@ def environment() -> tuple[dict[str, str], dict]:
     for key, value in read_env(LOCAL / "mars.env").items():
         env.setdefault(key, value)
     core = CODE / "mars-core"
-    env.update(PYTHONUTF8="1", PYTHONPATH=os.pathsep.join([str(core), str(CODE / "mars-app/server")]),
-               MARS_CORE_ROOT=str(core), MARS_APP_DATA=str(LOCAL / "app-data"), MARS_DEPLOY_ROOT=str(DEPLOY),
-               MARS_MODELS_CONFIG=str(LOCAL / "models.yaml"), MARS_SOURCES_CONFIG=str(LOCAL / "sources.yaml"),
-               MARS_CODINGAGENT_COMMAND=json.dumps([paths["node"], paths["codingagent_cjs"]]),
-               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0="false")
+    env.update(
+        PYTHONUTF8="1",
+        PYTHONPATH=os.pathsep.join([str(core), str(CODE / "mars-app/server")]),
+        MARS_CORE_ROOT=str(core),
+        MARS_APP_DATA=str(LOCAL / "app-data"),
+        MARS_DEPLOY_ROOT=str(DEPLOY),
+        MARS_MODELS_CONFIG=str(LOCAL / "models.yaml"),
+        MARS_SOURCES_CONFIG=str(LOCAL / "sources.yaml"),
+        MARS_CODINGAGENT_COMMAND=json.dumps([paths["node"], paths["codingagent_cjs"]]),
+        GIT_CONFIG_COUNT="1",
+        GIT_CONFIG_KEY_0="core.autocrlf",
+        GIT_CONFIG_VALUE_0="false",
+    )
     # Credential paths the coding-agent sandbox must not let the agent read (the kernel adds remote.key and the
     # model env files it knows). A listed path that does not exist is skipped by the wrapper.
     deny = [LOCAL / "models.env", *sorted(LOCAL.glob("models.env.bak-*"))]
@@ -61,11 +70,19 @@ def environment() -> tuple[dict[str, str], dict]:
     env.setdefault("MARS_SANDBOX_COMMAND", json.dumps(sandbox_cmd))
     # The bundled demo project (packed at <root>/demo/<name>/): mars-app registers it read-only on first launch.
     demo_root = CODE.parent / "demo"
-    demo = next((p for p in sorted(demo_root.iterdir()) if (p / ".mars/project.yaml").is_file()), None) if demo_root.is_dir() else None
+    demo = (
+        next((p for p in sorted(demo_root.iterdir()) if (p / ".mars/project.yaml").is_file()), None)
+        if demo_root.is_dir()
+        else None
+    )
     if demo is not None:
         env.setdefault("MARS_DEMO_PROJECT", str(demo))
     studies = CODE.parent / "projects"
-    study = next((p for p in sorted(studies.iterdir()) if (p / ".mars/project.yaml").is_file()), None) if studies.is_dir() else None
+    study = (
+        next((p for p in sorted(studies.iterdir()) if (p / ".mars/project.yaml").is_file()), None)
+        if studies.is_dir()
+        else None
+    )
     if study is not None:
         env.setdefault("MARS_DEFAULT_PROJECT", str(study))
     if paths.get("training_cpu"):
@@ -81,6 +98,7 @@ def environment() -> tuple[dict[str, str], dict]:
 def keep_awake() -> None:
     if os.name == "nt":
         import ctypes
+
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
 
 
@@ -116,7 +134,10 @@ def main(argv: list[str]) -> int:
         if "--open" in args:  # one-click launch: open the browser once the server answers
             args = [a for a in args if a != "--open"]
             _open_when_ready(port)
-        command, cwd = [python, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", port, *args], CODE / "mars-app"
+        command, cwd = (
+            [python, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", port, *args],
+            CODE / "mars-app",
+        )
     elif target == "check":
         command, cwd = [python, str(DEPLOY / "install/selfcheck.py"), *args], DEPLOY
     else:

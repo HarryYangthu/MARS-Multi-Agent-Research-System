@@ -1,4 +1,5 @@
 """Project experiment archive. Only the kernel writes SQLite; callers use mars.api."""
+
 from __future__ import annotations
 
 import csv
@@ -52,9 +53,12 @@ def _wal(db) -> None:
             db.execute('PRAGMA journal_mode=WAL')
             return
         except sqlite3.OperationalError as error:
-            if (getattr(error, 'sqlite_errorcode', 0) & 255) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED} or time.monotonic() >= deadline:
+            if (getattr(error, 'sqlite_errorcode', 0) & 255) not in {
+                sqlite3.SQLITE_BUSY,
+                sqlite3.SQLITE_LOCKED,
+            } or time.monotonic() >= deadline:
                 raise
-            time.sleep(.01)
+            time.sleep(0.01)
 
 
 def records(path: Path):
@@ -78,20 +82,52 @@ def conditions(context) -> str:
     for name, item in sorted(cfg['datasets'].items()):
         path = Path(item['data'])
         files = sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
-        signature = item['version'] if 'version' in item else [[str(p), p.stat().st_size, p.stat().st_mtime_ns] if p.exists() else [str(p), None, None] for p in files]
+        signature = (
+            item['version']
+            if 'version' in item
+            else [
+                [str(p), p.stat().st_size, p.stat().st_mtime_ns] if p.exists() else [str(p), None, None] for p in files
+            ]
+        )
         data.append([name, str(path), signature])
     pack_hash = context.binding.get('pack_hash')
     if 'pack_commands' in context.binding:
         from mars.project import pack_fingerprint
+
         pack_hash = pack_fingerprint(Path(cfg['pack']), context.binding['pack_commands'])
     from mars_memory.capture import configured_conditions
-    return configured_conditions(context, digest([cfg['repo']['commit'], context.binding.get('setup_patch_hash'), cfg['evaluate']['command'], pack_hash, data]))
+
+    return configured_conditions(
+        context,
+        digest(
+            [
+                cfg['repo']['commit'],
+                context.binding.get('setup_patch_hash'),
+                cfg['evaluate']['command'],
+                pack_hash,
+                data,
+            ]
+        ),
+    )
 
 
 def experiment_id(result: dict, source: str, task_id: str, candidate_id: str, stage: str = '') -> str:
-    return digest([source, task_id, candidate_id, stage, result.get('cache_identity'), result.get('conditions'),
-                   result.get('dataset'), result.get('seed'), result.get('steps'), result.get('commit'),
-                   result.get('overrides'), result.get('attempt_id')])[:32]
+    return digest(
+        [
+            source,
+            task_id,
+            candidate_id,
+            stage,
+            result.get('cache_identity'),
+            result.get('conditions'),
+            result.get('dataset'),
+            result.get('seed'),
+            result.get('steps'),
+            result.get('commit'),
+            result.get('overrides'),
+            result.get('attempt_id'),
+        ]
+    )[:32]
 
 
 class Store:
@@ -109,6 +145,7 @@ class Store:
                     self._import_history(db)
                     db.execute('PRAGMA user_version=1')
         from mars_memory.integration import notify
+
         notify(self)
 
     @contextmanager
@@ -123,54 +160,95 @@ class Store:
 
     @staticmethod
     def _insert(db, table: str, row: dict, update: bool = False) -> None:
-        encoded = {k: json.dumps(v, ensure_ascii=False, sort_keys=True, allow_nan=False) if k in JSON_FIELDS else v
-                   for k, v in row.items()}
+        encoded = {
+            k: json.dumps(v, ensure_ascii=False, sort_keys=True, allow_nan=False) if k in JSON_FIELDS else v
+            for k, v in row.items()
+        }
         columns = ','.join(encoded)
-        conflict = ('DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in encoded if k != 'id')
-                    if update else 'DO NOTHING')
-        db.execute(f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' for _ in encoded)}) ON CONFLICT(id) {conflict}",
-                   list(encoded.values()))
+        conflict = (
+            'DO UPDATE SET ' + ','.join(f'{k}=excluded.{k}' for k in encoded if k != 'id') if update else 'DO NOTHING'
+        )
+        db.execute(
+            f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' for _ in encoded)}) ON CONFLICT(id) {conflict}",
+            list(encoded.values()),
+        )
 
-    def record_experiment(self, result: dict, *, source: str = 'verify', task_id: str = '', candidate_id: str = '',
-                          stage: str = '', id: str = '') -> str:
+    def record_experiment(
+        self,
+        result: dict,
+        *,
+        source: str = 'verify',
+        task_id: str = '',
+        candidate_id: str = '',
+        stage: str = '',
+        id: str = '',
+    ) -> str:
         if source not in {'research', 'verify', 'batch', 'hpo', 'import'}:
             raise ValueError('无效的实验来源')
         row = self._experiment(result, source, task_id, candidate_id, stage, id)
         with self.connection() as db:
             self._insert(db, 'experiments', row)
         from mars_memory.integration import notify
+
         notify(self, 'evaluation')
         return row['id']
 
     @staticmethod
     def _experiment(result, source, task_id, candidate_id, stage='', id=''):
-        return dict(id=id or experiment_id(result, source, task_id, candidate_id, stage), source=source, task_id=task_id,
-                    candidate_id=candidate_id, dataset=str(result.get('dataset', '')), seed=result.get('seed'),
-                    budget={'steps': result.get('steps')}, metrics=result.get('metrics') or {}, checks=result.get('checks') or {},
-                    status='external_unverified' if source == 'import' else result.get('status') or ('completed' if result.get('ok') else 'failed'),
-                    artifact_dir=result.get('artifact_dir') or '', conditions=result.get('conditions') or '',
-                    created=result.get('created') or time.time(), external_import=int(source == 'import'),
-                    details={**result, 'stage': stage})
+        return dict(
+            id=id or experiment_id(result, source, task_id, candidate_id, stage),
+            source=source,
+            task_id=task_id,
+            candidate_id=candidate_id,
+            dataset=str(result.get('dataset', '')),
+            seed=result.get('seed'),
+            budget={'steps': result.get('steps')},
+            metrics=result.get('metrics') or {},
+            checks=result.get('checks') or {},
+            status='external_unverified'
+            if source == 'import'
+            else result.get('status') or ('completed' if result.get('ok') else 'failed'),
+            artifact_dir=result.get('artifact_dir') or '',
+            conditions=result.get('conditions') or '',
+            created=result.get('created') or time.time(),
+            external_import=int(source == 'import'),
+            details={**result, 'stage': stage},
+        )
 
     def record_candidate(self, id: str, **fields) -> None:
         allowed = {'parents', 'family', 'summary', 'commit_hash', 'stage', 'frontier', 'card', 'details'}
-        if (set(fields) - allowed or len(fields.get('parents', [])) > 2 or len(fields.get('card', '')) > 300
-                or fields.get('stage', 'screen') not in {'screen', 'verify', 'confirm'}):
+        if (
+            set(fields) - allowed
+            or len(fields.get('parents', [])) > 2
+            or len(fields.get('card', '')) > 300
+            or fields.get('stage', 'screen') not in {'screen', 'verify', 'confirm'}
+        ):
             raise ValueError('候选字段、父版本数量或记录卡长度无效')
         with self.connection() as db:
             self._insert(db, 'candidates', {'id': id, **fields}, update=bool(fields))
         if set(fields) - {'frontier'}:
             from mars_memory.integration import notify
+
             notify(self, 'candidate', candidate_id=id)
 
     def record_insight(self, id: str, **fields) -> None:
-        if not isinstance(fields.get('body'), str) or not fields['body'].strip() or len(fields['body']) > 200 or not fields.get('evidence'):
+        if (
+            not isinstance(fields.get('body'), str)
+            or not fields['body'].strip()
+            or len(fields['body']) > 200
+            or not fields.get('evidence')
+        ):
             raise ValueError('经验需要至少一条实验依据，正文不超过 200 字')
         allowed = {'body', 'scope', 'evidence', 'status', 'conditions', 'source', 'user_edited', 'disabled'}
-        if (set(fields) - allowed or fields.get('status', 'valid') not in {'valid', 'pending_review', 'refuted'}
-                or not isinstance(fields.get('scope', '*'), str) or not fields.get('scope', '*').strip()
-                or not isinstance(fields['evidence'], list) or not all(isinstance(e, str) and e for e in fields['evidence'])
-                or any(fields.get(k, 0) not in (0, 1) for k in ('disabled', 'user_edited'))):
+        if (
+            set(fields) - allowed
+            or fields.get('status', 'valid') not in {'valid', 'pending_review', 'refuted'}
+            or not isinstance(fields.get('scope', '*'), str)
+            or not fields.get('scope', '*').strip()
+            or not isinstance(fields['evidence'], list)
+            or not all(isinstance(e, str) and e for e in fields['evidence'])
+            or any(fields.get(k, 0) not in (0, 1) for k in ('disabled', 'user_edited'))
+        ):
             raise ValueError('无效的经验字段或状态')
         with self.connection() as db:
             for eid in fields['evidence']:
@@ -183,9 +261,20 @@ class Store:
         id = id or uuid.uuid4().hex
         usage = record.get('usage') or {k: record.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')}
         with self.connection() as db:
-            self._insert(db, 'calls', dict(id=id, task_id=task_id, role=record['role'], model=record['model'], usage=usage,
-                         context_manifest=record.get('context_manifest') or '', created=record.get('ts') or time.time(),
-                         details={k: record[k] for k in ('tag', 'ok', 'seconds', 'family', 'iteration') if k in record}))
+            self._insert(
+                db,
+                'calls',
+                dict(
+                    id=id,
+                    task_id=task_id,
+                    role=record['role'],
+                    model=record['model'],
+                    usage=usage,
+                    context_manifest=record.get('context_manifest') or '',
+                    created=record.get('ts') or time.time(),
+                    details={k: record[k] for k in ('tag', 'ok', 'seconds', 'family', 'iteration') if k in record},
+                ),
+            )
         return id
 
     def rows(self, table: str = 'experiments', *, limit: int = 500, offset: int = 0, **filters) -> list[dict]:
@@ -198,8 +287,10 @@ class Store:
                 raise ValueError('无效的筛选字段')
             where = ' AND '.join(f'{k}=?' for k in filters) or '1'
             order = 'created,id' if table in {'experiments', 'calls'} else 'id'
-            rows = db.execute(f'SELECT * FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?',
-                              [*filters.values(), limit, offset]).fetchall()
+            rows = db.execute(
+                f'SELECT * FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?',
+                [*filters.values(), limit, offset],
+            ).fetchall()
         decoded = [{k: json.loads(v) if k in JSON_FIELDS else v for k, v in dict(row).items()} for row in rows]
         if table == 'experiments':
             derived = self.scope.path('runs/derived.sqlite')
@@ -207,52 +298,88 @@ class Store:
             if derived.is_file():
                 with closing(sqlite3.connect(f'{derived.as_uri()}?mode=ro', uri=True)) as db:
                     try:
-                        for eid, name, value, provenance in db.execute('SELECT experiment_id,name,value,provenance FROM derived_columns'):
-                            values.setdefault(eid, {})[name] = {'value': json.loads(value), 'provenance': json.loads(provenance)}
+                        for eid, name, value, provenance in db.execute(
+                            'SELECT experiment_id,name,value,provenance FROM derived_columns'
+                        ):
+                            values.setdefault(eid, {})[name] = {
+                                'value': json.loads(value),
+                                'provenance': json.loads(provenance),
+                            }
                     except sqlite3.OperationalError as error:
                         if 'no such table: derived_columns' not in str(error):
                             raise
             for row in decoded:
                 row['derived'] = {name: item['value'] for name, item in values.get(row['id'], {}).items()}
-                row['derived_provenance'] = {name: item['provenance'] for name, item in values.get(row['id'], {}).items()}
+                row['derived_provenance'] = {
+                    name: item['provenance'] for name, item in values.get(row['id'], {}).items()
+                }
         return decoded
 
     def save_derived(self, name: str, values: dict, provenance: dict) -> None:
         """Computed columns live separately; immutable measurements and their triggers stay untouched."""
         if not name.strip() or not values or not provenance:
             raise ValueError('Derived columns require a name, values and provenance')
-        encoded = [(eid, name, json.dumps(value, allow_nan=False), json.dumps(provenance, ensure_ascii=False))
-                   for eid, value in values.items()]
+        encoded = [
+            (eid, name, json.dumps(value, allow_nan=False), json.dumps(provenance, ensure_ascii=False))
+            for eid, value in values.items()
+        ]
         with self.connection() as db:
             if any(db.execute('SELECT 1 FROM experiments WHERE id=?', (eid,)).fetchone() is None for eid in values):
                 raise ValueError('Unknown experiment in derived column')
         with closing(sqlite3.connect(self.scope.path('runs/derived.sqlite'), timeout=30)) as db, db:
             _wal(db)
-            db.execute('CREATE TABLE IF NOT EXISTS derived_columns (experiment_id TEXT, name TEXT, value TEXT NOT NULL, '
-                       'provenance TEXT NOT NULL, PRIMARY KEY(experiment_id,name))')
-            db.executemany('INSERT INTO derived_columns VALUES (?,?,?,?) ON CONFLICT(experiment_id,name) '
-                           'DO UPDATE SET value=excluded.value,provenance=excluded.provenance', encoded)
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS derived_columns (experiment_id TEXT, name TEXT, value TEXT NOT NULL, '
+                'provenance TEXT NOT NULL, PRIMARY KEY(experiment_id,name))'
+            )
+            db.executemany(
+                'INSERT INTO derived_columns VALUES (?,?,?,?) ON CONFLICT(experiment_id,name) '
+                'DO UPDATE SET value=excluded.value,provenance=excluded.provenance',
+                encoded,
+            )
 
     def history(self) -> list[dict]:
         with self.connection() as db:
             rows = db.execute('SELECT id,card,summary,details FROM candidates ORDER BY id').fetchall()
-        return [{'kind': 'mars_history', 'source': str(self.path), 'title': item.get('title', ''),
-                 'text': json.dumps({**item, 'id': row['id'], 'card': row['card'] or row['summary']}, ensure_ascii=False)}
-                for row in rows if (item := json.loads(row['details'])) or row['card'] or row['summary']]
+        return [
+            {
+                'kind': 'mars_history',
+                'source': str(self.path),
+                'title': item.get('title', ''),
+                'text': json.dumps(
+                    {**item, 'id': row['id'], 'card': row['card'] or row['summary']}, ensure_ascii=False
+                ),
+            }
+            for row in rows
+            if (item := json.loads(row['details'])) or row['card'] or row['summary']
+        ]
 
     def _import_history(self, db) -> None:
         """Atomic one-time import. Prefer actual metrics in artifacts over journal gap summaries."""
         path = self.scope.path('runs/history.jsonl')
         for index, item in records(path):
             run, route, iteration = item.get('run', ''), item.get('route', ''), item.get('iteration')
-            cid = f'{run}-{route}-i{iteration}' if run and route and iteration else 'legacy-' + digest([index, item])[:24]
+            cid = (
+                f'{run}-{route}-i{iteration}' if run and route and iteration else 'legacy-' + digest([index, item])[:24]
+            )
             record = self.scope.path(f'runs/{run}/step2/{route}/i{iteration}/record.json')
             saved = json.loads(record.read_text(encoding='utf-8')) if record.is_file() else {}
-            self._insert(db, 'candidates', dict(id=cid, family=route, summary=item.get('change') or '',
-                         parents=[saved['parent_branch'].removeprefix('cand/')] if saved.get('parent_branch') else [],
-                         commit_hash=saved.get('commit') or '', details=item))
+            self._insert(
+                db,
+                'candidates',
+                dict(
+                    id=cid,
+                    family=route,
+                    summary=item.get('change') or '',
+                    parents=[saved['parent_branch'].removeprefix('cand/')] if saved.get('parent_branch') else [],
+                    commit_hash=saved.get('commit') or '',
+                    details=item,
+                ),
+            )
             contract_path = self.scope.path(f'runs/{run}/contract.yaml')
-            contract = (yaml.safe_load(contract_path.read_text(encoding='utf-8')) or {}) if contract_path.is_file() else {}
+            contract = (
+                (yaml.safe_load(contract_path.read_text(encoding='utf-8')) or {}) if contract_path.is_file() else {}
+            )
             evidence = saved.get('evidence') or {}
             imported = False
             for stage in ('prequick', 'screen', 'verify'):
@@ -264,26 +391,49 @@ class Store:
                         continue
                     budget = (contract.get('budget') or {}).get(stage) or {}
                     seeds = budget.get('seeds') or [budget.get('seed')]
-                    raw = {**result, 'dataset': dataset, 'seed': seeds[0], 'steps': budget.get('steps'),
-                           'checks': evidence.get('checks') or {}, 'status': 'legacy',
-                           'artifact_dir': record.parent.relative_to(self.scope.root).as_posix()}
+                    raw = {
+                        **result,
+                        'dataset': dataset,
+                        'seed': seeds[0],
+                        'steps': budget.get('steps'),
+                        'checks': evidence.get('checks') or {},
+                        'status': 'legacy',
+                        'artifact_dir': record.parent.relative_to(self.scope.root).as_posix(),
+                    }
                     self._insert(db, 'experiments', self._experiment(raw, 'research', run, cid, stage))
                     imported = True
             if not imported:
-                for dataset in (item.get('screen') or {'': None}):
-                    raw = {'dataset': dataset, 'status': 'legacy_summary', 'journal': item,
-                           'metrics': item.get('metrics') or {}}
-                    self._insert(db, 'experiments', self._experiment(raw, 'research', run, cid, id=digest([index, item, dataset])[:32]))
+                for dataset in item.get('screen') or {'': None}:
+                    raw = {
+                        'dataset': dataset,
+                        'status': 'legacy_summary',
+                        'journal': item,
+                        'metrics': item.get('metrics') or {},
+                    }
+                    self._insert(
+                        db,
+                        'experiments',
+                        self._experiment(raw, 'research', run, cid, id=digest([index, item, dataset])[:32]),
+                    )
         for calls in self.scope.runs.glob('*/llm_calls.jsonl'):
             if not calls.resolve().is_relative_to(self.scope.root):
                 continue
             for index, item in records(calls):
                 if item.get('event') or not item.get('role') or not item.get('model'):
                     continue
-                self._insert(db, 'calls', dict(id=item.get('call_id') or digest([calls.parent.name, index, item])[:32],
-                    task_id=item.get('task_id') or calls.parent.name, role=item['role'], model=item['model'],
-                    usage={k: item.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')},
-                    context_manifest=item.get('context_manifest', ''), created=item.get('ts') or calls.stat().st_mtime))
+                self._insert(
+                    db,
+                    'calls',
+                    dict(
+                        id=item.get('call_id') or digest([calls.parent.name, index, item])[:32],
+                        task_id=item.get('task_id') or calls.parent.name,
+                        role=item['role'],
+                        model=item['model'],
+                        usage={k: item.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')},
+                        context_manifest=item.get('context_manifest', ''),
+                        created=item.get('ts') or calls.stat().st_mtime,
+                    ),
+                )
 
 
 def import_results(project_root: str | Path, path: Path, mapping: dict[str, str] | None = None) -> list[str]:
@@ -294,6 +444,7 @@ def import_results(project_root: str | Path, path: Path, mapping: dict[str, str]
             rows = list(csv.DictReader(handle))
     elif suffix == '.xlsx':
         from openpyxl import load_workbook  # already part of the application's dependencies
+
         book = load_workbook(path, read_only=True, data_only=True)
         try:
             values = iter(book.active.values)
@@ -321,9 +472,14 @@ def import_results(project_root: str | Path, path: Path, mapping: dict[str, str]
             metrics[metric] = number
         if not metrics:
             raise ValueError('每行至少需要一个已映射指标')
-        raw = dict(dataset=str(row.get('dataset') or ''), seed=int(row['seed']) if row.get('seed') not in (None, '') else None,
-                   steps=int(row['steps']) if row.get('steps') not in (None, '') else None,
-                   metrics=metrics, original=row, artifact_dir=str(path.resolve()))
+        raw = dict(
+            dataset=str(row.get('dataset') or ''),
+            seed=int(row['seed']) if row.get('seed') not in (None, '') else None,
+            steps=int(row['steps']) if row.get('steps') not in (None, '') else None,
+            metrics=metrics,
+            original=row,
+            artifact_dir=str(path.resolve()),
+        )
         prepared.append(store._experiment(raw, 'import', '', '', id=uuid.uuid4().hex))
     with store.connection() as db:
         for row in prepared:

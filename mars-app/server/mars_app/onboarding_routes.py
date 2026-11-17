@@ -1,4 +1,5 @@
 """Project onboarding, materials and shared activity views through the public kernel facade."""
+
 import asyncio
 import json
 from pathlib import Path
@@ -35,10 +36,23 @@ def routes(api):
         except (ValueError, OSError, RuntimeError):
             profiles = {}
         roles = profiles.get('profiles', {})
-        supported = any(row.get('supports_images') or row.get('profile', {}).get('supports_images')
-                        for role, row in roles.items() if role != 'coder') if isinstance(roles, dict) else False
-        return [{**row, 'image_readable': row['image'] and supported,
-                 'image_status': '图像输入已启用' if supported else '模型未读取图像'} for row in rows]
+        supported = (
+            any(
+                row.get('supports_images') or row.get('profile', {}).get('supports_images')
+                for role, row in roles.items()
+                if role != 'coder'
+            )
+            if isinstance(roles, dict)
+            else False
+        )
+        return [
+            {
+                **row,
+                'image_readable': row['image'] and supported,
+                'image_status': '图像输入已启用' if supported else '模型未读取图像',
+            }
+            for row in rows
+        ]
 
     @router.post('/materials')
     def add_material(body: dict):
@@ -66,7 +80,11 @@ def routes(api):
 
     @router.get('/datasets')
     def datasets(limit: int | None = None, offset: int = 0, search: str = '', tag: str = ''):
-        return api().datasets('list') if limit is None else api().datasets('page', limit=limit, offset=offset, search=search, tag=tag)
+        return (
+            api().datasets('list')
+            if limit is None
+            else api().datasets('page', limit=limit, offset=offset, search=search, tag=tag)
+        )
 
     @router.post('/datasets/discover')
     def discover(body: dict):
@@ -102,7 +120,11 @@ def routes(api):
 
     @router.get('/research/{run_id}/{round}/{stage}')
     def stage_output(run_id: str, round: str, stage: str):
-        if not round.startswith('r') or not round[1:].isdigit() or stage not in {'analysis', 'sources', 'cards', 'proposals', 'critiques', 'debate', 'ranking', 'handoff'}:
+        if (
+            not round.startswith('r')
+            or not round[1:].isdigit()
+            or stage not in {'analysis', 'sources', 'cards', 'proposals', 'critiques', 'debate', 'ranking', 'handoff'}
+        ):
             raise ValueError('未知研究步骤')
         return api().read_information('artifact', path=f'runs/{run_id}/step1/{round}/{stage}.json')
 
@@ -119,6 +141,7 @@ def routes(api):
         scoped = api()
         header = request.headers.get('last-event-id', '')
         start = int(header) + 1 if header.isdigit() else 0
+
         async def generate():
             cursor = start
             while not await request.is_disconnected():
@@ -127,6 +150,7 @@ def routes(api):
                     yield f"id: {row['index']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
                 yield ': keep-alive\n\n'
                 await asyncio.sleep(2)
+
         return StreamingResponse(generate(), media_type='text/event-stream', headers={'Cache-Control': 'no-cache'})
 
     return router

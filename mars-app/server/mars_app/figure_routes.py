@@ -1,4 +1,5 @@
 """Chart controls delegate to mars.api; exported tables contain exactly the selected measurements."""
+
 from __future__ import annotations
 
 import csv
@@ -126,7 +127,11 @@ def routes(api: Callable[[], Any]) -> APIRouter:
         except FileNotFoundError as error:
             raise HTTPException(404, 'Figure not found') from error
         if format == 'csv':
-            return Response('\ufeff' + value, media_type='text/csv', headers={'Content-Disposition': f'attachment; filename="{id}.csv"'})
+            return Response(
+                '\ufeff' + value,
+                media_type='text/csv',
+                headers={'Content-Disposition': f'attachment; filename="{id}.csv"'},
+            )
         return FileResponse(value, filename=f'{id}.{format}')
 
     @router.post('/experiments/derived')
@@ -147,8 +152,16 @@ def routes(api: Callable[[], Any]) -> APIRouter:
                 break
             offset += len(page)
         candidates = {c['id']: c for c in api().archive('candidates', limit=10000)}
-        records = [_flat({**r, 'family': candidates.get(r['candidate_id'], {}).get('family', ''),
-                          'frontier': bool(candidates.get(r['candidate_id'], {}).get('frontier'))}) for r in rows]
+        records = [
+            _flat(
+                {
+                    **r,
+                    'family': candidates.get(r['candidate_id'], {}).get('family', ''),
+                    'frontier': bool(candidates.get(r['candidate_id'], {}).get('frontier')),
+                }
+            )
+            for r in rows
+        ]
         if len(rows) != len(selected):
             raise ValueError('Unknown experiment')
         values = [[_safe(r.get(c)) for c in body.columns] for r in records]
@@ -160,6 +173,7 @@ def routes(api: Callable[[], Any]) -> APIRouter:
             content, media = ('\ufeff' + stream.getvalue()).encode(), 'text/csv'
         else:
             from openpyxl import Workbook
+
             book = Workbook()
             book.active.append([_safe(c) for c in body.columns])
             for row in values:
@@ -168,6 +182,10 @@ def routes(api: Callable[[], Any]) -> APIRouter:
             stream = io.BytesIO()
             book.save(stream)
             content, media = stream.getvalue(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        return Response(content, media_type=media, headers={'Content-Disposition': f'attachment; filename="experiments.{body.format}"'})
+        return Response(
+            content,
+            media_type=media,
+            headers={'Content-Disposition': f'attachment; filename="experiments.{body.format}"'},
+        )
 
     return router

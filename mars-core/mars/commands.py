@@ -1,4 +1,5 @@
 """Shared command-bar/CLI plans, explicit compute approval and durable instruction receipts."""
+
 from __future__ import annotations
 
 import copy
@@ -20,6 +21,7 @@ def plan(kind: str, params: dict, project_root) -> dict:
     if kind not in jobs.KINDS or not isinstance(params, dict):
         raise ValueError('无效的任务计划')
     from mars.task_schema import parse
+
     params = parse(kind, params, project_root)
     compute, operation, counted = True, kind, params
     if kind in {'tool', 'analyze'}:
@@ -43,7 +45,11 @@ def plan(kind: str, params: dict, project_root) -> dict:
             count = len(counted['configs']) * len(datasets) * len(counted.get('seeds', [2026]))
     elif operation in {'evaluate', 'verify'}:
         datasets = datasets or ([counted['dataset']] if counted.get('dataset') else [])
-        count = len(datasets) * (2 if operation == 'verify' else 1) * len(counted.get('seeds', [counted.get('seed', 2026)])) if datasets else None
+        count = (
+            len(datasets) * (2 if operation == 'verify' else 1) * len(counted.get('seeds', [counted.get('seed', 2026)]))
+            if datasets
+            else None
+        )
     elif operation == 'hpo':
         count = (int(counted.get('n_trials', 1)) + 1) * len(datasets)
     if operation in {'research', 'refine', 'survey'} and counted.get('task'):
@@ -52,20 +58,42 @@ def plan(kind: str, params: dict, project_root) -> dict:
         count = contract.get('budget', {}).get('evaluations')
         datasets = select(cfg.get('datasets', []), contract.get('targets', {}).get('datasets', defaults(cfg)))
     rows = figures.table(project_root)
-    durations = [row.get('details.elapsed_seconds') for row in rows if not row['external_import'] and row['status'] == 'completed']
-    durations = [v for v in durations if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float('inf')]
+    durations = [
+        row.get('details.elapsed_seconds')
+        for row in rows
+        if not row['external_import'] and row['status'] == 'completed'
+    ]
+    durations = [
+        v for v in durations if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float('inf')
+    ]
     median = statistics.median(durations) if durations else None
     estimated = median * count if median is not None and count is not None else None
     if operation in {'research', 'refine', 'survey'}:
-        completed = [j for j in jobs.list(project_root=project_root) if j['kind'] == operation and j['state'] == 'completed' and not j.get('error')]
+        completed = [
+            j
+            for j in jobs.list(project_root=project_root)
+            if j['kind'] == operation and j['state'] == 'completed' and not j.get('error')
+        ]
         measured = [j['elapsed_seconds'] for j in completed if j.get('elapsed_seconds', 0) > 0]
         if measured:
             estimated = statistics.median(measured)
     from mars.api import review_contract
-    return {'kind': kind, 'params': params, 'operation': operation, 'consumes_compute': compute,
-            **({'contract_review': review_contract(contract, project_root=project_root)} if operation in {'research', 'refine', 'survey'} else {}),
-            'evaluations': count, 'datasets': datasets, 'median_seconds': median,
-            'estimated_seconds': estimated}
+
+    return {
+        'kind': kind,
+        'params': params,
+        'operation': operation,
+        'consumes_compute': compute,
+        **(
+            {'contract_review': review_contract(contract, project_root=project_root)}
+            if operation in {'research', 'refine', 'survey'}
+            else {}
+        ),
+        'evaluations': count,
+        'datasets': datasets,
+        'median_seconds': median,
+        'estimated_seconds': estimated,
+    }
 
 
 def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dict:
@@ -78,6 +106,7 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
         node[selection['path'][-1]] = selection['value']
     unresolved = []
     columns = {key for row in figures.table(root) for key in row}
+
     def column(name, path):
         if name in columns:
             return name
@@ -85,39 +114,67 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
         exact = [c for c in choices if c['exact']]
         if len(exact) == 1:
             return exact[0]['source']['table']
-        unresolved.append({'path': path, 'name': name, 'choices': [dict(c, value=c['source']['table']) for c in choices]})
+        unresolved.append(
+            {'path': path, 'name': name, 'choices': [dict(c, value=c['source']['table']) for c in choices]}
+        )
         return name
+
     def visit(node, path):
         if isinstance(node, list):
-            for i, value in enumerate(node): visit(value, [*path, i])
+            for i, value in enumerate(node):
+                visit(value, [*path, i])
         elif isinstance(node, dict):
             if 'table' in node:
                 node['table'] = column(node['table'], [*path, 'table'])
-                if node.get('x'): node['x'] = column(node['x'], [*path, 'x'])
+                if node.get('x'):
+                    node['x'] = column(node['x'], [*path, 'x'])
                 if node.get('columns'):
                     node['columns'] = [column(v, [*path, 'columns', i]) for i, v in enumerate(node['columns'])]
             if 'experiment' in node and 'series' in node:
-                choices = [{'source': {'series': entry['name']}, 'exact': True} for entry in figures.manifest(node['experiment'], root)
-                           if node['series'] in (entry['name'], entry.get('label'))]
+                choices = [
+                    {'source': {'series': entry['name']}, 'exact': True}
+                    for entry in figures.manifest(node['experiment'], root)
+                    if node['series'] in (entry['name'], entry.get('label'))
+                ]
                 if not choices:
-                    choices = [c for c in figures.resolve(node['series'], root) if c['source'].get('experiment') == node['experiment']]
+                    choices = [
+                        c
+                        for c in figures.resolve(node['series'], root)
+                        if c['source'].get('experiment') == node['experiment']
+                    ]
                 exact = [c for c in choices if c['exact']]
                 if len(exact) == 1:
                     node['series'] = exact[0]['source']['series']
                 else:
-                    unresolved.append({'path': [*path, 'series'], 'name': node['series'],
-                                       'choices': [dict(c, value=c['source']['series']) for c in choices]})
+                    unresolved.append(
+                        {
+                            'path': [*path, 'series'],
+                            'name': node['series'],
+                            'choices': [dict(c, value=c['source']['series']) for c in choices],
+                        }
+                    )
             for key, value in node.items():
-                if key not in {'filter', 'columns'}: visit(value, [*path, key])
+                if key not in {'filter', 'columns'}:
+                    visit(value, [*path, key])
+
     visit(spec, [])
     if spec.get('x', {}).get('field'):
         spec['x']['field'] = column(spec['x']['field'], ['x', 'field'])
     if unresolved:
-        return {'action': 'answer', 'args': {'text': '请选择字段', 'experiments': [], 'figure': spec, 'resolutions': unresolved}}
+        return {
+            'action': 'answer',
+            'args': {'text': '请选择字段', 'experiments': [], 'figure': spec, 'resolutions': unresolved},
+        }
     saved = figures.save(spec, root)
     jobs.update(current_step='generate_chart')
     path = figures.render(spec, root, root / f"runs/figures/{saved['id']}.png")
-    return {'action': 'figure', 'args': spec, 'figure_id': saved['id'], 'path': str(path), 'data': figures.prepare(spec, root)}
+    return {
+        'action': 'figure',
+        'args': spec,
+        'figure_id': saved['id'],
+        'path': str(path),
+        'data': figures.prepare(spec, root),
+    }
 
 
 def _record(root, job_id, **fields):
@@ -125,8 +182,11 @@ def _record(root, job_id, **fields):
         data.update(fields)
 
 
-def issue(project_root, text: str, context: dict | None = None, *, job_id: str | None = None, background: bool = False) -> dict:
+def issue(
+    project_root, text: str, context: dict | None = None, *, job_id: str | None = None, background: bool = False
+) -> dict:
     from mars import api
+
     root = Scope(project_root).root
     if not text.strip():
         raise ValueError('指令不能为空')
@@ -134,8 +194,14 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
     command = {'text': text, 'context': context or {}, 'confirmed': False}
     path = jobs.directory(job_id, root)
     in_worker = jobs.current_directory() == path
-    _record(root, job_id, command=command, current_step='interpret', error=None,
-            state='running' if in_worker else 'awaiting_approval')
+    _record(
+        root,
+        job_id,
+        command=command,
+        current_step='interpret',
+        error=None,
+        state='running' if in_worker else 'awaiting_approval',
+    )
     if background:
         with jobs.control(path), jobs.edit(path) as data:
             jobs._launch(path, data)
@@ -145,7 +211,9 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
         try:
             response = api.ask(root, text, context)
             if response['action'] == 'figure' or response['action'] == 'answer' and response['args'].get('figure'):
-                response = _figure(response['args'] if response['action'] == 'figure' else response['args']['figure'], root)
+                response = _figure(
+                    response['args'] if response['action'] == 'figure' else response['args']['figure'], root
+                )
         finally:
             if in_worker:
                 jobs.update()
@@ -158,6 +226,7 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
             _record(root, job_id, kind='onboard', params=params, command=command)
             if in_worker:
                 from mars.onboarding import execute
+
                 output = execute(root, params)
                 response['output'] = output
                 _record(root, job_id, result=response)
@@ -172,14 +241,27 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
             params = {**card['params'], 'title': text.strip()}
             if card['kind'] in {'research', 'verify', 'survey', 'refine'}:
                 params.setdefault('run_id', f"{card['kind']}-{job_id[4:]}")
-            _record(root, job_id, kind=card['kind'], params=params, result=response, command=command,
-                    completed_steps=['interpret'], current_step='confirm',
-                    state='awaiting_approval' if card['consumes_compute'] else 'running' if in_worker else 'awaiting_approval')
+            _record(
+                root,
+                job_id,
+                kind=card['kind'],
+                params=params,
+                result=response,
+                command=command,
+                completed_steps=['interpret'],
+                current_step='confirm',
+                state='awaiting_approval'
+                if card['consumes_compute']
+                else 'running'
+                if in_worker
+                else 'awaiting_approval',
+            )
             if not card['consumes_compute']:
                 command.update(confirmed=True, response=copy.deepcopy(response))
                 _record(root, job_id, command=command)
                 if in_worker:
                     from mars.worker import execute
+
                     response['output'] = execute(jobs.status(job_id, project_root=root))
                 else:
                     jobs.resume(job_id, project_root=root)
@@ -188,34 +270,64 @@ def issue(project_root, text: str, context: dict | None = None, *, job_id: str |
                         break
                     done = jobs.status(job_id, project_root=root)
                     if done['state'] == 'completed':
-                        if done.get('error'): raise RuntimeError(done['error'])
+                        if done.get('error'):
+                            raise RuntimeError(done['error'])
                         output = done.get('result')
-                        if isinstance(output, dict) and set(output) == {'result'} and isinstance(output['result'], list):
+                        if (
+                            isinstance(output, dict)
+                            and set(output) == {'result'}
+                            and isinstance(output['result'], list)
+                        ):
                             output = output['result']
                         response['output'] = output
                         break
                     if done['state'] == 'interrupted':
-                        return {**response, 'job_id': job_id, 'output': {key: done.get(key) for key in
-                            ('state', 'error', 'error_details', 'failed_step', 'error_type', 'error_artifacts')}}
-                    time.sleep(.1)
+                        return {
+                            **response,
+                            'job_id': job_id,
+                            'output': {
+                                key: done.get(key)
+                                for key in (
+                                    'state',
+                                    'error',
+                                    'error_details',
+                                    'failed_step',
+                                    'error_type',
+                                    'error_artifacts',
+                                )
+                            },
+                        }
+                    time.sleep(0.1)
             else:
                 return {**response, 'job_id': job_id}
         command['confirmed'] = response['action'] != 'research'
         if response['action'] == 'research':
             command['response'] = copy.deepcopy(response)
-        steps = jobs.status(job_id, project_root=root)['completed_steps'] if response['action'] == 'task' else (
-            ['interpret'] if response['action'] == 'research' else ['interpret', 'execute'])
-        _record(root, job_id, command=command, result=response, completed_steps=steps,
-                current_step='confirm' if response['action'] == 'research' else 'finish',
-                state='awaiting_approval' if response['action'] == 'research' else 'completed')
+        steps = (
+            jobs.status(job_id, project_root=root)['completed_steps']
+            if response['action'] == 'task'
+            else (['interpret'] if response['action'] == 'research' else ['interpret', 'execute'])
+        )
+        _record(
+            root,
+            job_id,
+            command=command,
+            result=response,
+            completed_steps=steps,
+            current_step='confirm' if response['action'] == 'research' else 'finish',
+            state='awaiting_approval' if response['action'] == 'research' else 'completed',
+        )
         return {**response, 'job_id': job_id}
     except Exception as error:
         _record(root, job_id, state='interrupted', error=str(error).splitlines()[0], current_step='interpret')
         raise
 
 
-def confirm(project_root, job_id: str, *, contract: dict | None = None, name: str | None = None, environment: str | None = None) -> dict:
+def confirm(
+    project_root, job_id: str, *, contract: dict | None = None, name: str | None = None, environment: str | None = None
+) -> dict:
     from mars import api
+
     root = Scope(project_root).root
     path = jobs.directory(job_id, root)
     with jobs.control(path):
@@ -228,10 +340,19 @@ def confirm(project_root, job_id: str, *, contract: dict | None = None, name: st
             raise ValueError('指令未在等待确认')
         response = data['result']
         if response['action'] == 'research':
-            saved = api.confirm_contract(name or f'research-{job_id[4:]}', contract or response['args'], project_root=root)
+            saved = api.confirm_contract(
+                name or f'research-{job_id[4:]}', contract or response['args'], project_root=root
+            )
             # Reuse this instruction job; there is no second, duplicate research task.
-            data.update(kind='research', params={'task': saved['path'], 'run_id': name or f'research-{job_id[4:]}',
-                                                'environment': environment, 'contract_confirmed': True})
+            data.update(
+                kind='research',
+                params={
+                    'task': saved['path'],
+                    'run_id': name or f'research-{job_id[4:]}',
+                    'environment': environment,
+                    'contract_confirmed': True,
+                },
+            )
         elif response['action'] != 'task':
             raise ValueError('指令没有可确认的任务')
         if data['kind'] in {'research', 'verify', 'refine', 'survey'}:
@@ -258,7 +379,10 @@ def resolve(project_root, job_id: str, selections: list[dict]) -> dict:
             raise ValueError('指令没有待选择的图表')
         allowed = data['result']['args']['resolutions']
         for selection in selections:
-            if not any(selection['path'] == item['path'] and selection['value'] in [c['value'] for c in item['choices']] for item in allowed):
+            if not any(
+                selection['path'] == item['path'] and selection['value'] in [c['value'] for c in item['choices']]
+                for item in allowed
+            ):
                 raise ValueError('请选择列出的候选')
         result = _figure(spec, root, selections)
         _record(root, job_id, result=result, completed_steps=['interpret', 'resolve', 'execute'])

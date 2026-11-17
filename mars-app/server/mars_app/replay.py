@@ -4,6 +4,7 @@ Reads only mars.api (route_summaries, iteration_diff) and the run's own record.j
 on a copied run without git or coding-agent logs once the core serves iteration_diff from its cache.
 Pure functions; the caller passes the loaded `api` module and the run directory.
 """
+
 from __future__ import annotations
 
 import json
@@ -48,8 +49,13 @@ def code_files(diff: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for f in diff.get("files") or []:
         patch = (f.get("patch") or "").splitlines()
-        out.append({"path": f.get("path"), "added": sum(1 for l in patch if l.startswith("+") and not l.startswith("+++")),
-                    "removed": sum(1 for l in patch if l.startswith("-") and not l.startswith("---"))})
+        out.append(
+            {
+                "path": f.get("path"),
+                "added": sum(1 for l in patch if l.startswith("+") and not l.startswith("+++")),
+                "removed": sum(1 for l in patch if l.startswith("-") and not l.startswith("---")),
+            }
+        )
     return out
 
 
@@ -65,7 +71,7 @@ def code_symbols(diff: dict[str, Any], limit: int = 4) -> list[str]:
 
 def _first_sentence(text: str, limit: int = 140) -> str:
     head = re.split(r"(?<=[。；])", text.strip(), maxsplit=1)[0] if text else ""
-    return head if len(head) <= limit else head[:limit - 1] + "…"
+    return head if len(head) <= limit else head[: limit - 1] + "…"
 
 
 def _step(it: dict[str, Any], record: dict[str, Any], diff: dict[str, Any]) -> dict[str, Any]:
@@ -74,27 +80,48 @@ def _step(it: dict[str, Any], record: dict[str, Any], diff: dict[str, Any]) -> d
     # the round's concrete changes (config keys, else the touched classes/functions) under the first module the
     # proposal names; modules are the proposal's own words, so the view has no fixed taxonomy
     tags = [str(t) for t in (record.get("task") or {}).get("modules") or [] if t] or [DEFAULT_MODULE]
-    lines = [f"{c['key']}: {c['old']} → {c['new']}" if c["old"] and c["new"] else f"{c['key']}: {c['new'] or '（删除）'}"
-             for c in config_changes(diff)] or code_symbols(diff) or [f["path"] for f in code_files(diff)]
+    lines = (
+        [
+            f"{c['key']}: {c['old']} → {c['new']}" if c["old"] and c["new"] else f"{c['key']}: {c['new'] or '（删除）'}"
+            for c in config_changes(diff)
+        ]
+        or code_symbols(diff)
+        or [f["path"] for f in code_files(diff)]
+    )
     modules = {tags[0]: lines} if lines else {}
     evidence = record.get("evidence") or {}
     return {
-        "iteration": it["iteration"], "parent": it.get("parent_iteration"), "change": it.get("change", ""),
+        "iteration": it["iteration"],
+        "parent": it.get("parent_iteration"),
+        "change": it.get("change", ""),
         "modules": modules,
         "files": code_files(diff),
         "check_gates": it.get("check_gates") or {},
         "prequick_passed": (it.get("prequick") or {}).get("passed"),
-        "screen_gap": {d: _num(((screen.get(d) or {}).get("worse_by") or {}).get((screen.get(d) or {}).get("primary"))) for d in sorted(screen)},
-        "verify_gap": {d: _worst([_num((v.get("worse_by") or {}).get(m)) for m in (v.get("gates") or {})])
-                       for d, v in verify.items() if isinstance(v, dict)},
-        "stopped_at": it.get("stopped_at"), "decision": it.get("decision"),
+        "screen_gap": {
+            d: _num(((screen.get(d) or {}).get("worse_by") or {}).get((screen.get(d) or {}).get("primary")))
+            for d in sorted(screen)
+        },
+        "verify_gap": {
+            d: _worst([_num((v.get("worse_by") or {}).get(m)) for m in (v.get("gates") or {})])
+            for d, v in verify.items()
+            if isinstance(v, dict)
+        },
+        "stopped_at": it.get("stopped_at"),
+        "decision": it.get("decision"),
         "judgement": _first_sentence(it.get("assessment", "")),
         "plots": evidence.get("plots") or {},
     }
 
 
-def build_replay(api: Any, run_dir: Path, run_id: str, route: str | None = None, iteration: int | None = None,
-                 project_root: str | Path | None = None) -> dict[str, Any] | None:
+def build_replay(
+    api: Any,
+    run_dir: Path,
+    run_id: str,
+    route: str | None = None,
+    iteration: int | None = None,
+    project_root: str | Path | None = None,
+) -> dict[str, Any] | None:
     """Lineage of one iteration (default: the run's best full verification, else best screen) from the baseline."""
     summaries = api.route_summaries(run_id, project_root=project_root)
     candidates = [(s["route"], it) for s in summaries for it in s["iterations"] if route in (None, s["route"])]
@@ -122,5 +149,10 @@ def build_replay(api: Any, run_dir: Path, run_id: str, route: str | None = None,
         except Exception:  # diff not available for this round (no cache, no repository): show the round without it
             diff = {}
         steps.append(_step(it, record, diff))
-    return {"run_id": run_id, "route": route, "iteration": chosen["iteration"], "steps": steps,
-            "routes": [{"route": s["route"], "iterations": [it["iteration"] for it in s["iterations"]]} for s in summaries]}
+    return {
+        "run_id": run_id,
+        "route": route,
+        "iteration": chosen["iteration"],
+        "steps": steps,
+        "routes": [{"route": s["route"], "iterations": [it["iteration"] for it in s["iterations"]]} for s in summaries],
+    }

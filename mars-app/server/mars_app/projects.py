@@ -1,4 +1,5 @@
 """Application-owned project folders. Every run, search and check lives in a project folder; MARS itself holds none."""
+
 from __future__ import annotations
 
 import hashlib
@@ -36,8 +37,7 @@ def saved_events(run: Path, since: int = 0) -> list[dict[str, Any]]:
 
 
 def saved_status(run: Path) -> dict[str, Any]:
-    rounds = sorted((p for p in (run / "step1").glob("r*") if p.name[1:].isdigit()),
-                    key=lambda p: int(p.name[1:]))
+    rounds = sorted((p for p in (run / "step1").glob("r*") if p.name[1:].isdigit()), key=lambda p: int(p.name[1:]))
     latest = rounds[-1] if rounds else None
     phase = "finished" if (run / "report.md").is_file() or (run / "implement/result.json").is_file() else "step2"
     if latest and (latest / "ranking.json").is_file() and not (latest / "handoff.json").exists():
@@ -50,13 +50,24 @@ def saved_status(run: Path) -> dict[str, Any]:
     job_path = run.parent / 'jobs' / job_id / 'job.json'
     job = artifacts._json(job_path, {}) if job_id and job_path.resolve().is_relative_to(run.parent.resolve()) else {}
     task_state = 'interrupted' if job.get('error') else job.get('state')
-    return {**research, "pending_node": pending or None, "controls": artifacts._json(run / "control.json", {}),
-            "task_state": task_state, "task_error": job.get('error'),
-            "phase": "awaiting_approval" if pending else phase, "running": False, "pid": None, "step1_round": latest.name if latest else None,
-            "kind": "implement" if (run / "implement").is_dir() else "refine" if (run / "step1/r0/user_proposal.md").exists() else "rsi",
-            "health": {"last_event_ts": events[-1].get("ts") if events else None},
-            "pending_approval": artifacts._json(latest / "ranking.json", []) if latest else []}
-
+    return {
+        **research,
+        "pending_node": pending or None,
+        "controls": artifacts._json(run / "control.json", {}),
+        "task_state": task_state,
+        "task_error": job.get('error'),
+        "phase": "awaiting_approval" if pending else phase,
+        "running": False,
+        "pid": None,
+        "step1_round": latest.name if latest else None,
+        "kind": "implement"
+        if (run / "implement").is_dir()
+        else "refine"
+        if (run / "step1/r0/user_proposal.md").exists()
+        else "rsi",
+        "health": {"last_event_ts": events[-1].get("ts") if events else None},
+        "pending_approval": artifacts._json(latest / "ranking.json", []) if latest else [],
+    }
 
 
 class ProjectStore:
@@ -83,14 +94,26 @@ class ProjectStore:
     def none(self) -> dict[str, Any]:
         """No project yet: views are empty and every action asks the user to create or open a project folder."""
         root = self.data_dir / "no-project"
-        return {"id": "none", "name": "未选择项目", "path": str(root), "runs_dir": str(root / "runs"),
-                "reports_dir": str(self.data_dir / "exports"), "connected": False, "builtin": True, "demo": False, "config": {}}
+        return {
+            "id": "none",
+            "name": "未选择项目",
+            "path": str(root),
+            "runs_dir": str(root / "runs"),
+            "reports_dir": str(self.data_dir / "exports"),
+            "connected": False,
+            "builtin": True,
+            "demo": False,
+            "config": {},
+        }
 
     def get(self, pid: str) -> dict[str, Any]:
         if pid in ("current", "none"):
             rows = self._records()
             preferred = os.environ.get("MARS_DEFAULT_PROJECT")
-            row = next((r for r in rows if preferred and Path(r["path"]).resolve() == Path(preferred).resolve()), rows[0] if rows else None)
+            row = next(
+                (r for r in rows if preferred and Path(r["path"]).resolve() == Path(preferred).resolve()),
+                rows[0] if rows else None,
+            )
             if row is None or pid == "none":
                 return self.none()
             pid = row["id"]
@@ -100,16 +123,33 @@ class ProjectStore:
         root = Path(row["path"]).resolve()
         path = root / ".mars/project.yaml"
         if not path.is_file():
-            return {**self.none(), 'id': pid, 'name': root.name, 'path': str(root), 'missing': True, 'builtin': False,
-                    'runs_dir': str(root / 'runs'), 'reports_dir': str(root / 'reports')}
+            return {
+                **self.none(),
+                'id': pid,
+                'name': root.name,
+                'path': str(root),
+                'missing': True,
+                'builtin': False,
+                'runs_dir': str(root / 'runs'),
+                'reports_dir': str(root / 'reports'),
+            }
         config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         if not isinstance(config, dict):
             raise ValueError("项目声明格式错误")
         connected = self.executable()
-        return {"id": pid, "name": str(config.get("name") or root.name), "path": str(root),
-                "runs_dir": str(root / "runs"), "reports_dir": str(root / "reports"),
-                "preferred": str(root) == os.environ.get("MARS_DEFAULT_PROJECT"),
-                "last_activity": self.last_activity(root), "connected": connected, "builtin": False, "demo": bool(config.get("demo")), "config": config}
+        return {
+            "id": pid,
+            "name": str(config.get("name") or root.name),
+            "path": str(root),
+            "runs_dir": str(root / "runs"),
+            "reports_dir": str(root / "reports"),
+            "preferred": str(root) == os.environ.get("MARS_DEFAULT_PROJECT"),
+            "last_activity": self.last_activity(root),
+            "connected": connected,
+            "builtin": False,
+            "demo": bool(config.get("demo")),
+            "config": config,
+        }
 
     @staticmethod
     def last_activity(root: Path) -> float | None:
@@ -133,7 +173,9 @@ class ProjectStore:
         with self.lock:
             rows = self._records()
             if not any(Path(r.get("path", "")).resolve() == root for r in rows):
-                self._write_records([*rows, {"id": hashlib.sha256(str(root).encode()).hexdigest()[:16], "path": str(root)}])
+                self._write_records(
+                    [*rows, {"id": hashlib.sha256(str(root).encode()).hexdigest()[:16], "path": str(root)}]
+                )
 
     def list(self) -> list[dict[str, Any]]:
         found = []
@@ -175,7 +217,18 @@ class ProjectStore:
     def clean_config(config: dict[str, Any]) -> dict[str, Any]:
         """The fields the project form edits (schema_version 2). API keys, passwords and private keys never enter a
         manifest; evaluation, metrics, checks and the other declarations are kept by update() as they are."""
-        allowed = ("name", "objective", "repo", "datasets", "dataset_defaults", "dataset_rules", "default_datasets", "context_sources", "remote", "storage")
+        allowed = (
+            "name",
+            "objective",
+            "repo",
+            "datasets",
+            "dataset_defaults",
+            "dataset_rules",
+            "default_datasets",
+            "context_sources",
+            "remote",
+            "storage",
+        )
         result = {k: config[k] for k in allowed if k in config}
         result["schema_version"] = 2
         storage = result.get('storage')
@@ -187,17 +240,25 @@ class ProjectStore:
         repo = result.get("repo") or {}
         if not isinstance(repo, dict):
             raise ValueError("代码仓声明必须是映射")
-        result["repo"] = {k: repo.get(k, "") for k in ("path", "ref", "commit", "editable_files")} | \
-            {k: repo[k] for k in ("context_files", "required_files", "setup_patch") if repo.get(k)}
+        result["repo"] = {k: repo.get(k, "") for k in ("path", "ref", "commit", "editable_files")} | {
+            k: repo[k] for k in ("context_files", "required_files", "setup_patch") if repo.get(k)
+        }
         remote = result.get("remote") or {}
         if not isinstance(remote, dict):
             raise ValueError("执行环境声明必须是映射")
-        if not isinstance(result.get("datasets", []), list) or any(not isinstance(row, dict) for row in result.get("datasets", [])):
+        if not isinstance(result.get("datasets", []), list) or any(
+            not isinstance(row, dict) for row in result.get("datasets", [])
+        ):
             raise ValueError("数据集声明必须是列表")
         result["remote"] = {k: remote.get(k) for k in ("enabled", "name", "device", "parallel", "data_path")}
-        result["datasets"] = [{k: row[k] for k in ("name", "label", "tags", "config", "data", "version", "origin", "import_mode")
-                               if row.get(k) or k == 'config' and row.get(k) == '' or k == 'tags' and row.get(k) == []}
-                              for row in result.get("datasets", [])]
+        result["datasets"] = [
+            {
+                k: row[k]
+                for k in ("name", "label", "tags", "config", "data", "version", "origin", "import_mode")
+                if row.get(k) or k == 'config' and row.get(k) == '' or k == 'tags' and row.get(k) == []
+            }
+            for row in result.get("datasets", [])
+        ]
         if not isinstance(result.get("context_sources", []), list):
             raise ValueError("背景资料必须是文件或文件夹列表")
         result["context_sources"] = [str(p) for p in result.get("context_sources", [])]
@@ -224,7 +285,9 @@ class ProjectStore:
                 jobs.append((source, target))
             else:
                 for directory, folders, names in os.walk(source, followlinks=False):
-                    folders[:] = [n for n in folders if not n.startswith(".") and n not in {"node_modules", "__pycache__"}]
+                    folders[:] = [
+                        n for n in folders if not n.startswith(".") and n not in {"node_modules", "__pycache__"}
+                    ]
                     for name in names:
                         file = Path(directory) / name
                         if file.suffix.lower() in SOURCE_EXTENSIONS and not file.is_symlink():
@@ -263,7 +326,9 @@ class ProjectStore:
             if not manifest.exists():
                 copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", False))
                 cleaned = self.clean_config({"name": root.name, **config})
-                if not opening and any(line["status"] == "error" for line in scaffold.plan(root, cleaned, copy_repo, copy_data)):
+                if not opening and any(
+                    line["status"] == "error" for line in scaffold.plan(root, cleaned, copy_repo, copy_data)
+                ):
                     raise ValueError("磁盘空间不足以复制代码和数据，请改成引用原位置")
                 fresh = not root.exists()
                 try:
@@ -367,8 +432,10 @@ class ProjectStore:
         copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", False))
         config = self.clean_config(config)
         checks = []
+
         def check(key: str, title: str, status: str, detail: str):
             checks.append({"key": key, "title": title, "status": status, "detail": detail})
+
         try:
             root = self._safe_root(path)
             parent = root
@@ -387,11 +454,23 @@ class ProjectStore:
             target = repo_root
             ref = repo.get("commit") or repo.get("ref") or "HEAD"
             try:
-                result = subprocess.run(["git", "-C", str(target), "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
-                                        capture_output=True, text=True, timeout=5)
+                result = subprocess.run(
+                    ["git", "-C", str(target), "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
                 initial = target.is_dir() and not (target / '.git').exists() and ref == 'HEAD'
-                check("repo", "研究代码固定版本", "pass" if result.returncode == 0 or initial else "error",
-                      "初始版本待创建" if initial else result.stdout.strip()[:40] if result.returncode == 0 else "代码仓或指定版本不存在")
+                check(
+                    "repo",
+                    "研究代码固定版本",
+                    "pass" if result.returncode == 0 or initial else "error",
+                    "初始版本待创建"
+                    if initial
+                    else result.stdout.strip()[:40]
+                    if result.returncode == 0
+                    else "代码仓或指定版本不存在",
+                )
             except (OSError, subprocess.TimeoutExpired):
                 check("repo", "研究代码固定版本", "error", "无法读取 Git 仓库")
         else:
@@ -406,28 +485,53 @@ class ProjectStore:
                 target = Path(value).expanduser()
                 if not target.is_absolute():
                     target = (repo_root if field == "config" else project_root) / target
-                check(f"dataset-{i}-{field}", f"{row.get('name', '')} {title}", "pass" if target.exists() else "error", str(target))
+                check(
+                    f"dataset-{i}-{field}",
+                    f"{row.get('name', '')} {title}",
+                    "pass" if target.exists() else "error",
+                    str(target),
+                )
         for i, source in enumerate(config.get("context_sources") or []):
             target = Path(source).expanduser()
             if not target.is_absolute():
                 target = Path(path).expanduser() / target
             check(f"source-{i}", "背景资料", "pass" if target.exists() else "error", str(target))
-        check("engine", "研究执行连接", "pass" if self.executable() else "warn",
-              "内核支持独立项目执行；启动前仍会核验实际绑定。" if self.executable() else "当前内核不支持独立项目执行。")
+        check(
+            "engine",
+            "研究执行连接",
+            "pass" if self.executable() else "warn",
+            "内核支持独立项目执行；启动前仍会核验实际绑定。" if self.executable() else "当前内核不支持独立项目执行。",
+        )
         checks.extend(scaffold.plan(project_root, config, copy_repo, copy_data))
         if (project_root / ".mars/pack").is_dir():
             check("evaluation", "评测脚本", "pass", "使用项目已有的 .mars/pack/")
         else:
-            check("evaluation", "评测脚本", "warn", "创建时生成 .mars/pack/evaluate.py 骨架和 tasks/research.yaml 模板；"
-                  "把骨架里的 TODO 换成你的训练和评测后，项目才能执行。格式见 mars-core/docs/项目接口.md。")
-        check("models", "模型与远程连接", "warn", "此次只做本地文件预检；连接测试请在模型连接页中手动执行，不会自动调用模型或训练。")
+            check(
+                "evaluation",
+                "评测脚本",
+                "warn",
+                "创建时生成 .mars/pack/evaluate.py 骨架和 tasks/research.yaml 模板；"
+                "把骨架里的 TODO 换成你的训练和评测后，项目才能执行。格式见 mars-core/docs/项目接口.md。",
+            )
+        check(
+            "models",
+            "模型与远程连接",
+            "warn",
+            "此次只做本地文件预检；连接测试请在模型连接页中手动执行，不会自动调用模型或训练。",
+        )
         return checks
 
 
 def make_folder(parent: str, name: str) -> dict[str, Any]:
     """Create one new folder inside an existing one (the folder picker's "新建文件夹"); never overwrites."""
     name = name.strip()
-    if not name or name in (".", "..") or name.startswith(".") or any(c in name for c in '/\\:*?"<>|') or len(name) > 255:
+    if (
+        not name
+        or name in (".", "..")
+        or name.startswith(".")
+        or any(c in name for c in '/\\:*?"<>|')
+        or len(name) > 255
+    ):
         raise ValueError("文件夹名不能为空，不能以 . 开头，也不能包含 / \\ : * ? \" < > |")
     root = Path(parent).expanduser().resolve()
     if not root.is_dir():
@@ -453,5 +557,8 @@ def browse(path: str = "", files: bool = False) -> dict[str, Any]:
                 entries.append({"name": p.name, "path": str(p), "directory": directory})
         except OSError:
             continue
-    return {"path": str(root), "parent": str(root.parent),
-            "entries": sorted(entries, key=lambda e: (not e["directory"], e["name"].casefold()))[:1000]}
+    return {
+        "path": str(root),
+        "parent": str(root.parent),
+        "entries": sorted(entries, key=lambda e: (not e["directory"], e["name"].casefold()))[:1000],
+    }

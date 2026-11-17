@@ -1,4 +1,5 @@
 """A detached worker for one durable task. Run with python -m mars.worker <job_dir>."""
+
 from __future__ import annotations
 
 import json
@@ -18,6 +19,7 @@ def _implementation(params: dict[str, Any], project: str) -> dict[str, Any]:
     from mars.cli import _lock
     from mars.run import Run
     from mars.step2 import Evolver
+
     run_id = params["run_id"]
     run_dir = api._run_path(run_id, project)
     if not (run_dir / "contract.yaml").exists():
@@ -38,12 +40,17 @@ def _implementation(params: dict[str, Any], project: str) -> dict[str, Any]:
 
 
 def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
-    implementation = jobs.step("implement", lambda: params.get("legacy_implementation") or _implementation(params, project))
+    implementation = jobs.step(
+        "implement", lambda: params.get("legacy_implementation") or _implementation(params, project)
+    )
     kernel = api._kernel(project, params.get("environment"), Path(implementation["candidate_dir"]))
     result = {"implementation": implementation, "results": {}, "metrics": kernel.metrics}
     jobs.update(result=result)
     if not implementation.get("ok"):
-        reason = next((turn['error'] for turn in reversed(implementation.get('turns', [])) if turn.get('error')), 'Implementation checks failed')
+        reason = next(
+            (turn['error'] for turn in reversed(implementation.get('turns', [])) if turn.get('error')),
+            'Implementation checks failed',
+        )
         raise RuntimeError(str(reason).splitlines()[0])
     if params.get("implementation_only"):
         return result
@@ -54,18 +61,32 @@ def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
             pair = {}
             for role, directory in (("baseline", baseline), ("candidate", implementation["candidate_dir"])):
                 name = f"evaluate/{dataset}/{seed}/{role}"
-                request = {"candidate_dir": directory, "dataset": dataset, "steps": int(params["steps"]),
-                           "seed": int(seed), "baseline": role == "baseline", "details": True,
-                           "environment": params.get("environment")}
-                evaluation = jobs.step(name, lambda: (params.get("legacy_results") or {}).get(dataset, {}).get(role)
-                                       or jobs.evaluate_step(name, request, project))
+                request = {
+                    "candidate_dir": directory,
+                    "dataset": dataset,
+                    "steps": int(params["steps"]),
+                    "seed": int(seed),
+                    "baseline": role == "baseline",
+                    "details": True,
+                    "environment": params.get("environment"),
+                }
+                evaluation = jobs.step(
+                    name,
+                    lambda: (params.get("legacy_results") or {}).get(dataset, {}).get(role)
+                    or jobs.evaluate_step(name, request, project),
+                )
                 evaluation = jobs.archive_evaluation(name, evaluation, request, project)
                 pair[role] = evaluation
                 result["results"][dataset] = pair
                 result.setdefault("seed_results", {}).setdefault(dataset, {})[str(seed)] = pair
                 jobs.update(result=result)
-    failures = [r.get("error", "Evaluation failed") for seeds in result["seed_results"].values()
-                for pair in seeds.values() for r in pair.values() if not r.get("ok")]
+    failures = [
+        r.get("error", "Evaluation failed")
+        for seeds in result["seed_results"].values()
+        for pair in seeds.values()
+        for r in pair.values()
+        if not r.get("ok")
+    ]
     if failures:
         raise RuntimeError("; ".join(failures)[:2000])
     return result
@@ -74,11 +95,16 @@ def verify(params: dict[str, Any], project: str) -> dict[str, Any]:
 def batch(params: dict[str, Any], project: str) -> dict[str, Any]:
     # The matrix UI can supply explicit cells, or datasets × configs × seeds.
     from mars.task_schema import parse
+
     params = parse('batch', params, project, resolve=True)
     cells = params.get("cells")
     if cells is None:
-        cells = [{"steps": params.get("steps", 0), **config, "dataset": dataset, "seed": seed}
-                 for config in params["configs"] for dataset in params["datasets"] for seed in params.get("seeds", [2026])]
+        cells = [
+            {"steps": params.get("steps", 0), **config, "dataset": dataset, "seed": seed}
+            for config in params["configs"]
+            for dataset in params["datasets"]
+            for seed in params.get("seeds", [2026])
+        ]
     results = []
     for index, cell in enumerate(cells):
         name = f"cell/{index}"
@@ -88,7 +114,9 @@ def batch(params: dict[str, Any], project: str) -> dict[str, Any]:
         results.append(value)
         jobs.update(result={"cells": results})
     if any(not value.get("ok") for value in results):
-        reason = next((str(value.get('error') or 'Evaluation failed').splitlines()[0] for value in results if not value.get('ok')))
+        reason = next(
+            (str(value.get('error') or 'Evaluation failed').splitlines()[0] for value in results if not value.get('ok'))
+        )
         raise RuntimeError("One or more batch evaluations failed: " + reason)
     return {"cells": results}
 
@@ -96,9 +124,12 @@ def batch(params: dict[str, Any], project: str) -> dict[str, Any]:
 def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     from langgraph.types import Command
     from mars.cli import _invoke
+
     run_dir = api._run_path(params["run_id"], project)
     if not (run_dir / "contract.yaml").exists():
-        api._prepare_task(params["task"], params["run_id"], project, params.get("environment"), params.get("auto_approve", False))
+        api._prepare_task(
+            params["task"], params["run_id"], project, params.get("environment"), params.get("auto_approve", False)
+        )
     (run_dir / "job_id").write_text(jobs.current_directory().name, encoding="utf-8")
     if kind == "refine":
         proposal = run_dir / "step1/r0/user_proposal.md"
@@ -108,24 +139,31 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     if kind == "survey":
         from mars import step1
         from mars.run import Run
+
         run = Run.open(run_dir, project_root=project)
         run.llm.preflight()
         analysis = jobs.step("analyze", lambda: step1.analyze(run, 0).model_dump())
         from mars.schemas import ProblemAnalysis
+
         cards = jobs.step("survey", lambda: step1.research(run, 0, ProblemAnalysis.model_validate(analysis)))
         return {"cards": cards}
     data = api.status(params["run_id"], project_root=project)
     if data["phase"] == "finished":
         return {"run_id": params["run_id"], "result_level": data.get("result_level")}
     job = jobs.status(jobs.current_directory().name, project_root=project)
-    initial = {"round": 0, "auto_approve": params.get("auto_approve", False), "contract_confirmed": params.get("contract_confirmed", False),
-               "mode": "refine" if kind == "refine" else "rsi"}
+    initial = {
+        "round": 0,
+        "auto_approve": params.get("auto_approve", False),
+        "contract_confirmed": params.get("contract_confirmed", False),
+        "mode": "refine" if kind == "refine" else "rsi",
+    }
     approval = job.get("approve") if job.get("approve") is not None else params.get("approve")
     payload = Command(resume=approval) if approval else None
     jobs.update(current_step="research")
     from mars.control import mode, read
     from mars.recovery import RETRY_DEFAULTS, transient
     import yaml
+
     contract = yaml.safe_load((run_dir / "contract.yaml").read_text(encoding="utf-8"))
 
     def invoke(value, initial=None):
@@ -135,15 +173,20 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
             except Exception as error:
                 controls = read(run_dir)
                 unattended = mode(contract, controls, params.get('auto_approve', False)) == 'ai' or bool(
-                    controls.get('approval_timeout_hours', contract.get('approval_timeout_hours')))
+                    controls.get('approval_timeout_hours', contract.get('approval_timeout_hours'))
+                )
                 current = jobs.status(jobs.current_directory().name, project_root=project)
                 used = current.get('auto_resumes', 0)
-                limit = {**RETRY_DEFAULTS, **contract.get('budget', {}), **controls.get('budget', {})}['auto_resume_attempts']
+                limit = {**RETRY_DEFAULTS, **contract.get('budget', {}), **controls.get('budget', {})}[
+                    'auto_resume_attempts'
+                ]
                 if not unattended or not transient(error) or used >= limit:
                     raise
-                jobs.update(auto_resumes=used + 1, recovery_reason='短暂故障，正在从检查点自动继续', error_details=str(error))
+                jobs.update(
+                    auto_resumes=used + 1, recovery_reason='短暂故障，正在从检查点自动继续', error_details=str(error)
+                )
                 jobs.set_state('running')
-                jobs.cancelled.wait(min(30, 2 ** used))
+                jobs.cancelled.wait(min(30, 2**used))
                 if jobs.cancelled.is_set():
                     raise jobs.Stopped()
                 value = None
@@ -153,13 +196,22 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     while state["phase"] == "awaiting_approval":
         controls, pending = read(run_dir), read(run_dir, "pending.json")
         timeout = controls.get("approval_timeout_hours", contract.get("approval_timeout_hours"))
-        if not pending or pending["kind"] in ("contract", "paused") or timeout is None or mode(contract, controls) != "key":
+        if (
+            not pending
+            or pending["kind"] in ("contract", "paused")
+            or timeout is None
+            or mode(contract, controls) != "key"
+        ):
             break
         jobs.set_state("awaiting_approval")
         deadline = pending["created"] + timeout * 3600
         while time.time() < deadline and not jobs.cancelled.is_set():
             controls = read(run_dir)
-            if pending["id"] in controls.get("answers", {}) or controls.get("stop") or mode(contract, controls) != "key":
+            if (
+                pending["id"] in controls.get("answers", {})
+                or controls.get("stop")
+                or mode(contract, controls) != "key"
+            ):
                 break
             jobs.cancelled.wait(min(1, max(0, deadline - time.time())))
         if jobs.cancelled.is_set():
@@ -176,8 +228,10 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
 def execute(data: dict[str, Any]) -> dict[str, Any]:
     if data.get('command') and not data['command'].get('confirmed') and data['current_step'] == 'interpret':
         from mars.commands import issue
+
         return issue(data['project_root'], data['command']['text'], data['command'].get('context'), job_id=data['id'])
     from mars.tools import Registry
+
     with Registry(data['project_root'], params=data.get('params', {})):
         result = _execute(data)
         return result if isinstance(result, dict) else {'result': result}
@@ -186,8 +240,10 @@ def execute(data: dict[str, Any]) -> dict[str, Any]:
 def _execute(data: dict[str, Any]) -> dict[str, Any]:
     if data['kind'] == 'onboard':
         from mars.onboarding import execute
+
         return execute(data['project_root'], data['params'])
     from mars.task_schema import parse
+
     project, kind = data["project_root"], data["kind"]
     params = parse(kind, data["params"], project, resolve=True)
     if kind in ("research", "refine", "survey"):
@@ -198,9 +254,11 @@ def _execute(data: dict[str, Any]) -> dict[str, Any]:
         return batch(params, project)
     if kind == "hpo":
         from mars.job_hpo import run
+
         return run(params, project)
     # The tool registry and analysis planner are owned by sections 7.1 and 6.4.
     from mars import tools
+
     return jobs.step(kind, lambda: tools.run(params["name"], params.get("args", {}), project_root=project))
 
 
@@ -247,16 +305,25 @@ def main(job_dir: str) -> None:
                 jobs.step("finish", lambda: result)
                 jobs.set_state("completed", result_level=result.get("result_level"))
         except (KeyboardInterrupt, InterruptedError, jobs.Stopped) as error:
-            jobs.update(error_details=traceback.format_exc(), error_type=type(error).__name__,
-                        failed_step=jobs.status(data['id'], project_root=data['project_root']).get('current_step'))
-            jobs.set_state("interrupted", reason=str(error).strip().splitlines()[0][:2000] if str(error).strip() else None)
+            jobs.update(
+                error_details=traceback.format_exc(),
+                error_type=type(error).__name__,
+                failed_step=jobs.status(data['id'], project_root=data['project_root']).get('current_step'),
+            )
+            jobs.set_state(
+                "interrupted", reason=str(error).strip().splitlines()[0][:2000] if str(error).strip() else None
+            )
         except Exception as error:
             traceback.print_exc()
             current = jobs.status(data['id'], project_root=data['project_root'])
             from mars.recovery import explain
-            jobs.update(error_details=traceback.format_exc(), error_type=type(error).__name__,
-                        failed_step=current.get('current_step'),
-                        error_artifacts=[p.relative_to(path).as_posix() for p in (path / 'artifacts').glob('*/log.txt')])
+
+            jobs.update(
+                error_details=traceback.format_exc(),
+                error_type=type(error).__name__,
+                failed_step=current.get('current_step'),
+                error_artifacts=[p.relative_to(path).as_posix() for p in (path / 'artifacts').glob('*/log.txt')],
+            )
             jobs.set_state("interrupted", reason=explain(error, current.get('current_step', '')))
         finally:
             stopped.set()

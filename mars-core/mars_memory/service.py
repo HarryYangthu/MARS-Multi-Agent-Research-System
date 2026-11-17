@@ -1,4 +1,5 @@
 """Read-only facade with a non-writing compatibility projection for old projects."""
+
 from __future__ import annotations
 
 import json
@@ -24,7 +25,10 @@ def snapshot(root):
         latest = source.db.execute('SELECT coalesce(max(rowid),0) FROM experiments').fetchone()[0]
         if path.is_file():
             with connect(path, readonly=True) as saved:
-                if get_meta(saved, 'source_cursor', 0) == latest and get_meta(saved, 'derivation_version') == DERIVATION_VERSION:
+                if (
+                    get_meta(saved, 'source_cursor', 0) == latest
+                    and get_meta(saved, 'derivation_version') == DERIVATION_VERSION
+                ):
                     yield saved, source
                     return
                 with connect(':memory:') as db:
@@ -39,9 +43,16 @@ def snapshot(root):
 
 
 def where_clause(filters, *, include_archived=False, include_folded=False):
-    allowed = {'change_signature': 'h.signature', 'component': 'component', 'dataset': 'dataset',
-               'condition_fingerprint': 'h.fingerprint', 'conclusion_category': 'h.category',
-               'candidate_id': 'h.candidate', 'task_id': 'h.task', 'object_id': 'h.object_id'}
+    allowed = {
+        'change_signature': 'h.signature',
+        'component': 'component',
+        'dataset': 'dataset',
+        'condition_fingerprint': 'h.fingerprint',
+        'conclusion_category': 'h.category',
+        'candidate_id': 'h.candidate',
+        'task_id': 'h.task',
+        'object_id': 'h.object_id',
+    }
     if set(filters) - set(allowed):
         raise ValueError('无效的记忆筛选字段')
     terms, args = [], []
@@ -68,14 +79,45 @@ def query(root, *, limit=24, offset=0, include_archived=False, include_folded=Fa
     with snapshot(root) as (db, source):
         total = db.execute(f'SELECT count(*) FROM heads h WHERE {where}', args).fetchone()[0]
         items = []
-        for row in db.execute(f'SELECT * FROM heads h WHERE {where} ORDER BY created DESC,object_id DESC LIMIT ? OFFSET ?', [*args, limit, offset]):
+        for row in db.execute(
+            f'SELECT * FROM heads h WHERE {where} ORDER BY created DESC,object_id DESC LIMIT ? OFFSET ?',
+            [*args, limit, offset],
+        ):
             record = load_record(db, row['record_id'])
             # The list is bounded even when one experiment has thousands of raw evaluations.
-            items.append({k: record[k] for k in ('id', 'object_id', 'candidate_id', 'task_id', 'direction', 'card', 'card_en',
-                                               'condition_fingerprint', 'change_signature', 'completion', 'conclusion', 'created')} |
-                         {'evaluation_count': record['results']['evaluation_count'], 'archived': bool(row['archived']), 'folded': bool(row['folded'])})
-        return {'items': items, 'total': total, 'summary': {**counts(db, where, args), 'metrics': query_metrics(db, where, args)}, 'limit': limit, 'offset': offset,
-                'next_offset': offset + limit if offset + limit < total else None, 'derivation_version': DERIVATION_VERSION}
+            items.append(
+                {
+                    k: record[k]
+                    for k in (
+                        'id',
+                        'object_id',
+                        'candidate_id',
+                        'task_id',
+                        'direction',
+                        'card',
+                        'card_en',
+                        'condition_fingerprint',
+                        'change_signature',
+                        'completion',
+                        'conclusion',
+                        'created',
+                    )
+                }
+                | {
+                    'evaluation_count': record['results']['evaluation_count'],
+                    'archived': bool(row['archived']),
+                    'folded': bool(row['folded']),
+                }
+            )
+        return {
+            'items': items,
+            'total': total,
+            'summary': {**counts(db, where, args), 'metrics': query_metrics(db, where, args)},
+            'limit': limit,
+            'offset': offset,
+            'next_offset': offset + limit if offset + limit < total else None,
+            'derivation_version': DERIVATION_VERSION,
+        }
 
 
 def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_offset=0):
@@ -90,10 +132,22 @@ def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_
             return json.loads(row[0])
         if layer == 'directions':
             total = db.execute('SELECT count(DISTINCT direction) FROM heads h WHERE ' + ACTIVE).fetchone()[0]
-            rows = [dict(r) for r in db.execute('SELECT direction,count(*) AS count FROM heads h WHERE ' + ACTIVE +
-                ' GROUP BY direction ORDER BY direction LIMIT ? OFFSET ?', (limit, offset))]
-            return {'items': rows, 'total': total, 'limit': limit, 'offset': offset,
-                    'next_offset': offset + limit if offset + limit < total else None}
+            rows = [
+                dict(r)
+                for r in db.execute(
+                    'SELECT direction,count(*) AS count FROM heads h WHERE '
+                    + ACTIVE
+                    + ' GROUP BY direction ORDER BY direction LIMIT ? OFFSET ?',
+                    (limit, offset),
+                )
+            ]
+            return {
+                'items': rows,
+                'total': total,
+                'limit': limit,
+                'offset': offset,
+                'next_offset': offset + limit if offset + limit < total else None,
+            }
         if layer == 'parameters':
             return response_table(db, direction, limit=limit, offset=offset, parameter=id, value_offset=value_offset)
         if layer not in {'card', 'record', 'evaluations', 'revisions'}:
@@ -106,31 +160,55 @@ def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_
             return record
         if layer == 'revisions':
             total = db.execute('SELECT count(*) FROM records WHERE object_id=?', (record['object_id'],)).fetchone()[0]
-            rows = [load_record(db, r[0]) for r in db.execute('SELECT id FROM records WHERE object_id=? ORDER BY rowid LIMIT ? OFFSET ?',
-                                                            (record['object_id'], limit, offset))]
+            rows = [
+                load_record(db, r[0])
+                for r in db.execute(
+                    'SELECT id FROM records WHERE object_id=? ORDER BY rowid LIMIT ? OFFSET ?',
+                    (record['object_id'], limit, offset),
+                )
+            ]
         else:
             ids = [e['evaluation_id'] for e in record['evidence']]
             total = len(ids)
-            rows = source.rows(ids=ids[offset:offset + limit])
+            rows = source.rows(ids=ids[offset : offset + limit])
             rows.sort(key=lambda row: row['id'])
-        return {'items': rows, 'total': total, 'limit': limit, 'offset': offset,
-                'next_offset': offset + limit if offset + limit < total else None}
+        return {
+            'items': rows,
+            'total': total,
+            'limit': limit,
+            'offset': offset,
+            'next_offset': offset + limit if offset + limit < total else None,
+        }
 
 
 def check_refuted(root, change_signature, condition_fingerprint, *, condition_difference=''):
     with snapshot(root) as (db, _):
-        matches = [{'experiment': row['record_id'], 'condition_fingerprint': row['fingerprint'],
-                    'archived': bool(row['archived']), 'same_conditions': row['fingerprint'] == condition_fingerprint}
-                   for row in db.execute('SELECT * FROM heads WHERE signature=? AND category="refuted" ORDER BY created DESC,object_id', (change_signature,))]
+        matches = [
+            {
+                'experiment': row['record_id'],
+                'condition_fingerprint': row['fingerprint'],
+                'archived': bool(row['archived']),
+                'same_conditions': row['fingerprint'] == condition_fingerprint,
+            }
+            for row in db.execute(
+                'SELECT * FROM heads WHERE signature=? AND category="refuted" ORDER BY created DESC,object_id',
+                (change_signature,),
+            )
+        ]
     same = any(row['same_conditions'] for row in matches)
     allowed = not matches or not same and bool(condition_difference.strip())
-    return {'allowed': allowed, 'matches': matches, 'condition_difference': condition_difference,
-            'reason': '' if allowed else '该改动已有否定结论；需要不同的条件指纹与条件差异说明'}
+    return {
+        'allowed': allowed,
+        'matches': matches,
+        'condition_difference': condition_difference,
+        'reason': '' if allowed else '该改动已有否定结论；需要不同的条件指纹与条件差异说明',
+    }
 
 
 def correct(root, id, changes, *, actor, reason):
     """Explicit write operation, separate from every query/read path."""
     from .integration import write_lock
+
     path = scoped(root, 'runs/memory/memory.sqlite')
     with write_lock(root), open_source(root) as source, connect(path) as db:
         initialize(db)
@@ -140,15 +218,20 @@ def correct(root, id, changes, *, actor, reason):
             raise ValueError('只能更正当前实验修订')
         old = load_record(db, head[0])
         value = corrected(old, changes, actor=actor, reason=reason)
-        db.execute('INSERT INTO annotations(object_id,changes,actor,reason) VALUES (?,?,?,?)',
-                   (old['object_id'], encode({**changes, 'revision': value['revision']}), actor, reason))
+        db.execute(
+            'INSERT INTO annotations(object_id,changes,actor,reason) VALUES (?,?,?,?)',
+            (old['object_id'], encode({**changes, 'revision': value['revision']}), actor, reason),
+        )
         append(db, value)
         refresh(db, [value['direction']])
-        return load_record(db, db.execute('SELECT record_id FROM heads WHERE object_id=?', (old['object_id'],)).fetchone()[0])
+        return load_record(
+            db, db.execute('SELECT record_id FROM heads WHERE object_id=?', (old['object_id'],)).fetchone()[0]
+        )
 
 
 def rebuild(root):
     from .integration import write_lock
+
     path = scoped(root, 'runs/memory/memory.sqlite')
     with write_lock(root), open_source(root) as source, connect(path) as db:
         initialize(db)
@@ -164,8 +247,16 @@ def prompt_material(root):
     """Forms for the existing context packer; per-stage quotas remain the caller's responsibility."""
     with snapshot(root) as (db, _):
         index = json.loads(db.execute('SELECT payload FROM summaries WHERE name="index"').fetchone()[0])['text']
-        cards = {row[0]: {'active': False, 'card': '', 'reference': ''} for row in db.execute('SELECT DISTINCT candidate FROM heads') if row[0]}
-        for row in db.execute('SELECT h.candidate,r.payload FROM heads h JOIN records r ON r.id=h.record_id WHERE ' + ACTIVE + ' ORDER BY h.created,h.object_id'):
+        cards = {
+            row[0]: {'active': False, 'card': '', 'reference': ''}
+            for row in db.execute('SELECT DISTINCT candidate FROM heads')
+            if row[0]
+        }
+        for row in db.execute(
+            'SELECT h.candidate,r.payload FROM heads h JOIN records r ON r.id=h.record_id WHERE '
+            + ACTIVE
+            + ' ORDER BY h.created,h.object_id'
+        ):
             record = json.loads(row['payload'])
             item = {'active': True, 'card': record['card'], 'reference': 'runs/memory/memory.sqlite#' + record['id']}
             if row['candidate']:
@@ -176,14 +267,22 @@ def prompt_material(root):
 
 
 def expire_conditions(root, fingerprints, *, reason):
-    if not isinstance(fingerprints, list) or not fingerprints or not all(isinstance(fp, str) and fp for fp in fingerprints) or not reason.strip():
+    if (
+        not isinstance(fingerprints, list)
+        or not fingerprints
+        or not all(isinstance(fp, str) and fp for fp in fingerprints)
+        or not reason.strip()
+    ):
         raise ValueError('条件归档需要指纹列表和原因')
     from .integration import write_lock
     from .projection import apply_archival
+
     with write_lock(root), open_source(root) as source, connect(scoped(root, 'runs/memory/memory.sqlite')) as db:
         initialize(db)
         project(db, source)
-        db.executemany('INSERT OR IGNORE INTO expired_conditions VALUES (?,?)', [(fp, reason) for fp in sorted(set(fingerprints))])
+        db.executemany(
+            'INSERT OR IGNORE INTO expired_conditions VALUES (?,?)', [(fp, reason) for fp in sorted(set(fingerprints))]
+        )
         apply_archival(db)
         refresh(db, all_directions=True)
         return {'archived_fingerprints': sorted(set(fingerprints)), 'reason': reason}

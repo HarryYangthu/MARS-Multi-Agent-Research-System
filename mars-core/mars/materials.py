@@ -1,4 +1,5 @@
 """Project material registration, extraction and repository documentation discovery."""
+
 from __future__ import annotations
 
 import base64
@@ -33,27 +34,48 @@ def _extract(value: str, modified: int, size: int) -> str:
         return path.read_text(encoding='utf-8-sig', errors='replace')
     if suffix == '.pdf':
         import fitz
+
         with fitz.open(path) as document:
             return '\n\n'.join(page.get_text() for page in document)
     if suffix == '.docx':
         from docx import Document
+
         doc = Document(path)
-        return '\n'.join([*(p.text for p in doc.paragraphs),
-                          *('\t'.join(cell.text for cell in row.cells) for table in doc.tables for row in table.rows)])
+        return '\n'.join(
+            [
+                *(p.text for p in doc.paragraphs),
+                *('\t'.join(cell.text for cell in row.cells) for table in doc.tables for row in table.rows),
+            ]
+        )
     if suffix == '.xlsx':
         from openpyxl import load_workbook
+
         book = load_workbook(path, read_only=True, data_only=True)
         try:
-            return '\n\n'.join(sheet.title + '\n' + '\n'.join('\t'.join('' if v is None else str(v) for v in row)
-                for row in sheet.iter_rows(values_only=True)) for sheet in book)
+            return '\n\n'.join(
+                sheet.title
+                + '\n'
+                + '\n'.join(
+                    '\t'.join('' if v is None else str(v) for v in row) for row in sheet.iter_rows(values_only=True)
+                )
+                for sheet in book
+            )
         finally:
             book.close()
     if suffix == '.pptx':
         with zipfile.ZipFile(path) as archive:
-            names = sorted((n for n in archive.namelist() if n.startswith('ppt/slides/slide') and n.endswith('.xml')),
-                           key=lambda n: int(Path(n).stem.removeprefix('slide')))
-            return '\n\n'.join('\n'.join(node.text or '' for node in ElementTree.fromstring(archive.read(n)).iter()
-                if node.tag.endswith('}t')) for n in names)
+            names = sorted(
+                (n for n in archive.namelist() if n.startswith('ppt/slides/slide') and n.endswith('.xml')),
+                key=lambda n: int(Path(n).stem.removeprefix('slide')),
+            )
+            return '\n\n'.join(
+                '\n'.join(
+                    node.text or ''
+                    for node in ElementTree.fromstring(archive.read(n)).iter()
+                    if node.tag.endswith('}t')
+                )
+                for n in names
+            )
     return ''
 
 
@@ -89,10 +111,18 @@ def listing(root, spec=None):
     if repo_path:
         source = resolve_path(repo_path, root)
         for directory, folders, files in os.walk(source):
-            folders[:] = [n for n in folders if not n.startswith('.') and n not in {'node_modules', '__pycache__', 'workspace', 'runs', 'venv'}]
+            folders[:] = [
+                n
+                for n in folders
+                if not n.startswith('.') and n not in {'node_modules', '__pycache__', 'workspace', 'runs', 'venv'}
+            ]
             for name in files:
                 file = Path(directory) / name
-                if (name == 'AGENTS.md' or name.upper().startswith('README')) and file.is_file() and not file.is_symlink():
+                if (
+                    (name == 'AGENTS.md' or name.upper().startswith('README'))
+                    and file.is_file()
+                    and not file.is_symlink()
+                ):
                     found[str(file)] = True
     result = []
     for path, automatic in found.items():
@@ -102,9 +132,20 @@ def listing(root, spec=None):
         state = settings.get('extractions', {}).get(key, {})
         signature = [file.stat().st_mtime_ns, file.stat().st_size]
         error = state.get('error', '') if state.get('signature') == signature else ''
-        result.append({'error': error, 'id': digest(path)[:24], 'path': key, 'name': labels.get(key, file.name),
-                       'description': descriptions.get(key, ''), 'automatic': automatic, 'enabled': key not in excluded,
-                       'image': image, 'indexed': not image and key not in excluded and not error, 'size': file.stat().st_size})
+        result.append(
+            {
+                'error': error,
+                'id': digest(path)[:24],
+                'path': key,
+                'name': labels.get(key, file.name),
+                'description': descriptions.get(key, ''),
+                'automatic': automatic,
+                'enabled': key not in excluded,
+                'image': image,
+                'indexed': not image and key not in excluded and not error,
+                'size': file.stat().st_size,
+            }
+        )
     return result
 
 
@@ -115,16 +156,23 @@ def documents(root, spec=None):
             continue
         file = resolve_path(item['path'], Path(root))
         try:
-            text = (f"Image: {item['name']}\n{item['description']}" if item['image'] else extract(file))
+            text = f"Image: {item['name']}\n{item['description']}" if item['image'] else extract(file)
         except Exception:
             continue
-        result.append({'source': str(file), 'text': text, 'kind': 'project_context',
-                       **({'image': str(file)} if item['image'] else {})})
+        result.append(
+            {
+                'source': str(file),
+                'text': text,
+                'kind': 'project_context',
+                **({'image': str(file)} if item['image'] else {}),
+            }
+        )
     return result
 
 
 def change(root, action, **values):
     from mars.jobs import control
+
     scope = Scope(root)
     if action not in {'add', 'update', 'delete'}:
         raise ValueError('未知资料操作')
@@ -138,7 +186,11 @@ def change(root, action, **values):
                 name = values.get('name') or 'note.md'
                 if Path(name).name != name or Path(name).suffix.lower() not in EXTENSIONS:
                     raise ValueError('请选择支持的文件格式与文件名')
-                content = base64.b64decode(values['content'], validate=True) if 'content' in values else values['text'].encode('utf-8')
+                content = (
+                    base64.b64decode(values['content'], validate=True)
+                    if 'content' in values
+                    else values['text'].encode('utf-8')
+                )
                 if len(content) > 100 * 1024 * 1024:
                     raise ValueError('资料超过 100 MB')
                 target = context / (hashlib.sha256(name.encode('utf-8') + content).hexdigest()[:32] + Path(name).suffix)
@@ -180,9 +232,15 @@ def change(root, action, **values):
             settings['excluded'] = sorted(excluded)
             for key in ('name', 'description'):
                 if key in values:
-                    settings.setdefault('labels' if key == 'name' else 'descriptions', {})[item['path']] = str(values[key])
+                    settings.setdefault('labels' if key == 'name' else 'descriptions', {})[item['path']] = str(
+                        values[key]
+                    )
             if action == 'delete' and not item['automatic']:
-                spec['context_sources'] = [p for p in spec.get('context_sources', []) if resolve_path(p, scope.root) != resolve_path(item['path'], scope.root)]
+                spec['context_sources'] = [
+                    p
+                    for p in spec.get('context_sources', [])
+                    if resolve_path(p, scope.root) != resolve_path(item['path'], scope.root)
+                ]
                 file = resolve_path(item['path'], scope.root)
                 if file.is_relative_to(scope.path('context')):
                     file.unlink()
@@ -200,6 +258,7 @@ def preview(root, id):
 
 def image_messages(root, limit=None, query=''):
     from mars.knowledge import tokenize
+
     messages = []
     terms = set(tokenize(query))
     items = [item for item in listing(root) if item['enabled'] and item['image']]
@@ -211,8 +270,11 @@ def image_messages(root, limit=None, query=''):
             mime = mimetypes.guess_type(file.name)[0] or 'image/png'
             if file.suffix.lower() == '.svg':
                 import fitz
+
                 with fitz.open(stream=data, filetype='svg') as doc:
                     data, mime = doc[0].get_pixmap().tobytes('png'), 'image/png'
             messages.append({'type': 'text', 'text': item['name'] + '\n' + item['description']})
-            messages.append({'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,' + base64.b64encode(data).decode()}})
+            messages.append(
+                {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,' + base64.b64encode(data).decode()}}
+            )
     return messages

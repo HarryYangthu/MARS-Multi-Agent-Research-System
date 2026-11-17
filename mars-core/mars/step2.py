@@ -1,4 +1,5 @@
 """Measured candidate evolution: implement, check, measure and select parents from the project archive."""
+
 from __future__ import annotations
 
 import asyncio
@@ -31,8 +32,23 @@ from mars.codingagent import PermissionPolicy
 from mars.coder import open_agent, TurnResult
 from mars.recovery import attempt, degraded, optional
 
-ALLOWED_COMMANDS = ["python ", "python3 ", "git status", "git diff", "git log", "ls",
-                    "cat ", "head ", "tail ", "grep ", "rg ", "sed -n", "wc ", "find ", "pytest"]
+ALLOWED_COMMANDS = [
+    "python ",
+    "python3 ",
+    "git status",
+    "git diff",
+    "git log",
+    "ls",
+    "cat ",
+    "head ",
+    "tail ",
+    "grep ",
+    "rg ",
+    "sed -n",
+    "wc ",
+    "find ",
+    "pytest",
+]
 
 
 def check_gates(gates: list[dict[str, Any]], results: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -40,8 +56,10 @@ def check_gates(gates: list[dict[str, Any]], results: dict[str, dict[str, Any]])
     rows = []
     for gate in gates:
         values = field(results.get(gate["check"], {}), gate["field"])
-        ok = bool(values) and all(numeric(v) and ("max" not in gate or v <= gate["max"])
-                                  and ("min" not in gate or v >= gate["min"]) for v in values)
+        ok = bool(values) and all(
+            numeric(v) and ("max" not in gate or v <= gate["max"]) and ("min" not in gate or v >= gate["min"])
+            for v in values
+        )
         rows.append({**gate, "values": values, "ok": ok})
     return {"gates": rows, "all": all(r["ok"] for r in rows), "stop": any(not r["ok"] and r.get("stop") for r in rows)}
 
@@ -51,10 +69,15 @@ class Evolver:
         self.run, self.kernel, self.budget = run, run.kernel, run.contract["budget"]
         self.targets = run.contract.get("targets") or {}
         from mars.datasets import select
+
         rows = [{'name': name, **row} for name, row in self.kernel.cfg['datasets'].items()]
-        self.datasets = select(rows, self.targets.get('datasets', self.kernel.cfg.get('default_datasets', [row['name'] for row in rows])))
-        self.stage_datasets = {stage: select(rows, (self.budget.get(stage) or {}).get('datasets', self.datasets))
-                               for stage in ('screen', 'verify')}
+        self.datasets = select(
+            rows, self.targets.get('datasets', self.kernel.cfg.get('default_datasets', [row['name'] for row in rows]))
+        )
+        self.stage_datasets = {
+            stage: select(rows, (self.budget.get(stage) or {}).get('datasets', self.datasets))
+            for stage in ('screen', 'verify')
+        }
         self.datasets = list(dict.fromkeys([*self.stage_datasets['screen'], *self.stage_datasets['verify']]))
         if not self.datasets:
             raise ValueError('先导入数据并选择任务数据集')
@@ -80,104 +103,218 @@ class Evolver:
         summary = {}
         if stage == "screen":
             s = self.budget["screen"]
-            results = self.ledger.evaluate_many([EvalJob(base, d, s["steps"], seed, baseline=True, label=self._label("baseline", None, stage))
-                                                 for d in self.stage_datasets["screen"] for seed in s["seeds"]])
+            results = self.ledger.evaluate_many(
+                [
+                    EvalJob(base, d, s["steps"], seed, baseline=True, label=self._label("baseline", None, stage))
+                    for d in self.stage_datasets["screen"]
+                    for seed in s["seeds"]
+                ]
+            )
             for d in self.stage_datasets["screen"]:
                 runs = [r for r in results if r["dataset"] == d and r["ok"]]
                 if not runs:
-                    raise RuntimeError(f"基线在数据集 {d} 上评测失败：{next(r.get('error') for r in results if r['dataset'] == d)}")
+                    raise RuntimeError(
+                        f"基线在数据集 {d} 上评测失败：{next(r.get('error') for r in results if r['dataset'] == d)}"
+                    )
                 values = [r["metrics"][self.primary] for r in runs]
                 # Robust statistics: one unconverged seed must not inflate the noise margin (median and 1.4826*MAD).
                 median = statistics.median(values)
                 spread = 1.4826 * statistics.median(abs(v - median) for v in values)
                 from mars_memory.capture import baseline_summary
-                summary[d] = baseline_summary(runs, {"metrics": {name: statistics.median(r["metrics"][name] for r in runs if isinstance(r["metrics"].get(name), (int, float)))
-                                          for name in self.metrics["fields"] if any(isinstance(r["metrics"].get(name), (int, float)) for r in runs)},
-                              "metric_margins": {name: max(float(s.get("margin_floor", 0)), 2 * 1.4826 * statistics.median(abs(r["metrics"][name] - statistics.median(x["metrics"][name] for x in runs)) for r in runs)) for name in self.metrics["fields"] if all(numeric(r["metrics"].get(name)) for r in runs)},
-                              "primary_seeds": values, "spread": round(spread, 4), "statistic": "median/MAD",
-                              "outlier_seeds": [v for v in values if abs(v - median) > max(3 * spread, 1e-12) and spread > 0],
-                              "margin": round(max(float(s.get("margin_floor", 0.0)), 2 * spread), 4), "run_dir": runs[0]["run_dir"],
-                              "plots": runs[0].get("plots", [])})
+
+                summary[d] = baseline_summary(
+                    runs,
+                    {
+                        "metrics": {
+                            name: statistics.median(
+                                r["metrics"][name] for r in runs if isinstance(r["metrics"].get(name), (int, float))
+                            )
+                            for name in self.metrics["fields"]
+                            if any(isinstance(r["metrics"].get(name), (int, float)) for r in runs)
+                        },
+                        "metric_margins": {
+                            name: max(
+                                float(s.get("margin_floor", 0)),
+                                2
+                                * 1.4826
+                                * statistics.median(
+                                    abs(r["metrics"][name] - statistics.median(x["metrics"][name] for x in runs))
+                                    for r in runs
+                                ),
+                            )
+                            for name in self.metrics["fields"]
+                            if all(numeric(r["metrics"].get(name)) for r in runs)
+                        },
+                        "primary_seeds": values,
+                        "spread": round(spread, 4),
+                        "statistic": "median/MAD",
+                        "outlier_seeds": [v for v in values if abs(v - median) > max(3 * spread, 1e-12) and spread > 0],
+                        "margin": round(max(float(s.get("margin_floor", 0.0)), 2 * spread), 4),
+                        "run_dir": runs[0]["run_dir"],
+                        "plots": runs[0].get("plots", []),
+                    },
+                )
         else:
             v = self.budget["verify"]
-            for r in self.ledger.evaluate_many([EvalJob(base, d, v["steps"], v["seed"], baseline=True, label=self._label("baseline", None, stage))
-                                                for d in self.stage_datasets["verify"]]):
+            for r in self.ledger.evaluate_many(
+                [
+                    EvalJob(base, d, v["steps"], v["seed"], baseline=True, label=self._label("baseline", None, stage))
+                    for d in self.stage_datasets["verify"]
+                ]
+            ):
                 if not r["ok"]:
                     raise RuntimeError(f"完整基线在数据集 {r['dataset']} 上评测失败：{r.get('error')}")
                 from mars_memory.capture import baseline_summary
-                summary[r["dataset"]] = baseline_summary([r], {"metrics": r["metrics"], "run_dir": r["run_dir"], "plots": r.get("plots", [])})
+
+                summary[r["dataset"]] = baseline_summary(
+                    [r], {"metrics": r["metrics"], "run_dir": r["run_dir"], "plots": r.get("plots", [])}
+                )
         self.run.save(cache, summary)
         self.run.event("step2", f"基线 {stage} 就绪", summary={k: v["metrics"] for k, v in summary.items()})
         return summary
 
     def _label(self, route_id: str, tag: str | None, stage: str) -> dict[str, Any]:
         from mars.jobs import current_directory
-        job_dir = current_directory()
-        return {"source": "research", "task_id": job_dir.name if job_dir else self.run.run_dir.name,
-                "run_id": self.run.run_dir.name, "route": route_id,
-                "iteration": int(tag[1:]) if tag else None, "stage": stage}
 
-    def _implement(self, route: dict[str, Any], workdir: Path, task: dict[str, Any], tag: str,
-                   runtime: Path | None = None) -> dict[str, Any]:
+        job_dir = current_directory()
+        return {
+            "source": "research",
+            "task_id": job_dir.name if job_dir else self.run.run_dir.name,
+            "run_id": self.run.run_dir.name,
+            "route": route_id,
+            "iteration": int(tag[1:]) if tag else None,
+            "stage": stage,
+        }
+
+    def _implement(
+        self, route: dict[str, Any], workdir: Path, task: dict[str, Any], tag: str, runtime: Path | None = None
+    ) -> dict[str, Any]:
         runtime = runtime or self.run.path(f"step2/{route['id']}/{tag}/codingagent")
         cfg = self.kernel.cfg
         python, quote = cfg["python"], subprocess.list2cmdline if os.name == "nt" else shlex.join
         from mars.project import fill
-        commands = {name: quote(fill(spec["command"], self.kernel.values(workdir))) for name, spec in cfg["checks"].items()}
-        prompt = render("implement", proposal={"why": route["proposal"].get("mechanism_hypothesis", "")}, task=task, constraints=self.run.contract.get("constraints", []),
-                        targets=self.targets, checks=commands or "（项目未声明检查）",
-                        editable=cfg["editable_files"], config_keys=cfg["editable_config_keys"],
-                        domain_rules=cfg["prompts"].get("implement") or "（项目未提供编码规则）")
+
+        commands = {
+            name: quote(fill(spec["command"], self.kernel.values(workdir))) for name, spec in cfg["checks"].items()
+        }
+        prompt = render(
+            "implement",
+            proposal={"why": route["proposal"].get("mechanism_hypothesis", "")},
+            task=task,
+            constraints=self.run.contract.get("constraints", []),
+            targets=self.targets,
+            checks=commands or "（项目未声明检查）",
+            editable=cfg["editable_files"],
+            config_keys=cfg["editable_config_keys"],
+            domain_rules=cfg["prompts"].get("implement") or "（项目未提供编码规则）",
+        )
         if self.run.llm.profile("strong")["tier"] == "weak":
             prompt += "\n当前使用弱档模型。只执行给定改动、诊断和评测，不得自主发起寻优任务。"
-        data_roots = [Path(spec["data"]) if Path(spec["data"]).is_dir() else Path(spec["data"]).parent for spec in cfg["datasets"].values()]
-        policy = PermissionPolicy([workdir, runtime, self.kernel.pack, Path(python).parents[1], *data_roots],
-                                  ALLOWED_COMMANDS + [python + " ", quote([python]) + " "])  # the project's python
+        data_roots = [
+            Path(spec["data"]) if Path(spec["data"]).is_dir() else Path(spec["data"]).parent
+            for spec in cfg["datasets"].values()
+        ]
+        policy = PermissionPolicy(
+            [workdir, runtime, self.kernel.pack, Path(python).parents[1], *data_roots],
+            ALLOWED_COMMANDS + [python + " ", quote([python]) + " "],
+        )  # the project's python
         turns: list[dict[str, Any]] = []
 
         async def session_loop() -> None:
             from mars.jobs import atomic_json
             from mars.llm import ModelStopped
+
             receipt = runtime / 'recovery.json'
             recovery = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
             progress = recovery.get('progress', '')
-            message = prompt + ('\n继续已有工作区，先检查现有改动。已完成到：\n' + recovery['summary'] if recovery else '')
+            message = prompt + (
+                '\n继续已有工作区，先检查现有改动。已完成到：\n' + recovery['summary'] if recovery else ''
+            )
             failures, continuations, turn, waiting = 0, 0, 0, False
             deadline = getattr(self.run.llm._local, 'recovery_deadline', float('inf'))
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
                 try:
                     while turn <= int(self.budget['repair_turns']):
                         self.run.llm._sleep(0)
-                        session = open_agent(self.run.llm.roles['coder'].get('agent', 'zcode'), worktree=workdir, runtime=runtime,
-                            gateway=gateway, policy=policy, context_window=self.run.llm.context_budget('coder'),
-                            paused_seconds=lambda: self.run.llm.waiting_seconds)
-                        before, files, started = git(workdir, 'diff', 'HEAD'), set(self.kernel.changed_files(workdir)), asyncio.get_running_loop().time()
+                        session = open_agent(
+                            self.run.llm.roles['coder'].get('agent', 'zcode'),
+                            worktree=workdir,
+                            runtime=runtime,
+                            gateway=gateway,
+                            policy=policy,
+                            context_window=self.run.llm.context_budget('coder'),
+                            paused_seconds=lambda: self.run.llm.waiting_seconds,
+                        )
+                        before, files, started = (
+                            git(workdir, 'diff', 'HEAD'),
+                            set(self.kernel.changed_files(workdir)),
+                            asyncio.get_running_loop().time(),
+                        )
                         try:
                             await session.start()
-                            result = await session.run_turn(workdir, message, cfg['editable_files'], timeout=60 * float(self.budget['codingagent_minutes']))
+                            result = await session.run_turn(
+                                workdir,
+                                message,
+                                cfg['editable_files'],
+                                timeout=60 * float(self.budget['codingagent_minutes']),
+                            )
                         except (ConnectionError, TimeoutError, OSError) as error:
                             if isinstance(error, ModelStopped):
                                 raise
-                            result = TurnResult('error', [], '', {}, '', asyncio.get_running_loop().time() - started, str(error))
+                            result = TurnResult(
+                                'error', [], '', {}, '', asyncio.get_running_loop().time() - started, str(error)
+                            )
                         finally:
                             await session.close()
                         reverted = self._revert_out_of_scope(workdir)
                         violations = self.kernel.check_scope(workdir)
-                        changed = [p for p in self.kernel.changed_files(workdir, against='HEAD') if self.kernel.editable(p, workdir)]
-                        worked = bool(result.tool_events or result.summary.strip() or git(workdir, 'diff', 'HEAD') != before or set(changed) - files)
-                        infrastructure = not worked or result.seconds < 30 and result.status in ('failed', 'error', 'stopped')
-                        error = result.error or f'编码代理 {result.status}：' + ('已保留未完成的改动' if changed else '未产生有效改动')
+                        changed = [
+                            p
+                            for p in self.kernel.changed_files(workdir, against='HEAD')
+                            if self.kernel.editable(p, workdir)
+                        ]
+                        worked = bool(
+                            result.tool_events
+                            or result.summary.strip()
+                            or git(workdir, 'diff', 'HEAD') != before
+                            or set(changed) - files
+                        )
+                        infrastructure = (
+                            not worked or result.seconds < 30 and result.status in ('failed', 'error', 'stopped')
+                        )
+                        error = result.error or f'编码代理 {result.status}：' + (
+                            '已保留未完成的改动' if changed else '未产生有效改动'
+                        )
                         failed = result.status != 'completed'
                         checks = self.kernel.checks(workdir, 'implement') if not failed else {}
-                        turns.append({"turn": turn, "status": result.status, "seconds": round(result.seconds, 1),
-                                      "final_text": result.summary[-1500:], "reverted": reverted,
-                                      'changed_files': changed, 'usage': result.usage, 'log_path': result.log_path, 'error': error if failed else '', 'worked': worked,
-                                      "violations": violations, "checks": checks, "denials": list(session.denials)})
+                        turns.append(
+                            {
+                                "turn": turn,
+                                "status": result.status,
+                                "seconds": round(result.seconds, 1),
+                                "final_text": result.summary[-1500:],
+                                "reverted": reverted,
+                                'changed_files': changed,
+                                'usage': result.usage,
+                                'log_path': result.log_path,
+                                'error': error if failed else '',
+                                'worked': worked,
+                                "violations": violations,
+                                "checks": checks,
+                                "denials": list(session.denials),
+                            }
+                        )
                         progress = result.summary[-1500:] or progress
                         summary = f'保留文件：{changed}；最近进展：{progress}；工具：{result.tool_events[-8:]}；中断原因：{error}'
                         atomic_json(receipt, {'summary': summary, 'progress': progress, 'turns': turns})
                         if failed:
-                            self.run.event('implement', '编码服务中断，保留工作区', reason=error, worked=worked, seconds=result.seconds)
+                            self.run.event(
+                                'implement',
+                                '编码服务中断，保留工作区',
+                                reason=error,
+                                worked=worked,
+                                seconds=result.seconds,
+                            )
                             if not infrastructure and (result.status in ('timeout', 'completed') or continuations >= 2):
                                 raise RuntimeError(error)
                             continuations += int(not infrastructure)
@@ -187,7 +324,12 @@ class Evolver:
                                 waiting = True
                                 self.run.llm._local.recovery_deadline = float('inf')
                             delay = self.run.llm.wait_probe_seconds if waiting else min(60, 2 ** min(failures, 6))
-                            self.run.event('recovery', '等待模型/编码服务恢复' if waiting else '编码服务暂不可用，退避后续做', delay_seconds=delay, reason=error)
+                            self.run.event(
+                                'recovery',
+                                '等待模型/编码服务恢复' if waiting else '编码服务暂不可用，退避后续做',
+                                delay_seconds=delay,
+                                reason=error,
+                            )
                             self.run.llm._sleep(delay)
                             message = prompt + '\n继续已有工作区，先检查现有改动。已完成到：\n' + summary
                             continue
@@ -196,25 +338,49 @@ class Evolver:
                             waiting = False
                         if not violations and all(c.get('ok') for c in checks.values()):
                             return
-                        message = render("repair", violations=violations, checks=checks, reverted=reverted,
-                                         status=result.status, error=result.error)
+                        message = render(
+                            "repair",
+                            violations=violations,
+                            checks=checks,
+                            reverted=reverted,
+                            status=result.status,
+                            error=result.error,
+                        )
                         turn += 1
                 finally:
                     if waiting:
-                        self.run.llm._waiting_state(False, 'coder', 'coding_service', resumed=not self.run.llm.stop_event.is_set())
+                        self.run.llm._waiting_state(
+                            False, 'coder', 'coding_service', resumed=not self.run.llm.stop_event.is_set()
+                        )
                     self.run.llm._local.recovery_deadline = deadline
 
         from mars.activity import action
-        with running_job({"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"}, self.kernel.jobs), action(
-                self.run.run_dir, {'zh': '实现并检查候选代码', 'en': 'Implementing and checking candidate code'}, inputs=task) as activity:
+
+        with (
+            running_job(
+                {"kind": "codingagent", **self._label(route["id"], tag, "implement"), "target": "local"},
+                self.kernel.jobs,
+            ),
+            action(
+                self.run.run_dir,
+                {'zh': '实现并检查候选代码', 'en': 'Implementing and checking candidate code'},
+                inputs=task,
+            ) as activity,
+        ):
             asyncio.run(session_loop())
-            result = {'ok': bool(turns) and not turns[-1]['violations'] and all(c.get('ok') for c in turns[-1]['checks'].values()), 'turns': turns}
+            result = {
+                'ok': bool(turns)
+                and not turns[-1]['violations']
+                and all(c.get('ok') for c in turns[-1]['checks'].values()),
+                'turns': turns,
+            }
             activity.finish(result, error='候选代码未通过检查' if not result['ok'] else None)
             return result
 
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
         """Implement and check once; api.evaluate measures the committed checkout."""
         from mars.jobs import atomic_json
+
         if self.run.has("implement/result.json") and self.run.load("implement/result.json").get('ok'):
             return self.run.load("implement/result.json")
         name = f"{self.run.run_dir.name}-impl"
@@ -229,27 +395,45 @@ class Evolver:
             self.run.event("implement", "开始实现", parent=parent)
             implementation = self._implement(route, workdir, task, "i1", runtime=self.run.path("implement/codingagent"))
             final = implementation["turns"][-1] if implementation["turns"] else {}
-            result = {"ok": implementation["ok"], "candidate_dir": str(workdir), "branch": f"cand/{name}",
-                      "changed_files": self.kernel.changed_files(workdir), "violations": final.get("violations"),
-                      "checks": final.get("checks"), "turns": [{k: v for k, v in t.items() if k != "final_text"}
-                                                               for t in implementation["turns"]],
-                      "summary": final.get("final_text", "")}
+            result = {
+                "ok": implementation["ok"],
+                "candidate_dir": str(workdir),
+                "branch": f"cand/{name}",
+                "changed_files": self.kernel.changed_files(workdir),
+                "violations": final.get("violations"),
+                "checks": final.get("checks"),
+                "turns": [{k: v for k, v in t.items() if k != "final_text"} for t in implementation["turns"]],
+                "summary": final.get("final_text", ""),
+            }
             atomic_json(self.run.path("implement/code.json"), result)
         commit = self.kernel.commit(workdir, f"MARS implement: {title[:60]}")
         result["commit"] = commit
         if result["ok"]:
             measured = self.kernel.checks(workdir, "measure")
-            result["measure_checks"], result["gates"] = measured, check_gates(self.targets.get("checks") or [], measured)
+            result["measure_checks"], result["gates"] = (
+                measured,
+                check_gates(self.targets.get("checks") or [], measured),
+            )
         self._archive_candidate(name, parent, commit, title, 'IMPL')
         atomic_json(self.run.path("implement/result.json"), result)
-        self.run.event("implement", f"实现{'完成' if result['ok'] else '失败'}", candidate_dir=str(workdir), commit=commit[:10])
+        self.run.event(
+            "implement", f"实现{'完成' if result['ok'] else '失败'}", candidate_dir=str(workdir), commit=commit[:10]
+        )
         return result
 
-    def _archive_candidate(self, name: str, parent: str, commit: str, summary: str, family: str = '', stage: str = 'screen') -> None:
+    def _archive_candidate(
+        self, name: str, parent: str, commit: str, summary: str, family: str = '', stage: str = 'screen'
+    ) -> None:
         from mars.store import Store
-        parent_id = parent.removeprefix('cand/') if parent.startswith('cand/') else 'baseline:' + git(self.kernel.base, 'rev-parse', parent)
-        Store(self.kernel.scope.root).record_candidate(name, parents=[parent_id],
-            commit_hash=commit, summary=summary, family=family, stage=stage)
+
+        parent_id = (
+            parent.removeprefix('cand/')
+            if parent.startswith('cand/')
+            else 'baseline:' + git(self.kernel.base, 'rev-parse', parent)
+        )
+        Store(self.kernel.scope.root).record_candidate(
+            name, parents=[parent_id], commit_hash=commit, summary=summary, family=family, stage=stage
+        )
 
     def _revert_out_of_scope(self, workdir: Path) -> list[str]:
         reverted = []
@@ -269,21 +453,29 @@ class Evolver:
         declared = self.kernel.cfg["diagnostics"].get(spec.get("name", ""))
         if declared is None:
             from mars import tools
+
             if spec.get("name") == "hpo" and self.run.llm.profile("strong")["tier"] == "weak":
                 return {**spec, "error": "弱档不自主发起寻优"}
             try:
-                with tools.Registry(self.kernel.scope.root, contract=self.run.contract, run_dir=self.run.run_dir) as registry:
+                with tools.Registry(
+                    self.kernel.scope.root, contract=self.run.contract, run_dir=self.run.run_dir
+                ) as registry:
                     catalog = {item["name"]: item for item in registry.catalog()}
                     if catalog.get(spec["name"], {}).get("consumes_compute"):
                         result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: self._tool_task(workdir, spec))
                     else:
                         self.ledger.check()
-                        result = attempt(self.run, 'step2.tool.' + spec['name'], lambda: registry.run(spec["name"], spec.get("args", {})))
+                        result = attempt(
+                            self.run,
+                            'step2.tool.' + spec['name'],
+                            lambda: registry.run(spec["name"], spec.get("args", {})),
+                        )
                     return {**spec, "result": result}
             except ResearchStopped:
                 raise
             except (ValueError, RuntimeError, OSError) as error:
                 from mars.llm import ModelStopped
+
                 if isinstance(error, ModelStopped):
                     raise
                 self.ledger.check(include_evaluations=False)
@@ -293,6 +485,7 @@ class Evolver:
         extra = {"output": output} if output else {}
         if spec.get("args"):  # passed like evaluation overrides: a JSON file
             from mars.workspace import digest
+
             args = self.run.path(f"step2/diagnostic-args/{digest(spec['args'])}.json")
             args.write_text(json.dumps(spec["args"], ensure_ascii=False), encoding="utf-8")
             extra["overrides"] = str(args)
@@ -301,6 +494,7 @@ class Evolver:
     def _tool_task(self, workdir: Path, spec: dict) -> Any:
         from mars import jobs
         from mars.project import digest
+
         root = self.kernel.scope.root
         receipt = f"step2/diagnostic-tools/{digest([str(workdir), spec])}.json"
         if not self.run.has(receipt):
@@ -309,8 +503,12 @@ class Evolver:
             if self.run.has(receipt):
                 identity = self.run.load(receipt)["job_id"]
             else:
-                identity = jobs.submit("tool", {"name": spec["name"], "args": spec.get("args", {}),
-                    "research_run": self.run.run_dir.name}, project_root=root, launch=False)
+                identity = jobs.submit(
+                    "tool",
+                    {"name": spec["name"], "args": spec.get("args", {}), "research_run": self.run.run_dir.name},
+                    project_root=root,
+                    launch=False,
+                )
                 self.run.save(receipt, {"job_id": identity})
             state = jobs.status(identity, project_root=root)
             if state["state"] in {"interrupted", "awaiting_approval"} and not state["running"]:
@@ -338,15 +536,29 @@ class Evolver:
 
     def _metric_rows(self, result: dict[str, Any], reference: dict[str, Any]) -> dict[str, Any]:
         from mars_memory.model import require_comparable
-        require_comparable(result, reference)
-        return {name: self._worse(name, result["metrics"][name], reference["metrics"][name])
-                for name in self.metrics["fields"] if isinstance(result["metrics"].get(name), (int, float)) and name in reference["metrics"]}
 
-    def _measure(self, route: dict[str, Any], workdir: Path, tag: str, task: dict[str, Any] | None = None, *, defer_verify: bool = False) -> dict[str, Any]:
+        require_comparable(result, reference)
+        return {
+            name: self._worse(name, result["metrics"][name], reference["metrics"][name])
+            for name in self.metrics["fields"]
+            if isinstance(result["metrics"].get(name), (int, float)) and name in reference["metrics"]
+        }
+
+    def _measure(
+        self,
+        route: dict[str, Any],
+        workdir: Path,
+        tag: str,
+        task: dict[str, Any] | None = None,
+        *,
+        defer_verify: bool = False,
+    ) -> dict[str, Any]:
         task = task or {}
         evidence: dict[str, Any] = {}
         checks = self.kernel.checks(workdir, "measure")
-        gates = check_gates([g for g in contract_gates(self.targets, self.primary) if "check" in g and "acceptable" not in g], checks)
+        gates = check_gates(
+            [g for g in contract_gates(self.targets, self.primary) if "check" in g and "acceptable" not in g], checks
+        )
         evidence["checks"], evidence["check_gates"] = checks, gates
         checkpoint = f"step2/{route['id']}/{tag}/measurement.json"
         self.run.save(checkpoint, evidence)
@@ -361,26 +573,55 @@ class Evolver:
         pq = self.budget.get("prequick")
         if pq:
             from mars.datasets import select
+
             rows = [{'name': name, **row} for name, row in self.kernel.cfg['datasets'].items()]
             datasets = select(rows, pq.get('datasets') or [pq['dataset']])
             preliminary = {}
             for dataset in datasets:
-                pre = self.ledger.evaluate(EvalJob(workdir, dataset, pq['steps'], 2026,
-                    label=self._label(route['id'], tag, 'prequick'), checks=checks))
-                pre_gates = [{**gate, 'value': (pre.get('metrics') or {}).get(gate['metric'])} for gate in pq.get('gates') or []]
+                pre = self.ledger.evaluate(
+                    EvalJob(
+                        workdir,
+                        dataset,
+                        pq['steps'],
+                        2026,
+                        label=self._label(route['id'], tag, 'prequick'),
+                        checks=checks,
+                    )
+                )
+                pre_gates = [
+                    {**gate, 'value': (pre.get('metrics') or {}).get(gate['metric'])} for gate in pq.get('gates') or []
+                ]
                 for gate in pre_gates:
-                    gate['ok'] = numeric(gate['value']) and ('max' not in gate or gate['value'] <= gate['max']) and ('min' not in gate or gate['value'] >= gate['min'])
-                preliminary[dataset] = {**pre, 'gates': pre_gates, 'passed': bool(pre['ok'] and all(g['ok'] for g in pre_gates))}
+                    gate['ok'] = (
+                        numeric(gate['value'])
+                        and ('max' not in gate or gate['value'] <= gate['max'])
+                        and ('min' not in gate or gate['value'] >= gate['min'])
+                    )
+                preliminary[dataset] = {
+                    **pre,
+                    'gates': pre_gates,
+                    'passed': bool(pre['ok'] and all(g['ok'] for g in pre_gates)),
+                }
             first = next(iter(preliminary.values()))
-            evidence['prequick'] = {**first, 'datasets': preliminary, 'passed': all(r['passed'] for r in preliminary.values())}
+            evidence['prequick'] = {
+                **first,
+                'datasets': preliminary,
+                'passed': all(r['passed'] for r in preliminary.values()),
+            }
             self.run.save(checkpoint, evidence)
             if not evidence['prequick']['passed']:
                 evidence['stopped_at'] = 'prequick'
                 return evidence
         s = self.budget["screen"]
         screen_base = self.baseline("screen")
-        results = self.ledger.evaluate_many([EvalJob(workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"), checks=checks)
-                                             for d in self.stage_datasets["screen"]])
+        results = self.ledger.evaluate_many(
+            [
+                EvalJob(
+                    workdir, d, s["steps"], s["seeds"][0], label=self._label(route["id"], tag, "screen"), checks=checks
+                )
+                for d in self.stage_datasets["screen"]
+            ]
+        )
         screen, passed = {}, True
         for r in results:
             b = screen_base[r["dataset"]]
@@ -390,27 +631,48 @@ class Evolver:
                 continue
             worse = self._metric_rows(r, b)
             ok = worse[self.primary] <= b["margin"]
-            screen[r["dataset"]] = {"condition_fingerprint": r["condition_fingerprint"], "metrics": r["metrics"], "baseline_metrics": b["metrics"], "worse_by": worse,
-                                    "primary": self.primary, "margin": b["margin"], "passed": ok,
-                                    "curve_tail": r.get("curve", [])[-5:], "info": r.get("info"), "run_dir": r["run_dir"], "plots": r.get("plots", [])}
+            screen[r["dataset"]] = {
+                "condition_fingerprint": r["condition_fingerprint"],
+                "metrics": r["metrics"],
+                "baseline_metrics": b["metrics"],
+                "worse_by": worse,
+                "primary": self.primary,
+                "margin": b["margin"],
+                "passed": ok,
+                "curve_tail": r.get("curve", [])[-5:],
+                "info": r.get("info"),
+                "run_dir": r["run_dir"],
+                "plots": r.get("plots", []),
+            }
             passed &= ok
         evidence["screen"], evidence["screen_passed"] = screen, passed
         self.run.save(checkpoint, evidence)
         first = next((x for x in screen.values() if x.get("run_dir")), None)
-        auto = [{"name": name, "question": spec.get("description", "")} for name, spec in self.kernel.cfg["diagnostics"].items() if spec.get("auto")]
+        auto = [
+            {"name": name, "question": spec.get("description", "")}
+            for name, spec in self.kernel.cfg["diagnostics"].items()
+            if spec.get("auto")
+        ]
         if first and auto:
             evidence["auto_diagnostics"] = []
             for spec in auto:
                 evidence["auto_diagnostics"].append(self._diagnose(workdir, spec, first["run_dir"]))
                 self.run.save(checkpoint, evidence)
         # The screen is a short-budget proxy whose ranking can flip at full budget, so near-misses also get the full verify.
-        near = bool(screen) and all("worse_by" in x and x["worse_by"][self.primary] <= self._verify_window(x) for x in screen.values())
+        near = bool(screen) and all(
+            "worse_by" in x and x["worse_by"][self.primary] <= self._verify_window(x) for x in screen.values()
+        )
         if (passed or near) and gates["all"]:
             evidence["needs_verify"] = True
             if not defer_verify:
                 evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), checks)
-        evidence["plots"] = optional(self.run, f'step2.plots.{route["id"]}.{tag}',
-            lambda: self._keep_plots(route["id"], tag, evidence), lambda: {}, '图片归档未完成，保留实测结果继续')
+        evidence["plots"] = optional(
+            self.run,
+            f'step2.plots.{route["id"]}.{tag}',
+            lambda: self._keep_plots(route["id"], tag, evidence),
+            lambda: {},
+            '图片归档未完成，保留实测结果继续',
+        )
         return evidence
 
     def _verify_window(self, screen: dict) -> float:
@@ -424,7 +686,13 @@ class Evolver:
             else:
                 for name in ("min", "max"):
                     if name in gate:
-                        bounds.append(self._worse(self.primary, gate.get("acceptable", gate[name]), screen["baseline_metrics"][self.primary]))
+                        bounds.append(
+                            self._worse(
+                                self.primary,
+                                gate.get("acceptable", gate[name]),
+                                screen["baseline_metrics"][self.primary],
+                            )
+                        )
         return max(bounds)
 
     def _verify(self, workdir: Path, label: dict[str, Any] | None = None, checks: dict | None = None) -> dict[str, Any]:
@@ -432,41 +700,84 @@ class Evolver:
         checks = self.kernel.checks(workdir, "measure") if checks is None else checks
         v = self.budget["verify"]
         base = self.baseline("verify")
-        results = self.ledger.evaluate_many([EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks) for d in self.stage_datasets["verify"]])
+        results = self.ledger.evaluate_many(
+            [
+                EvalJob(workdir, d, v["steps"], v["seed"], label=label, checks=checks)
+                for d in self.stage_datasets["verify"]
+            ]
+        )
         report = {r["dataset"]: r for r in results}
         assessment = assess(self.targets, self.metrics, report, checks or {}, base)
         for d, item in report.items():
             if item["ok"]:
-                item.update(baseline_metrics=base[d]["metrics"], worse_by=self._metric_rows(item, base[d]),
-                            gates={g["metric"]: g["expected"] for g in assessment["gates"] if "metric" in g},
-                            passed=assessment["level"] == "expected")
+                item.update(
+                    baseline_metrics=base[d]["metrics"],
+                    worse_by=self._metric_rows(item, base[d]),
+                    gates={g["metric"]: g["expected"] for g in assessment["gates"] if "metric" in g},
+                    passed=assessment["level"] == "expected",
+                )
         return {**report, "passed": all(r["ok"] for r in results) and assessment["level"] == "expected"}
 
     def _confirm(self, workdir: Path, route: dict, record: dict) -> dict:
         config = self.budget["verify"]
         seed = int(config["seed"])
         seeds = [seed, seed + 1, seed + 2]
-        base_results = self.ledger.evaluate_many([EvalJob(self.kernel.base, d, config["steps"], s, baseline=True,
-                    label=self._label("baseline", None, "confirm")) for d in self.stage_datasets["verify"] for s in seeds])
-        results = self.ledger.evaluate_many([EvalJob(workdir, d, config["steps"], s,
-                    label=self._label(route["id"], f"i{record['iteration']}", "confirm"), checks=record["evidence"].get("checks"))
-                    for d in self.stage_datasets["verify"] for s in seeds])
+        base_results = self.ledger.evaluate_many(
+            [
+                EvalJob(
+                    self.kernel.base,
+                    d,
+                    config["steps"],
+                    s,
+                    baseline=True,
+                    label=self._label("baseline", None, "confirm"),
+                )
+                for d in self.stage_datasets["verify"]
+                for s in seeds
+            ]
+        )
+        results = self.ledger.evaluate_many(
+            [
+                EvalJob(
+                    workdir,
+                    d,
+                    config["steps"],
+                    s,
+                    label=self._label(route["id"], f"i{record['iteration']}", "confirm"),
+                    checks=record["evidence"].get("checks"),
+                )
+                for d in self.stage_datasets["verify"]
+                for s in seeds
+            ]
+        )
 
         def median(items):
             from mars_memory.capture import median_results
+
             return median_results(items, self.stage_datasets["verify"], self.metrics["fields"])
 
         if not all(r["ok"] for r in [*base_results, *results]):
             return {"passed": False, "seeds": seeds, "results": results, "baseline": base_results}
-        assessment = assess(self.targets, self.metrics, median(results), record["evidence"].get("checks", {}), median(base_results))
-        return {"passed": assessment["level"] == "expected", "seeds": seeds, "results": results,
-                "median": median(results), "baseline": median(base_results), "assessment": assessment}
+        assessment = assess(
+            self.targets, self.metrics, median(results), record["evidence"].get("checks", {}), median(base_results)
+        )
+        return {
+            "passed": assessment["level"] == "expected",
+            "seeds": seeds,
+            "results": results,
+            "median": median(results),
+            "baseline": median(base_results),
+            "assessment": assessment,
+        }
 
     def _keep_plots(self, route_id: str, tag: str, evidence: dict[str, Any]) -> dict[str, str]:
         kept = {}
         for stage in ("screen", "verify"):
             cache = f'step2/baseline_{stage}.json'
-            for baseline, rows in ((False, evidence.get(stage) or {}), (True, self.run.load(cache) if self.run.has(cache) else {})):
+            for baseline, rows in (
+                (False, evidence.get(stage) or {}),
+                (True, self.run.load(cache) if self.run.has(cache) else {}),
+            ):
                 for dataset, item in rows.items():
                     for name in item.get('plots', []) if isinstance(item, dict) else []:
                         source = Path(item['run_dir']) / name
@@ -489,40 +800,89 @@ class Evolver:
         return int(limits.get("max_rounds", limits.get("max_iterations_per_route", 1000000))) - completed
 
     def new_route(self, package: dict[str, Any]) -> dict[str, Any]:
-        return {"id": package["id"], "proposal": package["proposal"], "score": package.get("score"), "iteration": 0,
-                "parent": "mars/base", "best": None, "history": [], "status": "active", "refuted_streak": 0}
+        return {
+            "id": package["id"],
+            "proposal": package["proposal"],
+            "score": package.get("score"),
+            "iteration": 0,
+            "parent": "mars/base",
+            "best": None,
+            "history": [],
+            "status": "active",
+            "refuted_streak": 0,
+        }
 
     def _pending_notes(self, route: dict) -> dict:
         directory = self.run.path(f"step2/{route['id']}/notes.jsonl").parent
         notes_file, seen_file = directory / "notes.jsonl", directory / "notes.seen"
-        route_notes = [json.loads(line) for line in notes_file.read_text(encoding="utf-8").splitlines()] if notes_file.exists() else []
+        route_notes = (
+            [json.loads(line) for line in notes_file.read_text(encoding="utf-8").splitlines()]
+            if notes_file.exists()
+            else []
+        )
         seen = int(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else 0
         through = read(self.run.run_dir).get("notes_seen", {}).get(route["id"], 0)
         current = [n for n in notes(self.run.run_dir, route["id"]) if n["created"] > through]
-        return {"pending": [*route_notes[seen:], *current], "through": max((n["created"] for n in current), default=through),
-                "route_note_count": len(route_notes)}
+        return {
+            "pending": [*route_notes[seen:], *current],
+            "through": max((n["created"] for n in current), default=through),
+            "route_note_count": len(route_notes),
+        }
 
     def _task(self, route: dict) -> dict:
         if route.get("merge"):
             pair = route["merge"]
-            return {"summary": "Merge " + " + ".join(c["id"] for c in pair), "kind": "merge",
-                    "operator_notes": notes(self.run.run_dir, route["id"]),
-                    "implementation_spec": "在当前父版本上重做另一个候选的改动。保持全部约束。\n" + json.dumps([
-                        {"id": c["id"], "card": c["card"], "diff": git(self.kernel.base, "diff", c["details"]["parent_commit"], c["commit_hash"])}
-                        for c in pair], ensure_ascii=False)}
+            return {
+                "summary": "Merge " + " + ".join(c["id"] for c in pair),
+                "kind": "merge",
+                "operator_notes": notes(self.run.run_dir, route["id"]),
+                "implementation_spec": "在当前父版本上重做另一个候选的改动。保持全部约束。\n"
+                + json.dumps(
+                    [
+                        {
+                            "id": c["id"],
+                            "card": c["card"],
+                            "diff": git(self.kernel.base, "diff", c["details"]["parent_commit"], c["commit_hash"]),
+                        }
+                        for c in pair
+                    ],
+                    ensure_ascii=False,
+                ),
+            }
         p = route["proposal"]
         if not route["history"] and route.get("selected_parent", {}).get("id", "baseline:").startswith("baseline:"):
-            return {"summary": p["one_sentence"], "implementation_spec": p["implementation_spec"],
-                    "operator_notes": notes(self.run.run_dir, route["id"]),
-                    "training_overrides": p.get("training_overrides", {}), "diagnostics": p.get("diagnostics", []), "kind": "initial"}
+            return {
+                "summary": p["one_sentence"],
+                "implementation_spec": p["implementation_spec"],
+                "operator_notes": notes(self.run.run_dir, route["id"]),
+                "training_overrides": p.get("training_overrides", {}),
+                "diagnostics": p.get("diagnostics", []),
+                "kind": "initial",
+            }
         last = route["history"][-1] if route["history"] else {}
         fresh_notes = self._pending_notes(route)["pending"]
-        if not fresh_notes and last.get("branch") == "cand/" + route.get("selected_parent", {}).get("id", "") and last.get("decision", {}).get("next_change"):
+        if (
+            not fresh_notes
+            and last.get("branch") == "cand/" + route.get("selected_parent", {}).get("id", "")
+            and last.get("decision", {}).get("next_change")
+        ):
             return {**last["decision"]["next_change"], "kind": "evolve"}
-        prompt = "根据上下文中的父版本记录卡、家族历史和当前方案提出一项改动。不得改评测、数据、硬约束或追加预算。\n" + json.dumps(p, ensure_ascii=False)
-        change = structured(self.run, "strong", [{"role": "user", "content": prompt}], NextChange, tag="step2.change",
-                            family=route["id"], parent=route.get("parent", ""), iteration=route["iteration"] + 1,
-                            query=p.get("mechanism_hypothesis", ""), draft=True)
+        prompt = (
+            "根据上下文中的父版本记录卡、家族历史和当前方案提出一项改动。不得改评测、数据、硬约束或追加预算。\n"
+            + json.dumps(p, ensure_ascii=False)
+        )
+        change = structured(
+            self.run,
+            "strong",
+            [{"role": "user", "content": prompt}],
+            NextChange,
+            tag="step2.change",
+            family=route["id"],
+            parent=route.get("parent", ""),
+            iteration=route["iteration"] + 1,
+            query=p.get("mechanism_hypothesis", ""),
+            draft=True,
+        )
         return {**change.model_dump(), "kind": "evolve"}
 
     def step(self, route: dict[str, Any], *, defer_verify: bool = False) -> dict[str, Any]:
@@ -541,7 +901,9 @@ class Evolver:
             if self.run.has(selection):
                 route.update(self.run.load(selection))
             else:
-                self.run.save(selection, {key: route[key] for key in ('parent', 'selected_parent', 'merge') if key in route})
+                self.run.save(
+                    selection, {key: route[key] for key in ('parent', 'selected_parent', 'merge') if key in route}
+                )
             base_commit = git(self.kernel.base, "rev-parse", route["parent"])
             done = f"step2/{route['id']}/{tag}/implementation.json"
             saved = self.run.load(done) if self.run.has(done) else None
@@ -551,21 +913,51 @@ class Evolver:
             else:
                 self.ledger.check()
                 workdir = self.kernel.create_candidate(name, route["parent"])
-                self.run.event("step2", f"{route['id']} 第 {k} 轮开始实现", route=route["id"], iteration=k, parent=route["parent"], status="implementing")
+                self.run.event(
+                    "step2",
+                    f"{route['id']} 第 {k} 轮开始实现",
+                    route=route["id"],
+                    iteration=k,
+                    parent=route["parent"],
+                    status="implementing",
+                )
                 implementation = self._implement(route, workdir, task, tag)
                 commit = self.kernel.commit(workdir, f"MARS {route['id']} {tag}: {task.get('summary', '')[:60]}")
                 self.run.save(done, {"commit": commit, "implementation": implementation})
             self._archive_candidate(name, route["parent"], commit, task.get("summary", ""), route["id"])
             try:
-                evidence = self._measure(route, workdir, tag, task, defer_verify=defer_verify) if implementation["ok"] else {"stopped_at": "implementation"}
+                evidence = (
+                    self._measure(route, workdir, tag, task, defer_verify=defer_verify)
+                    if implementation["ok"]
+                    else {"stopped_at": "implementation"}
+                )
             except ResearchStopped as error:
                 partial = f"step2/{route['id']}/{tag}/measurement.json"
-                evidence = {**(self.run.load(partial) if self.run.has(partial) else {}), "stopped_at": "budget", "stop_reason": str(error)}
-            parents = [c["id"] for c in route.get("merge", [])] or [route.get("selected_parent", {}).get("id") or
-                (route["parent"].removeprefix("cand/") if route["parent"].startswith("cand/") else "baseline:" + base_commit)]
-            record = {"iteration": k, "task": task, "branch": f"cand/{name}", "commit": commit,
-                      "parents": parents, "parent_branch": route["parent"], "base_commit": base_commit,
-                      "diff_files": self.kernel.changed_files(workdir), "implementation": implementation, "evidence": evidence}
+                evidence = {
+                    **(self.run.load(partial) if self.run.has(partial) else {}),
+                    "stopped_at": "budget",
+                    "stop_reason": str(error),
+                }
+            parents = [c["id"] for c in route.get("merge", [])] or [
+                route.get("selected_parent", {}).get("id")
+                or (
+                    route["parent"].removeprefix("cand/")
+                    if route["parent"].startswith("cand/")
+                    else "baseline:" + base_commit
+                )
+            ]
+            record = {
+                "iteration": k,
+                "task": task,
+                "branch": f"cand/{name}",
+                "commit": commit,
+                "parents": parents,
+                "parent_branch": route["parent"],
+                "base_commit": base_commit,
+                "diff_files": self.kernel.changed_files(workdir),
+                "implementation": implementation,
+                "evidence": evidence,
+            }
             self.run.save(record_path, record)
         route["history"].append(record)
         route["iteration"] = k
@@ -582,24 +974,48 @@ class Evolver:
         evidence, workdir = record["evidence"], self.kernel.candidates / record["branch"].removeprefix("cand/")
         try:
             if evidence.get("needs_verify") and "verify" not in evidence:
-                evidence["verify"] = self._verify(workdir, self._label(route["id"], tag, "verify"), evidence.get("checks"))
+                evidence["verify"] = self._verify(
+                    workdir, self._label(route["id"], tag, "verify"), evidence.get("checks")
+                )
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if evidence.get("verify", {}).get("passed") and "confirm" not in evidence:
                 evidence["confirm"] = self._confirm(workdir, route, record)
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if "decision" not in record:
                 self.ledger.check()
-                record["decision"] = optional(self.run, f'step2.decide.{route["id"]}', lambda: self._decide(route, record),
-                    lambda: {'verdict': 'stop', 'failed': True, 'rationale': '判断未完成，保留已有实测与父版本',
-                             'card': '判断未完成，保留已有实测与父版本'}, '此候选的模型判断未完成，保留实测结果继续研究')
+                record["decision"] = optional(
+                    self.run,
+                    f'step2.decide.{route["id"]}',
+                    lambda: self._decide(route, record),
+                    lambda: {
+                        'verdict': 'stop',
+                        'failed': True,
+                        'rationale': '判断未完成，保留已有实测与父版本',
+                        'card': '判断未完成，保留已有实测与父版本',
+                    },
+                    '此候选的模型判断未完成，保留实测结果继续研究',
+                )
         except ResearchStopped as error:
             evidence["stop_reason"] = str(error)
         if "decision" not in record:
-            record["decision"] = {"verdict": "stop", "card": json.dumps({"change": record["task"].get("summary"),
-                                    "metrics": {d: x.get("metrics") for d, x in evidence.get("screen", {}).items()},
-                                    "reason": evidence.get("stop_reason")}, ensure_ascii=False)[:300]}
-        evidence["plots"] = optional(self.run, f'step2.plots.{route["id"]}.{tag}',
-            lambda: self._keep_plots(route["id"], tag, evidence), lambda: {}, '图片归档未完成，保留实测结果继续')
+            record["decision"] = {
+                "verdict": "stop",
+                "card": json.dumps(
+                    {
+                        "change": record["task"].get("summary"),
+                        "metrics": {d: x.get("metrics") for d, x in evidence.get("screen", {}).items()},
+                        "reason": evidence.get("stop_reason"),
+                    },
+                    ensure_ascii=False,
+                )[:300],
+            }
+        evidence["plots"] = optional(
+            self.run,
+            f'step2.plots.{route["id"]}.{tag}',
+            lambda: self._keep_plots(route["id"], tag, evidence),
+            lambda: {},
+            '图片归档未完成，保留实测结果继续',
+        )
         record["finalized"] = True
         self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
         self.archive_record(route, record)
@@ -607,11 +1023,19 @@ class Evolver:
         if not was_disabled and route["status"] == "refuted":
             self.run.distill("family_disabled", family=route["id"])
         from mars import api
+
         for snapshot in (api.iteration_diff, api.codingagent_summary):
             with suppress(Exception):
                 snapshot(self.run.run_dir.name, route["id"], record["iteration"], project_root=self.kernel.scope.root)
-        self.run.event("step2", f"{route['id']} 第 {record['iteration']} 轮完成", route=route["id"], iteration=record["iteration"],
-                       status=route["status"], decision=record["decision"].get("verdict"), verify=evidence.get("verify", {}).get("passed"))
+        self.run.event(
+            "step2",
+            f"{route['id']} 第 {record['iteration']} 轮完成",
+            route=route["id"],
+            iteration=record["iteration"],
+            status=route["status"],
+            decision=record["decision"].get("verdict"),
+            verify=evidence.get("verify", {}).get("passed"),
+        )
 
     def archive_record(self, route: dict, record: dict) -> None:
         e = record["evidence"]
@@ -627,19 +1051,41 @@ class Evolver:
         if not e.get("screen") or not record["implementation"]["ok"]:
             assessment = {**assessment, "feasible": False, "vector": []}
         if assessment.get("level") == "expected" and not e.get("confirm", {}).get("passed"):
-            assessment = {**assessment, "level": "acceptable" if any("acceptable" in g for g in contract_gates(self.targets, self.primary)) else "not_reached"}
+            assessment = {
+                **assessment,
+                "level": "acceptable"
+                if any("acceptable" in g for g in contract_gates(self.targets, self.primary))
+                else "not_reached",
+            }
         record["result_level"] = assessment["level"]
         screen = e.get("verify") or e.get("screen", {})
-        improvements = [-x["worse_by"][self.primary] for x in screen.values() if isinstance(x, dict) and numeric(x.get("worse_by", {}).get(self.primary))]
+        improvements = [
+            -x["worse_by"][self.primary]
+            for x in screen.values()
+            if isinstance(x, dict) and numeric(x.get("worse_by", {}).get(self.primary))
+        ]
         from mars_memory.integration import candidate_metadata
-        self.archive.store.record_candidate(record["branch"].removeprefix("cand/"), parents=record.get("parents", []), family=route["id"],
-            summary=record["task"].get("summary", ""), commit_hash=record["commit"], stage=stage,
-            card=record.get("decision", {}).get("card", ""), details={"run": self.run.run_dir.name, **assessment,
-                "iteration": record["iteration"], "decision": record.get("decision", {}).get("verdict"),
+
+        self.archive.store.record_candidate(
+            record["branch"].removeprefix("cand/"),
+            parents=record.get("parents", []),
+            family=route["id"],
+            summary=record["task"].get("summary", ""),
+            commit_hash=record["commit"],
+            stage=stage,
+            card=record.get("decision", {}).get("card", ""),
+            details={
+                "run": self.run.run_dir.name,
+                **assessment,
+                "iteration": record["iteration"],
+                "decision": record.get("decision", {}).get("verdict"),
                 "stopped_at": e.get("stopped_at"),
-                "primary_improvement": statistics.mean(improvements) if improvements else None, "parent_commit": record["base_commit"],
+                "primary_improvement": statistics.mean(improvements) if improvements else None,
+                "parent_commit": record["base_commit"],
                 "record": f"step2/{route['id']}/i{record['iteration']}/record.json",
-                "memory": candidate_metadata(self, route, record)})
+                "memory": candidate_metadata(self, route, record),
+            },
+        )
         self.run.save(f"step2/{route['id']}/i{record['iteration']}/record.json", record)
 
     def _decide(self, route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
@@ -648,76 +1094,168 @@ class Evolver:
         remaining = self._remaining(record["iteration"])
         cfg = self.kernel.cfg
         from mars.tools import catalog
-        diagnostics = {item["name"]: {key: item[key] for key in ("description", "parameters", "consumes_compute")}
-                       for item in catalog(project_root=self.kernel.scope.root)}
-        diagnostics.update({name: {"description": spec.get("description", "")} for name, spec in cfg["diagnostics"].items()})
-        prompt = render("decide", proposal=route["proposal"], targets=self.targets,
-                        constraints=self.run.contract.get("constraints", []), metrics=self.metrics,
-                        diagnostics=diagnostics,
-                        domain=cfg["prompts"].get("domain") or "（项目未提供领域说明）",
-                        domain_decide=cfg["prompts"].get("decide") or "（项目未提供证据说明）",
-                        record={k: v for k, v in record.items() if k != "implementation"},
-                        implementation=[{k: v for k, v in t.items() if k != "final_text"} for t in record["implementation"]["turns"]],
-                        remaining=remaining)
+
+        diagnostics = {
+            item["name"]: {key: item[key] for key in ("description", "parameters", "consumes_compute")}
+            for item in catalog(project_root=self.kernel.scope.root)
+        }
+        diagnostics.update(
+            {name: {"description": spec.get("description", "")} for name, spec in cfg["diagnostics"].items()}
+        )
+        prompt = render(
+            "decide",
+            proposal=route["proposal"],
+            targets=self.targets,
+            constraints=self.run.contract.get("constraints", []),
+            metrics=self.metrics,
+            diagnostics=diagnostics,
+            domain=cfg["prompts"].get("domain") or "（项目未提供领域说明）",
+            domain_decide=cfg["prompts"].get("decide") or "（项目未提供证据说明）",
+            record={k: v for k, v in record.items() if k != "implementation"},
+            implementation=[
+                {k: v for k, v in t.items() if k != "final_text"} for t in record["implementation"]["turns"]
+            ],
+            remaining=remaining,
+        )
         messages = [{"role": "user", "content": prompt}]
         weak = "strong" in self.run.llm.roles and self.run.llm.profile("strong")["tier"] == "weak"
         for attempt in range(3):
             if weak:
                 decision = self._weak_decision(messages, route, record, remaining=remaining > 0)
             else:
-                decision = structured(self.run, "strong", messages, Decision, tag="step2.decide", iteration=record["iteration"],
-                                      family=route["id"], parent=record.get("parents", []),
-                                      query=route["proposal"].get("mechanism_hypothesis", "")).model_dump()
+                decision = structured(
+                    self.run,
+                    "strong",
+                    messages,
+                    Decision,
+                    tag="step2.decide",
+                    iteration=record["iteration"],
+                    family=route["id"],
+                    parent=record.get("parents", []),
+                    query=route["proposal"].get("mechanism_hypothesis", ""),
+                ).model_dump()
             # Families remain available through three refutations and must retain a testable next change.
-            first_refutation = (decision.get("verdict") == "refuted" and not decision.get("next_change")
-                                and route["refuted_streak"] < 3 and remaining > 0)
+            first_refutation = (
+                decision.get("verdict") == "refuted"
+                and not decision.get("next_change")
+                and route["refuted_streak"] < 3
+                and remaining > 0
+            )
             if not first_refutation or attempt == 2:
                 from mars.control import suggest
+
                 if not decision.get("card", "").strip():
                     measured = record["evidence"].get("verify") or record["evidence"].get("screen", {})
-                    numbers = {d: item.get("metrics") for d, item in measured.items() if isinstance(item, dict) and "metrics" in item}
+                    numbers = {
+                        d: item.get("metrics")
+                        for d, item in measured.items()
+                        if isinstance(item, dict) and "metrics" in item
+                    }
                     change = str(record.get("task", {}).get("summary") or "")[:60]
                     assessment = decision.get("mechanism_assessment", "")[:70]
                     next_step = (decision.get("next_change") or {}).get("summary", decision.get("verdict", ""))[:40]
-                    decision["card"] = f"改动 {change}。实测 {json.dumps(numbers, ensure_ascii=False)[:100]}。判断 {assessment}。建议 {next_step}"[:300]
+                    decision["card"] = (
+                        f"改动 {change}。实测 {json.dumps(numbers, ensure_ascii=False)[:100]}。判断 {assessment}。建议 {next_step}"[
+                            :300
+                        ]
+                    )
                 for suggestion in decision.get("suggestions", []):
                     suggest(self.run.run_dir, suggestion["kind"], suggestion["text"])
                 for answer, note in zip(decision.get("operator_notes") or [], pending_notes):
                     answer["note"] = note["text"]  # verbatim, so callers can match replies to notes
-                self.run.path(f"step2/{route['id']}/notes.seen").write_text(str(context["route_note_count"]), encoding="utf-8")
+                self.run.path(f"step2/{route['id']}/notes.seen").write_text(
+                    str(context["route_note_count"]), encoding="utf-8"
+                )
                 from mars.control import edit
+
                 with edit(self.run.run_dir) as controls:
                     controls.setdefault("notes_seen", {})[route["id"]] = context["through"]
                 return decision
-            correction = ("该家族连续四次否定才停用，两次否定后权重减半。请保留 refuted 判断，并给出一个最能确认或推翻"
-                          "核心机制的判别性改动（next_change），写清哪种实测结果会最终否定它。")
-            messages = messages[:1] + [{"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)},
-                                       {"role": "user", "content": correction + "请重新给出完整决策。"}]
+            correction = (
+                "该家族连续四次否定才停用，两次否定后权重减半。请保留 refuted 判断，并给出一个最能确认或推翻"
+                "核心机制的判别性改动（next_change），写清哪种实测结果会最终否定它。"
+            )
+            messages = messages[:1] + [
+                {"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)},
+                {"role": "user", "content": correction + "请重新给出完整决策。"},
+            ]
         raise AssertionError("unreachable")
 
-    def _weak_decision(self, messages: list[dict[str, str]], route: dict[str, Any], record: dict[str, Any], *, remaining: bool | None = None) -> dict[str, Any]:
+    def _weak_decision(
+        self,
+        messages: list[dict[str, str]],
+        route: dict[str, Any],
+        record: dict[str, Any],
+        *,
+        remaining: bool | None = None,
+    ) -> dict[str, Any]:
         remaining = self._remaining(record["iteration"]) > 0 if remaining is None else remaining
         options = {"refuted": "机制被实测否定", "stop": "结束本路线"}
         if remaining:
             options["continue"] = "提出一项判别性改动"
         if record["evidence"].get("screen_passed"):
             options["promote"] = "建议完整复验"
-        choice_schema = create_model("DecisionChoice", __config__=ConfigDict(extra="forbid"),
-                                     option=(Literal[tuple(options)], ...), reason=(str, ...),
-                                     operator_notes=(list[dict[str, Any]], []), card=(str, Field(default="", max_length=300)),
-                                     suggestions=(list[Suggestion], []))
-        selection = structured(self.run, "strong", [*messages, {"role": "user", "content":
-            "从程序提供的选项中选择一个并写理由。不得自主发起寻优。\n" + json.dumps(options, ensure_ascii=False)}],
-            choice_schema, tag="step2.decide.choice", iteration=record["iteration"], family=route.get("id", ""), parent=route.get("parent", ""))
+        choice_schema = create_model(
+            "DecisionChoice",
+            __config__=ConfigDict(extra="forbid"),
+            option=(Literal[tuple(options)], ...),
+            reason=(str, ...),
+            operator_notes=(list[dict[str, Any]], []),
+            card=(str, Field(default="", max_length=300)),
+            suggestions=(list[Suggestion], []),
+        )
+        selection = structured(
+            self.run,
+            "strong",
+            [
+                *messages,
+                {
+                    "role": "user",
+                    "content": "从程序提供的选项中选择一个并写理由。不得自主发起寻优。\n"
+                    + json.dumps(options, ensure_ascii=False),
+                },
+            ],
+            choice_schema,
+            tag="step2.decide.choice",
+            iteration=record["iteration"],
+            family=route.get("id", ""),
+            parent=route.get("parent", ""),
+        )
         change = None
-        if remaining and (selection.option in ("continue", "promote") or
-                          (selection.option == "refuted" and route["refuted_streak"] < 3)):
-            change = structured(self.run, "strong", [*messages, {"role": "user", "content":
-                f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性代码改动，禁止自主发起寻优。"}],
-                NextChange, tag="step2.decide.change", iteration=record["iteration"], family=route.get("id", ""), parent=route.get("parent", ""), draft=True, query=selection.reason)
-        return Decision(verdict=selection.option, mechanism_assessment=selection.reason, rationale=selection.reason,
-                        evidence_for=[], evidence_against=[], alternative_explanations=[], next_change=change,
-                        operator_notes=selection.operator_notes, card=selection.card, suggestions=selection.suggestions).model_dump()
+        if remaining and (
+            selection.option in ("continue", "promote")
+            or (selection.option == "refuted" and route["refuted_streak"] < 3)
+        ):
+            change = structured(
+                self.run,
+                "strong",
+                [
+                    *messages,
+                    {
+                        "role": "user",
+                        "content": f"已选择 {selection.option}，理由 {selection.reason}。给出一项判别性代码改动，禁止自主发起寻优。",
+                    },
+                ],
+                NextChange,
+                tag="step2.decide.change",
+                iteration=record["iteration"],
+                family=route.get("id", ""),
+                parent=route.get("parent", ""),
+                draft=True,
+                query=selection.reason,
+            )
+        return Decision(
+            verdict=selection.option,
+            mechanism_assessment=selection.reason,
+            rationale=selection.reason,
+            evidence_for=[],
+            evidence_against=[],
+            alternative_explanations=[],
+            next_change=change,
+            operator_notes=selection.operator_notes,
+            card=selection.card,
+            suggestions=selection.suggestions,
+        ).model_dump()
 
     def _update_route(self, route: dict[str, Any], record: dict[str, Any]) -> None:
         if record["evidence"].get("confirm", {}).get("passed"):
@@ -733,12 +1271,16 @@ class Evolver:
 
     def margins(self) -> list[float]:
         baseline = self.baseline("screen")
-        objectives = [g for g in contract_gates(self.targets, self.primary) if "acceptable" in g] or [{"metric": self.primary}]
+        objectives = [g for g in contract_gates(self.targets, self.primary) if "acceptable" in g] or [
+            {"metric": self.primary}
+        ]
+
         def margin(gate, row):
             value = row.get('metric_margins', {}).get(gate.get('metric'), 0)
             if gate.get('relative'):
                 value /= max(abs(row['metrics'].get(gate['metric'], 0)), 1e-12)
             return value
+
         return [max((margin(gate, row) for row in baseline.values()), default=0) for gate in objectives]
 
     def round(self, routes: list[dict[str, Any]], number: int = 1) -> list[dict[str, Any]]:
@@ -753,9 +1295,22 @@ class Evolver:
             if self.run.has(target):
                 proposal = self.run.load(target)
             else:
-                proposal = optional(self.run, f'step2.user_proposal.{identity}', lambda: structured(self.run, "strong", [{"role": "user", "content":
-                    "将用户方案结构化，保持研究约定。\n" + request["text"]}], Proposal, tag="step2.user_proposal",
-                    family=identity, query=request["text"], draft=True).model_dump(), lambda: None, '补充方案未完成，保留现有家族继续研究')
+                proposal = optional(
+                    self.run,
+                    f'step2.user_proposal.{identity}',
+                    lambda: structured(
+                        self.run,
+                        "strong",
+                        [{"role": "user", "content": "将用户方案结构化，保持研究约定。\n" + request["text"]}],
+                        Proposal,
+                        tag="step2.user_proposal",
+                        family=identity,
+                        query=request["text"],
+                        draft=True,
+                    ).model_dump(),
+                    lambda: None,
+                    '补充方案未完成，保留现有家族继续研究',
+                )
                 self.run.save(target, proposal)
             if proposal is None:
                 continue
@@ -779,8 +1334,16 @@ class Evolver:
             candidates = self.archive.candidates()
             baseline_id = "baseline:" + git(self.kernel.base, "rev-parse", "mars/base")
             base_metrics = self.baseline("screen")
-            base_assessment = assess(self.targets, self.metrics, base_metrics, self.kernel.checks(self.kernel.base, "measure"), base_metrics)
-            baseline = {"id": baseline_id, "family": "", "card": "baseline", "commit_hash": "mars/base", "details": {**base_assessment, "feasible": True}}
+            base_assessment = assess(
+                self.targets, self.metrics, base_metrics, self.kernel.checks(self.kernel.base, "measure"), base_metrics
+            )
+            baseline = {
+                "id": baseline_id,
+                "family": "",
+                "card": "baseline",
+                "commit_hash": "mars/base",
+                "details": {**base_assessment, "feasible": True},
+            }
             count = int(self.budget["routes"])
             parents = select(candidates, baseline, active, count, random.Random(f"{self.run.run_dir.name}:{number}"))
             pair = merge_pair([{**baseline, "details": base_assessment}, *candidates], self.margins())
@@ -789,12 +1352,28 @@ class Evolver:
             forced = [c for c in forced if c["request"] not in consumed]
             if forced:
                 chosen = next(c for c in candidates if c["id"] == forced[0]["candidate"])
-                parents = [chosen, *select([c for c in candidates if c["id"] != chosen["id"]], baseline, active,
-                                           count - 1, random.Random(f"{self.run.run_dir.name}:{number}:forced"))]
+                parents = [
+                    chosen,
+                    *select(
+                        [c for c in candidates if c["id"] != chosen["id"]],
+                        baseline,
+                        active,
+                        count - 1,
+                        random.Random(f"{self.run.run_dir.name}:{number}:forced"),
+                    ),
+                ]
             elif pair:
                 merge_ids = {c["id"] for c in pair}
-                parents = [pair[0], *select([c for c in candidates if c["id"] not in merge_ids], baseline,
-                                            active, count - 1, random.Random(f"{self.run.run_dir.name}:{number}:merge"))]
+                parents = [
+                    pair[0],
+                    *select(
+                        [c for c in candidates if c["id"] not in merge_ids],
+                        baseline,
+                        active,
+                        count - 1,
+                        random.Random(f"{self.run.run_dir.name}:{number}:merge"),
+                    ),
+                ]
             schedule = []
             counts = Counter(c["family"] for c in candidates)
             family_rng = random.Random(f"{self.run.run_dir.name}:{number}:family")
@@ -806,10 +1385,13 @@ class Evolver:
                     weights = [(0.5 if f["refuted_streak"] >= 2 else 1) / (1 + counts[f["id"]]) for f in choices]
                     family = family_rng.choices(choices, weights=weights, k=1)[0]
                 counts[family["id"]] += 1
-                schedule.append({"family": family["id"], "parent": parent, "merge": pair if i == 0 and pair and not forced else []})
+                schedule.append(
+                    {"family": family["id"], "parent": parent, "merge": pair if i == 0 and pair and not forced else []}
+                )
                 if i == 0 and forced:
                     schedule[-1]["continue_request"] = forced[0]["request"]
             self.run.save(schedule_path, schedule)
+
         # A family may occupy several slots. Distinct rounds within that family stay sequential.
         def advance(family):
             for slot in [s for s in schedule if s["family"] == family["id"]]:
@@ -818,7 +1400,11 @@ class Evolver:
                     family["status"] = "paused"
                     return
                 parent = slot["merge"][0] if slot["merge"] else slot["parent"]
-                family.update(parent="mars/base" if parent["id"].startswith("baseline:") else "cand/" + parent["id"], selected_parent=parent, merge=slot["merge"])
+                family.update(
+                    parent="mars/base" if parent["id"].startswith("baseline:") else "cand/" + parent["id"],
+                    selected_parent=parent,
+                    merge=slot["merge"],
+                )
                 try:
                     self.step(family, defer_verify=True)
                 except ResearchStopped:
@@ -826,17 +1412,25 @@ class Evolver:
                 except (RuntimeError, ValueError, OSError) as error:
                     if isinstance(error, InterruptedError):
                         raise
-                    degraded(self.run, f'step2.slot.{number}.{family["id"]}', error, '此候选处理失败，保留父版本并继续其他候选')
+                    degraded(
+                        self.run,
+                        f'step2.slot.{number}.{family["id"]}',
+                        error,
+                        '此候选处理失败，保留父版本并继续其他候选',
+                    )
                     failure = {'round': number, 'reason': str(error), 'status': 'skipped'}
                     family.setdefault('failures', []).append(failure)
                     self.run.save(f'step2/{family["id"]}/failure-r{number}.json', failure)
                     break
                 if slot.get("continue_request"):
                     from mars.control import edit
+
                     with edit(self.run.run_dir) as updated:
                         if slot["continue_request"] not in updated.setdefault("continued", []):
                             updated["continued"].append(slot["continue_request"])
+
         from contextvars import copy_context
+
         with ThreadPoolExecutor(max_workers=len(active)) as pool:
             futures = [pool.submit(copy_context().run, advance, family) for family in active]
             for future in futures:

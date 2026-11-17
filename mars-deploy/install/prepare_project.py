@@ -3,6 +3,7 @@
 Called after datasets are configured. Uses mars.api.baseline_dir to establish and validate the current binding;
 Git imports exact exported commits. Original history is retained, with an explicit imported-history annotation.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -16,12 +17,17 @@ import sys
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.check_output(["git", "-c", "core.autocrlf=false", "-C", str(repo), *args],
-                                   text=True, encoding="utf-8", stderr=subprocess.PIPE).strip()
+    return subprocess.check_output(
+        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args],
+        text=True,
+        encoding="utf-8",
+        stderr=subprocess.PIPE,
+    ).strip()
 
 
 def prepare(root: Path) -> dict:
     from mars import api
+
     root = root.resolve()
     manifest = root / ".mars/candidate-imports.json"
     raw = manifest.read_bytes()
@@ -32,14 +38,22 @@ def prepare(root: Path) -> dict:
     base = Path(api.baseline_dir(project_root=root))
     workspace = base.parent
     snapshot = json.loads((workspace / "binding.json").read_text(encoding="utf-8"))
-    stamp = {"binding_id": snapshot["binding"]["id"], "imports_sha256": hashlib.sha256(raw).hexdigest(),
-             "project_root": str(root)}
+    stamp = {
+        "binding_id": snapshot["binding"]["id"],
+        "imports_sha256": hashlib.sha256(raw).hexdigest(),
+        "project_root": str(root),
+    }
     marker = workspace / "imported-candidates.json"
     entries = imports["candidates"]
     wanted = []
     for item in entries:
         run, route, iteration = item["run_id"], item["route"], item["iteration"]
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", run) or not re.fullmatch(r"[A-Z][A-Za-z0-9_-]*", route) or type(iteration) is not int or iteration < 1:
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", run)
+            or not re.fullmatch(r"[A-Z][A-Za-z0-9_-]*", route)
+            or type(iteration) is not int
+            or iteration < 1
+        ):
             raise ValueError("候选导入声明中的运行、路线或轮次无效")
         if not re.fullmatch(r"[0-9a-f]{40}", item["commit"]):
             raise ValueError("候选导入必须固定完整Git提交")
@@ -50,7 +64,9 @@ def prepare(root: Path) -> dict:
             raise ValueError("候选导入与历史记录的提交或分支不一致")
         wanted.append((item, name))
     if not marker.exists() or json.loads(marker.read_text(encoding="utf-8")) != stamp:
-        paths = [str(workspace / "candidates" / name) for _, name in wanted if (workspace / "candidates" / name).exists()]
+        paths = [
+            str(workspace / "candidates" / name) for _, name in wanted if (workspace / "candidates" / name).exists()
+        ]
         if paths:
             git(base, "worktree", "repair", *paths)
         if wanted:
@@ -68,8 +84,13 @@ def prepare(root: Path) -> dict:
             old = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
             if old and not old.get("imported_history"):
                 raise ValueError("不能覆盖真实运行的执行快照")
-            value = {**snapshot, "imported_history": {"purpose": "candidate reuse for new experiments; original run is historical",
-                     "imports_sha256": stamp["imports_sha256"]}}
+            value = {
+                **snapshot,
+                "imported_history": {
+                    "purpose": "candidate reuse for new experiments; original run is historical",
+                    "imports_sha256": stamp["imports_sha256"],
+                },
+            }
             temporary = target.with_suffix(".json.tmp")
             temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(temporary, target)

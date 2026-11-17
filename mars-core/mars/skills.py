@@ -1,4 +1,5 @@
 """Project skills, ranked by the same BM25 retriever as project knowledge."""
+
 from __future__ import annotations
 
 import json
@@ -28,19 +29,29 @@ class Skills:
                 header = yaml.safe_load(head) if separator else None
             except yaml.YAMLError as error:
                 raise ValueError(f'Skill 文件头无效：{path}') from error
-            if not isinstance(header, dict) or not all(isinstance(header.get(k), str) and header[k].strip()
-                                                     for k in ('name', 'description')):
+            if not isinstance(header, dict) or not all(
+                isinstance(header.get(k), str) and header[k].strip() for k in ('name', 'description')
+            ):
                 raise ValueError(f'Skill 需要 name 和 description 文件头：{path}')
             name = header['name']
             if any(item['name'] == name for item in found):
                 raise ValueError(f'Skill 名字重复：{name}')
-            found.append({'id': 'skill:' + name, 'name': name, 'description': header['description'],
-                          'text': body.strip(), 'source': str(path), 'kind': 'skill',
-                          'enabled': enabled.get(name, True)})
+            found.append(
+                {
+                    'id': 'skill:' + name,
+                    'name': name,
+                    'description': header['description'],
+                    'text': body.strip(),
+                    'source': str(path),
+                    'kind': 'skill',
+                    'enabled': enabled.get(name, True),
+                }
+            )
         return found
 
     def set_enabled(self, name: str, enabled: bool) -> list[dict[str, Any]]:
         from mars import jobs, osutil
+
         if type(enabled) is not bool:
             raise ValueError('enabled 必须是布尔值')
         if name not in {item['name'] for item in self.discover()}:
@@ -55,8 +66,9 @@ class Skills:
 
     def match(self, task_text: str) -> list[dict[str, Any]]:
         items = [item for item in self.discover() if item['enabled']]
-        index = KnowledgeBase([], [{'source': item['name'], 'title': '', 'text': item['description']}
-                                   for item in items])
+        index = KnowledgeBase(
+            [], [{'source': item['name'], 'title': '', 'text': item['description']} for item in items]
+        )
         by_name = {item['name']: item for item in items}
         return [{**by_name[hit['source']], 'score': hit['score']} for hit in index.search(task_text, k=2)]
 
@@ -81,6 +93,7 @@ def match(task_text: str, *, project_root: str | Path | None = None) -> list[dic
     return Skills(project_root).match(task_text)
 
 
-def context_items(task_text: str, required: list[str] | None = None, *,
-                  project_root: str | Path | None = None) -> list[dict[str, Any]]:
+def context_items(
+    task_text: str, required: list[str] | None = None, *, project_root: str | Path | None = None
+) -> list[dict[str, Any]]:
     return Skills(project_root).context_items(task_text, required)

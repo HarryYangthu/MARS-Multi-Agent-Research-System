@@ -3,6 +3,7 @@
 The facade itself refuses a taken run id, a second process on a running run and unknown runs; this module only
 writes the task file the app generated and validates it before the core sees it.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -34,10 +35,14 @@ def validate_contract(spec: Any) -> list[str]:
     if type(spec.get('external_research', True)) is not bool:
         problems.append('external_research 必须是布尔值')
     execution = spec.get("execution")
-    if execution is not None and (not isinstance(execution, dict) or execution.get("environment") not in ("local", "remote")):
+    if execution is not None and (
+        not isinstance(execution, dict) or execution.get("environment") not in ("local", "remote")
+    ):
         problems.append("execution.environment 必须是 local 或 remote")
     targets = spec.get("targets") if isinstance(spec.get("targets"), dict) else {}
-    entries = [(f"targets.{key}[{i}]", gate) for key in ("gates", "checks") for i, gate in enumerate(targets.get(key) or [])]
+    entries = [
+        (f"targets.{key}[{i}]", gate) for key in ("gates", "checks") for i, gate in enumerate(targets.get(key) or [])
+    ]
     for location, gate in entries:
         if not isinstance(gate, dict):
             problems.append(f"{location} 必须是映射")
@@ -54,7 +59,9 @@ def validate_contract(spec: Any) -> list[str]:
             value = gate["acceptable"]
             if len(bounds) != 1 or not _finite(value):
                 problems.append(f"{location} 需要单个期望边界和有限的 acceptable")
-            elif _finite(gate.get(bounds[0], 0)) and (value > gate.get(bounds[0], 0) if bounds[0] == "min" else value < gate.get(bounds[0], 0)):
+            elif _finite(gate.get(bounds[0], 0)) and (
+                value > gate.get(bounds[0], 0) if bounds[0] == "min" else value < gate.get(bounds[0], 0)
+            ):
                 problems.append(f"{location} 的 acceptable 必须比期望值宽松")
     if spec.get("approval_mode", "key") not in {"key", "step", "ai", "key_nodes", "stepwise", "ai_takeover"}:
         problems.append("approval_mode 必须是 key、step 或 ai")
@@ -65,7 +72,14 @@ def validate_contract(spec: Any) -> list[str]:
         value = (spec.get("budget") or {}).get(key)
         if value is not None and (not _finite(value) or value <= 0 or key != "hours" and int(value) != value):
             problems.append(f"budget.{key} 必须为正数，次数必须为整数")
-    for key in ("proposers", "routes", "max_iterations_per_route", "max_step1_rounds", "research_sources", "codingagent_minutes"):
+    for key in (
+        "proposers",
+        "routes",
+        "max_iterations_per_route",
+        "max_step1_rounds",
+        "research_sources",
+        "codingagent_minutes",
+    ):
         value = spec.get("budget", {}).get(key) if isinstance(spec.get("budget"), dict) else None
         if value is not None and (type(value) is not int or value < (0 if key == 'research_sources' else 1)):
             problems.append(f"budget.{key} 必须是{'非负整数' if key == 'research_sources' else '正整数'}")
@@ -77,8 +91,9 @@ class Launcher:
         self.settings = settings
         self.tasks_dir = settings.data_dir / "tasks"
 
-    def write_task(self, run_id: str, spec: Any, human_approval: bool, runs_dir: Path | None = None,
-                   tasks_dir: Path | None = None) -> Path:
+    def write_task(
+        self, run_id: str, spec: Any, human_approval: bool, runs_dir: Path | None = None, tasks_dir: Path | None = None
+    ) -> Path:
         """Validate a research contract and write it under tasks_dir (default data/tasks/) for the core to read."""
         if not RUN_ID.match(run_id):
             raise ValueError("运行 id 只能包含字母、数字、点、下划线和连字符，且不超过 80 个字符")
@@ -90,18 +105,35 @@ class Launcher:
         folder = tasks_dir or self.tasks_dir
         folder.mkdir(parents=True, exist_ok=True)
         task = folder / f"{run_id}.yaml"
-        task.write_text(yaml.safe_dump({**spec, "human_approval": human_approval}, allow_unicode=True, sort_keys=False),
-                        encoding="utf-8")
+        task.write_text(
+            yaml.safe_dump({**spec, "human_approval": human_approval}, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
         return task
 
-    def start(self, api: Any, run_id: str, spec: Any, human_approval: bool, runs_dir: Path | None = None,
-              tasks_dir: Path | None = None) -> dict[str, Any]:
+    def start(
+        self,
+        api: Any,
+        run_id: str,
+        spec: Any,
+        human_approval: bool,
+        runs_dir: Path | None = None,
+        tasks_dir: Path | None = None,
+    ) -> dict[str, Any]:
         task = self.write_task(run_id, spec, human_approval, runs_dir, tasks_dir)
         started = api.start_run(task, run_id=run_id, auto_approve=not human_approval)
         return {"run_id": started, "task_file": str(task), "human_approval": human_approval}
 
-    def start_refine(self, api: Any, run_id: str, spec: Any, proposal: str, human_approval: bool,
-                     runs_dir: Path | None = None, tasks_dir: Path | None = None) -> dict[str, Any]:
+    def start_refine(
+        self,
+        api: Any,
+        run_id: str,
+        spec: Any,
+        proposal: str,
+        human_approval: bool,
+        runs_dir: Path | None = None,
+        tasks_dir: Path | None = None,
+    ) -> dict[str, Any]:
         """Refine scenario: the user's own design (plain text, never read as a path) evolves near itself in Step2."""
         if not proposal.strip():
             raise ValueError("方案内容不能为空")
@@ -143,6 +175,13 @@ class Launcher:
             except (OSError, yaml.YAMLError):
                 continue
             if isinstance(spec, dict):
-                items.append({"name": path.stem, "title": spec.get("title", ""), "contract": spec,
-                              "yaml": path.read_text(encoding="utf-8"), "human_approval": bool(spec.get("human_approval", True))})
+                items.append(
+                    {
+                        "name": path.stem,
+                        "title": spec.get("title", ""),
+                        "contract": spec,
+                        "yaml": path.read_text(encoding="utf-8"),
+                        "human_approval": bool(spec.get("human_approval", True)),
+                    }
+                )
         return items

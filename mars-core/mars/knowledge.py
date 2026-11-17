@@ -1,4 +1,5 @@
 """Project knowledge base: heading/code-aware chunks with BM25 retrieval (no vector store needed at this scale)."""
+
 from __future__ import annotations
 
 import math
@@ -16,7 +17,7 @@ def tokenize(text: str) -> list[str]:
     text = text.lower()
     words = re.findall(r"[a-z0-9_.+\-]{2,}", text)
     cjk = re.findall(r"[一-鿿]+", text)
-    bigrams = [run[i:i + 2] for run in cjk for i in range(max(1, len(run) - 1))]
+    bigrams = [run[i : i + 2] for run in cjk for i in range(max(1, len(run) - 1))]
     return words + bigrams
 
 
@@ -52,19 +53,33 @@ class KnowledgeBase:
         self.chunks: list[dict[str, Any]] = []
         for path, kind in files:
             from mars.project import read_stable
+
             text = read_stable(path, errors='replace')
             pieces = _split_code(text) if path.suffix == ".py" else _split_markdown(text)
             for title, body in pieces:
                 for start in range(0, len(body), MAX_CHARS):
-                    piece = body[start:start + MAX_CHARS].strip()
+                    piece = body[start : start + MAX_CHARS].strip()
                     if len(piece) > 20:
-                        self.chunks.append({"id": self._id(path.name, title, piece), "source": str(path), "kind": kind,
-                                            "title": title, "text": piece})
+                        self.chunks.append(
+                            {
+                                "id": self._id(path.name, title, piece),
+                                "source": str(path),
+                                "kind": kind,
+                                "title": title,
+                                "text": piece,
+                            }
+                        )
         for record in extra_records or []:
             text = record["text"][:MAX_CHARS]
-            self.chunks.append({"id": self._id(record.get("source", "mars_history"), record.get("title", ""), text),
-                                "source": record.get("source", "mars_history"), "kind": record.get("kind", "mars_history"),
-                                "title": record.get("title", ""), "text": text})
+            self.chunks.append(
+                {
+                    "id": self._id(record.get("source", "mars_history"), record.get("title", ""), text),
+                    "source": record.get("source", "mars_history"),
+                    "kind": record.get("kind", "mars_history"),
+                    "title": record.get("title", ""),
+                    "text": text,
+                }
+            )
         self._tokens = [tokenize(c["title"] + " " + c["text"]) for c in self.chunks]
         self._df = Counter(t for tokens in self._tokens for t in set(tokens))
         self._avg = sum(len(t) for t in self._tokens) / max(1, len(self._tokens))
@@ -74,7 +89,9 @@ class KnowledgeBase:
         id cited by an earlier proposal point at different content; a changed chunk gets a new id."""
         base = "K" + hashlib.sha1(f"{source}|{title}|{text}".encode()).hexdigest()[:8]
         taken = {c["id"] for c in self.chunks}
-        return base if base not in taken else next(f"{base}-{n}" for n in range(2, 10_000) if f"{base}-{n}" not in taken)
+        return (
+            base if base not in taken else next(f"{base}-{n}" for n in range(2, 10_000) if f"{base}-{n}" not in taken)
+        )
 
     def get(self, chunk_id: str) -> dict[str, Any] | None:
         return next((c for c in self.chunks if c["id"] == chunk_id), None)

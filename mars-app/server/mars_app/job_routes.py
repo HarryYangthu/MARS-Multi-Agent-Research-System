@@ -1,4 +1,5 @@
 """Task controls and startup recovery, through the public core facade."""
+
 from __future__ import annotations
 
 import json
@@ -29,17 +30,28 @@ def scan(store: Any, api_for: Callable[[str | None], Any], auto_resume: bool) ->
             api = api_for(None if project.get("builtin") else project["path"])
             for task in api.list():
                 resumable = task["state"] == "interrupted" or (
-                    auto_resume and task["state"] in ("running", "waiting_model") and not task["running"])
+                    auto_resume and task["state"] in ("running", "waiting_model") and not task["running"]
+                )
                 if resumable:
                     pending.append(task)
                     unattended = False
-                    if not task.get('stop_requested') and task['kind'] in {'research', 'refine'} and task.get('params', {}).get('run_id'):
+                    if (
+                        not task.get('stop_requested')
+                        and task['kind'] in {'research', 'refine'}
+                        and task.get('params', {}).get('run_id')
+                    ):
                         info = api.read_information('research', object_id=task['params']['run_id'])
                         contract, controls = info.get('contract', {}), info.get('status', {}).get('control', {})
-                        selected = controls.get('approval_mode') or ('ai' if task['params'].get('auto_approve') else contract.get('approval_mode')) or (
-                            'key' if contract.get('human_approval', True) else 'ai')
-                        unattended = selected in {'ai', 'ai_takeover'} or selected in {'key', 'key_nodes'} and bool(
-                            controls.get('approval_timeout_hours', contract.get('approval_timeout_hours')))
+                        selected = (
+                            controls.get('approval_mode')
+                            or ('ai' if task['params'].get('auto_approve') else contract.get('approval_mode'))
+                            or ('key' if contract.get('human_approval', True) else 'ai')
+                        )
+                        unattended = (
+                            selected in {'ai', 'ai_takeover'}
+                            or selected in {'key', 'key_nodes'}
+                            and bool(controls.get('approval_timeout_hours', contract.get('approval_timeout_hours')))
+                        )
                     if (auto_resume or unattended) and not task.get('stop_requested'):
                         try:
                             api.resume(task["id"])

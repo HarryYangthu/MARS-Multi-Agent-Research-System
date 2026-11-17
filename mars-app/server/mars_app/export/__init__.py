@@ -2,6 +2,7 @@
 
 Files are written under the app's data directory (exports/<run_id>/), never into the core's run directory.
 """
+
 from __future__ import annotations
 
 import time
@@ -11,9 +12,12 @@ from types import ModuleType
 from mars_app.export import context, deck, word, workbook, markdown
 
 WRITERS = {"md": markdown.write, "docx": word.write, "pptx": deck.write, "xlsx": workbook.write}
-MEDIA_TYPES = {"md": "text/markdown; charset=utf-8", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-               "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-               "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+MEDIA_TYPES = {
+    "md": "text/markdown; charset=utf-8",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
 
 
 def export(fmt: str, run_dir: Path, api: ModuleType, out_root: Path) -> Path:

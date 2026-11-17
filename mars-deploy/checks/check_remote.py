@@ -7,6 +7,7 @@ its remote data files. Nothing is written remotely.
 
     python checks/check_remote.py
 """
+
 from __future__ import annotations
 
 import io
@@ -24,11 +25,13 @@ CORE = Path(os.environ.get("MARS_CORE_ROOT", Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(CORE))
 from mars.project import ROOT, machine_config  # noqa: E402
 
-HINTS = {"Host key verification failed": "第一次连接这台服务器：先在终端手动执行一次 ssh（不带 BatchMode），确认主机指纹",
-         "Permission denied": "密钥被拒绝：检查 user、key 路径，以及服务器 ~/.ssh/authorized_keys",
-         "UNPROTECTED PRIVATE KEY": "私钥权限过宽：Windows 上执行 icacls <key> /inheritance:r /grant:r \"%USERNAME%:R\"，Linux 上 chmod 600",
-         "Could not resolve hostname": "主机名解析失败：检查 host，或改用 IP",
-         "Connection timed out": "连不上端口：检查 host、port 和公司网络策略"}
+HINTS = {
+    "Host key verification failed": "第一次连接这台服务器：先在终端手动执行一次 ssh（不带 BatchMode），确认主机指纹",
+    "Permission denied": "密钥被拒绝：检查 user、key 路径，以及服务器 ~/.ssh/authorized_keys",
+    "UNPROTECTED PRIVATE KEY": "私钥权限过宽：Windows 上执行 icacls <key> /inheritance:r /grant:r \"%USERNAME%:R\"，Linux 上 chmod 600",
+    "Could not resolve hostname": "主机名解析失败：检查 host，或改用 IP",
+    "Connection timed out": "连不上端口：检查 host、port 和公司网络策略",
+}
 
 
 def hint(text: str) -> str:
@@ -42,6 +45,7 @@ def remote_data() -> list[str]:
         return []
     try:
         from mars.project import inspect
+
         _, ctx = inspect(project)
     except Exception:  # noqa: BLE001 - the project check reports its own problems
         return []
@@ -57,8 +61,20 @@ def main() -> int:
         return 1
     key_path = Path(remote["key"]).expanduser()
     key = (key_path if key_path.is_absolute() else ROOT / key_path).resolve()
-    ssh = ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30",
-           "-p", str(remote["port"]), f"{remote['user']}@{remote['host']}"]
+    ssh = [
+        "ssh",
+        "-i",
+        str(key),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "-p",
+        str(remote["port"]),
+        f"{remote['user']}@{remote['host']}",
+    ]
     report["key"] = {"path": str(key), "exists": key.is_file()}
     root = remote["root"]
 
@@ -68,8 +84,12 @@ def main() -> int:
             done = subprocess.run(argv, capture_output=True, text=True, timeout=120, **kwargs)
         except (OSError, subprocess.TimeoutExpired) as error:
             return {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
-        out = {"ok": done.returncode == 0, "seconds": round(time.monotonic() - started, 1),
-               "stdout": done.stdout.strip()[-600:], "stderr": done.stderr.strip()[-400:]}
+        out = {
+            "ok": done.returncode == 0,
+            "seconds": round(time.monotonic() - started, 1),
+            "stdout": done.stdout.strip()[-600:],
+            "stderr": done.stderr.strip()[-400:],
+        }
         if not out["ok"]:
             out["hint"] = hint(done.stderr)
         return out
@@ -77,15 +97,25 @@ def main() -> int:
     report["ssh_login"] = run([*ssh, "true"])
     if report["ssh_login"]["ok"]:
         data = " ".join(shlex.quote(p) for p in remote_data())
-        script = (f"mkdir -p {shlex.quote(root)} 2>/dev/null; test -w {shlex.quote(root)} && echo root-ok; git --version && echo git-ok; "
-                  "python3 -c 'import torch, sys; print(\"python\", sys.version.split()[0], \"torch\", torch.__version__, "
-                  "\"cuda\", torch.cuda.is_available(), torch.cuda.device_count())'; "
-                  f"for f in {data}; do test -r \"$f\" && echo data-ok \"$f\" || echo data-missing \"$f\"; done")
-        report["server"] = run([*ssh, "bash", "-lc", shlex.quote(script)])  # single quotes: no expansion by the login shell
+        script = (
+            f"mkdir -p {shlex.quote(root)} 2>/dev/null; test -w {shlex.quote(root)} && echo root-ok; git --version && echo git-ok; "
+            "python3 -c 'import torch, sys; print(\"python\", sys.version.split()[0], \"torch\", torch.__version__, "
+            "\"cuda\", torch.cuda.is_available(), torch.cuda.device_count())'; "
+            f"for f in {data}; do test -r \"$f\" && echo data-ok \"$f\" || echo data-missing \"$f\"; done"
+        )
+        report["server"] = run(
+            [*ssh, "bash", "-lc", shlex.quote(script)]
+        )  # single quotes: no expansion by the login shell
         text = report["server"].get("stdout", "")
-        report["server"].update(root_ok="root-ok" in text, git_ok="git-ok" in text, cuda="cuda True" in text,
-                                data_missing=[l.split(" ", 1)[1] for l in text.splitlines() if l.startswith("data-missing")])
-        stream = subprocess.run([*ssh, "tar", "-C", root, "--no-recursion", "-cf", "-", "."], capture_output=True, timeout=120)
+        report["server"].update(
+            root_ok="root-ok" in text,
+            git_ok="git-ok" in text,
+            cuda="cuda True" in text,
+            data_missing=[l.split(" ", 1)[1] for l in text.splitlines() if l.startswith("data-missing")],
+        )
+        stream = subprocess.run(
+            [*ssh, "tar", "-C", root, "--no-recursion", "-cf", "-", "."], capture_output=True, timeout=120
+        )
         try:
             with tarfile.open(fileobj=io.BytesIO(stream.stdout), mode="r|") as archive:
                 names = [member.name for member in archive]
@@ -93,8 +123,13 @@ def main() -> int:
         except tarfile.TarError as error:
             report["tar_stream"] = {"ok": False, "error": f"{error} {stream.stderr.decode(errors='replace')[-300:]}"}
     server = report.get("server", {})
-    report["ok"] = all(report.get(k, {}).get("ok") for k in ("ssh_login", "server", "tar_stream")) \
-        and server.get("root_ok") and server.get("git_ok") and server.get("cuda") and not server.get("data_missing")
+    report["ok"] = (
+        all(report.get(k, {}).get("ok") for k in ("ssh_login", "server", "tar_stream"))
+        and server.get("root_ok")
+        and server.get("git_ok")
+        and server.get("cuda")
+        and not server.get("data_missing")
+    )
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if report["ok"] else 1
 

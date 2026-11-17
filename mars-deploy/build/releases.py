@@ -1,4 +1,5 @@
 """Split a prepared offline bundle into dependencies and a small code-update zip."""
+
 from __future__ import annotations
 
 import argparse
@@ -15,9 +16,12 @@ from mars.update import SCHEMA, managed, sha256
 def code_update(code: Path, target: Path, lock: Path, version: str) -> Path:
     if not (code / 'mars-app/web/dist/index.html').is_file():
         raise ValueError('请先构建前端')
-    files = {p.relative_to(code).as_posix(): sha256(p) for name in ('mars-core', 'mars-app')
-             for p in sorted((code / name).rglob('*')) if p.is_file() and not p.is_symlink()
-             and managed(p.relative_to(code).as_posix())}
+    files = {
+        p.relative_to(code).as_posix(): sha256(p)
+        for name in ('mars-core', 'mars-app')
+        for p in sorted((code / name).rglob('*'))
+        if p.is_file() and not p.is_symlink() and managed(p.relative_to(code).as_posix())
+    }
     manifest = {'schema': SCHEMA, 'version': version, 'dependency_lock_sha256': sha256(lock), 'files': files}
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as package:
@@ -35,13 +39,32 @@ def split_bundle(stage: Path, out: Path, version: str) -> tuple[Path, Path]:
     platform = original['platform']
     update = code_update(stage / 'code', out / f'MARS-update-{platform}-{version}.zip', locks[0], version)
     target = out / f'MARS-dependencies-{platform}-{version}.zip'
-    files = [p for p in sorted(stage.rglob('*')) if p.is_file() and not p.is_symlink() and
-             (p.relative_to(stage).parts[0] in {'bundle', 'runtime'} or
-              (p.relative_to(stage).as_posix().startswith('code/mars-deploy/') and
-               not {'local', '.venv', '.git', '__pycache__', '.pytest_cache', 'dist'}.intersection(p.relative_to(stage).parts))
-              or p.parent == stage and p.name != 'MANIFEST.json')]
-    manifest = {**original, 'version': version, 'kind': 'dependencies', 'dependency_lock_sha256': sha256(locks[0]),
-                'files': [{'path': p.relative_to(stage).as_posix(), 'sha256': sha256(p), 'bytes': p.stat().st_size} for p in files]}
+    files = [
+        p
+        for p in sorted(stage.rglob('*'))
+        if p.is_file()
+        and not p.is_symlink()
+        and (
+            p.relative_to(stage).parts[0] in {'bundle', 'runtime'}
+            or (
+                p.relative_to(stage).as_posix().startswith('code/mars-deploy/')
+                and not {'local', '.venv', '.git', '__pycache__', '.pytest_cache', 'dist'}.intersection(
+                    p.relative_to(stage).parts
+                )
+            )
+            or p.parent == stage
+            and p.name != 'MANIFEST.json'
+        )
+    ]
+    manifest = {
+        **original,
+        'version': version,
+        'kind': 'dependencies',
+        'dependency_lock_sha256': sha256(locks[0]),
+        'files': [
+            {'path': p.relative_to(stage).as_posix(), 'sha256': sha256(p), 'bytes': p.stat().st_size} for p in files
+        ],
+    }
     with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as package:
         for file in files:
             package.write(file, file.relative_to(stage).as_posix())
@@ -62,10 +85,15 @@ def main() -> None:
         if not args.lock:
             parser.error('代码更新包需要 --lock')
         from build_bundle import stage_sources
+
         with tempfile.TemporaryDirectory(prefix='mars-release-') as folder:
             stage = Path(folder)
             stage_sources(stage)
-            print(code_update(stage / 'code', args.out.resolve() / f'MARS-update-{args.version}.zip', args.lock, args.version))
+            print(
+                code_update(
+                    stage / 'code', args.out.resolve() / f'MARS-update-{args.version}.zip', args.lock, args.version
+                )
+            )
 
 
 if __name__ == '__main__':

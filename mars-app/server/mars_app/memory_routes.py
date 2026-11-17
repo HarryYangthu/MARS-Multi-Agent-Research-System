@@ -1,4 +1,5 @@
 """Director and project experience routes; all kernel access goes through mars.api."""
+
 from typing import Any, Callable
 from pathlib import Path
 
@@ -65,20 +66,33 @@ def routes(api: Callable) -> APIRouter:
         core = api()
         result = core.confirm_contract(body.name, body.contract)
         if body.start:
-            result["run_id"] = core.start_run(result["path"], run_id=body.name, environment=body.environment, contract_confirmed=True)
+            result["run_id"] = core.start_run(
+                result["path"], run_id=body.name, environment=body.environment, contract_confirmed=True
+            )
         return result
 
     @router.get('/api/memory/experiments')
-    def memory_experiments(limit: int = 24, offset: int = 0, change_signature: str | None = None,
-                          component: str | None = None, dataset: str | None = None,
-                          condition_fingerprint: str | None = None, conclusion_category: str | None = None,
-                          include_archived: bool = False, include_folded: bool = False):
+    def memory_experiments(
+        limit: int = 24,
+        offset: int = 0,
+        change_signature: str | None = None,
+        component: str | None = None,
+        dataset: str | None = None,
+        condition_fingerprint: str | None = None,
+        conclusion_category: str | None = None,
+        include_archived: bool = False,
+        include_folded: bool = False,
+    ):
         filters = {key: value for key, value in locals().items() if key != 'api' and value is not None}
         return api().memory_query(**filters)
 
     @router.get('/api/memory/{layer}')
-    def memory_layer(layer: str, id: str = '', direction: str = '', limit: int = 24, offset: int = 0, value_offset: int = 0):
-        return api().memory_read(layer, id=id, direction=direction, limit=limit, offset=offset, value_offset=value_offset)
+    def memory_layer(
+        layer: str, id: str = '', direction: str = '', limit: int = 24, offset: int = 0, value_offset: int = 0
+    ):
+        return api().memory_read(
+            layer, id=id, direction=direction, limit=limit, offset=offset, value_offset=value_offset
+        )
 
     @router.get("/api/insights")
     def insights():

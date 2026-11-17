@@ -6,6 +6,7 @@ engines are tried and that is reported. A PDF counts as fetched only if PyMuPDF 
 
     python checks/check_sources.py [--query "..."] [--doi 10.1109/...]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -27,9 +28,12 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "local/checks")
     args = parser.parse_args()
     registry = hasattr(research, "load_sources")
-    report: dict = {"registry_supported": registry,
-                    "proxy": {k: os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DDGS_PROXY")},
-                    "engines": {}, "fulltext": []}
+    report: dict = {
+        "registry_supported": registry,
+        "proxy": {k: os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DDGS_PROXY")},
+        "engines": {},
+        "fulltext": [],
+    }
     if registry:
         library = research.Library(args.out / "source-cache")
         report["registry_file"] = os.environ.get("MARS_SOURCES_CONFIG") or str(CORE / "configs/sources.yaml")
@@ -42,23 +46,33 @@ def main() -> int:
         started = time.monotonic()
         try:
             hits = search(args.query)
-            report["engines"][name] = {"ok": bool(hits), "hits": len(hits), "seconds": round(time.monotonic() - started, 1),
-                                       "first": hits[0]["title"][:100] if hits else ""}
+            report["engines"][name] = {
+                "ok": bool(hits),
+                "hits": len(hits),
+                "seconds": round(time.monotonic() - started, 1),
+                "first": hits[0]["title"][:100] if hits else "",
+            }
             dois += [h["url"].split("doi.org/")[-1] for h in hits if "doi.org/10." in (h.get("url") or "")]
         except Exception as error:  # noqa: BLE001 - the failure is the observation
-            report["engines"][name] = {"ok": False, "seconds": round(time.monotonic() - started, 1),
-                                       "error": f"{type(error).__name__}: {error}"[:300]}
+            report["engines"][name] = {
+                "ok": False,
+                "seconds": round(time.monotonic() - started, 1),
+                "error": f"{type(error).__name__}: {error}"[:300],
+            }
     rules = (library.sources.get("fulltext") or []) if library else []
     for rule in rules:
         candidates = [d for d in dict.fromkeys(dois) if d.lower().startswith(rule["doi_prefix"].lower())][:2]
         if not candidates:
-            report["fulltext"].append({"rule": rule["doi_prefix"], "ok": False, "error": "检索结果里没有这个前缀的 DOI，可用 --doi 指定"})
+            report["fulltext"].append(
+                {"rule": rule["doi_prefix"], "ok": False, "error": "检索结果里没有这个前缀的 DOI，可用 --doi 指定"}
+            )
         for doi in candidates:
             entry: dict = {"rule": rule["doi_prefix"], "doi": doi}
             try:
                 entry["pdf_url"] = library.fulltext_url({"url": "https://doi.org/" + doi})
                 if entry["pdf_url"]:
                     import fitz
+
                     data = research._get(entry["pdf_url"], timeout=60, attempts=1)
                     entry["bytes"], entry["starts_with"] = len(data), data[:8].decode("latin-1")
                     with fitz.open(stream=data, filetype="pdf") as document:
@@ -68,7 +82,9 @@ def main() -> int:
             except Exception as error:  # noqa: BLE001
                 entry.update(ok=False, error=f"{type(error).__name__}: {error}"[:300])
             if not entry["ok"] and (entry.get("bytes") == 0 or entry.get("starts_with", "").startswith("<")):
-                entry["hint"] = "返回空内容或网页而不是 PDF：通常是没有订阅权限，或请求没有走机构出口（检查 NO_PROXY/HTTPS_PROXY）"
+                entry["hint"] = (
+                    "返回空内容或网页而不是 PDF：通常是没有订阅权限，或请求没有走机构出口（检查 NO_PROXY/HTTPS_PROXY）"
+                )
             report["fulltext"].append(entry)
     report["ok"] = any(e["ok"] for e in report["engines"].values())
     args.out.mkdir(parents=True, exist_ok=True)

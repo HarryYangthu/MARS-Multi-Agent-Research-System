@@ -25,6 +25,7 @@ Windows (no administrator needed):
 
 The wrapper never pretends: if it cannot enforce what it promises it exits with code 97 and a reason on stderr.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -114,9 +115,17 @@ def linux(writes: list[str], deny: list[Path], port: int, command: list[str]) ->
     if not bwrap:
         why = "没有 bubblewrap（bwrap），可请管理员安装发行版的 bubblewrap 包"
     else:
-        probe = subprocess.run([bwrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, text=True)
-        why = "" if probe.returncode == 0 else ("bwrap 无法创建用户/命名空间（内核禁止非特权 user namespace，或 AppArmor "
-                                                "未放行 bwrap，需要管理员处理）：" + probe.stderr.strip()[-200:])
+        probe = subprocess.run(
+            [bwrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, text=True
+        )
+        why = (
+            ""
+            if probe.returncode == 0
+            else (
+                "bwrap 无法创建用户/命名空间（内核禁止非特权 user namespace，或 AppArmor "
+                "未放行 bwrap，需要管理员处理）：" + probe.stderr.strip()[-200:]
+            )
+        )
     if mode != "landlock" and not why:
         return bubblewrap(bwrap, writes, deny, port, command)
     if mode == "bwrap":
@@ -127,20 +136,46 @@ def linux(writes: list[str], deny: list[Path], port: int, command: list[str]) ->
 def bubblewrap(bwrap: str, writes: list[str], deny: list[Path], port: int, command: list[str]) -> int:
     sockets = tempfile.mkdtemp(prefix="mars-gw-")  # short path: unix socket paths are limited to 108 bytes
     host_socket = os.path.join(sockets, "gw.sock")
-    start_relay(lambda handle: asyncio.start_unix_server(handle, host_socket),
-                lambda: asyncio.open_connection("127.0.0.1", port))
-    args = [bwrap, "--die-with-parent", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/dev/shm",
-            "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", sockets, os.path.dirname(INNER_SOCKET)]
+    start_relay(
+        lambda handle: asyncio.start_unix_server(handle, host_socket),
+        lambda: asyncio.open_connection("127.0.0.1", port),
+    )
+    args = [
+        bwrap,
+        "--die-with-parent",
+        "--unshare-all",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/dev/shm",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/run",
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        sockets,
+        os.path.dirname(INNER_SOCKET),
+    ]
     for path in writes:
         args += ["--bind", path, path]
     empty = os.path.join(sockets, "empty")  # one empty file to shadow every denied regular file
     open(empty, "w").close()
     for path in deny:  # shadow last so these win over the read-only root: a dir becomes empty, a file becomes empty
-        args += (["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", empty, str(path)])
+        args += ["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", empty, str(path)]
     inner = [sys.executable, os.path.abspath(__file__), "--inner", f"--port={port}", "--", *command]
     args += ["--chdir", os.getcwd(), "--setenv", "TMPDIR", "/tmp", "--", *inner]
-    announce(platform="linux", writable=writes, denied_read=[str(p) for p in deny],
-             network=f"127.0.0.1:{port} only (relayed)", tool="bubblewrap")
+    announce(
+        platform="linux",
+        writable=writes,
+        denied_read=[str(p) for p in deny],
+        network=f"127.0.0.1:{port} only (relayed)",
+        tool="bubblewrap",
+    )
     try:
         return run_child(args)
     finally:
@@ -149,8 +184,10 @@ def bubblewrap(bwrap: str, writes: list[str], deny: list[Path], port: int, comma
 
 def linux_inner(port: int, command: list[str]) -> int:
     """Inside the sandbox: listen on the private loopback and relay to the gateway socket, then run the agent."""
-    start_relay(lambda handle: asyncio.start_server(handle, "127.0.0.1", port),
-                lambda: asyncio.open_unix_connection(INNER_SOCKET))
+    start_relay(
+        lambda handle: asyncio.start_server(handle, "127.0.0.1", port),
+        lambda: asyncio.open_unix_connection(INNER_SOCKET),
+    )
     return run_child(command)
 
 
@@ -161,8 +198,21 @@ def analysis_sandbox(writes: list[str], reads: list[Path], deny: list[Path], com
     bwrap = os.environ.get('MARS_BWRAP') or shutil.which('bwrap')
     if not bwrap:
         return refuse('分析脚本需要 bubblewrap（bwrap）以限制读取和网络')
-    args = [bwrap, '--die-with-parent', '--unshare-all', '--tmpfs', '/', '--proc', '/proc',
-            '--dev-bind', '/dev/null', '/dev/null', '--ro-bind', '/dev/urandom', '/dev/urandom']
+    args = [
+        bwrap,
+        '--die-with-parent',
+        '--unshare-all',
+        '--tmpfs',
+        '/',
+        '--proc',
+        '/proc',
+        '--dev-bind',
+        '/dev/null',
+        '/dev/null',
+        '--ro-bind',
+        '/dev/urandom',
+        '/dev/urandom',
+    ]
     reads = [*reads, *(Path(p) for p in ('/usr/lib', '/lib', '/lib64', '/etc/ld.so.cache') if Path(p).exists())]
     # Bind each allowed tree into an empty namespace. No host-wide read-only mount.
     for path in sorted(set(reads), key=lambda p: (len(p.parts), str(p))):
@@ -182,7 +232,7 @@ READ_FILE, READ_DIR = 1 << 2, 1 << 3
 def read_carveout(deny: list[Path]) -> tuple[list[Path], set[Path]]:
     """Landlock only allows, never denies. To make everything readable EXCEPT the denied paths, grant read on every
     sibling along each denied path's ancestry: the denied leaf gets no rule, its siblings' whole subtrees do."""
-    block: set[Path] = set()                       # the denied targets and all their ancestors (incl. "/")
+    block: set[Path] = set()  # the denied targets and all their ancestors (incl. "/")
     for target in deny:
         node = target
         while True:
@@ -197,7 +247,7 @@ def read_carveout(deny: list[Path]) -> tuple[list[Path], set[Path]]:
         try:
             children = list(node.iterdir())
         except OSError:
-            continue                               # a dir we cannot list stays unreadable; safe, never leaks
+            continue  # a dir we cannot list stays unreadable; safe, never leaks
         allow += [child for child in children if child not in block]
     return allow, set(deny)
 
@@ -214,12 +264,14 @@ def landlock(writes: list[str], deny: list[Path], port: int, command: list[str],
     if abi < 1:
         return refuse(f"{why_not_bwrap}；内核也没有启用 Landlock（需要 5.13+ 且 lsm 含 landlock）")
     if abi < 4 and os.environ.get("MARS_SANDBOX_LINUX_NETWORK") != "unrestricted":
-        return refuse(f"{why_not_bwrap}；Landlock ABI {abi} 不能限制网络（需要内核 6.7+）。确认接受“只限制写入”后设置 "
-                      "MARS_SANDBOX_LINUX_NETWORK=unrestricted")
+        return refuse(
+            f"{why_not_bwrap}；Landlock ABI {abi} 不能限制网络（需要内核 6.7+）。确认接受“只限制写入”后设置 "
+            "MARS_SANDBOX_LINUX_NETWORK=unrestricted"
+        )
     write_fs = (1 << 1) | (1 << 4) | (1 << 5) | sum(1 << bit for bit in range(6, 13))  # WRITE_FILE, REMOVE_*, MAKE_*
-    write_fs |= (1 << 13 if abi >= 2 else 0) | (1 << 14 if abi >= 3 else 0)        # REFER, TRUNCATE
-    handled_net = 0b11 if abi >= 4 else 0                                              # BIND_TCP, CONNECT_TCP
-    read_allow, denied = (read_carveout(deny) if deny else ([], set()))
+    write_fs |= (1 << 13 if abi >= 2 else 0) | (1 << 14 if abi >= 3 else 0)  # REFER, TRUNCATE
+    handled_net = 0b11 if abi >= 4 else 0  # BIND_TCP, CONNECT_TCP
+    read_allow, denied = read_carveout(deny) if deny else ([], set())
     handled_fs = write_fs | (READ_FILE | READ_DIR if deny else 0)
 
     class Ruleset(ctypes.Structure):
@@ -237,10 +289,14 @@ def landlock(writes: list[str], deny: list[Path], port: int, command: list[str],
     if fd < 0:
         return refuse(f"landlock_create_ruleset 失败：errno {ctypes.get_errno()}")
     read_rw = (READ_FILE | READ_DIR) if deny else 0  # when read is handled, the write dirs and /dev need read too
-    required = [(Path(path), write_fs | read_rw) for path in writes] + [(Path("/dev"), (1 << 1) | (1 << 14 if abi >= 3 else 0) | read_rw)]
+    required = [(Path(path), write_fs | read_rw) for path in writes] + [
+        (Path("/dev"), (1 << 1) | (1 << 14 if abi >= 3 else 0) | read_rw)
+    ]
     for path, allowed in required:
         parent = os.open(path, os.O_PATH | os.O_CLOEXEC)
-        added = call(445, ctypes.c_int(fd), ctypes.c_int(1), ctypes.byref(PathBeneath(allowed, parent)), ctypes.c_uint32(0))
+        added = call(
+            445, ctypes.c_int(fd), ctypes.c_int(1), ctypes.byref(PathBeneath(allowed, parent)), ctypes.c_uint32(0)
+        )
         os.close(parent)
         if added != 0:
             return refuse(f"landlock_add_rule({path}) 失败：errno {ctypes.get_errno()}")
@@ -252,16 +308,25 @@ def landlock(writes: list[str], deny: list[Path], port: int, command: list[str],
             continue
         call(445, ctypes.c_int(fd), ctypes.c_int(1), ctypes.byref(PathBeneath(allowed, parent)), ctypes.c_uint32(0))
         os.close(parent)
-    if handled_net and call(445, ctypes.c_int(fd), ctypes.c_int(2), ctypes.byref(NetPort(1 << 1, port)), ctypes.c_uint32(0)):
+    if handled_net and call(
+        445, ctypes.c_int(fd), ctypes.c_int(2), ctypes.byref(NetPort(1 << 1, port)), ctypes.c_uint32(0)
+    ):
         return refuse(f"landlock 网络规则失败：errno {ctypes.get_errno()}")
-    if libc.prctl(38, 1, 0, 0, 0) != 0 or call(446, ctypes.c_int(fd), ctypes.c_uint32(0)) != 0:  # NO_NEW_PRIVS; restrict_self
+    if (
+        libc.prctl(38, 1, 0, 0, 0) != 0 or call(446, ctypes.c_int(fd), ctypes.c_uint32(0)) != 0
+    ):  # NO_NEW_PRIVS; restrict_self
         return refuse(f"landlock_restrict_self 失败：errno {ctypes.get_errno()}")
     os.close(fd)
     tmp = Path(writes[-1]) / "tmp"
     tmp.mkdir(exist_ok=True)
-    announce(platform="linux", tool=f"landlock ABI {abi}", writable=writes, fallback_reason=why_not_bwrap,
-             denied_read=[str(p) for p in denied] if deny else "not handled (no --deny-read)",
-             network=f"TCP connect only to port {port}; UDP not covered" if handled_net else "NOT restricted")
+    announce(
+        platform="linux",
+        tool=f"landlock ABI {abi}",
+        writable=writes,
+        fallback_reason=why_not_bwrap,
+        denied_read=[str(p) for p in denied] if deny else "not handled (no --deny-read)",
+        network=f"TCP connect only to port {port}; UDP not covered" if handled_net else "NOT restricted",
+    )
     os.execvpe(command[0], command, {**os.environ, "TMPDIR": str(tmp)})
     return REFUSED  # unreachable: exec replaced this process
 
@@ -274,19 +339,36 @@ def windows_no_read_up(path: Path) -> str:
     no-op. Returns "" on success or an error string."""
     import ctypes
     from ctypes import wintypes
+
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
     advapi32.GetSecurityDescriptorSacl.argtypes = [
-        ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
     advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
-    advapi32.SetNamedSecurityInfoW.argtypes = [wintypes.LPWSTR, ctypes.c_int, ctypes.c_uint32,
-                                               ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
     ctypes.windll.kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     psd = ctypes.c_void_p()
     # S: system ACL, ML = mandatory label, NRNWNX = no read/write/execute up, ME = Medium integrity level
-    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW("S:(ML;;NRNWNX;;;ME)", 1,
-                                                                         ctypes.byref(psd), None):
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        "S:(ML;;NRNWNX;;;ME)", 1, ctypes.byref(psd), None
+    ):
         return f"SDDL 解析失败：{ctypes.WinError(ctypes.get_last_error())}"
     present, sacl, defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
     advapi32.GetSecurityDescriptorSacl(psd, ctypes.byref(present), ctypes.byref(sacl), ctypes.byref(defaulted))
@@ -303,33 +385,49 @@ def windows_no_read_up(path: Path) -> str:
 
 def windows(writes: list[str], deny: list[Path], port: int, command: list[str]) -> int:
     if os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") != "unrestricted":
-        return refuse("Windows 普通用户无法限制编码 Agent 的网络（需要管理员配置防火墙或 AppContainer 回环豁免）。"
-                      "确认接受“只限制写入、不限制网络”后设置 MARS_SANDBOX_WINDOWS_NETWORK=unrestricted")
+        return refuse(
+            "Windows 普通用户无法限制编码 Agent 的网络（需要管理员配置防火墙或 AppContainer 回环豁免）。"
+            "确认接受“只限制写入、不限制网络”后设置 MARS_SANDBOX_WINDOWS_NETWORK=unrestricted"
+        )
     for path in deny:  # hide credentials from the Low agent before it starts; refuse rather than leave one readable
         error = windows_no_read_up(path)
         if error:
             return refuse(f"无法对凭据加不可读标签：{error}")
     for path in writes:  # Low label on the writable roots; everything else stays medium = read-only for the agent
-        labelled = subprocess.run(["icacls", path, "/setintegritylevel", "(OI)(CI)low", "/T", "/C", "/Q"],
-                                  capture_output=True)
+        labelled = subprocess.run(
+            ["icacls", path, "/setintegritylevel", "(OI)(CI)low", "/T", "/C", "/Q"], capture_output=True
+        )
         if labelled.returncode != 0:
             return refuse(f"无法把可写目录标记为低完整性：{path}（icacls 退出码 {labelled.returncode}）")
     home = Path(writes[-1])  # the last --write is the agent's runtime directory (mars-core passes worktree, runtime)
-    env = {**os.environ, "TEMP": str(home / "tmp"), "TMP": str(home / "tmp"),
-           "APPDATA": str(home / "home/AppData/Roaming"), "LOCALAPPDATA": str(home / "home/AppData/Local"),
-           # not enforcement: only steers tools that honour proxy variables away from the network
-           "HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9",
-           "NO_PROXY": "127.0.0.1,localhost"}
+    env = {
+        **os.environ,
+        "TEMP": str(home / "tmp"),
+        "TMP": str(home / "tmp"),
+        "APPDATA": str(home / "home/AppData/Roaming"),
+        "LOCALAPPDATA": str(home / "home/AppData/Local"),
+        # not enforcement: only steers tools that honour proxy variables away from the network
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "ALL_PROXY": "http://127.0.0.1:9",
+        "NO_PROXY": "127.0.0.1,localhost",
+    }
     for key in ("TEMP", "APPDATA", "LOCALAPPDATA"):
         Path(env[key]).mkdir(parents=True, exist_ok=True)
-    announce(platform="windows", writable=writes, integrity="low", denied_read=[str(p) for p in deny],
-             network="NOT restricted (needs administrator)")
+    announce(
+        platform="windows",
+        writable=writes,
+        integrity="low",
+        denied_read=[str(p) for p in deny],
+        network="NOT restricted (needs administrator)",
+    )
     return run_child([sys.executable, os.path.abspath(__file__), "--lower", "--", *command], env=env)
 
 
 def windows_lower(command: list[str]) -> int:
     """Lower this process's own token to Low integrity, verify it, then run the agent (children inherit it)."""
     from ctypes import wintypes
+
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -338,18 +436,29 @@ def windows_lower(command: list[str]) -> int:
     advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
     advapi32.GetLengthSid.restype = wintypes.DWORD
     advapi32.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
-                                             ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
 
     class Label(ctypes.Structure):  # TOKEN_MANDATORY_LABEL { SID_AND_ATTRIBUTES Label }
         _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
 
     token, sid = wintypes.HANDLE(), ctypes.c_void_p()
-    ok = (advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0080 | 0x0008, ctypes.byref(token))  # ADJUST_DEFAULT|QUERY
-          and advapi32.ConvertStringSidToSidW("S-1-16-4096", ctypes.byref(sid)))  # Low Mandatory Level
+    ok = (
+        advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), 0x0080 | 0x0008, ctypes.byref(token)
+        )  # ADJUST_DEFAULT|QUERY
+        and advapi32.ConvertStringSidToSidW("S-1-16-4096", ctypes.byref(sid))
+    )  # Low Mandatory Level
     if ok:
         label = Label(sid, 0x20)  # SE_GROUP_INTEGRITY
-        ok = advapi32.SetTokenInformation(token, 25, ctypes.byref(label), ctypes.sizeof(label) + advapi32.GetLengthSid(sid))
+        ok = advapi32.SetTokenInformation(
+            token, 25, ctypes.byref(label), ctypes.sizeof(label) + advapi32.GetLengthSid(sid)
+        )
     if not ok:
         return refuse(f"无法把进程降到低完整性级别：{ctypes.WinError(ctypes.get_last_error())}")
     buffer, needed = ctypes.create_string_buffer(64), wintypes.DWORD()
@@ -374,7 +483,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--inner", action="store_true")
     parser.add_argument("--lower", action="store_true")
-    args, command = parser.parse_args(argv[:split]), argv[split + 1:]
+    args, command = parser.parse_args(argv[:split]), argv[split + 1 :]
     if not command:
         return refuse("缺少要运行的命令")
     if args.inner:

@@ -1,4 +1,5 @@
 """Shared figure descriptions, numerical preparation and offline rendering."""
+
 from __future__ import annotations
 
 import csv
@@ -22,6 +23,7 @@ def source_label(source: dict, project_root) -> str:
     if 'table' in source:
         key = source['table'].split('.')[-1]
         import yaml
+
         path = Scope(Path(project_root)).path('.mars/project.yaml')
         spec = yaml.safe_load(path.read_text(encoding='utf-8')) if path.is_file() else {}
         meta = (spec or {}).get('metrics', {}).get('fields', {}).get(key, {})
@@ -67,8 +69,16 @@ def table(project_root) -> list[dict]:
             break
         offset += len(page)
     candidates = {r['id']: r for r in store.rows('candidates', limit=10000)}
-    return [flatten({**r, 'family': candidates.get(r['candidate_id'], {}).get('family', ''),
-                     'frontier': bool(candidates.get(r['candidate_id'], {}).get('frontier', False))}) for r in rows]
+    return [
+        flatten(
+            {
+                **r,
+                'family': candidates.get(r['candidate_id'], {}).get('family', ''),
+                'frontier': bool(candidates.get(r['candidate_id'], {}).get('frontier', False)),
+            }
+        )
+        for r in rows
+    ]
 
 
 def _matches(row: dict, filters: dict) -> bool:
@@ -92,8 +102,11 @@ def axes(data: dict) -> dict:
     for axis in ('x', 'y'):
         config = dict(data.get(axis) or {})
         values = [v for s in data.get('series', []) for v in s.get(axis, []) if v is not None]
-        categorical = data.get('type') in {'heatmap', 'lineage'} or config.get('type') in {'category', 'time'} or (
-            axis == 'x' and data.get('type') in {'bar', 'box'})
+        categorical = (
+            data.get('type') in {'heatmap', 'lineage'}
+            or config.get('type') in {'category', 'time'}
+            or (axis == 'x' and data.get('type') in {'bar', 'box'})
+        )
         numeric = not categorical and bool(values) and all(_numeric(v) for v in values)
         positive = numeric and min(values) > 0
         requested = config.get('scale')
@@ -108,6 +121,7 @@ def axes(data: dict) -> dict:
 
 def manifest(experiment: str, project_root) -> list[dict]:
     from mars import api
+
     file = api.experiment_data(experiment, project_root=project_root)
     if file:
         data = json.loads(Path(file).read_text(encoding='utf-8'))
@@ -118,6 +132,7 @@ def manifest(experiment: str, project_root) -> list[dict]:
 
 def _source(source: dict, project_root, x: dict | None = None) -> dict:
     from mars import api
+
     if 'table' in source:
         rows = [r for r in table(project_root) if _matches(r, source.get('filter', {}))]
         column = source['table']
@@ -133,17 +148,36 @@ def _source(source: dict, project_root, x: dict | None = None) -> dict:
             raise ValueError(f'No numeric observations for {column}')
         join_keys = None
         if source.get('join'):
-            fields = source['join'] if isinstance(source['join'], list) else [
-                'candidate_id', 'seed', 'budget.steps', 'conditions',
-                *sorted({key for row in rows for key in row if key.startswith('details.overrides.')})]
+            fields = (
+                source['join']
+                if isinstance(source['join'], list)
+                else [
+                    'candidate_id',
+                    'seed',
+                    'budget.steps',
+                    'conditions',
+                    *sorted({key for row in rows for key in row if key.startswith('details.overrides.')}),
+                ]
+            )
             if not fields or not all(isinstance(field, str) for field in fields):
                 raise ValueError('Pairing requires configuration and seed fields')
             keyed = {json.dumps([row.get(field) for field in fields], sort_keys=True): row for row in rows}
             join_keys, rows = list(keyed), list(keyed.values())
-        return {'x': [r[xfield] if xfield else r['id'] for r in rows], 'y': [r.get(column) for r in rows],
-                'ids': [r['id'] for r in rows], 'frontier': [r['frontier'] for r in rows],
-                **({'join_keys': join_keys} if join_keys is not None else {}),
-                **({'matrix': [[r[c] if _numeric(r.get(c)) else np.nan for c in columns] for r in rows], 'columns': columns} if columns else {})}
+        return {
+            'x': [r[xfield] if xfield else r['id'] for r in rows],
+            'y': [r.get(column) for r in rows],
+            'ids': [r['id'] for r in rows],
+            'frontier': [r['frontier'] for r in rows],
+            **({'join_keys': join_keys} if join_keys is not None else {}),
+            **(
+                {
+                    'matrix': [[r[c] if _numeric(r.get(c)) else np.nan for c in columns] for r in rows],
+                    'columns': columns,
+                }
+                if columns
+                else {}
+            ),
+        }
     eid, name = source.get('experiment'), source.get('series')
     options = manifest(eid, project_root)
     matches = [s for s in options if s['name'] == name]
@@ -204,8 +238,11 @@ def _stats(a, b):
     valid = np.isfinite(a) & np.isfinite(b)
     a, b = a[valid], b[valid]
     sufficient = len(a) >= 2 and np.ptp(a) > 0 and np.ptp(b) > 0
-    return {'n': len(a), 'pearson': float(np.corrcoef(a, b)[0, 1]) if sufficient else None,
-            'spearman': float(np.corrcoef(_ranks(a), _ranks(b))[0, 1]) if sufficient else None}
+    return {
+        'n': len(a),
+        'pearson': float(np.corrcoef(a, b)[0, 1]) if sufficient else None,
+        'spearman': float(np.corrcoef(_ranks(a), _ranks(b))[0, 1]) if sufficient else None,
+    }
 
 
 def _aligned(data, other):
@@ -279,7 +316,9 @@ def transform(data, operations: list[dict], other=None) -> dict:
             if field not in {'x', 'y'}:
                 raise ValueError('Filter field must be x or y')
             values = np.asarray(result[field], dtype=float)
-            result = _slice(result, np.isfinite(values) & (values >= op.get('min', -np.inf)) & (values <= op.get('max', np.inf)))
+            result = _slice(
+                result, np.isfinite(values) & (values >= op.get('min', -np.inf)) & (values <= op.get('max', np.inf))
+            )
         elif name == 'smooth':
             n = int(op.get('n', 8))
             if not 1 <= n <= len(y):
@@ -293,12 +332,15 @@ def transform(data, operations: list[dict], other=None) -> dict:
             window = np.hanning(len(y)) if len(y) > 2 else np.ones(len(y))
             if np.iscomplexobj(y):
                 freq = np.fft.fftshift(np.fft.fftfreq(len(y), 1 / fs))
-                power = np.fft.fftshift(abs(np.fft.fft((y - np.mean(y)) * window)) ** 2) / (fs * sum(window ** 2))
+                power = np.fft.fftshift(abs(np.fft.fft((y - np.mean(y)) * window)) ** 2) / (fs * sum(window**2))
             else:
                 freq = np.fft.rfftfreq(len(y), 1 / fs)
-                power = abs(np.fft.rfft((y - np.mean(y)) * window)) ** 2 / (fs * sum(window ** 2))
-                power[1:-1 if len(y) % 2 == 0 else None] *= 2
-            result = {'x': freq, 'y': 10 * np.log10(np.maximum(power, np.finfo(float).tiny)) if op.get('db', False) else power}
+                power = abs(np.fft.rfft((y - np.mean(y)) * window)) ** 2 / (fs * sum(window**2))
+                power[1 : -1 if len(y) % 2 == 0 else None] *= 2
+            result = {
+                'x': freq,
+                'y': 10 * np.log10(np.maximum(power, np.finfo(float).tiny)) if op.get('db', False) else power,
+            }
         elif name in {'diff', 'corr', 'xcorr', 'coherence'}:
             second = op.get('other', other)
             indices, b = _aligned(result, second)
@@ -320,19 +362,25 @@ def transform(data, operations: list[dict], other=None) -> dict:
                 if name == 'xcorr':
                     a, b = a - a.mean(), b - b.mean()
                     scale = np.linalg.norm(a) * np.linalg.norm(b)
-                    result = {'x': np.arange(-len(b) + 1, len(a)) / fs,
-                              'y': np.correlate(a, b, 'full') / scale if scale else np.full(len(a) * 2 - 1, np.nan)}
+                    result = {
+                        'x': np.arange(-len(b) + 1, len(a)) / fs,
+                        'y': np.correlate(a, b, 'full') / scale if scale else np.full(len(a) * 2 - 1, np.nan),
+                    }
                 else:
                     n = int(op.get('n', min(256, max(2, len(a) // 2))))
                     if not 2 <= n <= len(a) or len(range(0, len(a) - n + 1, max(1, n // 2))) < 2:
                         raise ValueError('Coherence requires at least two overlapping segments')
                     window = np.hanning(n) if n > 2 else np.ones(n)
                     starts = range(0, len(a) - n + 1, max(1, n // 2))
-                    fa = np.array([np.fft.rfft((a[i:i+n] - a[i:i+n].mean()) * window) for i in starts])
-                    fb = np.array([np.fft.rfft((b[i:i+n] - b[i:i+n].mean()) * window) for i in starts])
+                    fa = np.array([np.fft.rfft((a[i : i + n] - a[i : i + n].mean()) * window) for i in starts])
+                    fb = np.array([np.fft.rfft((b[i : i + n] - b[i : i + n].mean()) * window) for i in starts])
                     denominator = np.mean(abs(fa) ** 2, axis=0) * np.mean(abs(fb) ** 2, axis=0)
-                    values = np.divide(abs(np.mean(fa * fb.conj(), axis=0)) ** 2, denominator,
-                                       out=np.full_like(denominator, np.nan), where=denominator > 0)
+                    values = np.divide(
+                        abs(np.mean(fa * fb.conj(), axis=0)) ** 2,
+                        denominator,
+                        out=np.full_like(denominator, np.nan),
+                        where=denominator > 0,
+                    )
                     result = {'x': np.fft.rfftfreq(n, 1 / fs), 'y': np.clip(values, 0, 1)}
         elif name == 'corr_matrix':
             matrix = np.asarray(result.get('matrix'), dtype=float)
@@ -345,7 +393,14 @@ def transform(data, operations: list[dict], other=None) -> dict:
             stats = [[_stats(matrix[:, i], matrix[:, j]) for j in range(len(labels))] for i in range(len(labels))]
             result = {'x': labels, 'y': labels, 'z': [[s[method] for s in row] for row in stats], 'statistics': stats}
         elif name == 'aggregate':
-            reducers = {'mean': np.mean, 'sum': np.sum, 'min': np.min, 'max': np.max, 'median': np.median, 'std': np.std}
+            reducers = {
+                'mean': np.mean,
+                'sum': np.sum,
+                'min': np.min,
+                'max': np.max,
+                'median': np.median,
+                'std': np.std,
+            }
             reducer = op.get('reducer', 'mean')
             if reducer not in reducers:
                 raise ValueError('Unknown aggregation reducer')
@@ -369,7 +424,12 @@ def prepare(spec: dict, project_root) -> dict:
         raise ValueError('Every series requires a structured source')
     if spec['type'] in {'heatmap', 'lineage'} and len(spec['series']) != 1:
         raise ValueError('Heatmap and lineage descriptions require one source')
-    spec = {**spec, 'series': [dict(s) for s in spec['series']], 'x': dict(spec.get('x') or {}), 'y': dict(spec.get('y') or {})}
+    spec = {
+        **spec,
+        'series': [dict(s) for s in spec['series']],
+        'x': dict(spec.get('x') or {}),
+        'y': dict(spec.get('y') or {}),
+    }
     for entry in spec['series']:
         source = entry['source']
         if entry.get('label') in (source.get('table'), source.get('experiment'), 'correlation'):
@@ -398,14 +458,36 @@ def prepare(spec: dict, project_root) -> dict:
                     selected.add(parent)
                     pending.append(parent)
         from mars.presentation import candidate_label
-        return {**spec, 'nodes': [{'id': cid, 'label': candidate_label(nodes[cid]) if cid in nodes else '基线' if cid.startswith('baseline:') else cid[:8], 'frontier': bool(nodes.get(cid, {}).get('frontier')),
-                                  'family': nodes.get(cid, {}).get('family', '')} for cid in sorted(selected) if cid],
-                'links': [{'source': parent, 'target': cid} for cid in sorted(selected)
-                          for parent in nodes.get(cid, {}).get('parents', [])]}
+
+        return {
+            **spec,
+            'nodes': [
+                {
+                    'id': cid,
+                    'label': candidate_label(nodes[cid])
+                    if cid in nodes
+                    else '基线'
+                    if cid.startswith('baseline:')
+                    else cid[:8],
+                    'frontier': bool(nodes.get(cid, {}).get('frontier')),
+                    'family': nodes.get(cid, {}).get('family', ''),
+                }
+                for cid in sorted(selected)
+                if cid
+            ],
+            'links': [
+                {'source': parent, 'target': cid}
+                for cid in sorted(selected)
+                for parent in nodes.get(cid, {}).get('parents', [])
+            ],
+        }
     prepared = []
     for entry in spec['series']:
         raw = _source(entry['source'], project_root, spec.get('x'))
-        references = [*raw.get('ids', []), *([entry['source']['experiment']] if 'experiment' in entry['source'] else [])]
+        references = [
+            *raw.get('ids', []),
+            *([entry['source']['experiment']] if 'experiment' in entry['source'] else []),
+        ]
         operations = []
         for operation in entry.get('transform', []):
             op = dict(operation)
@@ -426,16 +508,26 @@ def prepare(spec: dict, project_root) -> dict:
             samples = samples[np.isfinite(samples)]
             if not len(samples):
                 raise ValueError('Box plots require finite samples')
-            data['box'] = np.quantile(samples, [0, .25, .5, .75, 1]).tolist()
+            data['box'] = np.quantile(samples, [0, 0.25, 0.5, 0.75, 1]).tolist()
         references = [*data['ids'], *data.get('other_ids', [])] if 'ids' in data else references
-        prepared.append({**data, 'label': entry.get('label', ''), 'source': entry['source'],
-                         'source_experiments': sorted(set(references))})
+        prepared.append(
+            {
+                **data,
+                'label': entry.get('label', ''),
+                'source': entry['source'],
+                'source_experiments': sorted(set(references)),
+            }
+        )
     data = {**spec, 'series': prepared}
     return {**data, **axes(data)}
 
 
 def _path(identifier, project_root, suffix='.json') -> Path:
-    if not isinstance(identifier, str) or not identifier or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in identifier):
+    if (
+        not isinstance(identifier, str)
+        or not identifier
+        or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in identifier)
+    ):
         raise ValueError('Invalid figure id')
     return Scope(Path(project_root)).path(f'runs/figures/{identifier}{suffix}')
 
@@ -476,17 +568,28 @@ def resolve(name: str, project_root) -> list[dict]:
         options.append({'name': column, 'source': {'table': column}})
     for row in rows:
         for entry in manifest(row['id'], project_root):
-            options.append({'name': entry['name'], 'label': entry.get('label', entry['name']),
-                            'source': {'experiment': row['id'], 'series': entry['name']}})
+            options.append(
+                {
+                    'name': entry['name'],
+                    'label': entry.get('label', entry['name']),
+                    'source': {'experiment': row['id'], 'series': entry['name']},
+                }
+            )
     for option in options:
-        option['score'] = max(difflib.SequenceMatcher(None, name.casefold(), candidate.casefold()).ratio()
-                              for candidate in (option['name'], option['name'].split('.')[-1], option.get('label', '')))
+        option['score'] = max(
+            difflib.SequenceMatcher(None, name.casefold(), candidate.casefold()).ratio()
+            for candidate in (option['name'], option['name'].split('.')[-1], option.get('label', ''))
+        )
         option['exact'] = name in (option['name'], option['name'].split('.')[-1], option.get('label'))
-    ranked = sorted((o for o in options if o['exact'] or o['score'] >= .35), key=lambda o: (not o['exact'], -o['score'], o['name']))
+    ranked = sorted(
+        (o for o in options if o['exact'] or o['score'] >= 0.35), key=lambda o: (not o['exact'], -o['score'], o['name'])
+    )
     return [o for o in ranked if o['exact']] + [o for o in ranked if not o['exact']][:30]
 
 
-def correlate(columns: list[str] | None = None, sources: list[dict] | None = None, *, project_root, filters: dict | None = None) -> dict:
+def correlate(
+    columns: list[str] | None = None, sources: list[dict] | None = None, *, project_root, filters: dict | None = None
+) -> dict:
     if columns and len(columns) >= 2:
         sources = [{'table': c, 'filter': filters or {}} for c in columns]
     if not sources or len(sources) < 2:
@@ -494,19 +597,38 @@ def correlate(columns: list[str] | None = None, sources: list[dict] | None = Non
     if len(sources) > 2:
         if not columns:
             raise ValueError('Matrices require table columns')
-        spec = {'title': ' · '.join(columns), 'type': 'heatmap', 'series': [{'source': {**sources[0], 'columns': columns},
-                'transform': [{'op': 'corr_matrix'}], 'label': 'Pearson'}], 'x': {}, 'y': {}}
+        spec = {
+            'title': ' · '.join(columns),
+            'type': 'heatmap',
+            'series': [
+                {'source': {**sources[0], 'columns': columns}, 'transform': [{'op': 'corr_matrix'}], 'label': 'Pearson'}
+            ],
+            'x': {},
+            'y': {},
+        }
         return {'figures': [spec], 'statistics': prepare(spec, project_root)['series'][0]['statistics']}
     a, b = sources
     label = lambda source: source_label(source, project_root)
-    spec = {'title': f'{label(a)} × {label(b)}', 'type': 'scatter', 'series': [{'source': a,
-            'transform': [{'op': 'corr', 'source': b}], 'label': ''}], 'x': {'label': label(a)}, 'y': {'label': label(b)}}
+    spec = {
+        'title': f'{label(a)} × {label(b)}',
+        'type': 'scatter',
+        'series': [{'source': a, 'transform': [{'op': 'corr', 'source': b}], 'label': ''}],
+        'x': {'label': label(a)},
+        'y': {'label': label(b)},
+    }
     stats = prepare(spec, project_root)['series'][0]['statistics']
     figures = [spec]
     if 'experiment' in a and 'experiment' in b:
         for op, axis in [('xcorr', 'lag'), ('coherence', 'frequency')]:
-            figures.append({'title': f'{spec["title"]} · {op}', 'type': 'line', 'series': [{'source': a,
-                            'transform': [{'op': op, 'source': b}], 'label': op}], 'x': {'label': axis}, 'y': {'label': op}})
+            figures.append(
+                {
+                    'title': f'{spec["title"]} · {op}',
+                    'type': 'line',
+                    'series': [{'source': a, 'transform': [{'op': op, 'source': b}], 'label': op}],
+                    'x': {'label': axis},
+                    'y': {'label': op},
+                }
+            )
         for figure in figures[1:]:
             prepare(figure, project_root)
     return {'figures': figures, 'statistics': stats}
@@ -522,21 +644,39 @@ def preset(kind: str, experiments: list[str], project_root, x: str | None = None
     series, xtype = [], 'value'
     if kind in {'spectrum', 'training'}:
         for row in rows:
-            choices = [s for s in manifest(row['id'], project_root) if s.get('kind') in
-                       ({'spectrum', 'timeseries'} if kind == 'spectrum' else {'curve'})]
+            choices = [
+                s
+                for s in manifest(row['id'], project_root)
+                if s.get('kind') in ({'spectrum', 'timeseries'} if kind == 'spectrum' else {'curve'})
+            ]
             for selected in choices:
-                series.append({'source': {'experiment': row['id'], 'series': selected['name']},
-                               'label': source_label({'experiment': row['id'], 'series': selected['name']}, project_root),
-                               'transform': [{'op': 'psd'}] if kind == 'spectrum' and selected.get('kind') != 'spectrum' else []})
+                series.append(
+                    {
+                        'source': {'experiment': row['id'], 'series': selected['name']},
+                        'label': source_label({'experiment': row['id'], 'series': selected['name']}, project_root),
+                        'transform': [{'op': 'psd'}]
+                        if kind == 'spectrum' and selected.get('kind') != 'spectrum'
+                        else [],
+                    }
+                )
         if not series:
             raise ValueError('No available series for selected experiments')
         chart = 'line'
     elif kind == 'metrics':
-        series = [{'source': {'table': c, 'filter': filters}, 'label': c} for c in
-                  sorted({k for r in rows for k, value in r.items() if k.startswith('metrics.') and _numeric(value)})]
+        series = [
+            {'source': {'table': c, 'filter': filters}, 'label': c}
+            for c in sorted({k for r in rows for k, value in r.items() if k.startswith('metrics.') and _numeric(value)})
+        ]
         chart, xtype = 'bar', 'category'
     elif kind == 'performance_resource':
-        numeric = sorted({k for r in rows for k, value in r.items() if _numeric(value) and k.startswith(('metrics.', 'checks.', 'derived.'))})
+        numeric = sorted(
+            {
+                k
+                for r in rows
+                for k, value in r.items()
+                if _numeric(value) and k.startswith(('metrics.', 'checks.', 'derived.'))
+            }
+        )
         if not x or not y:
             raise ValueError(f'Select x and y columns: {numeric}')
         series = [{'source': {'table': y, 'x': x, 'filter': filters}, 'label': y}]
@@ -545,8 +685,13 @@ def preset(kind: str, experiments: list[str], project_root, x: str | None = None
         chart, series = 'lineage', [{'source': {'table': 'candidate_id', 'filter': filters}}]
     else:
         raise ValueError('Unknown figure preset')
-    return {'title': kind, 'type': chart, 'series': series, 'x': {'type': xtype, **({'field': x, 'label': x} if x else {})},
-            'y': {'label': y} if y else {}}
+    return {
+        'title': kind,
+        'type': chart,
+        'series': series,
+        'x': {'type': xtype, **({'field': x, 'label': x} if x else {})},
+        'y': {'label': y} if y else {},
+    }
 
 
 def available_presets(project_root) -> list[str]:
@@ -554,7 +699,9 @@ def available_presets(project_root) -> list[str]:
     available = set()
     if any(any(k.startswith('metrics.') and _numeric(v) for k, v in r.items()) for r in rows):
         available.add('metrics')
-    if any(sum(k.startswith(('metrics.', 'checks.', 'derived.')) and _numeric(v) for k, v in r.items()) >= 2 for r in rows):
+    if any(
+        sum(k.startswith(('metrics.', 'checks.', 'derived.')) and _numeric(v) for k, v in r.items()) >= 2 for r in rows
+    ):
         available.add('performance_resource')
     if any(r.get('candidate_id') for r in rows):
         available.add('lineage')
@@ -571,8 +718,10 @@ def csv_data(spec: dict, project_root) -> str:
     data = prepare(spec, project_root)
     stream = io.StringIO(newline='')
     writer = csv.writer(stream)
+
     def safe(value):
         return "'" + value if isinstance(value, str) and value.startswith(('=', '+', '-', '@')) else value
+
     if data['type'] == 'lineage':
         writer.writerow(['source', 'target'])
         writer.writerows([[safe(edge['source']), safe(edge['target'])] for edge in data['links']])
@@ -585,14 +734,19 @@ def csv_data(spec: dict, project_root) -> str:
                         writer.writerow([safe(series['label']), safe(series['x'][i]), safe(series['y'][j]), value, ''])
             else:
                 ids = series.get('ids') or [series['source'].get('experiment', '')] * len(series['x'])
-                writer.writerows([[safe(series['label']), safe(x), safe(y), '', safe(eid)]
-                                  for x, y, eid in zip(series['x'], series['y'], ids)])
+                writer.writerows(
+                    [
+                        [safe(series['label']), safe(x), safe(y), '', safe(eid)]
+                        for x, y, eid in zip(series['x'], series['y'], ids)
+                    ]
+                )
     return stream.getvalue()
 
 
 def render(spec: dict, project_root, out_path) -> Path:
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
+
     data = prepare(spec, project_root)
     path = Path(out_path)
     if path.suffix.lower() not in {'.png', '.svg', '.pdf'}:
@@ -605,27 +759,49 @@ def render(spec: dict, project_root, out_path) -> Path:
         nodes, links = data['nodes'], data['links']
         parents = {n['id']: [e['source'] for e in links if e['target'] == n['id']] for n in nodes}
         depths = {}
+
         def depth(cid, visiting):
             if cid in visiting:
                 raise ValueError('Cyclic candidate lineage')
             if cid not in depths:
                 depths[cid] = 1 + max((depth(p, visiting | {cid}) for p in parents.get(cid, [])), default=-1)
             return depths[cid]
+
         slots, positions = {}, {}
         for node in nodes:
             level = depth(node['id'], set())
             slot = slots.get(level, 0)
             slots[level] = slot + 1
             positions[node['id']] = (level, slot)
-            ax.text(level, slot, node['label'], ha='center', bbox={'boxstyle': 'round', 'facecolor': '#78d5b2' if node['frontier'] else '#dce7f7'})
+            ax.text(
+                level,
+                slot,
+                node['label'],
+                ha='center',
+                bbox={'boxstyle': 'round', 'facecolor': '#78d5b2' if node['frontier'] else '#dce7f7'},
+            )
         for edge in links:
-            ax.annotate('', xy=positions[edge['target']], xytext=positions[edge['source']], arrowprops={'arrowstyle': '->'})
+            ax.annotate(
+                '', xy=positions[edge['target']], xytext=positions[edge['source']], arrowprops={'arrowstyle': '->'}
+            )
         ax.set_xlim(-1, max(slots, default=0) + 1)
         ax.set_ylim(-1, max(slots.values(), default=1))
         ax.axis('off')
     elif kind == 'box':
-        ax.bxp([{'label': s['label'], 'whislo': s['box'][0], 'q1': s['box'][1], 'med': s['box'][2],
-                 'q3': s['box'][3], 'whishi': s['box'][4], 'fliers': []} for s in data['series']])
+        ax.bxp(
+            [
+                {
+                    'label': s['label'],
+                    'whislo': s['box'][0],
+                    'q1': s['box'][1],
+                    'med': s['box'][2],
+                    'q3': s['box'][3],
+                    'whishi': s['box'][4],
+                    'fliers': [],
+                }
+                for s in data['series']
+            ]
+        )
     elif kind == 'heatmap':
         series = data['series'][0]
         image = ax.imshow(np.asarray(series['z'], dtype=float), aspect='auto', vmin=-1, vmax=1, cmap='coolwarm')
@@ -638,10 +814,20 @@ def render(spec: dict, project_root, out_path) -> Path:
         for index, series in enumerate(data['series']):
             xs = [categories.index(v) for v in series['x']] if category else series['x']
             if kind == 'bar':
-                width = .8 / len(data['series'])
-                ax.bar(np.asarray(xs) + (index - (len(data['series']) - 1) / 2) * width, series['y'], width, label=series['label'])
+                width = 0.8 / len(data['series'])
+                ax.bar(
+                    np.asarray(xs) + (index - (len(data['series']) - 1) / 2) * width,
+                    series['y'],
+                    width,
+                    label=series['label'],
+                )
             elif kind == 'scatter':
-                ax.scatter(xs, series['y'], label=series['label'], c=['#139c70' if f else '#5986c9' for f in series.get('frontier', [False] * len(xs))])
+                ax.scatter(
+                    xs,
+                    series['y'],
+                    label=series['label'],
+                    c=['#139c70' if f else '#5986c9' for f in series.get('frontier', [False] * len(xs))],
+                )
             else:
                 ax.plot(xs, series['y'], label=series['label'])
         if category:
@@ -659,10 +845,14 @@ def render(spec: dict, project_root, out_path) -> Path:
         import os
         from matplotlib.font_manager import FontProperties
         from matplotlib.text import Text
-        fonts = [Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts/msyh.ttc',
-                 Path('/System/Library/Fonts/PingFang.ttc'), Path('/System/Library/Fonts/STHeiti Light.ttc'),
-                 Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
-                 Path('/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc')]
+
+        fonts = [
+            Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts/msyh.ttc',
+            Path('/System/Library/Fonts/PingFang.ttc'),
+            Path('/System/Library/Fonts/STHeiti Light.ttc'),
+            Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
+            Path('/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'),
+        ]
         font = next((p for p in fonts if p.is_file()), None)
         if font:
             for text in figure.findobj(Text):

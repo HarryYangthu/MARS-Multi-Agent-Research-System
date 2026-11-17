@@ -2,6 +2,7 @@
 
 Detailed views still read the run artifacts directly, which the contract (§4.3) allows as read-only.
 """
+
 from __future__ import annotations
 
 import functools
@@ -35,7 +36,9 @@ def load(core_root: Path) -> ModuleType:
     module = importlib.import_module("mars.api")
     version = getattr(module, "API_VERSION", None)
     if version not in SUPPORTED_API_VERSIONS:
-        raise CoreUnavailable(f"内核 API_VERSION={version}，本应用支持 {sorted(SUPPORTED_API_VERSIONS)}，请先升级 mars-app")
+        raise CoreUnavailable(
+            f"内核 API_VERSION={version}，本应用支持 {sorted(SUPPORTED_API_VERSIONS)}，请先升级 mars-app"
+        )
     _api = module
     return module
 

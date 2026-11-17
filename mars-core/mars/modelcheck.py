@@ -1,4 +1,5 @@
 """Real HTTP health checks and persistent capability profiles, without retries or model fallbacks."""
+
 from __future__ import annotations
 
 import argparse
@@ -10,17 +11,39 @@ from pathlib import Path
 from mars.llm import LLM, raw_completion, redact, safe_error, strip_thinking
 
 PONG = [{"role": "user", "content": "Reply with the single word: pong"}]
-TOOL = {"type": "function", "function": {"name": "add", "description": "Add two integers.",
-        "parameters": {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
-                       "required": ["a", "b"]}}}
-TOOL_MESSAGES = [{"role": "user", "content": "Use the add tool to compute 2 + 3. Call the tool first. "
-                  "After receiving its result, reply with only the number, without calling another tool."}]
-THINK_PROMPT = [{"role": "user", "content": "Find the smallest positive integer n such that n modulo 5 is 2, "
-                 "n modulo 7 is 3, and n modulo 11 is 4. Verify all three conditions; reply briefly."}]
-THINKING = {"none": {}, "zhipu_enabled": {"thinking": {"type": "enabled"}},
-            "zhipu_disabled": {"thinking": {"type": "disabled"}},
-            "template_enable_false": {"chat_template_kwargs": {"enable_thinking": False}},
-            "template_enable_true": {"chat_template_kwargs": {"enable_thinking": True}}}
+TOOL = {
+    "type": "function",
+    "function": {
+        "name": "add",
+        "description": "Add two integers.",
+        "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"],
+        },
+    },
+}
+TOOL_MESSAGES = [
+    {
+        "role": "user",
+        "content": "Use the add tool to compute 2 + 3. Call the tool first. "
+        "After receiving its result, reply with only the number, without calling another tool.",
+    }
+]
+THINK_PROMPT = [
+    {
+        "role": "user",
+        "content": "Find the smallest positive integer n such that n modulo 5 is 2, "
+        "n modulo 7 is 3, and n modulo 11 is 4. Verify all three conditions; reply briefly.",
+    }
+]
+THINKING = {
+    "none": {},
+    "zhipu_enabled": {"thinking": {"type": "enabled"}},
+    "zhipu_disabled": {"thinking": {"type": "disabled"}},
+    "template_enable_false": {"chat_template_kwargs": {"enable_thinking": False}},
+    "template_enable_true": {"chat_template_kwargs": {"enable_thinking": True}},
+}
 
 
 def thinking_body(spec: dict, variant: dict) -> dict:
@@ -37,8 +60,7 @@ def thinking_body(spec: dict, variant: dict) -> dict:
     return extra
 
 
-def call(spec: dict, *, stream: bool, extra_body: dict | None = None, use_spec_thinking: bool = True,
-         **params) -> dict:
+def call(spec: dict, *, stream: bool, extra_body: dict | None = None, use_spec_thinking: bool = True, **params) -> dict:
     messages = params.pop("messages", PONG)
     if not use_spec_thinking:
         extra = thinking_body(spec, extra_body or {})
@@ -53,22 +75,45 @@ def call(spec: dict, *, stream: bool, extra_body: dict | None = None, use_spec_t
         content = message.get("content") or ""
         reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
         usage = data.get("usage") or {}
-        return {**metadata, "ok": True, "response_ok": True, "seconds": round(seconds, 3), "first_chunk_s": first,
-                "content": content, "reply": strip_thinking(content)[-160:], "reasoning_content": reasoning,
-                "reasoning_chars": len(reasoning), "think_tag": "</think>" in content,
-                "finish_reason": choice.get("finish_reason"), "tool_calls": message.get("tool_calls") or [],
-                "usage": usage.get("completion_tokens"), "prompt_tokens": usage.get("prompt_tokens"),
-                "tokens_per_second": round(usage["completion_tokens"] / max(seconds - (first or 0), 0.001), 2)
-                if usage.get("completion_tokens") is not None else None}
+        return {
+            **metadata,
+            "ok": True,
+            "response_ok": True,
+            "seconds": round(seconds, 3),
+            "first_chunk_s": first,
+            "content": content,
+            "reply": strip_thinking(content)[-160:],
+            "reasoning_content": reasoning,
+            "reasoning_chars": len(reasoning),
+            "think_tag": "</think>" in content,
+            "finish_reason": choice.get("finish_reason"),
+            "tool_calls": message.get("tool_calls") or [],
+            "usage": usage.get("completion_tokens"),
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "tokens_per_second": round(usage["completion_tokens"] / max(seconds - (first or 0), 0.001), 2)
+            if usage.get("completion_tokens") is not None
+            else None,
+        }
     except Exception as error:
-        return {**metadata, "ok": False, "seconds": round(time.monotonic() - started, 3),
-                "status_code": getattr(error, "status_code", None), "error": safe_error(error, spec)}
+        return {
+            **metadata,
+            "ok": False,
+            "seconds": round(time.monotonic() - started, 3),
+            "status_code": getattr(error, "status_code", None),
+            "error": safe_error(error, spec),
+        }
 
 
 def select_transport(result: dict, preference: str = "auto") -> str | None:
     candidates = ("stream", "nonstream") if preference == "auto" else (preference,)
+
     def usable(probes: dict) -> bool:
-        return all(probes.get(kind, {}).get("ok") for kind in ("text", "json")) if "text" in probes else bool(probes.get("ok"))
+        return (
+            all(probes.get(kind, {}).get("ok") for kind in ("text", "json"))
+            if "text" in probes
+            else bool(probes.get("ok"))
+        )
+
     return next((name for name in candidates if usable(result.get(name, {}))), None)
 
 
@@ -92,7 +137,11 @@ def tool_arguments(result: dict) -> dict | None:
         return None
     try:
         args = json.loads(calls[0]["function"]["arguments"])
-        if set(args) == {"a", "b"} and all(type(value) is int for value in args.values()) and sorted(args.values()) == [2, 3]:
+        if (
+            set(args) == {"a", "b"}
+            and all(type(value) is int for value in args.values())
+            and sorted(args.values()) == [2, 3]
+        ):
             return args
     except (ValueError, TypeError, KeyError):
         pass
@@ -101,13 +150,22 @@ def tool_arguments(result: dict) -> dict | None:
 
 def thinking_effects(thinking: dict) -> dict:
     effects = {}
-    for name, on, off in (("zhipu", "zhipu_enabled", "zhipu_disabled"),
-                          ("template", "template_enable_true", "template_enable_false")):
+    for name, on, off in (
+        ("zhipu", "zhipu_enabled", "zhipu_disabled"),
+        ("template", "template_enable_true", "template_enable_false"),
+    ):
         a, b = thinking.get(on, {}), thinking.get(off, {})
         checked = a.get("ok") and b.get("ok")
-        observed = checked and bool(a.get("reasoning_chars") or a.get("think_tag")) and not (b.get("reasoning_chars") or b.get("think_tag"))
-        effects[name] = {"status": "observed_disabled" if observed else "inconclusive" if checked else "not_checked",
-                         "on": on, "off": off}
+        observed = (
+            checked
+            and bool(a.get("reasoning_chars") or a.get("think_tag"))
+            and not (b.get("reasoning_chars") or b.get("think_tag"))
+        )
+        effects[name] = {
+            "status": "observed_disabled" if observed else "inconclusive" if checked else "not_checked",
+            "on": on,
+            "off": off,
+        }
     return effects
 
 
@@ -115,19 +173,29 @@ def tool_messages(result: dict, value: int) -> list[dict]:
     assistant = {"role": "assistant", "content": result["content"] or None, "tool_calls": result["tool_calls"]}
     if result.get("reasoning_content"):
         assistant["reasoning_content"] = result["reasoning_content"]
-    return TOOL_MESSAGES + [assistant, {"role": "tool", "tool_call_id": result["tool_calls"][0]["id"], "content": str(value)}]
+    return TOOL_MESSAGES + [
+        assistant,
+        {"role": "tool", "tool_call_id": result["tool_calls"][0]["id"], "content": str(value)},
+    ]
 
 
 def check_tools(spec: dict, stream: bool) -> dict:
     tools = call(spec, stream=stream, tools=[TOOL], tool_choice="auto", messages=TOOL_MESSAGES)
     args = tool_arguments(tools)
-    tools.update(native_tool_call=bool(tools.get("tool_calls")), arguments_valid=args is not None,
-                 ok=bool(tools["ok"] and args is not None))
+    tools.update(
+        native_tool_call=bool(tools.get("tool_calls")),
+        arguments_valid=args is not None,
+        ok=bool(tools["ok"] and args is not None),
+    )
     if tools["ok"]:
         value = args["a"] + args["b"]
         tools["executed"] = {"name": "add", "arguments": args, "result": value}
         round_trip = call(spec, stream=stream, tools=[TOOL], tool_choice="auto", messages=tool_messages(tools, value))
-        round_trip["ok"] = bool(round_trip["ok"] and not round_trip["tool_calls"] and strip_thinking(round_trip["content"]).strip() == str(value))
+        round_trip["ok"] = bool(
+            round_trip["ok"]
+            and not round_trip["tool_calls"]
+            and strip_thinking(round_trip["content"]).strip() == str(value)
+        )
         if not round_trip["ok"]:
             round_trip.setdefault("error", "工具结果回传后未得到正确的最终答案 5")
         tools["round_trip"] = round_trip
@@ -143,10 +211,13 @@ def suggest(role: str, result: dict) -> dict:
     if result.get("json") and not result["json"].get("skipped"):
         advice["json_mode"] = bool(result["json"].get("ok") and result["json"].get("native_json_mode", True))
     if result.get("raw", {}).get("sse_body_for_non_stream"):
-        advice["note_raw"] = "网关对非流式请求返回 SSE；已使用 mars-core 的 JSON/SSE 兼容解析，能力项按标注的调用方式验证。"
+        advice["note_raw"] = (
+            "网关对非流式请求返回 SSE；已使用 mars-core 的 JSON/SSE 兼容解析，能力项按标注的调用方式验证。"
+        )
     if result.get("thinking"):
-        advice["thinking_switch_effect"] = {name: value.get("reasoning_chars", 0)
-                                             for name, value in result["thinking"].items() if value.get("ok")}
+        advice["thinking_switch_effect"] = {
+            name: value.get("reasoning_chars", 0) for name, value in result["thinking"].items() if value.get("ok")
+        }
     for effect in thinking_effects(result.get("thinking") or {}).values():
         if effect["status"] == "observed_disabled":
             advice["to_disable_thinking"] = THINKING[effect["off"]]
@@ -160,14 +231,23 @@ def suggest(role: str, result: dict) -> dict:
 def role_ready(role: str, result: dict) -> bool:
     if not result.get("capability_transport"):
         return False
-    return bool(result.get("tools", {}).get("round_trip", {}).get("ok") if role == "coder" else result.get("structured", {}).get("ok"))
+    return bool(
+        result.get("tools", {}).get("round_trip", {}).get("ok")
+        if role == "coder"
+        else result.get("structured", {}).get("ok")
+    )
 
 
 def probe_json(spec: dict, streaming: bool) -> dict:
     native = bool(spec.get("json_mode", True))
-    result = validate_json(call(spec, stream=streaming,
-        response_format={"type": "json_object"} if native else None,
-        messages=[{"role": "user", "content": 'Return the JSON object {"answer": "pong"} and nothing else.'}]))
+    result = validate_json(
+        call(
+            spec,
+            stream=streaming,
+            response_format={"type": "json_object"} if native else None,
+            messages=[{"role": "user", "content": 'Return the JSON object {"answer": "pong"} and nothing else.'}],
+        )
+    )
     return {**result, "native_json_mode": native}
 
 
@@ -191,13 +271,26 @@ def probe_context(spec: dict, streaming: bool) -> tuple[int, list[dict]]:
         length = buckets[middle]
         # Repeated ASCII word pieces avoid large vocabulary differences. Output headroom is included.
         prompt = "Context capacity probe. Ignore the padding and reply pong.\n" + " x" * (length - 4096 - 256)
-        result = call({**spec, "max_tokens": 4096}, stream=streaming, allow_incomplete=True,
-                      messages=[{"role": "user", "content": prompt}])
+        result = call(
+            {**spec, "max_tokens": 4096},
+            stream=streaming,
+            allow_incomplete=True,
+            messages=[{"role": "user", "content": prompt}],
+        )
         result["bucket"] = length
         # Accepting the request establishes capacity, even when reasoning exhausts its output allowance.
-        exceeded = result.get("status_code") in (400, 413, 422) and any(marker in result.get("error", "").lower()
-            for marker in ("maximum context length", "context_length_exceeded", "context window", "too many tokens",
-                           "input is too long", "上下文超", "上下文长度"))
+        exceeded = result.get("status_code") in (400, 413, 422) and any(
+            marker in result.get("error", "").lower()
+            for marker in (
+                "maximum context length",
+                "context_length_exceeded",
+                "context window",
+                "too many tokens",
+                "input is too long",
+                "上下文超",
+                "上下文长度",
+            )
+        )
         result["capacity"] = "supported" if result["ok"] else "exceeded" if exceeded else "unknown"
         rows.append(result)
         if result["ok"]:
@@ -211,19 +304,32 @@ def probe_context(spec: dict, streaming: bool) -> tuple[int, list[dict]]:
     return supported, rows
 
 
-def probe_role(llm: LLM, role: str, skip_thinking: bool = False, preference: str = "auto", max_tokens: int = 4096) -> dict:
+def probe_role(
+    llm: LLM, role: str, skip_thinking: bool = False, preference: str = "auto", max_tokens: int = 4096
+) -> dict:
     spec = {**llm.deployment(role)}
     spec["max_tokens"] = min(int(spec.get("max_tokens", max_tokens)), max_tokens)
     probes = probe_transports(spec)
     transport = select_transport(probes, preference)
-    result = {"model": spec["model"], "api_base": spec["api_base"], "report_version": 3, "probes": probes,
-              "stream": probes["stream"]["text"], "nonstream": probes["nonstream"]["text"],
-              "capability_transport": transport, "ready": False}
+    result = {
+        "model": spec["model"],
+        "api_base": spec["api_base"],
+        "report_version": 3,
+        "probes": probes,
+        "stream": probes["stream"]["text"],
+        "nonstream": probes["nonstream"]["text"],
+        "capability_transport": transport,
+        "ready": False,
+    }
     profile = {"transport": transport, "available": transport is not None, "probes": probes, "checked_at": time.time()}
     if transport is None:
         profile.update(json_successes=0, call_success_rate=0.0, context_length=int(spec.get("context_length") or 0))
-        result["error"] = " | ".join(f"{mode}.{kind}: {p.get('error', 'failed')}" for mode, checks in probes.items()
-                                     for kind, p in checks.items() if not p.get("ok"))
+        result["error"] = " | ".join(
+            f"{mode}.{kind}: {p.get('error', 'failed')}"
+            for mode, checks in probes.items()
+            for kind, p in checks.items()
+            if not p.get("ok")
+        )
         profile["error"] = result["error"]
     else:
         streaming = transport == "stream"
@@ -231,8 +337,10 @@ def probe_role(llm: LLM, role: str, skip_thinking: bool = False, preference: str
         samples = [result["json"]] + [probe_json(spec, streaming) for _ in range(4)]
         result["json_trials"] = samples
         if not skip_thinking:
-            result["thinking"] = {name: call(spec, stream=streaming, extra_body=body, use_spec_thinking=False,
-                                             messages=THINK_PROMPT) for name, body in THINKING.items()}
+            result["thinking"] = {
+                name: call(spec, stream=streaming, extra_body=body, use_spec_thinking=False, messages=THINK_PROMPT)
+                for name, body in THINKING.items()
+            }
             result["thinking_switches"] = thinking_effects(result["thinking"])
         if spec.get("context_length"):
             context, context_probes = int(spec["context_length"]), []
@@ -242,14 +350,20 @@ def probe_role(llm: LLM, role: str, skip_thinking: bool = False, preference: str
         observed = [*samples, probes[transport]["text"], *result.get("thinking", {}).values()]
         first = [r["first_chunk_s"] for r in samples if r.get("first_chunk_s") is not None]
         rates = [r["tokens_per_second"] for r in samples if r.get("tokens_per_second") is not None]
-        profile.update(context_length=context, context_source="config" if spec.get("context_length") else "probe",
-                       context_probes=context_probes, json_samples=samples, error=None,
-                       json_successes=sum(r["ok"] for r in samples), json_trials=5,
-                       tool_calls=bool(result["tools"].get("round_trip", {}).get("ok")),
-                       thinking_output=any(r.get("reasoning_chars") or r.get("think_tag") for r in observed),
-                       first_token_s=sum(first) / len(first) if first else None,
-                       tokens_per_second=sum(rates) / len(rates) if rates else None,
-                       call_success_rate=sum(bool(r.get("response_ok")) for r in samples) / 5)
+        profile.update(
+            context_length=context,
+            context_source="config" if spec.get("context_length") else "probe",
+            context_probes=context_probes,
+            json_samples=samples,
+            error=None,
+            json_successes=sum(r["ok"] for r in samples),
+            json_trials=5,
+            tool_calls=bool(result["tools"].get("round_trip", {}).get("ok")),
+            thinking_output=any(r.get("reasoning_chars") or r.get("think_tag") for r in observed),
+            first_token_s=sum(first) / len(first) if first else None,
+            tokens_per_second=sum(rates) / len(rates) if rates else None,
+            call_success_rate=sum(bool(r.get("response_ok")) for r in samples) / 5,
+        )
         result["structured"] = {"ok": result["json"]["ok"], "transport": transport}
         result["ready"] = role_ready(role, result)
         result["suggested"] = suggest(role, result)

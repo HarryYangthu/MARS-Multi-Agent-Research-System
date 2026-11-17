@@ -1,4 +1,5 @@
 """Offline code updates. Dependencies, machine settings and project folders stay in place."""
+
 from __future__ import annotations
 
 import hashlib
@@ -15,8 +16,23 @@ from mars.osutil import lock
 
 CODE = Path(__file__).resolve().parents[2]
 SCHEMA = 'mars.code-update.v1'
-PROTECTED = {'.venv', '.git', '.codex', '.agents', 'node_modules', '__pycache__', '.pytest_cache', 'local', 'configs',
-             'runs', 'workspace', 'data', 'projects', 'context', '.mars'}
+PROTECTED = {
+    '.venv',
+    '.git',
+    '.codex',
+    '.agents',
+    'node_modules',
+    '__pycache__',
+    '.pytest_cache',
+    'local',
+    'configs',
+    'runs',
+    'workspace',
+    'data',
+    'projects',
+    'context',
+    '.mars',
+}
 PERSONAL = {'models.yaml', 'machine.yaml', 'sources.yaml'}
 
 
@@ -27,12 +43,19 @@ def sha256(path: Path) -> str:
 
 def managed(name: str) -> bool:
     parts = PurePosixPath(name).parts
-    return (len(parts) >= 2 and parts[0] in {'mars-core', 'mars-app'} and not name.startswith('/')
-            and all(p not in {'.', '..'} and p not in PROTECTED and ':' not in p for p in parts)
-            and PurePosixPath(name).as_posix() == name and '\\' not in name and not any(p.endswith('.egg-info') for p in parts)
-            and not any(parts[-1] == p or parts[-1].startswith(p + '.') for p in PERSONAL)
-            and not any(p == '.env' or p.endswith('.env') for p in parts)
-            and not name.endswith(('.pyc', '.tsbuildinfo')) and parts[-1] != '.DS_Store')
+    return (
+        len(parts) >= 2
+        and parts[0] in {'mars-core', 'mars-app'}
+        and not name.startswith('/')
+        and all(p not in {'.', '..'} and p not in PROTECTED and ':' not in p for p in parts)
+        and PurePosixPath(name).as_posix() == name
+        and '\\' not in name
+        and not any(p.endswith('.egg-info') for p in parts)
+        and not any(parts[-1] == p or parts[-1].startswith(p + '.') for p in PERSONAL)
+        and not any(p == '.env' or p.endswith('.env') for p in parts)
+        and not name.endswith(('.pyc', '.tsbuildinfo'))
+        and parts[-1] != '.DS_Store'
+    )
 
 
 def dependency_hash(code: Path) -> str:
@@ -47,17 +70,29 @@ def current_version(code: Path = CODE) -> str:
     if manifest.is_file():
         return str(json.loads(manifest.read_text(encoding='utf-8'))['version'])
     project = code / 'mars-core/pyproject.toml'
-    return str(tomllib.loads(project.read_text(encoding='utf-8'))['project']['version']) if project.is_file() else 'unknown'
+    return (
+        str(tomllib.loads(project.read_text(encoding='utf-8'))['project']['version'])
+        if project.is_file()
+        else 'unknown'
+    )
 
 
 def _files(code: Path) -> list[str]:
-    return [p.relative_to(code).as_posix() for component in ('mars-core', 'mars-app')
-            for p in sorted((code / component).rglob('*')) if p.is_file() and managed(p.relative_to(code).as_posix())]
+    return [
+        p.relative_to(code).as_posix()
+        for component in ('mars-core', 'mars-app')
+        for p in sorted((code / component).rglob('*'))
+        if p.is_file() and managed(p.relative_to(code).as_posix())
+    ]
 
 
 def _destination(code: Path, name: str) -> Path:
     target = code / name
-    if target.is_symlink() or not target.resolve().is_relative_to(code.resolve()) or any(p.is_symlink() for p in target.parents if p != code):
+    if (
+        target.is_symlink()
+        or not target.resolve().is_relative_to(code.resolve())
+        or any(p.is_symlink() for p in target.parents if p != code)
+    ):
         raise ValueError(f'代码路径含符号链接：{name}')
     return target
 
@@ -118,19 +153,28 @@ def apply_update(archive: Path, code: Path = CODE) -> dict:
     code = code.resolve()
     with (code.parent / '.mars-update.lock').open('a+') as handle:
         lock(handle, blocking=True)
-        with zipfile.ZipFile(archive) as package, tempfile.TemporaryDirectory(dir=code.parent, prefix='.mars-stage-') as folder:
+        with (
+            zipfile.ZipFile(archive) as package,
+            tempfile.TemporaryDirectory(dir=code.parent, prefix='.mars-stage-') as folder,
+        ):
             infos = [item for item in package.infolist() if not item.is_dir()]
             names = [item.filename for item in infos]
             if len({name.casefold() for name in names}) != len(names) or 'manifest.json' not in names:
                 raise ValueError('更新包缺少 manifest 或含重复文件')
             manifest = json.loads(package.read('manifest.json'))
-            if (manifest.get('schema') != SCHEMA or not isinstance(manifest.get('version'), str)
-                    or not manifest['version'] or not isinstance(manifest.get('files'), dict)):
+            if (
+                manifest.get('schema') != SCHEMA
+                or not isinstance(manifest.get('version'), str)
+                or not manifest['version']
+                or not isinstance(manifest.get('files'), dict)
+            ):
                 raise ValueError('无效的代码更新清单')
             files = manifest['files']
             if not files or set(names) != {*files, 'manifest.json'} or not all(managed(name) for name in files):
                 raise ValueError('更新包包含未登记文件或受保护路径')
-            if not any(name.startswith('mars-core/') for name in files) or not any(name.startswith('mars-app/') for name in files):
+            if not any(name.startswith('mars-core/') for name in files) or not any(
+                name.startswith('mars-app/') for name in files
+            ):
                 raise ValueError('更新包必须包含内核与应用')
             if manifest.get('dependency_lock_sha256') != dependency_hash(code):
                 raise ValueError('依赖锁哈希不一致，需要新的依赖包')

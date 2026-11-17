@@ -1,4 +1,5 @@
 """Role-based model calls with adaptive transport, time-window retries and resumable waiting."""
+
 from __future__ import annotations
 
 import copy
@@ -40,6 +41,7 @@ class ModelConfigurationError(ModelUnavailable):
 
 class ModelReplyError(RuntimeError):
     """A complete transport response whose answer needs a bounded output repair."""
+
     def __init__(self, message: str, response: dict | None = None):
         super().__init__(message)
         self.response = response or {}
@@ -70,11 +72,13 @@ def strip_thinking(text: str) -> str:
 
 
 def token_usage(usage: Any) -> dict[str, int | None]:
-    get = (lambda o, k: o.get(k) if isinstance(o, dict) else getattr(o, k, None))
+    get = lambda o, k: o.get(k) if isinstance(o, dict) else getattr(o, k, None)
     details = get(usage, "prompt_tokens_details") if usage else None
-    return {"input_tokens": get(usage, "prompt_tokens") if usage else None,
-            "output_tokens": get(usage, "completion_tokens") if usage else None,
-            "cached_tokens": get(details, "cached_tokens") if details else None}
+    return {
+        "input_tokens": get(usage, "prompt_tokens") if usage else None,
+        "output_tokens": get(usage, "completion_tokens") if usage else None,
+        "cached_tokens": get(details, "cached_tokens") if details else None,
+    }
 
 
 def thinking_params(spec: dict[str, Any]) -> dict[str, Any]:
@@ -94,7 +98,7 @@ def extract_json(text: str) -> Any:
     text = strip_thinking(text)
     for match in re.finditer(r"[\{\[]", text):
         try:
-            value, _ = decoder.raw_decode(text[match.start():])
+            value, _ = decoder.raw_decode(text[match.start() :])
             return value
         except ValueError:
             stack, quote, escape = [], "", False
@@ -116,7 +120,7 @@ def extract_json(text: str) -> Any:
                         break
                     if not stack:
                         try:
-                            candidate = text[match.start():index + 1]
+                            candidate = text[match.start() : index + 1]
                             if candidate.startswith('{') and ':' not in candidate and candidate.strip() != '{}':
                                 break
                             try:
@@ -135,8 +139,15 @@ def normalize_fields(schema, value):
     if not isinstance(value, dict):
         return value
     key = lambda s: re.sub(r"[\W_]", "", str(s)).lower()
-    aliases = {"proposalid": "proposal_id", "sourceid": "source_id", "questionid": "question_id",
-               "replacements": "fields", "patches": "edits", "replacement": "new", "original": "old"}
+    aliases = {
+        "proposalid": "proposal_id",
+        "sourceid": "source_id",
+        "questionid": "question_id",
+        "replacements": "fields",
+        "patches": "edits",
+        "replacement": "new",
+        "original": "old",
+    }
     names = {key(name): f.alias or name for name, f in schema.model_fields.items()}
     names.update({key(f.alias): f.alias for f in schema.model_fields.values() if f.alias})
     if not set(value) & set(schema.model_fields):
@@ -162,8 +173,15 @@ def redact(value: Any, secret: str) -> Any:
     return value
 
 
-def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream: bool,
-                   *, allow_incomplete: bool = False, on_delta=None, **params: Any) -> tuple[dict[str, Any], float | None, float]:
+def raw_completion(
+    spec: dict[str, Any],
+    messages: list[dict[str, Any]],
+    stream: bool,
+    *,
+    allow_incomplete: bool = False,
+    on_delta=None,
+    **params: Any,
+) -> tuple[dict[str, Any], float | None, float]:
     """One HTTP request. Health checks and normal calls use the same parser and timeouts."""
     if spec.get("single_user") and len(messages) > 1 and not params.get("tools"):
         if any(isinstance(m.get('content'), list) for m in messages):
@@ -175,26 +193,41 @@ def raw_completion(spec: dict[str, Any], messages: list[dict[str, Any]], stream:
         else:
             content = "\n\n".join(f"[{m['role']}]\n{m.get('content') or ''}" for m in messages)
         messages = [{"role": "user", "content": content}]
-    body = {"model": spec["model"], "messages": messages, "max_tokens": spec.get("max_tokens", 4096),
-            **thinking_params(spec), **params}
+    body = {
+        "model": spec["model"],
+        "messages": messages,
+        "max_tokens": spec.get("max_tokens", 4096),
+        **thinking_params(spec),
+        **params,
+    }
     body["max_tokens"] = body.get("max_tokens") or spec.get("max_tokens", 4096)
     body = {k: v for k, v in body.items() if v is not None}
     started = time.monotonic()
     if stream:
-        data, first, _ = stream_complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
-                                         float(spec.get("idle_timeout", 180)), on_delta=on_delta,
-                                         first_output_timeout=spec.get('first_output_timeout'))
+        data, first, _ = stream_complete(
+            spec["api_base"],
+            spec["api_key"],
+            body,
+            float(spec["timeout"]),
+            float(spec.get("idle_timeout", 180)),
+            on_delta=on_delta,
+            first_output_timeout=spec.get('first_output_timeout'),
+        )
     else:
-        data = complete(spec["api_base"], spec["api_key"], body, float(spec["timeout"]),
-                        float(spec.get("idle_timeout", 180)))
+        data = complete(
+            spec["api_base"], spec["api_key"], body, float(spec["timeout"]), float(spec.get("idle_timeout", 180))
+        )
         first = None  # the first token is unobservable in a buffered response
     try:
         choice = data["choices"][0]
         message = choice["message"]
         if choice.get("finish_reason") in ("length", "content_filter") and not allow_incomplete:
             raise ModelReplyError(f"incomplete model reply: finish_reason={choice['finish_reason']}", data)
-        if not (message.get("content") or message.get("tool_calls") or
-                (allow_incomplete and (message.get("reasoning_content") or message.get("reasoning")))):
+        if not (
+            message.get("content")
+            or message.get("tool_calls")
+            or (allow_incomplete and (message.get("reasoning_content") or message.get("reasoning")))
+        ):
             raise ModelReplyError("empty model output", data)
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError(f"invalid chat response: {data!r}"[:800]) from error
@@ -205,15 +238,24 @@ def protocol_failure(error: Exception) -> bool:
     if isinstance(error, IncompleteStream):
         return False
     if isinstance(error, UpstreamHTTPError):
-        return error.status_code in (400, 422) and 'stream' in error.body.removeprefix('upstream stream error: ').lower()
+        return (
+            error.status_code in (400, 422) and 'stream' in error.body.removeprefix('upstream stream error: ').lower()
+        )
     return isinstance(error, (ValueError, KeyError, TypeError))
 
 
 class LLM:
-    def __init__(self, config_path: Path | None = None, log_path: Path | None = None, *,
-                 profiles_path: Path | None = None, state_callback: StateCallback | None = None,
-                 stop_event: threading.Event | None = None, wait_probe_seconds: float = 300,
-                 backoff_seconds: float = 5) -> None:
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        log_path: Path | None = None,
+        *,
+        profiles_path: Path | None = None,
+        state_callback: StateCallback | None = None,
+        stop_event: threading.Event | None = None,
+        wait_probe_seconds: float = 300,
+        backoff_seconds: float = 5,
+    ) -> None:
         config_path = config_path or Path(os.environ.get("MARS_MODELS_CONFIG") or ROOT / "configs/models.yaml")
         cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         self.env_paths = [(config_path.parent / p).resolve() for p in cfg.get("env_files", [])]
@@ -240,6 +282,7 @@ class LLM:
         if log_path and log_path.parent.parent.name == "runs":
             self.project_root, self.task_id = log_path.parent.parent.parent, log_path.parent.name
         from mars import jobs
+
         jobs.bind_llm(self)
 
     def deployment(self, role: str) -> dict[str, Any]:
@@ -346,6 +389,7 @@ class LLM:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             if is_call and self.project_root is not None:
                 from mars.store import Store
+
                 Store(self.project_root).record_call(record, task_id=self.task_id, id=record["call_id"])
 
     def _event(self, event: str, **details: Any) -> None:
@@ -361,25 +405,40 @@ class LLM:
             profile = self.profile(role)
             if not profile.get("transport"):
                 from mars.modelcheck import probe_transports, select_transport
+
                 spec = self.deployment(role)
                 if timeout_seconds is not None:
                     spec["timeout"] = min(float(spec["timeout"]), max(timeout_seconds / 8, 0.001))
                 probes = probe_transports(spec)
                 transport = select_transport(probes)
-                failures = [p.get("error", "failed") for checks in probes.values() for p in checks.values() if not p.get("ok")]
-                profile = self.profiles.update(spec, {"transport": transport, "available": transport is not None,
-                    "probes": redact(probes, spec["api_key"]), "error": " | ".join(failures) if transport is None else None})
+                failures = [
+                    p.get("error", "failed") for checks in probes.values() for p in checks.values() if not p.get("ok")
+                ]
+                profile = self.profiles.update(
+                    spec,
+                    {
+                        "transport": transport,
+                        "available": transport is not None,
+                        "probes": redact(probes, spec["api_key"]),
+                        "error": " | ".join(failures) if transport is None else None,
+                    },
+                )
             if not profile.get("transport"):
-                failures = [f"{mode}.{kind}: {result.get('error', 'failed')}" for mode, probes in profile.get("probes", {}).items()
-                            for kind, result in probes.items() if not result.get("ok")]
+                failures = [
+                    f"{mode}.{kind}: {result.get('error', 'failed')}"
+                    for mode, probes in profile.get("probes", {}).items()
+                    for kind, result in probes.items()
+                    if not result.get("ok")
+                ]
                 reason = " | ".join(failures) or "model has no usable transport"
                 if re.search(r'HTTP (400|401|403|404|405|413|422)\b', reason):
                     raise ModelConfigurationError(reason)
                 raise ModelUnavailable(reason)
             return profile["transport"] == "stream"
 
-    def _adaptive(self, role: str, messages: list[dict[str, Any]], *, timeout_seconds: float | None = None,
-                  **params: Any) -> tuple[dict[str, Any], float | None, float]:
+    def _adaptive(
+        self, role: str, messages: list[dict[str, Any]], *, timeout_seconds: float | None = None, **params: Any
+    ) -> tuple[dict[str, Any], float | None, float]:
         spec = self.deployment(role)
         started = time.monotonic()
         deadline = getattr(self._local, 'recovery_deadline', float('inf'))
@@ -395,10 +454,19 @@ class LLM:
         budget = getattr(getattr(self, 'context_run', None), 'budget', None)
         if budget and getattr(budget, 'phase', '') == 'step1':
             status = budget.snapshot()
-            spec['timeout'] = min(float(spec['timeout']), max(.001, (status['limits']['step1_minutes'] - status['used']['step1_minutes']) * 60))
-        params['max_tokens'] = min(int(params.get('max_tokens') or spec.get('max_tokens', 4096)),
-                                  max(1, profile['context_length'] - self.context_budget(role)))
-        if not spec.get("json_mode", True) or profile.get('json_mode') is False or getattr(self._local, 'prompt_json', False):
+            spec['timeout'] = min(
+                float(spec['timeout']),
+                max(0.001, (status['limits']['step1_minutes'] - status['used']['step1_minutes']) * 60),
+            )
+        params['max_tokens'] = min(
+            int(params.get('max_tokens') or spec.get('max_tokens', 4096)),
+            max(1, profile['context_length'] - self.context_budget(role)),
+        )
+        if (
+            not spec.get("json_mode", True)
+            or profile.get('json_mode') is False
+            or getattr(self._local, 'prompt_json', False)
+        ):
             params.pop("response_format", None)
         streaming = self.transport(role, timeout_seconds=timeout_seconds)
         if timeout_seconds is not None:
@@ -407,7 +475,9 @@ class LLM:
                 raise TimeoutError("model retry window exhausted during transport checks")
             spec["timeout"] = min(float(spec["timeout"]), remaining)
         try:
-            return raw_completion(spec, messages, streaming, on_delta=getattr(self._local, "activity_delta", None), **params)
+            return raw_completion(
+                spec, messages, streaming, on_delta=getattr(self._local, "activity_delta", None), **params
+            )
         except Exception as error:
             tried = getattr(self._local, "protocol_tried", set())
             if not protocol_failure(error) or role in tried:
@@ -419,16 +489,20 @@ class LLM:
                 if remaining <= 0:
                     raise TimeoutError("model retry window exhausted before protocol retry") from error
                 spec["timeout"] = min(float(spec["timeout"]), remaining)
-            data = raw_completion(spec, messages, not streaming, on_delta=getattr(self._local, "activity_delta", None), **params)
+            data = raw_completion(
+                spec, messages, not streaming, on_delta=getattr(self._local, "activity_delta", None), **params
+            )
             mode = "nonstream" if streaming else "stream"
             self.profiles.update(self.roles[role], {"transport": mode, "available": True})
             self.roles[role]["stream"] = "auto"
-            self._event("transport_changed", role=role, model=spec["model"], transport=mode,
-                        error=safe_error(error, spec))
+            self._event(
+                "transport_changed", role=role, model=spec["model"], transport=mode, error=safe_error(error, spec)
+            )
             return data
 
-    def _retry(self, role: str, messages: list[dict[str, Any]], tag: str, *,
-               window_minutes: float, **params: Any) -> tuple[dict[str, Any], float | None, float]:
+    def _retry(
+        self, role: str, messages: list[dict[str, Any]], tag: str, *, window_minutes: float, **params: Any
+    ) -> tuple[dict[str, Any], float | None, float]:
         self.deployment(role)
         deadline = time.monotonic() + 60 * window_minutes
         attempt = 0
@@ -451,15 +525,27 @@ class LLM:
             except (ModelStopped, ModelUnavailable, ModelReplyError):
                 raise
             except Exception as error:
-                permanent = isinstance(error, UpstreamHTTPError) and 400 <= error.status_code < 500 and error.status_code not in (408, 409, 425, 429)
+                permanent = (
+                    isinstance(error, UpstreamHTTPError)
+                    and 400 <= error.status_code < 500
+                    and error.status_code not in (408, 409, 425, 429)
+                )
                 if isinstance(error, ModelConfigurationError) or permanent:
-                    raise ModelConfigurationError(self._error(role, error) + "；修正此角色的连接或模型配置后继续") from error
+                    raise ModelConfigurationError(
+                        self._error(role, error) + "；修正此角色的连接或模型配置后继续"
+                    ) from error
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise
-                self._event("model_retry", role=role, tag=tag, attempt=attempt + 1,
-                            request_seconds=round(time.monotonic() - request_started, 3),
-                            delay_seconds=min(remaining, 60, self.backoff_seconds * 2 ** min(attempt, 8)), error=self._error(role, error))
+                self._event(
+                    "model_retry",
+                    role=role,
+                    tag=tag,
+                    attempt=attempt + 1,
+                    request_seconds=round(time.monotonic() - request_started, 3),
+                    delay_seconds=min(remaining, 60, self.backoff_seconds * 2 ** min(attempt, 8)),
+                    error=self._error(role, error),
+                )
                 self._sleep(min(remaining, 60, self.backoff_seconds * 2 ** min(attempt, 8)))
                 if time.monotonic() >= deadline:
                     raise
@@ -475,8 +561,12 @@ class LLM:
             else:
                 return
             state = "waiting_model" if entering else "running" if resumed else "model_wait_cancelled"
-            details = {"role": role, "tag": tag, "waiting_seconds": self.waiting_seconds,
-                       "waited_seconds": 0.0 if entering else time.monotonic() - self._wait_started}
+            details = {
+                "role": role,
+                "tag": tag,
+                "waiting_seconds": self.waiting_seconds,
+                "waited_seconds": 0.0 if entering else time.monotonic() - self._wait_started,
+            }
             self._event(state, **details)
             if self.state_callback and (entering or resumed):
                 self.state_callback(state, details)
@@ -493,18 +583,31 @@ class LLM:
                 for role in roles:
                     try:
                         spec = self.deployment(role)
-                        spec['timeout'] = min(float(spec['timeout']), 30, max(.001, remaining))
+                        spec['timeout'] = min(float(spec['timeout']), 30, max(0.001, remaining))
                         spec['idle_timeout'] = min(float(spec.get('idle_timeout', 180)), 15)
                         configured = spec.get("stream")
-                        preferred = configured if isinstance(configured, bool) else self.profile(role).get("transport") != "nonstream"
+                        preferred = (
+                            configured
+                            if isinstance(configured, bool)
+                            else self.profile(role).get("transport") != "nonstream"
+                        )
                         streaming = preferred if attempt % 2 == 0 else not preferred
-                        raw_completion(spec, [{"role": "user", "content": "Reply with the single word pong."}],
-                                       streaming, allow_incomplete=True, max_tokens=128)
+                        raw_completion(
+                            spec,
+                            [{"role": "user", "content": "Reply with the single word pong."}],
+                            streaming,
+                            allow_incomplete=True,
+                            max_tokens=128,
+                        )
                         self._sleep(0)
-                        self.profiles.update(self.roles[role], {"transport": "stream" if streaming else "nonstream", "available": True})
+                        self.profiles.update(
+                            self.roles[role], {"transport": "stream" if streaming else "nonstream", "available": True}
+                        )
                         if streaming != preferred:
                             self.roles[role]["stream"] = "auto"
-                            self._event("transport_changed", role=role, transport="stream" if streaming else "nonstream")
+                            self._event(
+                                "transport_changed", role=role, transport="stream" if streaming else "nonstream"
+                            )
                         recovered = True
                         return role
                     except ModelStopped:
@@ -519,7 +622,9 @@ class LLM:
         params = params.copy()
         if tag.startswith(("step1.", "onboarding.", "director.")):
             stage = tag.split(".")[1].split(":")[0]
-            limit = {"propose": 6144, "revise": 4096, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(stage, 2048)
+            limit = {"propose": 6144, "revise": 4096, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(
+                stage, 2048
+            )
             if self.profile(role)['tier'] == 'weak':
                 limit = min(limit, 3072)
             params['max_tokens'] = min(int(params.get('max_tokens') or limit), limit)
@@ -534,8 +639,15 @@ class LLM:
                 params.setdefault('extra_body', body)
         return params
 
-    def chat(self, role: str, messages: list[dict[str, Any]], *, tag: str = "",
-             cancel_event: threading.Event | None = None, **params: Any) -> dict[str, Any]:
+    def chat(
+        self,
+        role: str,
+        messages: list[dict[str, Any]],
+        *,
+        tag: str = "",
+        cancel_event: threading.Event | None = None,
+        **params: Any,
+    ) -> dict[str, Any]:
         """Shared entry for research, standalone tasks and the coding-agent gateway (including native tools)."""
         if getattr(self, "before_call", None):
             self.before_call()
@@ -550,74 +662,165 @@ class LLM:
                 if time.monotonic() >= getattr(self._local, 'recovery_deadline', float('inf')):
                     raise ModelUnavailable('当前步骤的自动重试时间已用完')
                 from mars.context import prepare_call
+
                 current_params = self._call_params(current, tag, params)
                 packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
                 self._local.context_manifest = manifest
                 from mars.activity import Action, current as activity_directory, label as activity_label, next_step
+
                 inputs = {'messages': packed, 'context_manifest': manifest}
                 for provider in self.providers.values():
                     inputs = redact(inputs, self._key(provider))
                 try:
-                    sources = json.loads((Path(self.project_root) / manifest).read_text(encoding='utf-8')).get('entries', []) if manifest and self.project_root else []
+                    sources = (
+                        json.loads((Path(self.project_root) / manifest).read_text(encoding='utf-8')).get('entries', [])
+                        if manifest and self.project_root
+                        else []
+                    )
                 except (ValueError, OSError):
                     sources = []
-                activity = Action(activity_directory(self.project_root, getattr(self, 'context_run', None)), activity_label(tag),
-                                  inputs=inputs, subject=getattr(self._local, 'context_request', {}).get('subject') or getattr(self._local, 'context_request', {}).get('family'), family=getattr(self._local, 'context_request', {}).get('family'), iteration=getattr(self._local, 'context_request', {}).get('iteration'), sources=sources, next_step=next_step(tag), purpose=getattr(getattr(self, 'context_run', None), 'contract', {}).get('objective') or getattr(self._local, 'context_request', {}).get('query', ''), secrets=[self._key(p) for p in self.providers.values()], role=current, model=self.roles[current]['model'], tag=tag,
-                                  transport='stream' if self.roles[current].get('stream') is True or self.profile(current).get('transport') == 'stream' else 'nonstream')
+                activity = Action(
+                    activity_directory(self.project_root, getattr(self, 'context_run', None)),
+                    activity_label(tag),
+                    inputs=inputs,
+                    subject=getattr(self._local, 'context_request', {}).get('subject')
+                    or getattr(self._local, 'context_request', {}).get('family'),
+                    family=getattr(self._local, 'context_request', {}).get('family'),
+                    iteration=getattr(self._local, 'context_request', {}).get('iteration'),
+                    sources=sources,
+                    next_step=next_step(tag),
+                    purpose=getattr(getattr(self, 'context_run', None), 'contract', {}).get('objective')
+                    or getattr(self._local, 'context_request', {}).get('query', ''),
+                    secrets=[self._key(p) for p in self.providers.values()],
+                    role=current,
+                    model=self.roles[current]['model'],
+                    tag=tag,
+                    transport='stream'
+                    if self.roles[current].get('stream') is True or self.profile(current).get('transport') == 'stream'
+                    else 'nonstream',
+                )
                 self._local.activity_delta = activity.delta
                 activity.answer_blocks = getattr(self._local, 'context_request', {}).get('answer_blocks', {})
                 activity.record['facts_only'] = bool(getattr(self._local, 'context_request', {}).get('facts_only'))
                 try:
-                    data, first, _ = self._retry(current, packed, tag,
-                        window_minutes=self.retry_window_minutes if current == role and not getattr(self._local, 'interactive', False) else 0, **current_params)
+                    data, first, _ = self._retry(
+                        current,
+                        packed,
+                        tag,
+                        window_minutes=self.retry_window_minutes
+                        if current == role and not getattr(self._local, 'interactive', False)
+                        else 0,
+                        **current_params,
+                    )
                 except ModelStopped:
                     activity.finish(error="已停止")
                     raise
                 except ModelReplyError as error:
-                    activity.finish((error.response.get('choices') or [{}])[0].get('message', {}).get('content'), error=self._error(current, error))
-                    self._log({'ts': time.time(), 'tag': tag, 'role': current, 'model': self.roles[current]['model'],
-                               'ok': False, 'error': self._error(current, error), 'output': (error.response.get('choices') or [{}])[0].get('message', {}).get('content'), **token_usage(error.response.get('usage'))})
+                    activity.finish(
+                        (error.response.get('choices') or [{}])[0].get('message', {}).get('content'),
+                        error=self._error(current, error),
+                    )
+                    self._log(
+                        {
+                            'ts': time.time(),
+                            'tag': tag,
+                            'role': current,
+                            'model': self.roles[current]['model'],
+                            'ok': False,
+                            'error': self._error(current, error),
+                            'output': (error.response.get('choices') or [{}])[0].get('message', {}).get('content'),
+                            **token_usage(error.response.get('usage')),
+                        }
+                    )
                     raise
                 except Exception as error:
                     activity.finish(error=self._error(current, error))
                     fallback_cause = self._error(current, error)
-                    self._log({"ts": time.time(), "tag": tag, "role": current, "ok": False,
-                               "model": self.roles[current]["model"], "error": self._error(current, error)})
+                    self._log(
+                        {
+                            "ts": time.time(),
+                            "tag": tag,
+                            "role": current,
+                            "ok": False,
+                            "model": self.roles[current]["model"],
+                            "error": self._error(current, error),
+                        }
+                    )
                     if isinstance(error, ModelConfigurationError):
                         raise
                     continue
                 message = data["choices"][0]["message"]
-                activity.finish(message.get('content') or (message if message.get('tool_calls') else ''), **token_usage(data.get('usage')))
+                activity.finish(
+                    message.get('content') or (message if message.get('tool_calls') else ''),
+                    **token_usage(data.get('usage')),
+                )
                 self._local.activity_delta = None
                 status = "degraded_completed" if current != role else "completed"
                 if current != role:
-                    self._event("model_fallback", role=role, fallback=current, completion_status="降级完成", tag=tag, details=locals().get("fallback_cause", "主模型未完成本次调用"), reason="主模型未完成本次调用", consequence="使用备用模型完成当前步骤")
+                    self._event(
+                        "model_fallback",
+                        role=role,
+                        fallback=current,
+                        completion_status="降级完成",
+                        tag=tag,
+                        details=locals().get("fallback_cause", "主模型未完成本次调用"),
+                        reason="主模型未完成本次调用",
+                        consequence="使用备用模型完成当前步骤",
+                    )
                 elapsed = time.monotonic() - started
                 waited = self.waiting_seconds - waiting_at_start
-                self._log({"ts": time.time(), "tag": tag, "role": current, "requested_role": role,
-                           "model": self.roles[current]["model"], "seconds": round(elapsed, 3),
-                           "waiting_seconds": round(waited, 3), "active_seconds": round(max(0, elapsed - waited), 3),
-                           "first_token_s": first, "ok": True, "status": status, "reasoning_chars": len(message.get("reasoning_content") or ""),
-                           **token_usage(data.get("usage")), "prompt": packed, "output": message.get("content") or ""})
+                self._log(
+                    {
+                        "ts": time.time(),
+                        "tag": tag,
+                        "role": current,
+                        "requested_role": role,
+                        "model": self.roles[current]["model"],
+                        "seconds": round(elapsed, 3),
+                        "waiting_seconds": round(waited, 3),
+                        "active_seconds": round(max(0, elapsed - waited), 3),
+                        "first_token_s": first,
+                        "ok": True,
+                        "status": status,
+                        "reasoning_chars": len(message.get("reasoning_content") or ""),
+                        **token_usage(data.get("usage")),
+                        "prompt": packed,
+                        "output": message.get("content") or "",
+                    }
+                )
                 return data
             if getattr(self._local, 'interactive', False):
                 raise ModelUnavailable(locals().get('fallback_cause', '本次问答的模型等待时间已用完'))
             recovered = self._wait_available(chain, tag)
             chain = [recovered, *[current for current in chain if current != recovered]]
 
-    def text(self, role: str, messages: list[dict[str, str]], *, json_mode: bool = False,
-             max_tokens: int | None = None, tag: str = "") -> str:
-        data = self.chat(role, messages, tag=tag, max_tokens=max_tokens,
-                         response_format={"type": "json_object"} if json_mode and self.roles[role].get("json_mode", True) else None)
+    def text(
+        self,
+        role: str,
+        messages: list[dict[str, str]],
+        *,
+        json_mode: bool = False,
+        max_tokens: int | None = None,
+        tag: str = "",
+    ) -> str:
+        data = self.chat(
+            role,
+            messages,
+            tag=tag,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"} if json_mode and self.roles[role].get("json_mode", True) else None,
+        )
         return strip_thinking(data["choices"][0]["message"].get("content") or "")
 
-    def structured(self, role: str, messages: list[dict[str, str]], schema: type[Schema], *,
-                   tag: str = "", repairs: int = 2) -> Schema:
+    def structured(
+        self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str = "", repairs: int = 2
+    ) -> Schema:
         if getattr(self._local, 'interactive', False):
             repairs = 0
         run = getattr(self, "context_run", None)
         if run is not None:
             from mars.recovery import limits
+
             repairs = int(limits(run)["format_repairs"])
         fields = list(schema.model_fields)
         if self.profile(role)["tier"] == "weak" and len(fields) > 6:
@@ -625,17 +828,29 @@ class LLM:
             history = list(messages)
             middle = (len(fields) + 1) // 2
             for index, names in enumerate((fields[:middle], fields[middle:]), 1):
-                part = create_model(f"{schema.__name__}Part{index}", __config__=schema.model_config, **{
-                    name: (schema.model_fields[name].rebuild_annotation(), copy.deepcopy(schema.model_fields[name])) for name in names})
+                part = create_model(
+                    f"{schema.__name__}Part{index}",
+                    __config__=schema.model_config,
+                    **{
+                        name: (schema.model_fields[name].rebuild_annotation(), copy.deepcopy(schema.model_fields[name]))
+                        for name in names
+                    },
+                )
                 answer = self._structured(role, history, part, tag=f"{tag}.part{index}", repairs=repairs)
                 result.update(answer.model_dump(by_alias=True))
-                history.append({"role": "assistant", "content": json.dumps(answer.model_dump(by_alias=True), ensure_ascii=False)})
+                history.append(
+                    {"role": "assistant", "content": json.dumps(answer.model_dump(by_alias=True), ensure_ascii=False)}
+                )
             return schema.model_validate(result)
         return self._structured(role, messages, schema, tag=tag, repairs=repairs)
 
-    def _structured(self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str, repairs: int) -> Schema:
-        instruction = ("只输出一个 JSON 对象，不要输出其他文字。思考与字段表述保持简洁，优先完成所有必填字段。JSON 必须符合下面的 JSON Schema：\n"
-                       + json.dumps(schema.model_json_schema(), ensure_ascii=False))
+    def _structured(
+        self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str, repairs: int
+    ) -> Schema:
+        instruction = (
+            "只输出一个 JSON 对象，不要输出其他文字。思考与字段表述保持简洁，优先完成所有必填字段。JSON 必须符合下面的 JSON Schema：\n"
+            + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+        )
         messages = [*messages, {"role": "user", "content": instruction}]
         output_limit = int(self.roles[role].get('max_tokens', 4096))
         for attempt in range(repairs + 1):
@@ -643,8 +858,13 @@ class LLM:
             received = False
             try:
                 with self.output_repair(role) if attempt else nullcontext():
-                    content = self.text(role, messages, json_mode=True, tag=tag if attempt == 0 else tag + ':repair',
-                                        max_tokens=output_limit)
+                    content = self.text(
+                        role,
+                        messages,
+                        json_mode=True,
+                        tag=tag if attempt == 0 else tag + ':repair',
+                        max_tokens=output_limit,
+                    )
                     received = True
                     return schema.model_validate(normalize_fields(schema, extract_json(content)))
             except ModelReplyError as error:
@@ -653,18 +873,31 @@ class LLM:
                 if not received:
                     raise
                 failure = error
-            self._event("format_retry" if attempt < repairs else "format_unavailable", role=role, tag=tag,
-                        attempt=attempt + 1, error=self._error(role, failure))
+            self._event(
+                "format_retry" if attempt < repairs else "format_unavailable",
+                role=role,
+                tag=tag,
+                attempt=attempt + 1,
+                error=self._error(role, failure),
+            )
             if attempt == repairs:
                 raise StructuredOutputError(tag, failure, content) from failure
-            output_limit = min(max(8192, output_limit * 2), max(1024, self.profile(role)['context_length'] - self.context_budget(role)))
+            output_limit = min(
+                max(8192, output_limit * 2), max(1024, self.profile(role)['context_length'] - self.context_budget(role))
+            )
             context = ""
             if hasattr(schema, "repair_context"):
                 try:
                     context = schema.repair_context(extract_json(content))
                 except ValueError:
                     context = schema.repair_context({})
-            messages = [*messages, *([{"role": "assistant", "content": content}] if content else []),
-                        {"role": "user", "content": f"上面的输出不符合要求：{str(failure)[:1500]}\n{context}\n"
-                         "思考请简洁（输出长度有上限，过长的思考会截断正文），只输出修正后的完整 JSON。"}]
+            messages = [
+                *messages,
+                *([{"role": "assistant", "content": content}] if content else []),
+                {
+                    "role": "user",
+                    "content": f"上面的输出不符合要求：{str(failure)[:1500]}\n{context}\n"
+                    "思考请简洁（输出长度有上限，过长的思考会截断正文），只输出修正后的完整 JSON。",
+                },
+            ]
         raise AssertionError("unreachable")

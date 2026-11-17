@@ -5,6 +5,7 @@ file(s) it lists under env_files; it never writes into mars-core/configs. API ke
 (owner-only permissions) and the API only ever says whether a key is set, never its value. "Test connection" calls
 mars.api.check_models(), which shares its probes with the deployment CLI and persists capability profiles.
 """
+
 from __future__ import annotations
 
 import copy
@@ -29,11 +30,29 @@ ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 PROVIDER_FIELDS = {"api_base", "api_key_env", "vendor"}
 # single_user: gateways that accept only one user message (the core folds system + history into it)
-ROLE_FIELDS = {"provider", "model", "max_tokens", "timeout", "idle_timeout", "stream", "json_mode", "thinking",
-               "reasoning_effort", "extra_body", "concurrency", "single_user", "context_length", "tier", "agent", "supports_images"}
+ROLE_FIELDS = {
+    "provider",
+    "model",
+    "max_tokens",
+    "timeout",
+    "idle_timeout",
+    "stream",
+    "json_mode",
+    "thinking",
+    "reasoning_effort",
+    "extra_body",
+    "concurrency",
+    "single_user",
+    "context_length",
+    "tier",
+    "agent",
+    "supports_images",
+}
 POSITIVE_INTS = ("max_tokens", "timeout", "idle_timeout", "concurrency", "context_length")
 BACKUPS_KEPT = 5
-HEADER = "# 由 mars-app 模型连接配置页保存；上一版本备份在同目录 *.bak-<时间>。字段说明见 mars-deploy/docs/models.md。\n"
+HEADER = (
+    "# 由 mars-app 模型连接配置页保存；上一版本备份在同目录 *.bak-<时间>。字段说明见 mars-deploy/docs/models.md。\n"
+)
 
 
 def config_path() -> Path | None:
@@ -75,8 +94,11 @@ def key_status(cfg: dict[str, Any], path: Path) -> dict[str, dict[str, Any]]:
         if not name:
             continue
         in_file = next((str(p) for p, values in files if values.get(name)), None)
-        status[name] = {"set": bool(in_file or os.environ.get(name)), "in_file": in_file,
-                        "in_environment": bool(os.environ.get(name))}
+        status[name] = {
+            "set": bool(in_file or os.environ.get(name)),
+            "in_file": in_file,
+            "in_environment": bool(os.environ.get(name)),
+        }
     return status
 
 
@@ -95,12 +117,20 @@ def view(core_root: Path) -> dict[str, Any]:
             profiles = core.load(core_root).model_profiles(source)
         except (OSError, ValueError, core.CoreUnavailable) as exc:
             error = f"{type(exc).__name__}: {exc}"
-    return {"editable": editable, "path": str(source), "exists": source.exists(), "error": error, **profiles,
-            "env_files": [str(p) for p in env_paths(cfg, source)] if cfg else [],
-            "providers": cfg.get("providers") or {}, "roles": cfg.get("roles") or {},
-            "fallbacks": cfg.get("fallbacks") or {}, "retries": cfg.get("retries"),
-            "retry_window_minutes": cfg.get("retry_window_minutes", 30),
-            "keys": key_status(cfg, source) if cfg else {}}
+    return {
+        "editable": editable,
+        "path": str(source),
+        "exists": source.exists(),
+        "error": error,
+        **profiles,
+        "env_files": [str(p) for p in env_paths(cfg, source)] if cfg else [],
+        "providers": cfg.get("providers") or {},
+        "roles": cfg.get("roles") or {},
+        "fallbacks": cfg.get("fallbacks") or {},
+        "retries": cfg.get("retries"),
+        "retry_window_minutes": cfg.get("retry_window_minutes", 30),
+        "keys": key_status(cfg, source) if cfg else {},
+    }
 
 
 def _clean(entry: dict[str, Any], allowed: set[str]) -> dict[str, Any]:
@@ -113,12 +143,15 @@ def merge(original: dict[str, Any], edited: dict[str, Any]) -> dict[str, Any]:
     merged = copy.deepcopy(original)
     for section, allowed in (("providers", PROVIDER_FIELDS), ("roles", ROLE_FIELDS)):
         before = original.get(section) or {}
+
         def prior(name: str) -> dict[str, Any]:
             source = (original.get("roles") or {}).get(name, {}).get("provider") if section == "providers" else None
             return before.get(name) or before.get(source) or {}
-        merged[section] = {name: {**{k: v for k, v in prior(name).items() if k not in allowed},
-                                  **_clean(entry or {}, allowed)}
-                           for name, entry in (edited.get(section) or {}).items()}
+
+        merged[section] = {
+            name: {**{k: v for k, v in prior(name).items() if k not in allowed}, **_clean(entry or {}, allowed)}
+            for name, entry in (edited.get(section) or {}).items()
+        }
     merged["fallbacks"] = {k: v for k, v in (edited.get("fallbacks") or {}).items() if v}
     if edited.get("retries") is not None:
         merged["retries"] = edited["retries"]
@@ -201,8 +234,12 @@ def _owner_only(path: Path) -> str | None:
     try:
         if os.name == "nt":
             user = os.environ.get("USERNAME", "")
-            result = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
-                                    capture_output=True, text=True, check=False)
+            result = subprocess.run(
+                ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             return None if result.returncode == 0 else f"icacls 失败：{result.stderr.strip()[:200]}"
         path.chmod(0o600)
         return None
@@ -254,8 +291,16 @@ class CheckRunner:
             if any(c["role"] == role and c["status"] == "running" for c in self._checks.values()):
                 raise RuntimeError(f"{role} 的检查正在进行")
             cid = f"{time.strftime('%Y%m%d-%H%M%S')}-{role}"
-            self._checks[cid] = {"id": cid, "role": role, "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-                                 "skip_thinking": skip_thinking, "report": None, "error": None, "config": str(config_path() or "")}
+            self._checks[cid] = {
+                "id": cid,
+                "role": role,
+                "status": "running",
+                "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "skip_thinking": skip_thinking,
+                "report": None,
+                "error": None,
+                "config": str(config_path() or ""),
+            }
         threading.Thread(target=self._run, args=(cid,), name=f"model-check-{cid}", daemon=True).start()
         return cid
 
@@ -263,10 +308,13 @@ class CheckRunner:
         check = self._checks[cid]
         out = self.out_dir / cid
         try:
-            report = core.load(self.core_root).check_models(check["role"], check["config"] or None,
-                                                          skip_thinking=check["skip_thinking"])
+            report = core.load(self.core_root).check_models(
+                check["role"], check["config"] or None, skip_thinking=check["skip_thinking"]
+            )
             out.mkdir(parents=True, exist_ok=True)
-            (out / "models.json").write_text(json.dumps({check["role"]: report}, ensure_ascii=False, indent=1), encoding="utf-8")
+            (out / "models.json").write_text(
+                json.dumps({check["role"]: report}, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
             check.update(report=report, passed=bool(report.get("ready")), status="done")
         except (OSError, ValueError, RuntimeError, KeyError) as error:
             check.update(status="failed", error=f"{type(error).__name__}: {error}"[:800])

@@ -1,4 +1,5 @@
 """Full run report as an editable Word document (styles and tables from MARS-Product reporting/generators.py)."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +12,20 @@ from docx.shared import Inches, Pt, RGBColor
 
 from mars_app.export import markdown
 from mars_app.export.context import overview_lines
-from mars_app.export.fmt import METRIC_HEADER, clip, datasets_label, metric_rows, num, pair, score, short, signed, target, yes_no
+from mars_app.export.fmt import (
+    METRIC_HEADER,
+    clip,
+    datasets_label,
+    metric_rows,
+    num,
+    pair,
+    score,
+    short,
+    signed,
+    target,
+    yes_no,
+)
+
 
 def iteration_header(datasets: list[str]) -> list[str]:
     ds = datasets_label(datasets)
@@ -21,7 +35,7 @@ def iteration_header(datasets: list[str]) -> list[str]:
 def _setup(title: str) -> Any:
     document = Document()
     section = document.sections[0]
-    section.top_margin = section.bottom_margin = section.left_margin = section.right_margin = Inches(.7)
+    section.top_margin = section.bottom_margin = section.left_margin = section.right_margin = Inches(0.7)
     for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3"):
         style = document.styles[name]
         style.font.name, style.font.color.rgb = "Arial", RGBColor(0, 0, 0)
@@ -87,6 +101,7 @@ def _markdown(document: Any, text: str) -> None:
                 add(token.get("children", []), list_depth + 1)
             elif token.get("children"):
                 add(token["children"], list_depth)
+
     add(markdown.blocks(text))
 
 
@@ -98,17 +113,25 @@ def _picture(document: Any, path: Path | None, caption: str) -> None:
 
 
 def iteration_row(it: dict[str, Any]) -> list[str]:
-    return [str(it["iteration"]), short(it["summary"], 70), it["stopped_at"] or "—", yes_no((it.get("check_gates") or {}).get("all")),
-            pair(it["screen_gap"], 4, sign=True), yes_no(it["verify_passed"]),
-            "决策调用失败" if it["decision_error"] else (it["verdict"] or "—")]
+    return [
+        str(it["iteration"]),
+        short(it["summary"], 70),
+        it["stopped_at"] or "—",
+        yes_no((it.get("check_gates") or {}).get("all")),
+        pair(it["screen_gap"], 4, sign=True),
+        yes_no(it["verify_passed"]),
+        "决策调用失败" if it["decision_error"] else (it["verdict"] or "—"),
+    ]
 
 
 def write(path: Path, ctx: dict[str, Any]) -> None:
     contract = ctx["contract"]
     document = _setup(ctx["title"])
     document.add_heading(ctx["title"], level=0)
-    document.add_paragraph(f"运行 {ctx['run_id']} · {ctx['kind_label']} · {ctx['state_label']} · 导出于 {ctx['exported_at']}\n"
-                           "本文件由 mars-app 从运行产物整理生成：所有数字来自项目评测命令的真实执行记录，导出过程不调用模型、不做新的判定。")
+    document.add_paragraph(
+        f"运行 {ctx['run_id']} · {ctx['kind_label']} · {ctx['state_label']} · 导出于 {ctx['exported_at']}\n"
+        "本文件由 mars-app 从运行产物整理生成：所有数字来自项目评测命令的真实执行记录，导出过程不调用模型、不做新的判定。"
+    )
 
     document.add_heading("1 概要", level=1)
     for line in overview_lines(ctx):
@@ -121,8 +144,11 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
     for item in contract.get("constraints") or []:
         document.add_paragraph(str(item), style="List Bullet")
     budget = contract.get("budget") or {}
-    _table(document, [["预算", "值"], *[[label, target(budget[k])] for k, label in ctx["budget_labels"].items() if k in budget]],
-           [4.4, 2.5])
+    _table(
+        document,
+        [["预算", "值"], *[[label, target(budget[k])] for k, label in ctx["budget_labels"].items() if k in budget]],
+        [4.4, 2.5],
+    )
 
     if ctx["user_proposal"]:
         document.add_heading("用户方案原文", level=2)
@@ -134,13 +160,30 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
     for round_ in ctx["rounds"]:
         document.add_heading(f"第 {round_['round'][1:]} 轮", level=2)
         done = "、".join(s["label"] for s in round_["stages"] if s["done"]) or "尚无"
-        document.add_paragraph(f"已完成阶段：{done}。证据卡 {round_['cards']['verified']}/{round_['cards']['total']} 张原文引用核验通过。")
+        document.add_paragraph(
+            f"已完成阶段：{done}。证据卡 {round_['cards']['verified']}/{round_['cards']['total']} 张原文引用核验通过。"
+        )
         for direction in round_["directions"]:
-            document.add_paragraph(f"{direction['id']} {direction['name']}：{short(direction['hypothesis'], 200)}", style="List Bullet")
+            document.add_paragraph(
+                f"{direction['id']} {direction['name']}：{short(direction['hypothesis'], 200)}", style="List Bullet"
+            )
         if round_["ranking"]:
-            _table(document, [["方案", "评分", "预检", "进入 Step2"],
-                              *[[f"{r['id']} {short(r['title'], 60)}", score(r["score"]), "；".join(r["precheck"]) or "通过",
-                                 "是" if r["handed_off"] else ""] for r in round_["ranking"]]], [3.4, 0.8, 2.0, 0.7])
+            _table(
+                document,
+                [
+                    ["方案", "评分", "预检", "进入 Step2"],
+                    *[
+                        [
+                            f"{r['id']} {short(r['title'], 60)}",
+                            score(r["score"]),
+                            "；".join(r["precheck"]) or "通过",
+                            "是" if r["handed_off"] else "",
+                        ]
+                        for r in round_["ranking"]
+                    ],
+                ],
+                [3.4, 0.8, 2.0, 0.7],
+            )
         for package in round_["handoff_details"]:
             document.add_heading(f"{package['id']} {package['title']}", level=3)
             for line in [f"{label}：{value}" for label, value in package["fields"] if value]:
@@ -155,10 +198,15 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
             for plot in plots:
                 _picture(document, plot, f"{dataset} 基线（筛选预算）· {plot.name}")
     for route in ctx["routes"]:
-        document.add_heading(f"路线 {route['id']}：{route['title']}（{route['status_label']}，{len(route['iterations'])} 轮）", level=2)
+        document.add_heading(
+            f"路线 {route['id']}：{route['title']}（{route['status_label']}，{len(route['iterations'])} 轮）", level=2
+        )
         if route["iterations"]:
-            _table(document, [iteration_header(ctx["datasets"]), *[iteration_row(it) for it in route["iterations"]]],
-                   [0.3, 2.4, 0.7, 0.7, 1.5, 0.5, 0.7])
+            _table(
+                document,
+                [iteration_header(ctx["datasets"]), *[iteration_row(it) for it in route["iterations"]]],
+                [0.3, 2.4, 0.7, 0.7, 1.5, 0.5, 0.7],
+            )
         for it in route["iterations"]:
             text = f"第 {it['iteration']} 轮：{it['assessment'] or '（无判断）'}"
             if it["next_change"]:
@@ -171,14 +219,20 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
             _table(document, [METRIC_HEADER, *metric_rows(best["verify"] or best["screen"], ctx["metrics"])])
             for dataset, s in (best["verify"] or best["screen"]).items():
                 for plot in s["plots"]:
-                    _picture(document, plot, f"{route['id']} 第 {best['iteration']} 轮 · {dataset} · {stage} · {plot.name}")
+                    _picture(
+                        document, plot, f"{route['id']} 第 {best['iteration']} 轮 · {dataset} · {stage} · {plot.name}"
+                    )
         for it in route["iterations"]:
             if it["verify"]:
                 document.add_heading(f"第 {it['iteration']} 轮完整预算验收：{yes_no(it['verify_passed'])}", level=3)
                 _table(document, [METRIC_HEADER, *metric_rows(it["verify"], ctx["metrics"])])
                 for dataset, v in it["verify"].items():
                     for plot in v["plots"]:
-                        _picture(document, plot, f"{route['id']} 第 {it['iteration']} 轮 · {dataset} · 完整预算 · {plot.name}")
+                        _picture(
+                            document,
+                            plot,
+                            f"{route['id']} 第 {it['iteration']} 轮 · {dataset} · 完整预算 · {plot.name}",
+                        )
 
     if ctx["report_markdown"]:
         document.add_heading("5 内核报告原文", level=1)
@@ -188,5 +242,7 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
     document.add_heading("来源", level=1)
     document.add_paragraph(f"运行目录：{ctx['run_dir']}")
     document.add_paragraph("使用的产物：" + "、".join(ctx["sources"][:60]) + ("……" if len(ctx["sources"]) > 60 else ""))
-    document.add_paragraph("筛选为短预算（研究约定 budget.screen），主指标对比多种子基线中位数与噪声门槛；验收为单种子完整预算，跨种子稳定性需另行验证。")
+    document.add_paragraph(
+        "筛选为短预算（研究约定 budget.screen），主指标对比多种子基线中位数与噪声门槛；验收为单种子完整预算，跨种子稳定性需另行验证。"
+    )
     document.save(str(path))

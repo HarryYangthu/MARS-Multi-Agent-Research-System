@@ -40,15 +40,23 @@ class State(TypedDict, total=False):
 
 
 def _run(config: RunnableConfig) -> Run:
-    return Run.open(Path(config["configurable"]["run_dir"]), project_root=config["configurable"].get("project_root"),
-                    environment=config["configurable"].get("environment"))
+    return Run.open(
+        Path(config["configurable"]["run_dir"]),
+        project_root=config["configurable"].get("project_root"),
+        environment=config["configurable"].get("environment"),
+    )
 
 
 def guarded(function):
     def invoke(state: State, config: RunnableConfig) -> State:
         run = _run(config)
-        state = rebase(state, run.kernel.context.moved_from, str(run.kernel.scope.root)) if run.kernel.context.moved_from else state
+        state = (
+            rebase(state, run.kernel.context.moved_from, str(run.kernel.scope.root))
+            if run.kernel.context.moved_from
+            else state
+        )
         from mars import jobs
+
         phase = function.__name__.removeprefix('node_')
         jobs.update(current_step=phase, research_stage=phase)
         run.budget.phase = phase
@@ -58,16 +66,25 @@ def guarded(function):
             return {"stop_reason": str(error)}
         finally:
             run.budget.account()
+
     return invoke
 
 
 @guarded
 def node_contract(state, config, run):
     from mars.api import review_contract
-    answer = approval(run, "contract", "contract", {"contract": run.contract, 'review': review_contract(run.contract, project_root=run.kernel.scope.root)}, auto=state.get("auto_approve", False),
-                      confirmed=state.get("contract_confirmed", False))
+
+    answer = approval(
+        run,
+        "contract",
+        "contract",
+        {"contract": run.contract, 'review': review_contract(run.contract, project_root=run.kernel.scope.root)},
+        auto=state.get("auto_approve", False),
+        confirmed=state.get("contract_confirmed", False),
+    )
     if isinstance(answer, dict) and answer.get("approve") is False:
         from mars.control import edit
+
         with edit(run.run_dir) as controls:
             controls["stop"] = True
         return {"stop_reason": "user"}
@@ -86,27 +103,43 @@ def node_step1(state, config, run):
         proposals = step1.propose(run, round_, analysis, cards)
     except StageBudgetExhausted:
         target = f'step1/r{round_}'
-        proposals = run.load(target + '/proposals.json') if run.has(target + '/proposals.json') else [
-            run.load(str(p.relative_to(run.run_dir))) for p in sorted((run.run_dir / target / 'parts').glob('proposal-*.json'))]
+        proposals = (
+            run.load(target + '/proposals.json')
+            if run.has(target + '/proposals.json')
+            else [
+                run.load(str(p.relative_to(run.run_dir)))
+                for p in sorted((run.run_dir / target / 'parts').glob('proposal-*.json'))
+            ]
+        )
         if not proposals:
             if state.get('routes'):
                 run.event('step1', '调研时间已用完，跳过补充提案，保留已有研究结果与家族', status='degraded')
-                return {'step1_skipped': True, 'stagnant': 0} if any(r['status'] == 'active' for r in state['routes']) else {'stop_reason': 'budget:step1'}
+                return (
+                    {'step1_skipped': True, 'stagnant': 0}
+                    if any(r['status'] == 'active' for r in state['routes'])
+                    else {'stop_reason': 'budget:step1'}
+                )
             raise RuntimeError('调研时长已用完，尚无可执行提案；请延长调研时间后从检查点继续')
         cards = run.load(target + '/cards.json') if run.has(target + '/cards.json') else []
         run.save(target + '/cards.json', cards)
         run.event('step1', '因时长预算提前收尾，使用已有提案进入评审排序与交接')
     except (RuntimeError, ValueError, OSError) as error:
         from mars.llm import ModelStopped
+
         if isinstance(error, ModelStopped) or not state.get('routes'):
             raise
         degraded(run, 'step1.repropose', error, '补充提案未完成，保留已有研究结果与家族')
-        return {'step1_skipped': True, 'stagnant': 0} if any(r['status'] == 'active' for r in state['routes']) else {'stop_reason': 'proposals_unavailable'}
+        return (
+            {'step1_skipped': True, 'stagnant': 0}
+            if any(r['status'] == 'active' for r in state['routes'])
+            else {'stop_reason': 'proposals_unavailable'}
+        )
     revised = step1.debate(run, round_, proposals, cards)
     try:
         ranking = step1.judge(run, round_, revised)
     except (RuntimeError, ValueError, OSError) as error:
         from mars.llm import ModelStopped
+
         if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
             raise
         degraded(run, 'step1.judge', error, '评审未完成，按已有分数和预检结果收尾')
@@ -115,7 +148,11 @@ def node_step1(state, config, run):
     if not any(not item['precheck'] for item in ranking):
         if state.get('routes'):
             run.event('step1', '补充提案未通过检查，保留已有研究结果与家族', status='degraded')
-            return {'step1_skipped': True, 'stagnant': 0} if any(r['status'] == 'active' for r in state['routes']) else {'stop_reason': 'proposals_unavailable'}
+            return (
+                {'step1_skipped': True, 'stagnant': 0}
+                if any(r['status'] == 'active' for r in state['routes'])
+                else {'stop_reason': 'proposals_unavailable'}
+            )
         raise RuntimeError('当前提案均未通过证据与配置检查，尚无可安全执行的方案；请补充项目资料或调整研究约定后继续')
     return {'step1_skipped': False}
 
@@ -137,14 +174,22 @@ def node_approve(state, config, run):
     ranking = run.load(f"step1/r{round_}/ranking.json")
     judged = f"step1/r{round_}/judged_proposals.json"
     revised = run.load(judged if run.has(judged) else f"step1/r{round_}/debate.json")
-    answer = approval(run, "proposals", f"proposals-{round_}",
-                      {"ranking": step1.summarize_for_approval(ranking, revised), "choices": ranking},
-                      auto=state.get("auto_approve", False)) if not state.get("approved") else None
+    answer = (
+        approval(
+            run,
+            "proposals",
+            f"proposals-{round_}",
+            {"ranking": step1.summarize_for_approval(ranking, revised), "choices": ranking},
+            auto=state.get("auto_approve", False),
+        )
+        if not state.get("approved")
+        else None
+    )
     chosen = answer.get("approve") if isinstance(answer, dict) else answer if isinstance(answer, list) else None
     packages = step1.handoff(run, round_, revised, ranking, chosen)
     evolver, routes = Evolver(run), copy.deepcopy(state.get("routes", []))
     limit = int(run.contract["budget"].get("max_families", 8))
-    for package in packages[:max(0, limit - len(routes))]:
+    for package in packages[: max(0, limit - len(routes))]:
         if package["id"] in {r["id"] for r in routes}:
             package = {**package, "id": f"F{round_}_{package['id']}"}
         routes.append(evolver.new_route(package))
@@ -159,7 +204,7 @@ def node_evolve(state, config, run):
     routes = Evolver(run).round(state["routes"], number)
     previous = {f['id']: len(f['history']) for f in state['routes']}
     for family in routes:
-        for record in family['history'][previous.get(family['id'], 0):]:
+        for record in family['history'][previous.get(family['id'], 0) :]:
             record['round'] = number
     return {"routes": routes, "evolution_round": number}
 
@@ -175,8 +220,13 @@ def node_verify(state, config, run):
             if record.get("finalized"):
                 continue
             if record["evidence"].get("needs_verify") and "verify" not in record["evidence"]:
-                answer = approval(run, "verify", f"verify-{family['id']}-{record['iteration']}",
-                                  {"candidate": record["branch"], "evidence": record["evidence"]}, auto=state.get("auto_approve", False))
+                answer = approval(
+                    run,
+                    "verify",
+                    f"verify-{family['id']}-{record['iteration']}",
+                    {"candidate": record["branch"], "evidence": record["evidence"]},
+                    auto=state.get("auto_approve", False),
+                )
                 if isinstance(answer, dict) and answer.get("approve") is False:
                     record["evidence"].pop("needs_verify", None)
                     record["evidence"]["verification_declined"] = True
@@ -189,7 +239,9 @@ def node_verify(state, config, run):
 def after_verify(state):
     if state.get("stop_reason"):
         return "finish"
-    return "verify" if any(not record.get("finalized") for f in state["routes"] for record in f["history"]) else "summary"
+    return (
+        "verify" if any(not record.get("finalized") for f in state["routes"] for record in f["history"]) else "summary"
+    )
 
 
 @guarded
@@ -201,17 +253,33 @@ def node_summary(state, config, run):
     current = [min(v[i] for v in vectors) for i in range(len(vectors[0]))] if vectors else state.get("progress", [])
     previous = state.get("progress", [0.0] * len(current))
     advanced = any(a - b > margin for a, b, margin in zip(previous, current, evolver.margins()))
-    measured = any(numeric(v) for f in state['routes'] for r in f['history'] if r.get('round', r['iteration']) == state['evolution_round']
-                   for row in r['evidence'].get('screen', {}).values() for v in (row.get('metrics') or {}).values())
-    result = {"progress": current, 'measured_round': measured, "stagnant": (0 if advanced else state.get("stagnant", 0) + 1) if measured else state.get('stagnant', 0)}
+    measured = any(
+        numeric(v)
+        for f in state['routes']
+        for r in f['history']
+        if r.get('round', r['iteration']) == state['evolution_round']
+        for row in r['evidence'].get('screen', {}).values()
+        for v in (row.get('metrics') or {}).values()
+    )
+    result = {
+        "progress": current,
+        'measured_round': measured,
+        "stagnant": (0 if advanced else state.get("stagnant", 0) + 1) if measured else state.get('stagnant', 0),
+    }
     if any(f.get("success") for f in state["routes"]):
         result["stop_reason"] = "expected_confirmed"
     else:
         run.budget.check()
         limits = run.budget.snapshot()["limits"]
-        if state.get("evolution_round", 0) >= int(limits.get("max_rounds", limits.get("max_iterations_per_route", 1000000))):
+        if state.get("evolution_round", 0) >= int(
+            limits.get("max_rounds", limits.get("max_iterations_per_route", 1000000))
+        ):
             result["stop_reason"] = "budget:rounds"
-        if state["routes"] and all(f["status"] == "refuted" for f in state["routes"]) and len(state["routes"]) >= int(limits.get("max_families", 8)):
+        if (
+            state["routes"]
+            and all(f["status"] == "refuted" for f in state["routes"])
+            and len(state["routes"]) >= int(limits.get("max_families", 8))
+        ):
             result["stop_reason"] = "budget:families"
     return result
 
@@ -224,7 +292,12 @@ def after_evolve(state: State, config: RunnableConfig) -> str:
     routes = state.get("routes", [])
     if controls.get("stop"):
         return "finish"
-    if state.get('measured_round', True) and state.get("stagnant", 0) >= 3 and state.get("mode") != "refine" and len(routes) < int(run.contract["budget"].get("max_families", 8)):
+    if (
+        state.get('measured_round', True)
+        and state.get("stagnant", 0) >= 3
+        and state.get("mode") != "refine"
+        and len(routes) < int(run.contract["budget"].get("max_families", 8))
+    ):
         return "restart"
     if routes and all(f["status"] == "refuted" for f in routes):
         return "finish" if state.get("mode") == "refine" else "restart"
@@ -254,13 +327,22 @@ def node_finish(state, config, run):
     routes = state.get("routes", [])
     pending = read(run.run_dir, "pending.json")
     budget = run.budget.snapshot()
-    rounds_exhausted = state.get("evolution_round", 0) >= int(budget["limits"].get("max_rounds", budget["limits"].get("max_iterations_per_route", 1000000)))
-    if pending.get("kind") == "conclusion" and state.get("stop_reason", "").startswith("budget:") and not budget["exhausted"] and not rounds_exhausted:
+    rounds_exhausted = state.get("evolution_round", 0) >= int(
+        budget["limits"].get("max_rounds", budget["limits"].get("max_iterations_per_route", 1000000))
+    )
+    if (
+        pending.get("kind") == "conclusion"
+        and state.get("stop_reason", "").startswith("budget:")
+        and not budget["exhausted"]
+        and not rounds_exhausted
+    ):
         run.save("pending.json", {})
         return {"stop_reason": ""}
     budget['used']['max_rounds'] = state.get('evolution_round', 0)
     if rounds_exhausted:
-        budget['limits']['max_rounds'] = budget['limits'].get('max_rounds', budget['limits'].get('max_iterations_per_route', 1000000))
+        budget['limits']['max_rounds'] = budget['limits'].get(
+            'max_rounds', budget['limits'].get('max_iterations_per_route', 1000000)
+        )
         budget['exhausted'].append('max_rounds')
     run.save('budget_status.json', budget)
     summary = Archive(run).summary(routes)
@@ -277,18 +359,35 @@ def node_finish(state, config, run):
 
 def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
     graph = StateGraph(State)
-    for name, function in (("contract", node_contract), ("step1", node_step1), ("refine", node_refine), ("approve", node_approve),
-                           ("evolve", node_evolve), ("verify", node_verify), ("summary", node_summary), ("wait", node_wait),
-                           ("restart", node_restart), ("finish", node_finish)):
+    for name, function in (
+        ("contract", node_contract),
+        ("step1", node_step1),
+        ("refine", node_refine),
+        ("approve", node_approve),
+        ("evolve", node_evolve),
+        ("verify", node_verify),
+        ("summary", node_summary),
+        ("wait", node_wait),
+        ("restart", node_restart),
+        ("finish", node_finish),
+    ):
         graph.add_node(name, function)
     graph.add_edge(START, "contract")
-    graph.add_conditional_edges("contract", lambda s: "finish" if s.get("stop_reason") else entry(s), {"step1": "step1", "refine": "refine", "finish": "finish"})
+    graph.add_conditional_edges(
+        "contract",
+        lambda s: "finish" if s.get("stop_reason") else entry(s),
+        {"step1": "step1", "refine": "refine", "finish": "finish"},
+    )
     for name in ("step1", "refine"):
-        graph.add_conditional_edges(name, lambda s: "finish" if s.get("stop_reason") else "evolve" if s.get('step1_skipped') else "approve")
+        graph.add_conditional_edges(
+            name, lambda s: "finish" if s.get("stop_reason") else "evolve" if s.get('step1_skipped') else "approve"
+        )
     graph.add_edge("approve", "evolve")
     graph.add_conditional_edges("evolve", lambda s: "finish" if s.get("stop_reason") else "verify")
     graph.add_conditional_edges("verify", after_verify)
-    graph.add_conditional_edges("summary", after_evolve, {"evolve": "evolve", "restart": "restart", "finish": "finish", "wait": "wait"})
+    graph.add_conditional_edges(
+        "summary", after_evolve, {"evolve": "evolve", "restart": "restart", "finish": "finish", "wait": "wait"}
+    )
     graph.add_edge("wait", "evolve")
     graph.add_conditional_edges("restart", lambda s: 'finish' if s.get('stop_reason') else 'step1')
     graph.add_conditional_edges("finish", lambda s: END if s.get("result_level") else "evolve")

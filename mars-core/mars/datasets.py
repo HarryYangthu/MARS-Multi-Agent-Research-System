@@ -1,4 +1,5 @@
 """Dataset links, batched imports and shared selection; originals are never removed by deregistration."""
+
 from __future__ import annotations
 
 import re
@@ -17,8 +18,11 @@ def select(rows, references):
     names = [str(row.get('name', row.get('id'))) for row in rows]
     selected = []
     for reference in references:
-        matched = [name for name, row in zip(names, rows) if reference == name or
-                   reference.startswith('tag:') and reference[4:] in row.get('tags', [])]
+        matched = [
+            name
+            for name, row in zip(names, rows)
+            if reference == name or reference.startswith('tag:') and reference[4:] in row.get('tags', [])
+        ]
         if not matched:
             raise ValueError('未知数据集或标签：' + reference)
         selected.extend(matched)
@@ -34,7 +38,9 @@ def effective(spec, row):
     value = dict(spec.get('dataset_defaults') or {})
     tags = list(value.get('tags', []))
     for rule in spec.get('dataset_rules') or []:
-        if fnmatchcase(row['data'].replace('\\', '/'), rule['match']) or fnmatchcase(Path(row['data']).name, rule['match']):
+        if fnmatchcase(row['data'].replace('\\', '/'), rule['match']) or fnmatchcase(
+            Path(row['data']).name, rule['match']
+        ):
             value.update({k: v for k, v in rule.items() if k != 'match'})
             tags.extend(rule.get('tags', []))
     value.update(row)
@@ -46,18 +52,28 @@ def validate_rules(spec):
     if not isinstance(spec.get('dataset_defaults', {}), dict) or not isinstance(spec.get('dataset_rules', []), list):
         raise ValueError('数据集默认值必须是映射，匹配规则必须是列表')
     for i, rule in enumerate([spec.get('dataset_defaults', {}), *spec.get('dataset_rules', [])]):
-        if (not isinstance(rule, dict) or set(rule) - {'config', 'tags', *(['match'] if i else [])}
-                or 'config' in rule and not isinstance(rule['config'], str)
-                or not isinstance(rule.get('tags', []), list) or not all(isinstance(t, str) for t in rule.get('tags', []))
-                or i and (not isinstance(rule.get('match'), str) or not rule['match'])):
+        if (
+            not isinstance(rule, dict)
+            or set(rule) - {'config', 'tags', *(['match'] if i else [])}
+            or 'config' in rule
+            and not isinstance(rule['config'], str)
+            or not isinstance(rule.get('tags', []), list)
+            or not all(isinstance(t, str) for t in rule.get('tags', []))
+            or i
+            and (not isinstance(rule.get('match'), str) or not rule['match'])
+        ):
             raise ValueError('数据集规则需要 match、可选 config 和文字标签列表')
 
 
 def catalog(root, spec=None):
     spec = declaration(root) if spec is None else spec
     from mars.inspection import read
-    measured = {r['dataset'] for r in read(root, 'experiments', section='all', compact_output=False)
-                if r.get('details', {}).get('baseline') and r.get('status') == 'completed' and not r.get('external_import')}
+
+    measured = {
+        r['dataset']
+        for r in read(root, 'experiments', section='all', compact_output=False)
+        if r.get('details', {}).get('baseline') and r.get('status') == 'completed' and not r.get('external_import')
+    }
     rows = []
     for original in spec.get('datasets', []):
         row = effective(spec, original)
@@ -67,8 +83,9 @@ def catalog(root, spec=None):
             state = {'size': info.st_size, 'modified': info.st_mtime, 'missing': False}
         except OSError:
             state = {'size': None, 'modified': None, 'missing': True}
-        rows.append({**row, **state, 'path': str(path), 'baseline': row['name'] in measured,
-                     'evaluable': not state['missing']})
+        rows.append(
+            {**row, **state, 'path': str(path), 'baseline': row['name'] in measured, 'evaluable': not state['missing']}
+        )
     return rows
 
 
@@ -84,7 +101,11 @@ def discover(root, spec, **values):
         folder = resolve_path(values['folder'], Path(root))
         if not folder.is_dir():
             raise ValueError('文件夹不存在：' + str(folder))
-        paths.extend(sorted(p for p in (folder.rglob(pattern) if values.get('recursive') else folder.glob(pattern)) if p.is_file()))
+        paths.extend(
+            sorted(
+                p for p in (folder.rglob(pattern) if values.get('recursive') else folder.glob(pattern)) if p.is_file()
+            )
+        )
     taken, rows = {row['name'] for row in spec.get('datasets', [])}, []
     for path in dict.fromkeys(paths):
         if not path.is_file():
@@ -106,18 +127,29 @@ def discover(root, spec, **values):
 
 def manage(root, action='list', **values):
     from mars.jobs import control
+
     scope = Scope(root)
     if action in ('list', 'page'):
         rows = catalog(root)
         if action == 'list':
             return rows
         query, tag = str(values.get('search', '')).casefold(), values.get('tag')
-        filtered = [r for r in rows if (not tag or tag in r.get('tags', [])) and
-                    query in ' '.join([r['name'], r.get('label', ''), r['data'], *r.get('tags', [])]).casefold()]
+        filtered = [
+            r
+            for r in rows
+            if (not tag or tag in r.get('tags', []))
+            and query in ' '.join([r['name'], r.get('label', ''), r['data'], *r.get('tags', [])]).casefold()
+        ]
         offset, limit = max(0, int(values.get('offset', 0))), max(1, min(200, int(values.get('limit', 50))))
-        return {'items': filtered[offset:offset + limit], 'total': len(rows), 'filtered': len(filtered),
-                'offset': offset, 'limit': limit, 'tags': sorted({t for r in rows for t in r.get('tags', [])}),
-                'default_datasets': defaults(declaration(root))}
+        return {
+            'items': filtered[offset : offset + limit],
+            'total': len(rows),
+            'filtered': len(filtered),
+            'offset': offset,
+            'limit': limit,
+            'tags': sorted({t for r in rows for t in r.get('tags', [])}),
+            'default_datasets': defaults(declaration(root)),
+        }
     if action == 'discover':
         spec = declaration(root)
         return catalog(root, {**spec, 'datasets': discover(root, spec, **values)})
@@ -182,7 +214,9 @@ def manage(root, action='list', **values):
                 seen.add(name)
                 if not row.get('data') or not resolve_path(row['data'], scope.root).exists() and name not in previous:
                     raise ValueError('数据不存在：' + str(row.get('data', '')))
-                if not isinstance(row.get('tags', []), list) or not all(isinstance(t, str) for t in row.get('tags', [])):
+                if not isinstance(row.get('tags', []), list) or not all(
+                    isinstance(t, str) for t in row.get('tags', [])
+                ):
                     raise ValueError('标签必须是文字列表')
             spec['datasets'] = [{k: v for k, v in r.items() if k not in DERIVED} for r in rows]
             if 'default_datasets' in spec:

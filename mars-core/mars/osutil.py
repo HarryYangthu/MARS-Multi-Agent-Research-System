@@ -1,4 +1,5 @@
 """POSIX/Windows differences in one place: advisory file locks (fcntl.flock / msvcrt.locking) and process liveness."""
+
 from __future__ import annotations
 
 import os
@@ -32,6 +33,7 @@ if os.name == "nt":
     def alive(pid: int) -> bool:
         """Never os.kill(pid, 0) on Windows: signal 0 is CTRL_C_EVENT and would interrupt the process group."""
         import ctypes
+
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.restype = ctypes.c_void_p
         handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
@@ -39,7 +41,9 @@ if os.name == "nt":
             return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: it exists but belongs to someone else
         code = ctypes.c_ulong()
         try:
-            return bool(kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+            return (
+                bool(kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))) and code.value == 259
+            )  # STILL_ACTIVE
         finally:
             kernel32.CloseHandle(ctypes.c_void_p(handle))
 else:

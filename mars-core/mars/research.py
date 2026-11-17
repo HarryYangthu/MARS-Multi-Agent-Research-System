@@ -1,4 +1,5 @@
 """Policy-guarded literature search, cached full text and verifiable evidence quotes."""
+
 from __future__ import annotations
 
 import functools
@@ -16,13 +17,17 @@ from typing import Any
 
 HEADERS = {"User-Agent": "MARS-research/0.1 (mailto:research-tooling@localhost)"}
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SOURCES = {"engines": {"arxiv": {}, "openalex": {}, "crossref": {}, "web": {}}, "fulltext": [],
-                   "on_unavailable": "continue"}
+DEFAULT_SOURCES = {
+    "engines": {"arxiv": {}, "openalex": {}, "crossref": {}, "web": {}},
+    "fulltext": [],
+    "on_unavailable": "continue",
+}
 
 
 def _authorize(operation: str) -> None:
     from mars.tools import ACTIVE, Registry
     from mars import jobs
+
     registry = ACTIVE.get()
     directory = jobs.current_directory()
     if registry is None and directory:
@@ -34,8 +39,13 @@ def _authorize(operation: str) -> None:
 def load_sources(path: Path | None = None) -> dict[str, Any]:
     """configs/sources.yaml or MARS_SOURCES_CONFIG; without a file the four public engines are used."""
     import yaml
+
     path = path or Path(os.environ.get("MARS_SOURCES_CONFIG") or ROOT / "configs/sources.yaml")
-    return {**DEFAULT_SOURCES, **(yaml.safe_load(path.read_text(encoding="utf-8")) or {})} if path.is_file() else DEFAULT_SOURCES
+    return (
+        {**DEFAULT_SOURCES, **(yaml.safe_load(path.read_text(encoding="utf-8")) or {})}
+        if path.is_file()
+        else DEFAULT_SOURCES
+    )
 
 
 def _get(url: str, timeout: float = 30, attempts: int = 4, *, authorize=None) -> bytes:
@@ -49,7 +59,7 @@ def _get(url: str, timeout: float = 30, attempts: int = 4, *, authorize=None) ->
         except Exception as error:  # noqa: BLE001 - retried, then re-raised
             if attempt == attempts - 1 or (getattr(error, "code", None) not in (None, 429, 500, 502, 503, 504)):
                 raise
-            time.sleep(3 * 2 ** attempt)
+            time.sleep(3 * 2**attempt)
     raise AssertionError("unreachable")
 
 
@@ -57,22 +67,34 @@ def _norm_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
 
 
-def arxiv(query: str, limit: int = 6, base_url: str = "https://export.arxiv.org/api/query", *, authorize=None) -> list[dict[str, Any]]:
+def arxiv(
+    query: str, limit: int = 6, base_url: str = "https://export.arxiv.org/api/query", *, authorize=None
+) -> list[dict[str, Any]]:
     words = [w for w in re.findall(r"[A-Za-z0-9\-]+", query) if len(w) > 2][:6]
     terms = " AND ".join(f"all:{w}" for w in words)
-    data = _get(base_url + "?" + urllib.parse.urlencode({"search_query": terms, "max_results": limit}), authorize=authorize)
+    data = _get(
+        base_url + "?" + urllib.parse.urlencode({"search_query": terms, "max_results": limit}), authorize=authorize
+    )
     ns = {"a": "http://www.w3.org/2005/Atom"}
     items = []
     for entry in ET.fromstring(data).findall("a:entry", ns):
         link = entry.findtext("a:id", "", ns)
-        items.append({"source": "arxiv", "title": " ".join(entry.findtext("a:title", "", ns).split()),
-                      "abstract": " ".join(entry.findtext("a:summary", "", ns).split()),
-                      "year": entry.findtext("a:published", "", ns)[:4], "url": link,
-                      "pdf_url": link.replace("/abs/", "/pdf/")})
+        items.append(
+            {
+                "source": "arxiv",
+                "title": " ".join(entry.findtext("a:title", "", ns).split()),
+                "abstract": " ".join(entry.findtext("a:summary", "", ns).split()),
+                "year": entry.findtext("a:published", "", ns)[:4],
+                "url": link,
+                "pdf_url": link.replace("/abs/", "/pdf/"),
+            }
+        )
     return items
 
 
-def openalex(query: str, limit: int = 6, base_url: str = "https://api.openalex.org/works", *, authorize=None) -> list[dict[str, Any]]:
+def openalex(
+    query: str, limit: int = 6, base_url: str = "https://api.openalex.org/works", *, authorize=None
+) -> list[dict[str, Any]]:
     params = {"search": query, "per-page": limit, "mailto": "research-tooling@localhost"}  # polite pool
     data = json.loads(_get(base_url + "?" + urllib.parse.urlencode(params), authorize=authorize))
     items = []
@@ -80,45 +102,92 @@ def openalex(query: str, limit: int = 6, base_url: str = "https://api.openalex.o
         inverted = work.get("abstract_inverted_index") or {}
         words = sorted(((pos, word) for word, positions in inverted.items() for pos in positions))
         location = work.get("best_oa_location") or {}
-        items.append({"source": "openalex", "title": work.get("display_name") or "", "abstract": " ".join(w for _, w in words),
-                      "year": str(work.get("publication_year") or ""), "url": work.get("doi") or work.get("id"),
-                      "pdf_url": location.get("pdf_url") or ""})
+        items.append(
+            {
+                "source": "openalex",
+                "title": work.get("display_name") or "",
+                "abstract": " ".join(w for _, w in words),
+                "year": str(work.get("publication_year") or ""),
+                "url": work.get("doi") or work.get("id"),
+                "pdf_url": location.get("pdf_url") or "",
+            }
+        )
     return items
 
 
-def crossref(query: str, limit: int = 5, base_url: str = "https://api.crossref.org/works", *, authorize=None) -> list[dict[str, Any]]:
-    data = json.loads(_get(base_url + "?" + urllib.parse.urlencode({"query": query, "rows": limit}), authorize=authorize))
+def crossref(
+    query: str, limit: int = 5, base_url: str = "https://api.crossref.org/works", *, authorize=None
+) -> list[dict[str, Any]]:
+    data = json.loads(
+        _get(base_url + "?" + urllib.parse.urlencode({"query": query, "rows": limit}), authorize=authorize)
+    )
     items = []
     for item in data["message"]["items"]:
         abstract = re.sub(r"<[^>]+>", " ", item.get("abstract", ""))
-        items.append({"source": "crossref", "title": (item.get("title") or [""])[0], "abstract": " ".join(abstract.split()),
-                      "year": str((item.get("issued", {}).get("date-parts") or [[""]])[0][0]),
-                      "url": "https://doi.org/" + item["DOI"], "pdf_url": ""})
+        items.append(
+            {
+                "source": "crossref",
+                "title": (item.get("title") or [""])[0],
+                "abstract": " ".join(abstract.split()),
+                "year": str((item.get("issued", {}).get("date-parts") or [[""]])[0][0]),
+                "url": "https://doi.org/" + item["DOI"],
+                "pdf_url": "",
+            }
+        )
     return items
 
 
 def web(query: str, limit: int = 5, attempts: int = 3, *, authorize=None) -> list[dict[str, Any]]:
     """Scraping-based metasearch; unstable by nature, so retried and treated as supplementary."""
     from ddgs import DDGS
+
     for attempt in range(attempts):
         (authorize or _authorize)('web_search')
         try:
             results = DDGS(timeout=20).text(query, max_results=limit)
-            return [{"source": "web", "title": r.get("title", ""), "abstract": r.get("body", ""), "year": "",
-                     "url": r.get("href", ""), "pdf_url": ""} for r in results]
+            return [
+                {
+                    "source": "web",
+                    "title": r.get("title", ""),
+                    "abstract": r.get("body", ""),
+                    "year": "",
+                    "url": r.get("href", ""),
+                    "pdf_url": "",
+                }
+                for r in results
+            ]
         except Exception:  # noqa: BLE001 - ddgs raises on blocked/empty pages; retry with backoff
             if attempt == attempts - 1:
                 raise
             time.sleep(2 * (attempt + 1))
 
 
-def json_api(query: str, limit: int = 6, *, url: str, items: str, fields: dict[str, str], source: str, authorize=None) -> list[dict[str, Any]]:
+def json_api(
+    query: str, limit: int = 6, *, url: str, items: str, fields: dict[str, str], source: str, authorize=None
+) -> list[dict[str, Any]]:
     """Search a configured JSON API using its URL template and dotted field mappings."""
+
     def pick(record: Any, path: str) -> Any:
-        return functools.reduce(lambda v, k: v.get(k) if isinstance(v, dict) else None, path.split("."), record) if path else record
-    records = pick(json.loads(_get(url.format(query=urllib.parse.quote(query), limit=limit), authorize=authorize)), items) or []
-    return [{"source": source, **{k: str(pick(r, fields[k]) or "") if k in fields else "" for k in
-                                  ("title", "abstract", "year", "url", "pdf_url")}} for r in records[:limit]]
+        return (
+            functools.reduce(lambda v, k: v.get(k) if isinstance(v, dict) else None, path.split("."), record)
+            if path
+            else record
+        )
+
+    records = (
+        pick(json.loads(_get(url.format(query=urllib.parse.quote(query), limit=limit), authorize=authorize)), items)
+        or []
+    )
+    return [
+        {
+            "source": source,
+            **{
+                k: str(pick(r, fields[k]) or "") if k in fields else ""
+                for k in ("title", "abstract", "year", "url", "pdf_url")
+            },
+        }
+        for r in records[:limit]
+    ]
 
 
 class Library:
@@ -131,6 +200,7 @@ class Library:
         self.sources = sources or load_sources()
         if authorize is None:
             from mars.tools import ACTIVE, Registry
+
             root = next((p for p in cache.parents if (p / '.mars/project.yaml').is_file()), None)
             run_dir = next((p for p in cache.parents if (p / 'contract.yaml').is_file()), None)
             registry = ACTIVE.get()
@@ -147,18 +217,32 @@ class Library:
             if spec.get("enabled", True) is False:
                 continue
             kind = spec.get("kind", name)
-            fn = (functools.partial(json_api, url=spec["url"], items=spec.get("items", ""), fields=spec["fields"], source=name)
-                  if kind == "json" else functools.partial(builtin[kind], **({"base_url": spec["base_url"]} if spec.get("base_url") else {})))
+            fn = (
+                functools.partial(
+                    json_api, url=spec["url"], items=spec.get("items", ""), fields=spec["fields"], source=name
+                )
+                if kind == "json"
+                else functools.partial(
+                    builtin[kind], **({"base_url": spec["base_url"]} if spec.get("base_url") else {})
+                )
+            )
             found.append((name, kind == "web", functools.partial(fn, authorize=self.authorize)))
         return found
 
     def search(self, paper_queries: list[str], web_queries: list[str]) -> list[dict[str, Any]]:
         self.authorize('search_papers')
         failures = {}
+
         def run(name: str, fn: Any, query: str) -> list[dict[str, Any]]:
             from mars.activity import Action, current
+
             path = next((p for p in self.cache.parents if (p / 'contract.yaml').is_file()), current())
-            activity = Action(path, {'zh': f'在 {name} 检索 {query}', 'en': f'Searching {name} for {query}'}, inputs={'query': query, 'engine': name}, tag='step1.sources')
+            activity = Action(
+                path,
+                {'zh': f'在 {name} 检索 {query}', 'en': f'Searching {name} for {query}'},
+                inputs={'query': query, 'engine': name},
+                tag='step1.sources',
+            )
             try:
                 self.authorize(name)
                 found = fn(query)
@@ -173,16 +257,26 @@ class Library:
                 activity.finish(error=str(error))
                 failures[name] = failures.get(name, 0) + 1
                 code = getattr(error, 'code', None)
-                self.log.append({"engine": name, "query": query, "error": f"{type(error).__name__}: {error}"[:300],
-                                 'cause': 'rate_limit' if code == 429 else 'unreachable' if code is None else 'http_error'})
+                self.log.append(
+                    {
+                        "engine": name,
+                        "query": query,
+                        "error": f"{type(error).__name__}: {error}"[:300],
+                        'cause': 'rate_limit' if code == 429 else 'unreachable' if code is None else 'http_error',
+                    }
+                )
                 return []
 
-        def engine_queue(engine: tuple[str, bool, Any]) -> list[dict[str, Any]]:  # one engine at a time, politely spaced
+        def engine_queue(
+            engine: tuple[str, bool, Any],
+        ) -> list[dict[str, Any]]:  # one engine at a time, politely spaced
             name, is_web, fn = engine
             found = []
             for query in web_queries if is_web else paper_queries:
                 if failures.get(name, 0) >= int(self.sources.get('max_failed_queries', 1)):
-                    self.log.append({'engine': name, 'query': query, 'skipped': True, 'reason': '该引擎连续失败，本次检索停用'})
+                    self.log.append(
+                        {'engine': name, 'query': query, 'skipped': True, 'reason': '该引擎连续失败，本次检索停用'}
+                    )
                     continue
                 found += run(name, fn, query)
                 time.sleep(1.0)
@@ -216,12 +310,17 @@ class Library:
             item["pdf_url"] = item.get("pdf_url") or self.fulltext_url(item)
             if item.get("pdf_url"):
                 import fitz  # PyMuPDF
+
                 data = _get(item["pdf_url"], timeout=60, authorize=self.authorize)
                 with fitz.open(stream=data, filetype="pdf") as doc:
                     text = "\n".join(page.get_text() for page in doc)
             elif item.get("source") == "web" and url:
                 import trafilatura
-                text = trafilatura.extract(_get(url, timeout=30, authorize=self.authorize).decode("utf-8", "replace")) or ""
+
+                text = (
+                    trafilatura.extract(_get(url, timeout=30, authorize=self.authorize).decode("utf-8", "replace"))
+                    or ""
+                )
         except PermissionError:
             raise
         except Exception as error:  # noqa: BLE001 - unreachable full text falls back to the abstract
@@ -255,6 +354,7 @@ LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\
 def _normalize(text: str) -> str:
     """PDF-robust form: NFKC, ligatures expanded, hyphenated line breaks joined, only lowercase letters/digits kept."""
     import unicodedata
+
     text = unicodedata.normalize("NFKC", text)
     for key, value in LIGATURES.items():
         text = text.replace(key, value)
@@ -265,6 +365,7 @@ def _normalize(text: str) -> str:
 def quote_found(quote: str, text: str, coverage: float = 0.9) -> bool:
     """Require a contiguous normalized verbatim match, allowing PDF extraction loss up to 1-coverage."""
     from difflib import SequenceMatcher
+
     q, t = _normalize(quote), _normalize(text)
     if len(q) < 25:
         return False

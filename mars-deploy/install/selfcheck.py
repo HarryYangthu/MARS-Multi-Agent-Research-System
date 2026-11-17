@@ -18,6 +18,7 @@ Offline, always:
              GPU server or local CPU); exercises the project binding, its evaluation command, the job lock and result fetching
 A JSON report is written to local/checks/selfcheck-<time>.json. Exit code 0 only if every selected step passed.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -141,7 +142,9 @@ def step(name: str, argv: list[str], cwd: Path, timeout: int = 900) -> dict:
     print(f"\n=== {name}: {' '.join(Path(a).name if os.sep in a else a for a in argv[:4])}", flush=True)
     started = time.monotonic()
     try:
-        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
+        done = subprocess.run(
+            argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
+        )
         output, ok = (done.stdout + done.stderr).strip(), done.returncode == 0
     except subprocess.TimeoutExpired:
         output, ok = f"超过 {timeout} 秒未结束", False
@@ -162,8 +165,12 @@ def serve_app() -> dict:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     started = time.monotonic()
-    server = subprocess.Popen([PY, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", str(port)],
-                              cwd=APP, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    server = subprocess.Popen(
+        [PY, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=APP,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
     result: dict = {"port": port}
     try:
         for _ in range(60):
@@ -187,7 +194,9 @@ def serve_app() -> dict:
             server.kill()
             log = ""
     result["seconds"] = round(time.monotonic() - started, 1)
-    result["ok"] = bool((result.get("health") or {}).get("core_found")) and "runs" in result and result.get("web_page", False)
+    result["ok"] = (
+        bool((result.get("health") or {}).get("core_found")) and "runs" in result and result.get("web_page", False)
+    )
     if not result["ok"]:
         result["server_log"] = log[-1500:]
     print(json.dumps(result, ensure_ascii=False, indent=1))
@@ -220,7 +229,9 @@ def main() -> int:
     if args.live:
         steps["models"] = step("models", [PY, str(checks / "check_models.py")], DEPLOY, 3600)
         steps["gateway"] = step("gateway", [PY, str(checks / "check_gateway.py")], DEPLOY, 3600)
-        steps["codingagent-live"] = step("codingagent-live", [PY, str(checks / "check_codingagent.py"), "--live"], DEPLOY, 3600)
+        steps["codingagent-live"] = step(
+            "codingagent-live", [PY, str(checks / "check_codingagent.py"), "--live"], DEPLOY, 3600
+        )
     if args.remote:
         steps["remote"] = step("remote", [PY, str(checks / "check_remote.py")], DEPLOY, 600)
     if args.sources:

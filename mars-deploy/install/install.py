@@ -11,6 +11,7 @@ the bundled Python, never touches the network.
 
     install.cmd | ./install.sh  [--pip] [--reinstall] [--verify-all] [--no-check]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -25,7 +26,7 @@ import time
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]          # <bundle>/code/mars-deploy/install/install.py
+ROOT = Path(__file__).resolve().parents[3]  # <bundle>/code/mars-deploy/install/install.py
 CODE, BUNDLE, RUNTIME = ROOT / "code", ROOT / "bundle", ROOT / "runtime"
 DEPLOY = CODE / "mars-deploy"
 LOCAL = DEPLOY / "local"
@@ -65,11 +66,16 @@ def verify(everything: bool) -> dict:
             raise SystemExit('请先把匹配的代码更新包解压到 code/，再安装依赖包')
         update = json.loads(path.read_text(encoding='utf-8'))
         locks = list(BUNDLE.glob('pylock.*.toml'))
+
         def sha256(file):
             with file.open('rb') as stream:
                 return hashlib.file_digest(stream, 'sha256').hexdigest()
-        if (update.get('schema') != 'mars.code-update.v1' or len(locks) != 1 or
-                update.get('dependency_lock_sha256') != sha256(locks[0])):
+
+        if (
+            update.get('schema') != 'mars.code-update.v1'
+            or len(locks) != 1
+            or update.get('dependency_lock_sha256') != sha256(locks[0])
+        ):
             raise SystemExit('代码更新包与依赖包不匹配')
         for name, expected_hash in update['files'].items():
             file = CODE / name
@@ -77,6 +83,7 @@ def verify(everything: bool) -> dict:
                 raise SystemExit(f'代码更新包校验失败：{name}')
         sys.path.insert(0, str(CODE / 'mars-core'))
         from mars.update import managed
+
         if not all(managed(name) for name in update['files']):
             raise SystemExit('代码更新包包含受保护路径')
     return manifest
@@ -118,8 +125,10 @@ def place(template: Path, target: Path) -> None:
 def private(path: Path) -> None:
     """Only the current user may read the credential file."""
     if WINDOWS:
-        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
-                       capture_output=True)
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
+            capture_output=True,
+        )
     else:
         path.chmod(0o600)
 
@@ -150,13 +159,49 @@ def main() -> int:
     requirements, wheels = BUNDLE / "requirements.txt", BUNDLE / "wheels"
     uv = None if args.pip else shutil.which("uv")
     if uv:
-        run([uv, "pip", "install", "--offline", "--no-index", "--find-links", wheels, "--require-hashes",
-             "--python", python, "-r", requirements])
+        run(
+            [
+                uv,
+                "pip",
+                "install",
+                "--offline",
+                "--no-index",
+                "--find-links",
+                wheels,
+                "--require-hashes",
+                "--python",
+                python,
+                "-r",
+                requirements,
+            ]
+        )
     else:
-        run([python, "-m", "pip", "install", "--no-index", "--find-links", wheels, "--require-hashes", "--no-cache-dir",
-             "--disable-pip-version-check", "--quiet", "-r", requirements])
+        run(
+            [
+                python,
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--find-links",
+                wheels,
+                "--require-hashes",
+                "--no-cache-dir",
+                "--disable-pip-version-check",
+                "--quiet",
+                "-r",
+                requirements,
+            ]
+        )
     run([python, "-m", "pip", "check", "--disable-pip-version-check"])
-    run([python, '-c', "import sys; sys.path.insert(0, sys.argv[1]); import mars_memory; from mars import api; assert hasattr(api, 'memory_query')", CODE / 'mars-core'])
+    run(
+        [
+            python,
+            '-c',
+            "import sys; sys.path.insert(0, sys.argv[1]); import mars_memory; from mars import api; assert hasattr(api, 'memory_query')",
+            CODE / 'mars-core',
+        ]
+    )
     if WINDOWS and manifest.get("training") == "CPU":
         # Reuse the app-local C++ runtime already authenticated inside the pinned NumPy wheel.
         runtime = next((venv / "Lib/site-packages/numpy.libs").glob("msvcp140-*.dll"))
@@ -176,7 +221,9 @@ def main() -> int:
         machine = CODE / "mars-core/configs/machine.yaml"
         content = machine.read_text(encoding="utf-8")
         if "python: D:/envs/project/python.exe" in content:
-            content = content.replace("python: D:/envs/project/python.exe", "python: '" + str(python).replace("'", "''") + "'")
+            content = content.replace(
+                "python: D:/envs/project/python.exe", "python: '" + str(python).replace("'", "''") + "'"
+            )
             machine.write_text(content, encoding="utf-8")
         project = ROOT / manifest["project"]["path"]
         source, archive = project / "source", project / "source.bundle"
@@ -187,14 +234,29 @@ def main() -> int:
     if (defaults / "models.env").is_file():
         place(defaults / "models.env", keys)
     if not keys.exists():
-        keys.write_text("# 模型 API Key：每行 KEY=VALUE，变量名与 local/models.yaml 的 api_key_env 一致。不要提交、不要外传。\n"
-                        "MARS_STRONG_API_KEY=\nMARS_FAST_API_KEY=\nMARS_CODER_API_KEY=\n", encoding="utf-8")
+        keys.write_text(
+            "# 模型 API Key：每行 KEY=VALUE，变量名与 local/models.yaml 的 api_key_env 一致。不要提交、不要外传。\n"
+            "MARS_STRONG_API_KEY=\nMARS_FAST_API_KEY=\nMARS_CODER_API_KEY=\n",
+            encoding="utf-8",
+        )
     private(keys)
-    (LOCAL / "paths.json").write_text(json.dumps({
-        "platform": manifest["platform"], "installed": time.strftime("%Y-%m-%d %H:%M:%S"), "venv_python": str(python),
-        "node": str(node), "codingagent_cjs": str(codingagent), "git_cmd_dir": str(git_cmd) if git_cmd else None,
-        "training_cpu": manifest.get("training") == "CPU",
-        "installer": "uv" if uv else "pip"}, ensure_ascii=False, indent=1), encoding="utf-8")
+    (LOCAL / "paths.json").write_text(
+        json.dumps(
+            {
+                "platform": manifest["platform"],
+                "installed": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "venv_python": str(python),
+                "node": str(node),
+                "codingagent_cjs": str(codingagent),
+                "git_cmd_dir": str(git_cmd) if git_cmd else None,
+                "training_cpu": manifest.get("training") == "CPU",
+                "installer": "uv" if uv else "pip",
+            },
+            ensure_ascii=False,
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
     say("安装完成")
     if args.no_check:
         return 0

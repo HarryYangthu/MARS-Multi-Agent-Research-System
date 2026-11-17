@@ -1,6 +1,7 @@
 """Make a new project folder self-contained: bring the code repository and the data in, and write a runnable
 evaluation skeleton, so everything about one study (code, data, background, runs, logs, reports) lives in one folder.
 """
+
 from __future__ import annotations
 
 import shutil
@@ -48,24 +49,42 @@ def plan(root: Path, cfg: dict[str, Any], copy_repo: bool, copy_data: bool) -> l
         size = _size(repo / ".git") if (repo / ".git").is_dir() else _size(repo)
         total += size
         dirty = _git("-C", str(repo), "status", "--porcelain", timeout=30).stdout.strip()
-        lines.append({"key": "copy-repo", "title": "代码仓复制进 code/", "status": "warn" if dirty else "pass",
-                      "detail": f"{repo} → code/{repo.name}（约 {_human(size)}，含 Git 历史）"
-                                + ("；源仓库有未提交的修改，只复制已提交的版本" if dirty else "")})
+        lines.append(
+            {
+                "key": "copy-repo",
+                "title": "代码仓复制进 code/",
+                "status": "warn" if dirty else "pass",
+                "detail": f"{repo} → code/{repo.name}（约 {_human(size)}，含 Git 历史）"
+                + ("；源仓库有未提交的修改，只复制已提交的版本" if dirty else ""),
+            }
+        )
     for row in cfg.get("datasets") or []:
         data = _source(row.get("data", ""), root)
         if data and copy_data and data.exists() and _outside(data, root):
             size = _size(data)
             total += size
-            lines.append({"key": f"copy-data-{row.get('name')}", "title": f"{row.get('name', '')} 数据复制进 data/",
-                          "status": "pass", "detail": f"{data} → data/{data.name}（{_human(size)}）"})
+            lines.append(
+                {
+                    "key": f"copy-data-{row.get('name')}",
+                    "title": f"{row.get('name', '')} 数据复制进 data/",
+                    "status": "pass",
+                    "detail": f"{data} → data/{data.name}（{_human(size)}）",
+                }
+            )
     if total:
         parent = root
         while not parent.exists():
             parent = parent.parent
         free = shutil.disk_usage(parent).free
         if total * 1.1 > free:
-            lines.append({"key": "copy-space", "title": "磁盘空间", "status": "error",
-                          "detail": f"需要约 {_human(total)}，可用 {_human(free)}；可以改成引用原位置"})
+            lines.append(
+                {
+                    "key": "copy-space",
+                    "title": "磁盘空间",
+                    "status": "error",
+                    "detail": f"需要约 {_human(total)}，可用 {_human(free)}；可以改成引用原位置",
+                }
+            )
     return lines
 
 
@@ -73,15 +92,32 @@ def copy_repository(source: Path, target: Path) -> None:
     """Every branch and tag of `source` (committed work only) into a new repository at `target`, checked out like the
     source; origin points back at the source so the copy can pull later. Remote-tracking refs are not copied."""
     if not (source / '.git').exists():
-        shutil.copytree(source, target, ignore=shutil.ignore_patterns('.venv', 'node_modules', 'workspace', 'runs', '.env*'))
+        shutil.copytree(
+            source, target, ignore=shutil.ignore_patterns('.venv', 'node_modules', 'workspace', 'runs', '.env*')
+        )
         return
     head = _git("-C", str(source), "symbolic-ref", "-q", "HEAD", timeout=30).stdout.strip()
     commit = _git("-C", str(source), "rev-parse", "HEAD", timeout=30).stdout.strip()
-    steps = [("init", "-q", str(target)),
-             ("-C", str(target), "fetch", "-q", "--no-tags", "--update-head-ok", str(source), "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"),
-             *([("-C", str(target), "symbolic-ref", "HEAD", head), ("-C", str(target), "reset", "-q", "--hard")] if head
-               else [("-C", str(target), "checkout", "-q", "--detach", commit)]),
-             ("-C", str(target), "remote", "add", "origin", str(source))]
+    steps = [
+        ("init", "-q", str(target)),
+        (
+            "-C",
+            str(target),
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--update-head-ok",
+            str(source),
+            "+refs/heads/*:refs/heads/*",
+            "+refs/tags/*:refs/tags/*",
+        ),
+        *(
+            [("-C", str(target), "symbolic-ref", "HEAD", head), ("-C", str(target), "reset", "-q", "--hard")]
+            if head
+            else [("-C", str(target), "checkout", "-q", "--detach", commit)]
+        ),
+        ("-C", str(target), "remote", "add", "origin", str(source)),
+    ]
     try:
         for args in steps:
             done = _git(*args)
@@ -97,7 +133,9 @@ def bring_in(root: Path, cfg: dict[str, Any], copy_repo: bool, copy_data: bool) 
     then holds paths relative to the project, so the folder can be moved or copied to another machine as a whole."""
     repo = dict(cfg.get("repo") or {})
     source = _source(repo.get("path", ""), root)
-    if source and copy_repo and source.is_dir() and _outside(source, root):  # a missing repo stays a reference; preflight flags it
+    if (
+        source and copy_repo and source.is_dir() and _outside(source, root)
+    ):  # a missing repo stays a reference; preflight flags it
         target = root / "code" / source.name
         if target.exists():
             raise ValueError(f"项目里已有 code/{source.name}")
@@ -193,9 +231,15 @@ def skeleton(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         (pack / "evaluate.py").write_text(EVALUATE, encoding="utf-8")
         (pack / "check.py").write_text(CHECK, encoding="utf-8")
         (pack / "prompts/domain.md").write_text(DOMAIN, encoding="utf-8")
-        manifest.setdefault("evaluate", {"command": "{python} {pack}/evaluate.py --data {data} --config {config} --steps {steps} "
-                                                    "--seed {seed} --output {output} --overrides {overrides}",
-                                         "timeout_seconds": 3600, "max_parallel": 1})
+        manifest.setdefault(
+            "evaluate",
+            {
+                "command": "{python} {pack}/evaluate.py --data {data} --config {config} --steps {steps} "
+                "--seed {seed} --output {output} --overrides {overrides}",
+                "timeout_seconds": 3600,
+                "max_parallel": 1,
+            },
+        )
         manifest.setdefault("metrics", {"primary": "score", "fields": {"score": {"label": "评分", "better": "higher"}}})
         manifest.setdefault("checks", {"build": "{python} {pack}/check.py"})
         manifest.setdefault("prompts", {"domain": ".mars/pack/prompts/domain.md"})

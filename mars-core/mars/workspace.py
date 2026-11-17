@@ -1,4 +1,5 @@
 """Pinned baseline, candidate worktrees, scope checks and project-declared evaluations."""
+
 from __future__ import annotations
 
 import fnmatch
@@ -24,26 +25,33 @@ from mars.project import ROOT, ExecutionContext, fill, project_id
 
 GIT_ID = ["-c", "user.name=MARS", "-c", "user.email=mars@localhost"]
 
+
 def git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", *GIT_ID, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed in {cwd}: {result.stderr.strip()[:800]}")
     return result.stdout if '-z' in args else result.stdout.strip()
 
+
 @contextmanager
 def running_job(info: dict[str, Any], jobs_dir: Path) -> Iterator[None]:
     """Record a job (evaluation or coding session) for api.active_jobs while it actually runs."""
     import uuid
+
     jobs_dir.mkdir(parents=True, exist_ok=True)
     path = jobs_dir / f"{uuid.uuid4().hex}.json"
-    path.write_text(json.dumps({**info, "pid": os.getpid(), "started": time.time()}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(
+        json.dumps({**info, "pid": os.getpid(), "started": time.time()}, ensure_ascii=False), encoding="utf-8"
+    )
     try:
         yield
     finally:
         path.unlink(missing_ok=True)
 
+
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
 
 def last_json(text: str) -> dict[str, Any] | None:
     lines = [line for line in text.splitlines() if line.strip().startswith("{")]
@@ -56,25 +64,29 @@ def last_json(text: str) -> dict[str, Any] | None:
             return value
     return None
 
+
 def worse_by(metric: dict[str, Any], candidate: float, baseline: float) -> float:
     """How much the candidate is worse than the baseline in the metric's own direction (negative = better)."""
     return candidate - baseline if metric["better"] == "lower" else baseline - candidate
 
+
 @dataclass
 class EvalJob:
-    workdir: Path          # candidate checkout (or the base checkout for the baseline)
-    dataset: str           # a dataset name declared by the project
-    steps: int             # training/evaluation budget passed to the command; 0 = the project's full budget
+    workdir: Path  # candidate checkout (or the base checkout for the baseline)
+    dataset: str  # a dataset name declared by the project
+    steps: int  # training/evaluation budget passed to the command; 0 = the project's full budget
     seed: int
     baseline: bool = False
-    overrides: dict[str, Any] | None = None   # extra config for this job only (hyperparameter search)
-    label: dict[str, Any] | None = None       # who asked (run_id, route, iteration, stage); shown by active_jobs only
+    overrides: dict[str, Any] | None = None  # extra config for this job only (hyperparameter search)
+    label: dict[str, Any] | None = None  # who asked (run_id, route, iteration, stage); shown by active_jobs only
     checks: dict[str, Any] | None = None
+
 
 def sync_original(path: Path) -> Path | None:
     match = re.fullmatch(r'(.+) \d+(\.[^.]+)', path.name)
     original = path.with_name(match[1] + match[2]) if match else None
     return original if original and original.is_file() else None
+
 
 class Workspace:
     def __init__(self, context: ExecutionContext, environment: str | None = None) -> None:
@@ -108,7 +120,9 @@ class Workspace:
         """git records absolute worktree paths; after the project folder moved, re-link base and candidates."""
         base, candidates = workspace / "base", workspace / "candidates"
         if (base / ".git").is_dir():
-            paths = [str(p) for p in sorted(candidates.iterdir()) if (p / ".git").is_file()] if candidates.is_dir() else []
+            paths = (
+                [str(p) for p in sorted(candidates.iterdir()) if (p / ".git").is_file()] if candidates.is_dir() else []
+            )
             git(base, 'worktree', 'repair', *paths)
 
     def ensure_base(self) -> str:
@@ -137,15 +151,31 @@ class Workspace:
                             git(base, "add", "-A")
                             git(base, "commit", "-q", "-m", "MARS: project setup patch")
                     commit = git(base, "rev-parse", "HEAD")
-                    marker.write_text(json.dumps({"binding_id": self.context.binding["id"], "commit": commit}), encoding="utf-8")
-                    (self.workspace / "binding.json").write_text(json.dumps(self.context.snapshot(), ensure_ascii=False), encoding="utf-8")
+                    marker.write_text(
+                        json.dumps({"binding_id": self.context.binding["id"], "commit": commit}), encoding="utf-8"
+                    )
+                    (self.workspace / "binding.json").write_text(
+                        json.dumps(self.context.snapshot(), ensure_ascii=False), encoding="utf-8"
+                    )
                     base.rename(self.base)
-            if not marker.exists() or json.loads(marker.read_text(encoding="utf-8")) != {"binding_id": self.context.binding["id"], "commit": git(self.base, "rev-parse", "mars/base")}:
+            if not marker.exists() or json.loads(marker.read_text(encoding="utf-8")) != {
+                "binding_id": self.context.binding["id"],
+                "commit": git(self.base, "rev-parse", "mars/base"),
+            }:
                 raise ValueError("项目基线副本与绑定不一致，拒绝套用其他来源或被修改的基线")
             return git(self.base, "rev-parse", "mars/base")
 
     def baseline_commit(self, ref: str = "mars/base", cwd: Path | None = None) -> str:
-        return git(cwd or self.base, "log", "-1", "--format=%H", ref, "--", ".", *(f':!{p}' for p in self.cfg['editable_files']))
+        return git(
+            cwd or self.base,
+            "log",
+            "-1",
+            "--format=%H",
+            ref,
+            "--",
+            ".",
+            *(f':!{p}' for p in self.cfg['editable_files']),
+        )
 
     def create_candidate(self, name: str, parent: str = "mars/base") -> Path:
         path = self.candidates / name
@@ -157,6 +187,7 @@ class Workspace:
             self.candidates.mkdir(parents=True, exist_ok=True)
             git(self.base, "worktree", "add", "-q", "-b", f"cand/{name}", str(path), parent)
         from mars.store import Store
+
         store = Store(self.scope.root)
         parent_commit = git(self.base, 'rev-parse', parent)
         parent_id = parent.removeprefix('cand/') if parent.startswith('cand/') else 'baseline:' + parent_commit
@@ -169,15 +200,29 @@ class Workspace:
         with self._git_lock:
             if path.exists():
                 git(self.base, "worktree", "remove", "--force", str(path))
-            if subprocess.run(["git", "rev-parse", "--verify", "-q", f"cand/{name}"], cwd=self.base,
-                              capture_output=True).returncode == 0:
+            if (
+                subprocess.run(
+                    ["git", "rev-parse", "--verify", "-q", f"cand/{name}"], cwd=self.base, capture_output=True
+                ).returncode
+                == 0
+            ):
                 git(self.base, "branch", "-D", f"cand/{name}")
 
     def relink(self, workdir: Path) -> bool:
         pointer = workdir / ".git"
         registry = self.base / ".git/worktrees"
-        admin = next((d for d in registry.iterdir() if (d / "gitdir").exists()
-                      and Path((d / "gitdir").read_text(encoding="utf-8").strip()) == pointer), None) if registry.is_dir() else None
+        admin = (
+            next(
+                (
+                    d
+                    for d in registry.iterdir()
+                    if (d / "gitdir").exists() and Path((d / "gitdir").read_text(encoding="utf-8").strip()) == pointer
+                ),
+                None,
+            )
+            if registry.is_dir()
+            else None
+        )
         if admin is None:  # not a worktree this kernel created (e.g. a standalone checkout): nothing to restore
             return False
         expected = f"gitdir: {admin}\n"
@@ -185,6 +230,7 @@ class Workspace:
             return False
         if pointer.is_dir():
             import shutil
+
             shutil.rmtree(pointer)
         pointer.write_text(expected, encoding="utf-8")
         return True
@@ -201,25 +247,48 @@ class Workspace:
         commit = git(workdir, "rev-parse", "HEAD")
         if workdir.is_relative_to(self.candidates):
             from mars.store import Store
+
             Store(self.scope.root).record_candidate(workdir.name, commit_hash=commit, summary=message)
         return commit
 
     def sync_base(self, workdir: Path) -> None:
-        ancestor = subprocess.run(["git", "merge-base", "--is-ancestor", "mars/base", "HEAD"], cwd=workdir).returncode == 0
+        ancestor = (
+            subprocess.run(["git", "merge-base", "--is-ancestor", "mars/base", "HEAD"], cwd=workdir).returncode == 0
+        )
         if not ancestor:
             git(workdir, "merge", "-q", "--no-edit", "-X", "ours", "-m", "MARS: sync from mars/base", "mars/base")
 
     def changed_files(self, workdir: Path, against: str = "mars/base") -> list[str]:
-        return sorted({p for args in [('diff', '--name-only', '-z', against, 'HEAD'), ('diff', '--name-only', '-z', 'HEAD'),
-            ('ls-files', '--others', '--exclude-standard', '-z')] for p in git(workdir, *args).split('\0') if p})
+        return sorted(
+            {
+                p
+                for args in [
+                    ('diff', '--name-only', '-z', against, 'HEAD'),
+                    ('diff', '--name-only', '-z', 'HEAD'),
+                    ('ls-files', '--others', '--exclude-standard', '-z'),
+                ]
+                for p in git(workdir, *args).split('\0')
+                if p
+            }
+        )
 
     def editable(self, path: str, workdir: Path | None = None) -> bool:
-        return not sync_original((workdir or self.base) / path) and any(fnmatch.fnmatch(path, pattern) for pattern in self.cfg["editable_files"])
+        return not sync_original((workdir or self.base) / path) and any(
+            fnmatch.fnmatch(path, pattern) for pattern in self.cfg["editable_files"]
+        )
 
     def check_scope(self, workdir: Path) -> list[str]:
         """Repository rules; the project's own checks (cfg["checks"]) add domain rules. Empty = may be evaluated."""
-        violations = ["改写了 .git 指针（指向了别的仓库），已恢复：候选必须留在共享仓库里，不能自建或切换 git 仓库"] if self.relink(workdir) else []
-        return violations + [f"修改了不允许的文件：{path}" + ('（同步冲突副本）' if sync_original(workdir / path) else '') for path in self.changed_files(workdir) if not self.editable(path, workdir)]
+        violations = (
+            ["改写了 .git 指针（指向了别的仓库），已恢复：候选必须留在共享仓库里，不能自建或切换 git 仓库"]
+            if self.relink(workdir)
+            else []
+        )
+        return violations + [
+            f"修改了不允许的文件：{path}" + ('（同步冲突副本）' if sync_original(workdir / path) else '')
+            for path in self.changed_files(workdir)
+            if not self.editable(path, workdir)
+        ]
 
     def validate_overrides(self, overrides: dict[str, Any] | None, baseline: bool = False) -> dict[str, Any]:
         extra = dict(overrides or {})
@@ -229,7 +298,13 @@ class Workspace:
         return extra
 
     def values(self, workdir: Path, **extra: Any) -> dict[str, Any]:
-        return {"python": self.cfg["python"], "pack": str(self.pack), "project": str(self.scope.root), "workdir": str(workdir), **extra}
+        return {
+            "python": self.cfg["python"],
+            "pack": str(self.pack),
+            "project": str(self.scope.root),
+            "workdir": str(workdir),
+            **extra,
+        }
 
     def command(self, kind: str, name: str, workdir: Path, timeout: int = 1800, **extra: Any) -> dict[str, Any]:
         """Run a declared check or diagnostic locally in a checkout; its last JSON line is the result."""
@@ -239,10 +314,20 @@ class Workspace:
         try:
             argv = fill(spec["command"], self.values(workdir, **extra))
             from mars.activity import run_command, current
-            result = run_command(argv, cwd=workdir, timeout=int(spec.get("timeout_seconds", timeout)),
-                path=current(self.scope.root), inputs={'command': argv, 'workdir': str(workdir), 'stage': kind, 'check': name},
-                name={'zh': spec.get('label') or ('构建检查' if kind == 'checks' else '项目诊断'),
-                      'en': spec.get('label_en') or spec.get('label') or ('Build check' if kind == 'checks' else 'Project diagnostic')})
+
+            result = run_command(
+                argv,
+                cwd=workdir,
+                timeout=int(spec.get("timeout_seconds", timeout)),
+                path=current(self.scope.root),
+                inputs={'command': argv, 'workdir': str(workdir), 'stage': kind, 'check': name},
+                name={
+                    'zh': spec.get('label') or ('构建检查' if kind == 'checks' else '项目诊断'),
+                    'en': spec.get('label_en')
+                    or spec.get('label')
+                    or ('Build check' if kind == 'checks' else 'Project diagnostic'),
+                },
+            )
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             return {"ok": False, "error": f"{kind}.{name} 无法执行：{type(error).__name__}: {error}"[:1500]}
         value = last_json(result.stdout)
@@ -252,10 +337,16 @@ class Workspace:
 
     def checks(self, workdir: Path, when: str) -> dict[str, dict[str, Any]]:
         """Run project checks declared for implementation or measurement."""
+
         def moments(spec: dict[str, Any]) -> list[str]:
             value = spec.get("when") or ["implement", "measure"]
             return [value] if isinstance(value, str) else value
-        return {name: self.command("checks", name, workdir) for name, spec in self.cfg["checks"].items() if when in moments(spec)}
+
+        return {
+            name: self.command("checks", name, workdir)
+            for name, spec in self.cfg["checks"].items()
+            if when in moments(spec)
+        }
 
     def baseline_facts(self) -> dict[str, Any]:
         """Measure-time checks on the base checkout, cached per baseline commit (Step1 reads them as facts)."""
@@ -286,7 +377,9 @@ class Workspace:
         commit = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")
         identity = self.evaluation_identity(job, commit, overrides)
         key = digest(identity)
-        output = self.evals / f"{'baseline' if job.baseline else 'cand'}-{key}" / f"d{job.dataset}-n{job.steps}-s{job.seed}"
+        output = (
+            self.evals / f"{'baseline' if job.baseline else 'cand'}-{key}" / f"d{job.dataset}-n{job.steps}-s{job.seed}"
+        )
         if not output.resolve().is_relative_to(self.workspace.resolve()):
             raise ValueError("评测输出路径链接到绑定工作区以外")
         with self._job_locks_guard:
@@ -296,20 +389,41 @@ class Workspace:
             osutil.lock(handle, blocking=True)  # also serializes the same job across processes
             result = self._evaluate_locked(job, commit, output, overrides, key)
             from mars.data import preserve
+
             return preserve(self, job, result)
 
     def evaluation_identity(self, job: EvalJob, commit: str, overrides: dict[str, Any]) -> dict[str, Any]:
         remote = self.cfg["remote"]
         target = {"environment": self.environment}
-        if self.environment == "remote":  # the remote copy is checked against data_hash before training (verify_remote_data)
-            target.update(name=remote["name"], device=remote.get("device"), profile=digest({k: remote.get(k) for k in ("host", "port", "user", "root")}),
-                          data=remote["data"][job.dataset])
+        if (
+            self.environment == "remote"
+        ):  # the remote copy is checked against data_hash before training (verify_remote_data)
+            target.update(
+                name=remote["name"],
+                device=remote.get("device"),
+                profile=digest({k: remote.get(k) for k in ("host", "port", "user", "root")}),
+                data=remote["data"][job.dataset],
+            )
         from mars_memory.capture import with_config_identity
-        return with_config_identity({"commit": commit, "dataset": job.dataset, "steps": job.steps, "seed": job.seed, "baseline": job.baseline,
-                "overrides": overrides, "data_sha256": self.context.binding["data_hashes"][job.dataset],
-                "config": self.cfg["datasets"][job.dataset]["config"], "command": self.cfg["evaluate"]["command"],
-                "pack": self.context.binding["pack_hash"], "python": self.cfg["python"], "target": target,
-                "binding_id": self.context.binding["id"]}, self.cfg["datasets"][job.dataset]["config"])
+
+        return with_config_identity(
+            {
+                "commit": commit,
+                "dataset": job.dataset,
+                "steps": job.steps,
+                "seed": job.seed,
+                "baseline": job.baseline,
+                "overrides": overrides,
+                "data_sha256": self.context.binding["data_hashes"][job.dataset],
+                "config": self.cfg["datasets"][job.dataset]["config"],
+                "command": self.cfg["evaluate"]["command"],
+                "pack": self.context.binding["pack_hash"],
+                "python": self.cfg["python"],
+                "target": target,
+                "binding_id": self.context.binding["id"],
+            },
+            self.cfg["datasets"][job.dataset]["config"],
+        )
 
     def verify_remote_data(self, dataset: str) -> None:
         """Verify remote dataset fingerprints once per process before an evaluation."""
@@ -322,7 +436,13 @@ class Workspace:
             self._verified_remote.add((remote["name"], path))
             return
         command = "sha256sum -- " + shlex.quote(path)
-        measured = subprocess.run([*self._ssh(remote), "bash", "-lc", shlex.quote(command)], capture_output=True, text=True, encoding="utf-8", timeout=120)
+        measured = subprocess.run(
+            [*self._ssh(remote), "bash", "-lc", shlex.quote(command)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
         remote_hash = measured.stdout.split()[0] if measured.returncode == 0 and measured.stdout.strip() else None
         if not remote_hash or not re.fullmatch(r"[a-f0-9]{64}", remote_hash):
             raise ValueError("无法核验远程数据哈希，未启动评测；请检查连接和 remote.data_path")
@@ -332,17 +452,26 @@ class Workspace:
 
     def _cache_matches(self, result: dict[str, Any], output: Path, identity: str) -> bool:
         tail = output.relative_to(self.workspace).parts  # absolute run_dir changes when the folder moves
-        return (result.get("ok") is True and result.get("cache_identity") == identity
-                and result.get("project_id") == project_id(self.scope)
-                and result.get("binding_id") == self.context.binding["id"]
-                and Path(str(result.get("run_dir", ""))).parts[-len(tail):] == tail)
+        return (
+            result.get("ok") is True
+            and result.get("cache_identity") == identity
+            and result.get("project_id") == project_id(self.scope)
+            and result.get("binding_id") == self.context.binding["id"]
+            and Path(str(result.get("run_dir", ""))).parts[-len(tail) :] == tail
+        )
 
-    def _evaluate_locked(self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], cache_identity: str) -> dict[str, Any]:
+    def _evaluate_locked(
+        self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], cache_identity: str
+    ) -> dict[str, Any]:
         cached = output / "mars_result.json"
         if cached.exists():
             result = json.loads(cached.read_text(encoding="utf-8") or '{}')
             if result.get("ok") and self._cache_matches(result, output, cache_identity):
-                return {**result, "run_dir": str(output), "project_root": str(self.scope.root)}  # the folder may have moved
+                return {
+                    **result,
+                    "run_dir": str(output),
+                    "project_root": str(self.scope.root),
+                }  # the folder may have moved
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
         elif output.exists():  # left by an interrupted or failed attempt: the command starts from an empty place
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
@@ -353,10 +482,21 @@ class Workspace:
         overrides_file = output.parent / f"{output.name}.overrides.json"
         overrides_file.write_text(json.dumps(overrides, ensure_ascii=False), encoding="utf-8")
         target = f"{remote.get('name', 'remote')}/{remote.get('device', '')}" if remote.get("enabled") else "local"
-        info = {"kind": "evaluate", **(job.label or {}), "dataset": job.dataset, "steps": job.steps, "seed": job.seed,
-                "baseline": job.baseline, "target": target, "output": str(output), "project_root": str(self.scope.root),
-                "binding_file": str(self.workspace / "binding.json"),
-                "remote_run": f"{remote.get('root')}/runs/{output.parent.name}/{output.name}" if remote.get("enabled") else None}
+        info = {
+            "kind": "evaluate",
+            **(job.label or {}),
+            "dataset": job.dataset,
+            "steps": job.steps,
+            "seed": job.seed,
+            "baseline": job.baseline,
+            "target": target,
+            "output": str(output),
+            "project_root": str(self.scope.root),
+            "binding_file": str(self.workspace / "binding.json"),
+            "remote_run": f"{remote.get('root')}/runs/{output.parent.name}/{output.name}"
+            if remote.get("enabled")
+            else None,
+        }
         started = time.monotonic()
         timeout = int(self.cfg["evaluate"]["timeout_seconds"])
         try:
@@ -366,38 +506,82 @@ class Workspace:
                         completed = self._run_remote(job, commit, output, overrides, remote)
                     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, OSError) as error:
                         detail = getattr(error, "stderr", "") or ""
-                        completed = subprocess.CompletedProcess([], 1, stdout=json.dumps(
-                            {"ok": False, "error": f"远程执行失败：{type(error).__name__}: {error} {str(detail)[-300:]}"}), stderr="")
+                        completed = subprocess.CompletedProcess(
+                            [],
+                            1,
+                            stdout=json.dumps(
+                                {
+                                    "ok": False,
+                                    "error": f"远程执行失败：{type(error).__name__}: {error} {str(detail)[-300:]}",
+                                }
+                            ),
+                            stderr="",
+                        )
             else:
-                argv = fill(self.cfg["evaluate"]["command"], self.values(
-                    job.workdir, dataset=job.dataset, data=self.cfg["datasets"][job.dataset]["data"],
-                    config=self.cfg["datasets"][job.dataset]["config"], steps=job.steps, seed=job.seed, output=output,
-                    baseline=int(job.baseline), overrides=overrides_file, data_dir=output / 'data'))
+                argv = fill(
+                    self.cfg["evaluate"]["command"],
+                    self.values(
+                        job.workdir,
+                        dataset=job.dataset,
+                        data=self.cfg["datasets"][job.dataset]["data"],
+                        config=self.cfg["datasets"][job.dataset]["config"],
+                        steps=job.steps,
+                        seed=job.seed,
+                        output=output,
+                        baseline=int(job.baseline),
+                        overrides=overrides_file,
+                        data_dir=output / 'data',
+                    ),
+                )
                 if self.cfg['evaluate'].get('sandbox'):
                     from mars.codingagent import sandbox_prefix
+
                     output.mkdir(parents=True, exist_ok=True)
                     argv = [*sandbox_prefix([output], 9), *argv]
                 with self._slots, running_job(info, self.jobs):
                     from mars.activity import run_command, current
-                    zh, en = {'prequick': ('起步检查', 'Initial check'), 'screen': ('筛选评测', 'Screening'),
-                              'verify': ('全预算复验', 'Verifying'), 'confirm': ('多种子确认', 'Confirming across seeds')}.get(
-                                  (job.label or {}).get('stage'), ('评测', 'Evaluating'))
+
+                    zh, en = {
+                        'prequick': ('起步检查', 'Initial check'),
+                        'screen': ('筛选评测', 'Screening'),
+                        'verify': ('全预算复验', 'Verifying'),
+                        'confirm': ('多种子确认', 'Confirming across seeds'),
+                    }.get((job.label or {}).get('stage'), ('评测', 'Evaluating'))
                     dataset = self.cfg['datasets'][job.dataset].get('label', job.dataset)
-                    completed = run_command(argv, cwd=job.workdir, timeout=timeout,
-                        path=current(self.scope.root), inputs=info,
-                        name={'zh': f"{zh} {dataset} · {job.steps or '完整'} 步 · 种子 {job.seed}",
-                              'en': f"{en} {dataset} · {job.steps or 'full'} steps · seed {job.seed}"})
-            raw = last_json(completed.stdout) or {"ok": False, "error": f"评测命令没有输出 JSON：{completed.stderr.strip()[-1500:]}"}
+                    completed = run_command(
+                        argv,
+                        cwd=job.workdir,
+                        timeout=timeout,
+                        path=current(self.scope.root),
+                        inputs=info,
+                        name={
+                            'zh': f"{zh} {dataset} · {job.steps or '完整'} 步 · 种子 {job.seed}",
+                            'en': f"{en} {dataset} · {job.steps or 'full'} steps · seed {job.seed}",
+                        },
+                    )
+            raw = last_json(completed.stdout) or {
+                "ok": False,
+                "error": f"评测命令没有输出 JSON：{completed.stderr.strip()[-1500:]}",
+            }
             if self.cfg['evaluate'].get('sandbox') and 'sandbox-exec:' in completed.stderr:
-                raw = {'ok': False, 'error': '系统沙箱无法启动评测，请在支持沙箱的本机环境重试：' + completed.stderr.strip()[-1000:]}
+                raw = {
+                    'ok': False,
+                    'error': '系统沙箱无法启动评测，请在支持沙箱的本机环境重试：' + completed.stderr.strip()[-1000:],
+                }
         except subprocess.TimeoutExpired:
             raw = {"ok": False, "error": f"评测超过 {timeout} 秒被终止"}
         except (OSError, ValueError) as error:
             raw = {"ok": False, "error": f"评测命令无法执行：{type(error).__name__}: {error}"}
         result = self._summarize(job, commit, output, raw)
-        result.update(cache_identity=cache_identity, project_root=str(self.scope.root), project_id=project_id(self.scope, create=True),
-                      binding_id=self.context.binding["id"], executed_on=target, overrides=overrides,
-                      elapsed_seconds=round(time.monotonic() - started, 6))
+        result.update(
+            cache_identity=cache_identity,
+            project_root=str(self.scope.root),
+            project_id=project_id(self.scope, create=True),
+            binding_id=self.context.binding["id"],
+            executed_on=target,
+            overrides=overrides,
+            elapsed_seconds=round(time.monotonic() - started, 6),
+        )
         if result["ok"]:
             self.context.validate()
             after = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")
@@ -409,20 +593,37 @@ class Workspace:
 
     def _summarize(self, job: EvalJob, commit: str, output: Path, raw: dict[str, Any]) -> dict[str, Any]:
         from mars.data import images
-        base = {"dataset": job.dataset, "steps": job.steps, "seed": job.seed, "baseline": job.baseline,
-                "commit": commit, "run_dir": str(output)}
+
+        base = {
+            "dataset": job.dataset,
+            "steps": job.steps,
+            "seed": job.seed,
+            "baseline": job.baseline,
+            "commit": commit,
+            "run_dir": str(output),
+        }
         if not raw.get("ok"):
-            return {**base, "ok": False, "error": str(raw.get("error", "评测命令报告失败"))[:2000],
-                    "info": raw.get("info") if isinstance(raw.get("info"), dict) else {}, "completed_steps": raw.get("completed_steps")}
+            return {
+                **base,
+                "ok": False,
+                "error": str(raw.get("error", "评测命令报告失败"))[:2000],
+                "info": raw.get("info") if isinstance(raw.get("info"), dict) else {},
+                "completed_steps": raw.get("completed_steps"),
+            }
         metrics = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else {}
         missing = [name for name in self.metrics["fields"] if not isinstance(metrics.get(name), (int, float))]
         if self.metrics["primary"] in missing:
             return {**base, "ok": False, "error": f"评测输出缺少主指标 {self.metrics['primary']}"}
-        return {**base, "ok": True, "metrics": metrics, "missing_metrics": missing,
-                "number_nature": raw.get("number_nature") or {},
-                "curve": raw.get("curve") if isinstance(raw.get("curve"), list) else [],
-                "info": raw.get("info") if isinstance(raw.get("info"), dict) else {},
-                "plots": images(output)}
+        return {
+            **base,
+            "ok": True,
+            "metrics": metrics,
+            "missing_metrics": missing,
+            "number_nature": raw.get("number_nature") or {},
+            "curve": raw.get("curve") if isinstance(raw.get("curve"), list) else [],
+            "info": raw.get("info") if isinstance(raw.get("info"), dict) else {},
+            "plots": images(output),
+        }
 
     def evaluate_many(self, jobs: list[EvalJob]) -> list[dict[str, Any]]:
         with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
@@ -431,46 +632,113 @@ class Workspace:
     def _ssh(self, remote: dict[str, Any]) -> list[str]:
         key_path = Path(remote["key"]).expanduser()
         key = str((key_path if key_path.is_absolute() else ROOT / key_path).resolve())
-        return ["ssh", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30",
-                "-p", str(remote["port"]), f"{remote['user']}@{remote['host']}"]
+        return [
+            "ssh",
+            "-i",
+            key,
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-p",
+            str(remote["port"]),
+            f"{remote['user']}@{remote['host']}",
+        ]
 
-    def _run_remote(self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], remote: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    def _run_remote(
+        self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], remote: dict[str, Any]
+    ) -> subprocess.CompletedProcess[str]:
         """Evaluate the exact candidate commit remotely and retrieve its complete output directory."""
         root, name = remote["root"], output.parent.name + "/" + output.name
         ssh = shlex.join(self._ssh(remote)[:-1])
         env = {**os.environ, "GIT_SSH_COMMAND": ssh}
         url = f"ssh://{remote['user']}@{remote['host']}:{remote['port']}{root}/repo.git"
         bootstrap = f"mkdir -p {shlex.quote(root)}; test -d {shlex.quote(root + '/repo.git')} || git init --bare -q {shlex.quote(root + '/repo.git')}"
-        subprocess.run([*self._ssh(remote), "bash", "-lc", shlex.quote(bootstrap)], check=True, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        subprocess.run(
+            [*self._ssh(remote), "bash", "-lc", shlex.quote(bootstrap)],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
         with self._git_lock:
-            subprocess.run(["git", "push", "-q", "-f", url, f"{commit}:refs/mars/{commit}"], cwd=job.workdir,
-                           env=env, check=True, capture_output=True, text=True, encoding="utf-8", timeout=600)
+            subprocess.run(
+                ["git", "push", "-q", "-f", url, f"{commit}:refs/mars/{commit}"],
+                cwd=job.workdir,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=600,
+            )
         pack = f"{root}/pack-{self.context.binding['pack_hash'][:12] if self.context.binding['pack_hash'] else 'none'}"
         if self.pack.is_dir():
             with tempfile.TemporaryFile() as archive:
                 with tarfile.open(fileobj=archive, mode="w") as tar:
                     tar.add(self.pack, arcname=".", filter=lambda t: None if "__pycache__" in t.name else t)
                 archive.seek(0)
-                subprocess.run([*self._ssh(remote), "bash", "-lc", shlex.quote(f"mkdir -p {shlex.quote(pack)} && tar -C {shlex.quote(pack)} -xf -")],
-                               stdin=archive, check=True, capture_output=True, timeout=300)
+                subprocess.run(
+                    [
+                        *self._ssh(remote),
+                        "bash",
+                        "-lc",
+                        shlex.quote(f"mkdir -p {shlex.quote(pack)} && tar -C {shlex.quote(pack)} -xf -"),
+                    ],
+                    stdin=archive,
+                    check=True,
+                    capture_output=True,
+                    timeout=300,
+                )
         run = f"{root}/runs/{name}"
-        argv = fill(self.cfg["evaluate"]["command"], {
-            "python": "python3", "pack": pack, "project": root, "workdir": f"{root}/wt/{commit}", "dataset": job.dataset,
-            "data": remote["data"][job.dataset], "config": self.cfg["datasets"][job.dataset]["config"], "steps": job.steps,
-            "seed": job.seed, "output": run, "data_dir": f"{run}/data", "baseline": int(job.baseline), "overrides": f"{run}.overrides.json"})
+        argv = fill(
+            self.cfg["evaluate"]["command"],
+            {
+                "python": "python3",
+                "pack": pack,
+                "project": root,
+                "workdir": f"{root}/wt/{commit}",
+                "dataset": job.dataset,
+                "data": remote["data"][job.dataset],
+                "config": self.cfg["datasets"][job.dataset]["config"],
+                "steps": job.steps,
+                "seed": job.seed,
+                "output": run,
+                "data_dir": f"{run}/data",
+                "baseline": int(job.baseline),
+                "overrides": f"{run}.overrides.json",
+            },
+        )
         # reached only without a valid local result, so a remote run dir left by an interrupted attempt is stale
-        script = (f"set -e; cd {shlex.quote(root)}; [ -d wt/{commit} ] || git -C repo.git worktree add -q --detach ../wt/{commit} {commit}; "
-                  f"mkdir -p runs/{output.parent.name}; rm -rf runs/{name}; cat > runs/{name}.overrides.json; "
-                  f"cd wt/{commit}; {shlex.join(argv)}")
+        script = (
+            f"set -e; cd {shlex.quote(root)}; [ -d wt/{commit} ] || git -C repo.git worktree add -q --detach ../wt/{commit} {commit}; "
+            f"mkdir -p runs/{output.parent.name}; rm -rf runs/{name}; cat > runs/{name}.overrides.json; "
+            f"cd wt/{commit}; {shlex.join(argv)}"
+        )
         from mars.activity import run_command, current
-        completed = run_command([*self._ssh(remote), "bash", "-lc", shlex.quote(script)], input=json.dumps(overrides),
-            cwd=job.workdir, timeout=int(self.cfg["evaluate"]["timeout_seconds"]), path=current(self.scope.root),
-            inputs={'dataset': job.dataset, 'steps': job.steps, 'seed': job.seed, 'stage': (job.label or {}).get('stage')},
-            name={'zh': '远程评测 ' + job.dataset, 'en': 'Evaluating remotely on ' + job.dataset})
+
+        completed = run_command(
+            [*self._ssh(remote), "bash", "-lc", shlex.quote(script)],
+            input=json.dumps(overrides),
+            cwd=job.workdir,
+            timeout=int(self.cfg["evaluate"]["timeout_seconds"]),
+            path=current(self.scope.root),
+            inputs={
+                'dataset': job.dataset,
+                'steps': job.steps,
+                'seed': job.seed,
+                'stage': (job.label or {}).get('stage'),
+            },
+            name={'zh': '远程评测 ' + job.dataset, 'en': 'Evaluating remotely on ' + job.dataset},
+        )
         output.mkdir(parents=True, exist_ok=True)
         # ssh + tar stream instead of rsync (absent on Windows); unpacked with the "data" filter (no links/absolute paths)
-        with subprocess.Popen([*self._ssh(remote), "tar", "-C", run, "-cf", "-", "."],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as fetched:
+        with subprocess.Popen(
+            [*self._ssh(remote), "tar", "-C", run, "-cf", "-", "."], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as fetched:
             try:
                 with tarfile.open(fileobj=fetched.stdout, mode="r|") as archive:
                     archive.extractall(output, filter="data")
@@ -490,5 +758,8 @@ class Workspace:
             if not path.exists():
                 path.write_text(doc["text"], encoding="utf-8")
             files.append((path, doc["kind"]))
-        return files + [(self.base / name, "baseline_code") for name in self.cfg["repo"].get("context_files") or []
-                        if (self.base / name).is_file()]
+        return files + [
+            (self.base / name, "baseline_code")
+            for name in self.cfg["repo"].get("context_files") or []
+            if (self.base / name).is_file()
+        ]

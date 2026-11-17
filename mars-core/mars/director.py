@@ -1,4 +1,5 @@
 """Natural language → a reviewable contract, task, figure, or cited answer. Never executes a plan."""
+
 from __future__ import annotations
 
 import copy
@@ -28,35 +29,120 @@ ACTIONS = ("research", "task", "figure", "answer", "read", "onboard")
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
-DEFAULT_BUDGET = {"proposers": 3, "routes": 2, "research_sources": 6, "debate_rounds": 2, "repair_turns": 2,
-                  "codingagent_minutes": 10, "step1_minutes": 45, "max_iterations_per_route": 10, "max_step1_rounds": 3, **RETRY_DEFAULTS,
-                  "screen": {"steps": 500, "seeds": [1, 2, 3], "margin_floor": 0}, "verify": {"steps": 0, "seed": 1}}
-GATE_SCHEMA = object_schema({**{key: {'type': 'string', 'minLength': 1} for key in ('metric', 'check', 'field')},
-    **{key: {'type': 'number'} for key in ('max_worse', 'max', 'min', 'baseline')},
-    'acceptable': {'type': ['number', 'null', 'string'], 'description': '有限数值，未指定时留 null'},
-    'goal': {'type': 'boolean'}, 'relative': {'type': 'boolean'}, 'stop': {'type': 'boolean'},
-    'direction': {'enum': ['lower', 'higher']}})
-GATE_SCHEMA['allOf'] = [{'anyOf': [{'required': ['metric']}, {'required': ['check', 'field']}]},
-                       {'anyOf': [{'required': [key]} for key in ('max_worse', 'max', 'min')]}]
-CONTRACT_SCHEMA = {**object_schema({'title': {'type': 'string'}, 'objective': {'type': 'string', 'minLength': 1},
-    'constraints': {'type': 'array', 'items': {'type': 'string'}},
-    'targets': {**object_schema({'gates': {'type': 'array', 'minItems': 1, 'items': GATE_SCHEMA},
-        'checks': {'type': 'array', 'items': GATE_SCHEMA}, 'datasets': {'type': 'array', 'items': {'type': 'string'}}}, ('gates',))},
-    'budget': object_schema({key: {'type': ['object', 'null']} if key == 'prequick' else
-        {'type': 'object'} if key in ('screen', 'verify') else {'type': 'number'}
-        for key in [*DEFAULT_BUDGET, 'prequick', 'hours', 'evaluations', 'tokens', 'max_rounds', 'max_families']}),
-    'approval_mode': {'enum': list(APPROVAL_MODES)}, 'human_approval': {'type': 'boolean'},
-    'external_research': {'type': 'boolean'}, 'execution': {'type': 'object'}, 'context': {'type': 'object'},
-    'approval_timeout_hours': {'type': 'number'}, 'skills': {'type': 'array', 'items': {'type': 'string'}}},
-    ('objective', 'targets')), 'additionalProperties': True}
+DEFAULT_BUDGET = {
+    "proposers": 3,
+    "routes": 2,
+    "research_sources": 6,
+    "debate_rounds": 2,
+    "repair_turns": 2,
+    "codingagent_minutes": 10,
+    "step1_minutes": 45,
+    "max_iterations_per_route": 10,
+    "max_step1_rounds": 3,
+    **RETRY_DEFAULTS,
+    "screen": {"steps": 500, "seeds": [1, 2, 3], "margin_floor": 0},
+    "verify": {"steps": 0, "seed": 1},
+}
+GATE_SCHEMA = object_schema(
+    {
+        **{key: {'type': 'string', 'minLength': 1} for key in ('metric', 'check', 'field')},
+        **{key: {'type': 'number'} for key in ('max_worse', 'max', 'min', 'baseline')},
+        'acceptable': {'type': ['number', 'null', 'string'], 'description': '有限数值，未指定时留 null'},
+        'goal': {'type': 'boolean'},
+        'relative': {'type': 'boolean'},
+        'stop': {'type': 'boolean'},
+        'direction': {'enum': ['lower', 'higher']},
+    }
+)
+GATE_SCHEMA['allOf'] = [
+    {'anyOf': [{'required': ['metric']}, {'required': ['check', 'field']}]},
+    {'anyOf': [{'required': [key]} for key in ('max_worse', 'max', 'min')]},
+]
+CONTRACT_SCHEMA = {
+    **object_schema(
+        {
+            'title': {'type': 'string'},
+            'objective': {'type': 'string', 'minLength': 1},
+            'constraints': {'type': 'array', 'items': {'type': 'string'}},
+            'targets': {
+                **object_schema(
+                    {
+                        'gates': {'type': 'array', 'minItems': 1, 'items': GATE_SCHEMA},
+                        'checks': {'type': 'array', 'items': GATE_SCHEMA},
+                        'datasets': {'type': 'array', 'items': {'type': 'string'}},
+                    },
+                    ('gates',),
+                )
+            },
+            'budget': object_schema(
+                {
+                    key: {'type': ['object', 'null']}
+                    if key == 'prequick'
+                    else {'type': 'object'}
+                    if key in ('screen', 'verify')
+                    else {'type': 'number'}
+                    for key in [
+                        *DEFAULT_BUDGET,
+                        'prequick',
+                        'hours',
+                        'evaluations',
+                        'tokens',
+                        'max_rounds',
+                        'max_families',
+                    ]
+                }
+            ),
+            'approval_mode': {'enum': list(APPROVAL_MODES)},
+            'human_approval': {'type': 'boolean'},
+            'external_research': {'type': 'boolean'},
+            'execution': {'type': 'object'},
+            'context': {'type': 'object'},
+            'approval_timeout_hours': {'type': 'number'},
+            'skills': {'type': 'array', 'items': {'type': 'string'}},
+        },
+        ('objective', 'targets'),
+    ),
+    'additionalProperties': True,
+}
 TASK_RESULT_SCHEMA = object_schema({'kind': {'enum': sorted(KINDS)}, 'params': {'type': 'object'}}, ('kind', 'params'))
 TASK_SHAPE = {'if': {'properties': {'action': {'const': 'task'}}}, 'then': {'properties': {'args': TASK_RESULT_SCHEMA}}}
-RESULT_SHAPES = {'allOf': [{'if': {'properties': {'action': {'const': 'research'}}},
-                          'then': {'properties': {'args': CONTRACT_SCHEMA}}}, TASK_SHAPE,
-    {'if': {'properties': {'action': {'const': 'answer'}}}, 'then': {'properties': {'args': {
-        'type': 'object', 'properties': {'text': {'type': 'string'}, 'experiments': {'type': 'array', 'items': {'type': 'string'}},
-            'facts': {'type': 'array', 'minItems': 1, 'items': {'enum': ['stages', 'outcomes', 'reached', 'exceptions', 'retries', 'counts', 'time', 'external_research']}}},
-        'anyOf': [{'required': ['text']}, {'required': ['facts']}]}}}}]}
+RESULT_SHAPES = {
+    'allOf': [
+        {'if': {'properties': {'action': {'const': 'research'}}}, 'then': {'properties': {'args': CONTRACT_SCHEMA}}},
+        TASK_SHAPE,
+        {
+            'if': {'properties': {'action': {'const': 'answer'}}},
+            'then': {
+                'properties': {
+                    'args': {
+                        'type': 'object',
+                        'properties': {
+                            'text': {'type': 'string'},
+                            'experiments': {'type': 'array', 'items': {'type': 'string'}},
+                            'facts': {
+                                'type': 'array',
+                                'minItems': 1,
+                                'items': {
+                                    'enum': [
+                                        'stages',
+                                        'outcomes',
+                                        'reached',
+                                        'exceptions',
+                                        'retries',
+                                        'counts',
+                                        'time',
+                                        'external_research',
+                                    ]
+                                },
+                            },
+                        },
+                        'anyOf': [{'required': ['text']}, {'required': ['facts']}],
+                    }
+                }
+            },
+        },
+    ]
+}
 
 
 class Result(BaseModel):
@@ -69,20 +155,38 @@ def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
     """Give the director complete extrema with measured configuration references, even outside its recent window."""
     result = []
     measured = [row for row in rows if row['status'] == 'completed' and not row['external_import']]
+
     def reference(row, column):
-        return {'id': row['id'], 'value': row[column], 'seed': row.get('seed'), 'steps': row.get('budget.steps'),
-                'conditions': row.get('conditions'), 'candidate': row.get('candidate'), 'source': row.get('source'),
-                'overrides': {key.removeprefix('details.overrides.'): value for key, value in row.items()
-                              if key.startswith('details.overrides.')}}
+        return {
+            'id': row['id'],
+            'value': row[column],
+            'seed': row.get('seed'),
+            'steps': row.get('budget.steps'),
+            'conditions': row.get('conditions'),
+            'candidate': row.get('candidate'),
+            'source': row.get('source'),
+            'overrides': {
+                key.removeprefix('details.overrides.'): value
+                for key, value in row.items()
+                if key.startswith('details.overrides.')
+            },
+        }
+
     for dataset in sorted({row['dataset'] for row in measured}):
         group = [row for row in measured if row['dataset'] == dataset]
         columns = sorted({key for row in group for key in row if key.startswith('metrics.') and finite(row[key])})
         for column in columns:
             values = [row for row in group if finite(row.get(column))]
-            result.append({'dataset': dataset, 'metric': column,
-                           'label': fields.get(column.removeprefix('metrics.'), {}).get('label', column), 'count': len(values),
-                           'min': reference(min(values, key=lambda row: row[column]), column),
-                           'max': reference(max(values, key=lambda row: row[column]), column)})
+            result.append(
+                {
+                    'dataset': dataset,
+                    'metric': column,
+                    'label': fields.get(column.removeprefix('metrics.'), {}).get('label', column),
+                    'count': len(values),
+                    'min': reference(min(values, key=lambda row: row[column]), column),
+                    'max': reference(max(values, key=lambda row: row[column]), column),
+                }
+            )
     return result
 
 
@@ -100,6 +204,7 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     targets = spec.get("targets")
     if 'datasets' in targets:
         from mars.datasets import select
+
         if not targets['datasets']:
             raise ValueError('先导入数据并选择任务数据集')
         targets['datasets'] = select(decl.get('datasets', []), targets['datasets'])
@@ -109,16 +214,22 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
             check = next((key for key in sorted(checks, key=len, reverse=True) if name.startswith(key + ".")), None)
             if check:
                 gate.pop("metric")
-                gate.update(check=check, field=name[len(check) + 1:])
+                gate.update(check=check, field=name[len(check) + 1 :])
         check_field = bool(gate.get("check") in checks and gate.get("field"))
         if name not in fields and not check_field and not any(name.startswith(k + ".") for k in checks):
-            raise ValueError(f"未知指标或检查字段：{name}；可用指标 {sorted(fields)}，检查 {sorted(checks)}，检查约束写 check 和 field")
+            raise ValueError(
+                f"未知指标或检查字段：{name}；可用指标 {sorted(fields)}，检查 {sorted(checks)}，检查约束写 check 和 field"
+            )
         key = next((k for k in ("max_worse", "max", "min") if k in gate), None)
         if key is None or not finite(gate[key]):
             raise ValueError("目标需要有限的 max_worse、max 或 min")
-        if 'relative' in gate and (type(gate['relative']) is not bool or gate['relative'] and (key != 'max_worse' or name not in fields)):
+        if 'relative' in gate and (
+            type(gate['relative']) is not bool or gate['relative'] and (key != 'max_worse' or name not in fields)
+        ):
             raise ValueError('百分比目标需要 metric、max_worse 和 relative=true')
-        direction = gate.setdefault("direction", fields.get(name, {}).get("better", "higher" if key == "min" else "lower"))
+        direction = gate.setdefault(
+            "direction", fields.get(name, {}).get("better", "higher" if key == "min" else "lower")
+        )
         if gate.get("goal", default_goals or "acceptable" in gate):
             if gate.get("acceptable") in (None, ''):
                 if key == "max_worse":
@@ -130,11 +241,18 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
                 gate["acceptable"] = baseline + 0.8 * (gate[key] - baseline)
             if not finite(gate["acceptable"]):
                 raise ValueError("可接受值必须是有限数")
-            if (key in ("max_worse", "max") and gate["acceptable"] < gate[key]) or (key == "min" and gate["acceptable"] > gate[key]):
+            if (key in ("max_worse", "max") and gate["acceptable"] < gate[key]) or (
+                key == "min" and gate["acceptable"] > gate[key]
+            ):
                 raise ValueError("可接受值不能比期望值更严格")
         gate.pop("goal", None)
     for gate in targets.get("checks") or []:
-        if not isinstance(gate, dict) or gate.get("check") not in checks or not gate.get("field") or not any(k in gate and finite(gate[k]) for k in ("max", "min")):
+        if (
+            not isinstance(gate, dict)
+            or gate.get("check") not in checks
+            or not gate.get("field")
+            or not any(k in gate and finite(gate[k]) for k in ("max", "min"))
+        ):
             raise ValueError("检查约束需要已声明的检查、字段和有限边界")
     budget = spec.get("budget") or {}
     template = root / "tasks/research.yaml"
@@ -143,14 +261,17 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     if not limits:
         budget["hours"] = 24
     if any(not finite(v) or v <= 0 for v in limits.values()) or any(
-            not finite(v) or v < 0 or v == 0 and k not in ("research_sources", "repair_turns", *RETRY_DEFAULTS)
-            for k, v in budget.items() if k in DEFAULT_BUDGET and k not in ("screen", "verify")):
+        not finite(v) or v < 0 or v == 0 and k not in ("research_sources", "repair_turns", *RETRY_DEFAULTS)
+        for k, v in budget.items()
+        if k in DEFAULT_BUDGET and k not in ("screen", "verify")
+    ):
         raise ValueError("预算必须是正数")
     spec["budget"] = {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
     research_settings(spec, decl)
     mode = spec.setdefault("approval_mode", "ai_takeover" if spec.get("human_approval") is False else "key_nodes")
     spec["human_approval"] = mode not in ("ai", "ai_takeover")
     from mars.control import validate
+
     validate(spec)
     spec.pop("execution", None)  # a draft never carries an old immutable execution binding
     return spec
@@ -163,29 +284,53 @@ def validate_result(root: Path, value: Result, registry=None) -> dict:
     elif value.action == "task":
         arguments(TASK_RESULT_SCHEMA, args)
         from mars.task_schema import parse
+
         parse(args['kind'], args['params'], root, registry=registry)
     elif value.action == "figure":
-        if args.get("type") not in CHARTS or not isinstance(args.get("title"), str) or not isinstance(args.get("series"), list) or not args["series"]:
+        if (
+            args.get("type") not in CHARTS
+            or not isinstance(args.get("title"), str)
+            or not isinstance(args.get("series"), list)
+            or not args["series"]
+        ):
             raise ValueError("图表描述需要标题、图型和序列")
         for series in args["series"]:
             if not isinstance(series, dict):
                 raise ValueError("图表序列必须是映射")
             source = series.get("source", {})
-            if not isinstance(source, dict) or not ((set(source) == {"experiment", "series"} and isinstance(source["series"], str)) or
-                    ("table" in source and set(source) <= {"table", "filter", "x", "columns", "join"} and isinstance(source["table"], str))):
+            if not isinstance(source, dict) or not (
+                (set(source) == {"experiment", "series"} and isinstance(source["series"], str))
+                or (
+                    "table" in source
+                    and set(source) <= {"table", "filter", "x", "columns", "join"}
+                    and isinstance(source["table"], str)
+                )
+            ):
                 raise ValueError("图表数据来源无效")
             if "experiment" in source and not Store(root).rows(id=source["experiment"]):
                 raise ValueError("引用的实验不存在")
             if "table" in source:
-                fields = set(declaration(root).get("metrics", {}).get("fields", {})) | {"dataset", "seed", "budget", "created", "source"}
+                fields = set(declaration(root).get("metrics", {}).get("fields", {})) | {
+                    "dataset",
+                    "seed",
+                    "budget",
+                    "created",
+                    "source",
+                }
                 for row in Store(root).rows(limit=10000):
                     from mars.figures import flatten
+
                     fields.update(row["metrics"])
                     fields.update(flatten(row))
                 if source["table"] not in fields:
-                    return {"action": "answer", "args": {"text": "请选择字段", "experiments": [], "choices": sorted(fields), "figure": args}}
+                    return {
+                        "action": "answer",
+                        "args": {"text": "请选择字段", "experiments": [], "choices": sorted(fields), "figure": args},
+                    }
             transforms = series.get("transform", [])
-            if not isinstance(transforms, list) or any(not isinstance(op, dict) or op.get("op") not in TRANSFORMS for op in transforms):
+            if not isinstance(transforms, list) or any(
+                not isinstance(op, dict) or op.get("op") not in TRANSFORMS for op in transforms
+            ):
                 raise ValueError("图表变换不在白名单中")
         if not isinstance(args.get("x", {}), dict) or not isinstance(args.get("y", {}), dict):
             raise ValueError("图表坐标必须是映射")
@@ -218,46 +363,85 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             _history(root, text, context, result)
             return result
     from mars.plot_request import interpret
+
     plotted = interpret(root, text, context, llm, deadline=deadline)
     if plotted is not None:
         _history(root, text, context, plotted)
         return plotted
     from mars import figures
+
     selected = context.get('selected', [])
     process_page = context.get('page') in {'run', 'job', 'models', 'settings', 'files'}
     rows = figures.table(root) if selected or not process_page else []
     from mars.presentation import candidate_reference
-    candidate_names = {row['candidate_id']: candidate_reference(root / 'runs', row['candidate_id'])
-                       for row in rows if row.get('candidate_id')}
+
+    candidate_names = {
+        row['candidate_id']: candidate_reference(root / 'runs', row['candidate_id'])
+        for row in rows
+        if row.get('candidate_id')
+    }
     rows = [{**row, 'candidate': candidate_names.get(row.get('candidate_id'))} for row in rows]
     decl = declaration(root)
     chosen = [row for row in rows if row['id'] in selected] or ([] if process_page else rows[-10:])
-    summaries = [] if process_page and not selected else experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
-    context = {**context, 'columns': sorted({key for row in rows for key in row}),
-               'experiments': [{k: v for k, v in row.items() if k in ('id', 'candidate', 'dataset', 'seed', 'status', 'source', 'external_import')
-                               or k.startswith(('metrics.', 'derived.', 'checks.', 'budget.', 'details.overrides.'))} for row in chosen],
-               'experiment_summary': {'groups': len(summaries), 'scope': '全部已完成的项目内部实测，按数据集与指标分组'},
-               'figures': figures.listing(root),
-               'tasks': [p.relative_to(root).as_posix() for p in sorted((root / 'tasks').glob('*.yaml'))],
-               'raw_series': [{'experiment': row['id'], **entry} for row in chosen[-6:]
-                              for entry in figures.manifest(row['id'], root)]}
+    summaries = (
+        [] if process_page and not selected else experiment_summary(rows, decl.get('metrics', {}).get('fields', {}))
+    )
+    context = {
+        **context,
+        'columns': sorted({key for row in rows for key in row}),
+        'experiments': [
+            {
+                k: v
+                for k, v in row.items()
+                if k in ('id', 'candidate', 'dataset', 'seed', 'status', 'source', 'external_import')
+                or k.startswith(('metrics.', 'derived.', 'checks.', 'budget.', 'details.overrides.'))
+            }
+            for row in chosen
+        ],
+        'experiment_summary': {'groups': len(summaries), 'scope': '全部已完成的项目内部实测，按数据集与指标分组'},
+        'figures': figures.listing(root),
+        'tasks': [p.relative_to(root).as_posix() for p in sorted((root / 'tasks').glob('*.yaml'))],
+        'raw_series': [
+            {'experiment': row['id'], **entry} for row in chosen[-6:] for entry in figures.manifest(row['id'], root)
+        ],
+    }
     if not process_page or selected:
-        context['experiment_overview'] = {'count': len(rows), 'recent_window': len(chosen),
+        context['experiment_overview'] = {
+            'count': len(rows),
+            'recent_window': len(chosen),
             'status_counts': dict(Counter(row['status'] for row in rows)),
             'source_counts': dict(Counter(row['source'] for row in rows)),
-            'external_imports': sum(bool(row.get('external_import')) for row in rows)}
+            'external_imports': sum(bool(row.get('external_import')) for row in rows),
+        }
     tools = registry() if callable(registry) else registry
-    tools = tools if tools is not None else catalog(project_root=root, research_run=context.get('object') if context.get('page') == 'run' else None)
-    tools = [{k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item} for item in tools]
+    tools = (
+        tools
+        if tools is not None
+        else catalog(project_root=root, research_run=context.get('object') if context.get('page') == 'run' else None)
+    )
+    tools = [
+        {k: item[k] for k in ("name", "description", "parameters", "schema", "consumes_compute") if k in item}
+        for item in tools
+    ]
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
+
     def parsed(role, messages, schema, *, tag):
         from mars.llm import StructuredOutputError, ModelUnavailable
+
         try:
             for retry in range(2):
                 try:
-                    with llm.interactive(deadline, 60 if not retry else 20) if hasattr(llm, 'interactive') else nullcontext():
-                        return llm.structured(role if not retry or 'fast' not in getattr(llm, 'roles', {}) else 'fast',
-                                              messages, schema, tag=tag if not retry else tag + '.fast')
+                    with (
+                        llm.interactive(deadline, 60 if not retry else 20)
+                        if hasattr(llm, 'interactive')
+                        else nullcontext()
+                    ):
+                        return llm.structured(
+                            role if not retry or 'fast' not in getattr(llm, 'roles', {}) else 'fast',
+                            messages,
+                            schema,
+                            tag=tag if not retry else tag + '.fast',
+                        )
                 except (TimeoutError, ModelUnavailable):
                     if retry or time.monotonic() >= deadline:
                         raise
@@ -265,165 +449,305 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             if 'option' in schema.model_fields:
                 return schema.model_validate({'option': 'answer', 'reason': '已到模型等待上限，依据已有记录作答'})
             from mars.inspection import available_answer
-            return Result(action='answer', args={'facts': list(blocks), 'text': available_answer(summary), 'incomplete': True})
+
+            return Result(
+                action='answer', args={'facts': list(blocks), 'text': available_answer(summary), 'incomplete': True}
+            )
         except StructuredOutputError as error:
             salvaged = _salvage_answer(error.content)
             if salvaged and 'option' not in schema.model_fields:
                 return Result(action='answer', args={'text': salvaged, 'experiments': []})
             if 'option' in schema.model_fields:
                 return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
-            return Result(action='answer', args={'text': '本次意图解析未完成，请明确研究目标或要查看的结果后重试。', 'experiments': []})
+            return Result(
+                action='answer',
+                args={'text': '本次意图解析未完成，请明确研究目标或要查看的结果后重试。', 'experiments': []},
+            )
+
     llm.project_root, llm.task_id = root, "director"
     Store(root)
     from mars.context import Entry, dump
     from mars.task_schema import SCHEMAS
-    entries = [Entry('director:project', 'project_material', dump({k: v for k, v in decl.items() if k not in ('tools', 'mcp_servers')}),
-        card=dump({k: decl[k] for k in ('name', 'objective', 'datasets', 'metrics', 'search_space', 'editable_config_keys') if k in decl}),
-        index=dump({'datasets': [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {})}))]
+
+    entries = [
+        Entry(
+            'director:project',
+            'project_material',
+            dump({k: v for k, v in decl.items() if k not in ('tools', 'mcp_servers')}),
+            card=dump(
+                {
+                    k: decl[k]
+                    for k in ('name', 'objective', 'datasets', 'metrics', 'search_space', 'editable_config_keys')
+                    if k in decl
+                }
+            ),
+            index=dump({'datasets': [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {})}),
+        )
+    ]
     for tool in tools:
         description = {k: tool[k] for k in ('name', 'description')} if process_page else tool
-        entries.append(Entry('director:tool:' + tool['name'], 'project_material', dump(description),
-            card=dump(description), index=tool['name'] + ' ' + tool['description']))
+        entries.append(
+            Entry(
+                'director:tool:' + tool['name'],
+                'project_material',
+                dump(description),
+                card=dump(description),
+                index=tool['name'] + ' ' + tool['description'],
+            )
+        )
     if not process_page:
-        entries += [Entry('director:task:' + kind, 'project_material', dump(spec), card=dump(spec), index=kind) for kind, spec in SCHEMAS.items()]
-    entries += [Entry(f'director:summary:{index}', 'current_evidence', dump(item), card=dump(item),
-        index=dump({**item, **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')}}),
-        strength=3) for index, item in enumerate(summaries)]
+        entries += [
+            Entry('director:task:' + kind, 'project_material', dump(spec), card=dump(spec), index=kind)
+            for kind, spec in SCHEMAS.items()
+        ]
+    entries += [
+        Entry(
+            f'director:summary:{index}',
+            'current_evidence',
+            dump(item),
+            card=dump(item),
+            index=dump(
+                {
+                    **item,
+                    **{bound: {k: item[bound][k] for k in ('id', 'value', 'candidate')} for bound in ('min', 'max')},
+                }
+            ),
+            strength=3,
+        )
+        for index, item in enumerate(summaries)
+    ]
     from mars.inspection import index as research_index, read as inspect_read, compact
     from mars.store import records
-    conversation = [{'text': row['text'], 'action': row.get('result', {}).get('action')}
-                    for _, row in records(root / 'runs/director.jsonl')][-6:]
+
+    conversation = [
+        {'text': row['text'], 'action': row.get('result', {}).get('action')}
+        for _, row in records(root / 'runs/director.jsonl')
+    ][-6:]
     context['research'] = research_index(root)
     context['conversation'] = conversation
     context['task_overview'] = dict(Counter(row['state'] for row in inspect_read(root, 'tasks')))
     summary = {}
     if context.get('page') == 'run' and context.get('object'):
         from mars.activity import action, current
-        with action(current(root), {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'},
-                    inputs={'topic': 'research', 'section': 'summary', 'object_id': context['object']}) as activity:
+
+        with action(
+            current(root),
+            {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'},
+            inputs={'topic': 'research', 'section': 'summary', 'object_id': context['object']},
+        ) as activity:
             summary = inspect_read(root, 'research', section='summary', context=context, compact_output=False)
             activity.finish(summary)
-        context['selected_research'] = {key: summary.get(key) for key in ('title', 'state', 'current_step', 'error', 'result_level', 'stop_reason')}
+        context['selected_research'] = {
+            key: summary.get(key) for key in ('title', 'state', 'current_step', 'error', 'result_level', 'stop_reason')
+        }
         digest = dump(compact(summary, location='summary'))
-        entries.append(Entry('director:research-summary', 'current_evidence', digest, card=digest, strength=10, required=True))
+        entries.append(
+            Entry('director:research-summary', 'current_evidence', digest, card=digest, strength=10, required=True)
+        )
     from mars.presentation import VOCABULARY, public_text
     from mars.inspection import fact_blocks
+
     blocks = fact_blocks(summary)
-    if (summary.get('contract_review', {}).get('external_research') is False and not summary.get('external_requests_recorded')
-            and re.search(r'外部|联网|external|internet', text, re.I) and re.search(r'查|调研|来源|搜|source|search|research', text, re.I)):
+    if (
+        summary.get('contract_review', {}).get('external_research') is False
+        and not summary.get('external_requests_recorded')
+        and re.search(r'外部|联网|external|internet', text, re.I)
+        and re.search(r'查|调研|来源|搜|source|search|research', text, re.I)
+    ):
         result = {'action': 'answer', 'args': {'text': blocks['external_research'], 'experiments': []}}
         _history(root, text, context, result)
         return result
-    terminology = "对用户只用以下界面叫法，不输出内部阶段名：" + json.dumps({alias: row["zh"] for row in VOCABULARY["stages"].values() for alias in row["aliases"]}, ensure_ascii=False) + "。"
-    prompt = (terminology + "主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
-              "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
-              "查看原始数据结构或内容先调用 inspect_data，args={datasets:[数据集稳定名称]}。项目同名工具优先；外部调研关闭也可查看本机数据。"
-              "context.datasets 是用户选择的数据集；生成任务或研究约定时使用这些名称，未选择时沿用项目默认集。"
-              "task_overview 是全项目任务状态统计，等待确认也包括待确认的任务计划。询问后台任务时 read tasks；某次研究结束不代表其他任务都已结束。"
-              "在 models 页面提到模型，指 strong/fast/coder 的语言模型服务、连接和体检。先 read environment 再回答可用状态。"
-              "询问研究过程先用 read 读取该研究的相关阶段。用户问分析结果、瓶颈、准备的方向、调研问题，优先 read research 的 analysis。"
-              "用户问查询词、检索引擎、命中或请求失败，先 read research 的 search。检索引擎与论文是两个不同字段。"
-              "用户问调研、文章、精读，优先 read sources 与 search。用户问质询、修订、评审理由，分别 read reviews、revisions、ranking。"
-              "contract_review.external_research 是当前有效开关。关闭且 external_requests_recorded=false 时未进行外部调研；旧记录已有请求时必须如实报告。模型网关调用不属于外部调研。"
-              "询问为什么选择当前方案或方向及评审依据，读取 ranking 的评分与评审理由；analysis 仅说明最初提出方向的依据。"
-              "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
-              "研究摘要已确定性读取最终提案标题、结局、达标候选、异常、重试、计数和预算，足以回答时立即 answer，不要再读 progress。"
-              "研究事实问题必须 answer 的 args={facts:[所需事实项]}，不写 text。程序根据确定性字段生成最终答案，禁止自行改写结局、轮次或补充因果。"
-              "事实项：stages=阶段完成情况，outcomes=全部最终标题、交接与实施结局，reached=达标候选及实施轮次与确认，exceptions=降级/跳过/未修订/提前收尾及原因后果，retries=调研格式重试与最终修订状态，counts=文献/引用/提案计数，time=研究及调研用时预算与消耗。"
-              "可以选多个。只有问题需要分析原文、机制或上述事实项以外的信息时才补充 read 并用 text 回答。流式输出时 action 必须在 args 前面。"
-              "路线达标只能引用 reached，标题用 proposals 的最终 title；exceptions 才是降级/跳过/未修订/提前收尾，retries 仅是重试，成功重试不叫降级。"
-              "用时只取 elapsed_seconds/budget 的字段，篇数只取 counts，禁止从长文推断。摘要未给出的内容才补充读取。"
-              "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact,object_id:可选对象,"
-              "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
-              "一次 read 可用 sections:[多个阶段]、object_ids:[多个对象] 或 requests:[{topic,object_id,section,fields}]。"
-              "fields 用 / 分隔的字段路径按需选取，长文本已截断并标注可继续读。最多读取三轮（含已给摘要），到上限必须作答并说明未查到什么。"
-              "缺少记录就说没有记录，尚未开始就说还没做到这一步。文献给标题、年份、链接、对应问题、是否精读和引用核验。"
-              "实施轮次的 decisions 没有记录时，明确尚无实施决策。每一条分析里的研究问题都要列出，不能只列已检索的问题。"
-              "此前对话只用于理解指代，数值、完成状态与文献核验必须以本次读取的原始记录为准。"
-              "没有必要回答的实验数字不要附带。任何数值都必须能在本次提供的实测记录中逐项找到，禁止估算或补全。"
-              "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
-              "onboard: args={}，用户要求接入项目时选择此动作，接下来生成可编辑确认卡。"
-              "所有算力操作都经过确认。\n"
-              "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
-              "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode,external_research)。"
-              "external_research 默认 true，false 或 research_sources=0 时禁止外部调研；项目禁止时约定不能放宽。"
-              "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
-              "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
-              "检查字段可用 check,field,max/min,acceptable,baseline；baseline 必须来自实测，缺失时先回答要求补充。"
-              "未说可接受值留空由程序按基线到期望的 80% 计算，没说预算留空。"
-              "评测次数预算写 budget.evaluations，小时写 budget.hours，Token 写 budget.tokens。"
-              "approval_mode: key_nodes/stepwise/ai_takeover。\n"
-              "task: args={kind:任务种类,params:参数}，种类为 research/verify/batch/hpo/survey/analyze/refine/tool。\n"
-              "使用登记工具时 kind=tool，params={name:登记名,args:符合该工具参数 schema 的对象}。\n"
-              "批量评测用 batch，configs=[{baseline:true,overrides:{可调键:值}}]，datasets=[已声明名称]，seeds=[整数]，steps=0 表示全预算。"
-              "指定候选用 candidate_dir；基线不需要目录。寻优用 hpo，target={kind:baseline}，params=[{key,type,mode:range,low,high,log}]，metric 为已声明指标。"
-              "用户明确发起评测时生成任务计划，缓存复用交给执行层。"
-              "单次评测用登记工具 evaluate。survey/research/refine/verify 的 task 必须引用已有约定文件，发起新研究用 research 草稿动作。\n"
-              "用户提供了具体方案并要求完善时，使用 kind=refine，params 包含 task 和保留用户方案原文的 proposal。\n"
-              "用户要求仿真验证、实现并对照评测具体方案时，使用 kind=verify，params 包含 task 和方案原文 spec。"
-              "refine 用于持续完善方案并研究演进；verify 用于实现指定方案后验证。\n"
-              "figure: args={title,type,series:[{source:{experiment:id,series:name}或{table:列名,filter:{}},transform:[{op:...}],label:...}],x:{},y:{}}；"
-              "type: line/scatter/bar/heatmap/box/lineage；变换: " + ",".join(sorted(TRANSFORMS)) + "。\n"
-              "两个数据集的同一指标相关性，使用登记工具 correlate，spec.sources 为两个 {table:metrics.指标,filter:{dataset:名称},join:true}。"
-              "join:true 按候选、种子、评测预算、条件和配置配对。相关性变换的第二来源写 transform=[{op:corr,source:第二来源}]。\n"
-              "描述表达不了的图或派生量用 task，kind=analyze，params={name:analysis_script,args:{script:Python源码,experiments:[实验id]}}。"
-              "脚本可用 RUNS_DIR、OUTPUT_DIR、EXPERIMENTS（已选完整实验记录列表），只读 runs/ 的数据，只写 OUTPUT_DIR。"
-              "图片与数据写 OUTPUT_DIR；保存派生列时写 result.json={column:列名,values:{实验id:有限数值}}，之后引用 derived.列名。\n"
-              "md/docx/pptx/xlsx 报告均使用登记工具 report，params={name:report,args:{spec:{title,blocks:[...]},out_path:runs/reports/文件名.格式}}。"
-              "图块引用 context.figures 的真实 id，表块 query.filters 用实验字段筛选，columns 用已有列名。\n"
-              "answer: args={text:文字,experiments:[引用的实验id]}。名字对不上就回答列出候选，不猜。"
-              "正文用 Markdown，引用候选必须用上下文 candidate 显示名，不输出内部候选 id；实验 id 只放 experiments 出处列表。"
-              "实验预算中的 steps=0 表示完整预算。external_import 标记外部导入记录。"
-              "director:summary 条目是全量已完成内部实测的逐数据集统计，experiments 是选中或最近记录。"
-              "回答全项目最优或范围时依据全量统计，配置取 overrides；比较时说明种子和训练步数。"
-              "统计的 overrides 非空就必须说明所用配置；候选使用基线代码不代表使用默认训练配置。不要擅自写无超参覆盖。"
-              "experiments 仅为选中或最近窗口，不能据此断言全项目没有其他来源或导入。总量和来源分类使用 experiment_overview 或 read experiments。"
-              "experiment_summary.groups 是统计总组数。上下文中缺少目标统计或配置时，说明已知范围并追问所需条件。"
-              "信息不足时追问必要字段。超出工具和项目能力的要求，明确说明无法执行。回答实验结论时必须引用已有实验 id，不能编造实测。"
-              "只说优化、效果不好或再跑一下，且没有明确对象或优化方法时，先追问。"
-              "绘图请求返回 figure 或工具任务，报告请求返回 report 工具任务。程序会执行并展示产物，已有图表也用 figure 返回以便展示。"
-              "页面 new-research 的目标输入产出研究约定草稿。\n" + json.dumps({"input": text, "context": context,
-                  "tools": tools if not process_page and llm.profile('strong')['tier'] == 'strong' and llm.profile('strong').get('context_length', 131072) >= 32768
-                  else [{k: item[k] for k in ('name', 'description')} for item in tools],
-                  "datasets": [d['name'] for d in decl.get('datasets', [])], 'metrics': decl.get('metrics', {}),
-                  'search_space': decl.get('search_space', {})}, ensure_ascii=False))
+    terminology = (
+        "对用户只用以下界面叫法，不输出内部阶段名："
+        + json.dumps(
+            {alias: row["zh"] for row in VOCABULARY["stages"].values() for alias in row["aliases"]}, ensure_ascii=False
+        )
+        + "。"
+    )
+    prompt = (
+        terminology
+        + "主控先理解用户意图。页面 object 与 selected 是指代的第一线索，此前对话用于消歧。仍不明确时只反问一句。"
+        "selected_research 是页面所选研究的当前状态与已记录阶段。阅读早期产物不能改变当前进度，不能把分析方向当成已经选定的实施方案。"
+        "查看原始数据结构或内容先调用 inspect_data，args={datasets:[数据集稳定名称]}。项目同名工具优先；外部调研关闭也可查看本机数据。"
+        "context.datasets 是用户选择的数据集；生成任务或研究约定时使用这些名称，未选择时沿用项目默认集。"
+        "task_overview 是全项目任务状态统计，等待确认也包括待确认的任务计划。询问后台任务时 read tasks；某次研究结束不代表其他任务都已结束。"
+        "在 models 页面提到模型，指 strong/fast/coder 的语言模型服务、连接和体检。先 read environment 再回答可用状态。"
+        "询问研究过程先用 read 读取该研究的相关阶段。用户问分析结果、瓶颈、准备的方向、调研问题，优先 read research 的 analysis。"
+        "用户问查询词、检索引擎、命中或请求失败，先 read research 的 search。检索引擎与论文是两个不同字段。"
+        "用户问调研、文章、精读，优先 read sources 与 search。用户问质询、修订、评审理由，分别 read reviews、revisions、ranking。"
+        "contract_review.external_research 是当前有效开关。关闭且 external_requests_recorded=false 时未进行外部调研；旧记录已有请求时必须如实报告。模型网关调用不属于外部调研。"
+        "询问为什么选择当前方案或方向及评审依据，读取 ranking 的评分与评审理由；analysis 仅说明最初提出方向的依据。"
+        "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
+        "研究摘要已确定性读取最终提案标题、结局、达标候选、异常、重试、计数和预算，足以回答时立即 answer，不要再读 progress。"
+        "研究事实问题必须 answer 的 args={facts:[所需事实项]}，不写 text。程序根据确定性字段生成最终答案，禁止自行改写结局、轮次或补充因果。"
+        "事实项：stages=阶段完成情况，outcomes=全部最终标题、交接与实施结局，reached=达标候选及实施轮次与确认，exceptions=降级/跳过/未修订/提前收尾及原因后果，retries=调研格式重试与最终修订状态，counts=文献/引用/提案计数，time=研究及调研用时预算与消耗。"
+        "可以选多个。只有问题需要分析原文、机制或上述事实项以外的信息时才补充 read 并用 text 回答。流式输出时 action 必须在 args 前面。"
+        "路线达标只能引用 reached，标题用 proposals 的最终 title；exceptions 才是降级/跳过/未修订/提前收尾，retries 仅是重试，成功重试不叫降级。"
+        "用时只取 elapsed_seconds/budget 的字段，篇数只取 counts，禁止从长文推断。摘要未给出的内容才补充读取。"
+        "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact,object_id:可选对象,"
+        "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
+        "一次 read 可用 sections:[多个阶段]、object_ids:[多个对象] 或 requests:[{topic,object_id,section,fields}]。"
+        "fields 用 / 分隔的字段路径按需选取，长文本已截断并标注可继续读。最多读取三轮（含已给摘要），到上限必须作答并说明未查到什么。"
+        "缺少记录就说没有记录，尚未开始就说还没做到这一步。文献给标题、年份、链接、对应问题、是否精读和引用核验。"
+        "实施轮次的 decisions 没有记录时，明确尚无实施决策。每一条分析里的研究问题都要列出，不能只列已检索的问题。"
+        "此前对话只用于理解指代，数值、完成状态与文献核验必须以本次读取的原始记录为准。"
+        "没有必要回答的实验数字不要附带。任何数值都必须能在本次提供的实测记录中逐项找到，禁止估算或补全。"
+        "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
+        "onboard: args={}，用户要求接入项目时选择此动作，接下来生成可编辑确认卡。"
+        "所有算力操作都经过确认。\n"
+        "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
+        "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode,external_research)。"
+        "external_research 默认 true，false 或 research_sources=0 时禁止外部调研；项目禁止时约定不能放宽。"
+        "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
+        "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
+        "检查字段可用 check,field,max/min,acceptable,baseline；baseline 必须来自实测，缺失时先回答要求补充。"
+        "未说可接受值留空由程序按基线到期望的 80% 计算，没说预算留空。"
+        "评测次数预算写 budget.evaluations，小时写 budget.hours，Token 写 budget.tokens。"
+        "approval_mode: key_nodes/stepwise/ai_takeover。\n"
+        "task: args={kind:任务种类,params:参数}，种类为 research/verify/batch/hpo/survey/analyze/refine/tool。\n"
+        "使用登记工具时 kind=tool，params={name:登记名,args:符合该工具参数 schema 的对象}。\n"
+        "批量评测用 batch，configs=[{baseline:true,overrides:{可调键:值}}]，datasets=[已声明名称]，seeds=[整数]，steps=0 表示全预算。"
+        "指定候选用 candidate_dir；基线不需要目录。寻优用 hpo，target={kind:baseline}，params=[{key,type,mode:range,low,high,log}]，metric 为已声明指标。"
+        "用户明确发起评测时生成任务计划，缓存复用交给执行层。"
+        "单次评测用登记工具 evaluate。survey/research/refine/verify 的 task 必须引用已有约定文件，发起新研究用 research 草稿动作。\n"
+        "用户提供了具体方案并要求完善时，使用 kind=refine，params 包含 task 和保留用户方案原文的 proposal。\n"
+        "用户要求仿真验证、实现并对照评测具体方案时，使用 kind=verify，params 包含 task 和方案原文 spec。"
+        "refine 用于持续完善方案并研究演进；verify 用于实现指定方案后验证。\n"
+        "figure: args={title,type,series:[{source:{experiment:id,series:name}或{table:列名,filter:{}},transform:[{op:...}],label:...}],x:{},y:{}}；"
+        "type: line/scatter/bar/heatmap/box/lineage；变换: " + ",".join(sorted(TRANSFORMS)) + "。\n"
+        "两个数据集的同一指标相关性，使用登记工具 correlate，spec.sources 为两个 {table:metrics.指标,filter:{dataset:名称},join:true}。"
+        "join:true 按候选、种子、评测预算、条件和配置配对。相关性变换的第二来源写 transform=[{op:corr,source:第二来源}]。\n"
+        "描述表达不了的图或派生量用 task，kind=analyze，params={name:analysis_script,args:{script:Python源码,experiments:[实验id]}}。"
+        "脚本可用 RUNS_DIR、OUTPUT_DIR、EXPERIMENTS（已选完整实验记录列表），只读 runs/ 的数据，只写 OUTPUT_DIR。"
+        "图片与数据写 OUTPUT_DIR；保存派生列时写 result.json={column:列名,values:{实验id:有限数值}}，之后引用 derived.列名。\n"
+        "md/docx/pptx/xlsx 报告均使用登记工具 report，params={name:report,args:{spec:{title,blocks:[...]},out_path:runs/reports/文件名.格式}}。"
+        "图块引用 context.figures 的真实 id，表块 query.filters 用实验字段筛选，columns 用已有列名。\n"
+        "answer: args={text:文字,experiments:[引用的实验id]}。名字对不上就回答列出候选，不猜。"
+        "正文用 Markdown，引用候选必须用上下文 candidate 显示名，不输出内部候选 id；实验 id 只放 experiments 出处列表。"
+        "实验预算中的 steps=0 表示完整预算。external_import 标记外部导入记录。"
+        "director:summary 条目是全量已完成内部实测的逐数据集统计，experiments 是选中或最近记录。"
+        "回答全项目最优或范围时依据全量统计，配置取 overrides；比较时说明种子和训练步数。"
+        "统计的 overrides 非空就必须说明所用配置；候选使用基线代码不代表使用默认训练配置。不要擅自写无超参覆盖。"
+        "experiments 仅为选中或最近窗口，不能据此断言全项目没有其他来源或导入。总量和来源分类使用 experiment_overview 或 read experiments。"
+        "experiment_summary.groups 是统计总组数。上下文中缺少目标统计或配置时，说明已知范围并追问所需条件。"
+        "信息不足时追问必要字段。超出工具和项目能力的要求，明确说明无法执行。回答实验结论时必须引用已有实验 id，不能编造实测。"
+        "只说优化、效果不好或再跑一下，且没有明确对象或优化方法时，先追问。"
+        "绘图请求返回 figure 或工具任务，报告请求返回 report 工具任务。程序会执行并展示产物，已有图表也用 figure 返回以便展示。"
+        "页面 new-research 的目标输入产出研究约定草稿。\n"
+        + json.dumps(
+            {
+                "input": text,
+                "context": context,
+                "tools": tools
+                if not process_page
+                and llm.profile('strong')['tier'] == 'strong'
+                and llm.profile('strong').get('context_length', 131072) >= 32768
+                else [{k: item[k] for k in ('name', 'description')} for item in tools],
+                "datasets": [d['name'] for d in decl.get('datasets', [])],
+                'metrics': decl.get('metrics', {}),
+                'search_space': decl.get('search_space', {}),
+            },
+            ensure_ascii=False,
+        )
+    )
     messages = [{"role": "user", "content": prompt}]
     if llm.profile("strong")["tier"] == "weak":
         selection = create_model("DirectorChoice", option=(Literal[ACTIONS], ...), reason=(str, ...))
-        picked = parsed("strong", [{"role": "user", "content":
-            '只做路由，后续程序执行任务和图表。绘图选 figure，报告或调用分析工具选 task。'
-            '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
-            '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n' + json.dumps({"input": text,
-                "context": {k: v for k, v in context.items() if k not in ('experiments', 'figures', 'raw_series')},
-                "options": dict(zip(ACTIONS, ("研究约定草稿", "任务计划", "图表描述", "直接回答", "按需查阅只读信息", "智能接入项目")))}, ensure_ascii=False)}],
-            selection, tag="director.choice")
+        picked = parsed(
+            "strong",
+            [
+                {
+                    "role": "user",
+                    "content": '只做路由，后续程序执行任务和图表。绘图选 figure，报告或调用分析工具选 task。'
+                    '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
+                    '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n'
+                    + json.dumps(
+                        {
+                            "input": text,
+                            "context": {
+                                k: v for k, v in context.items() if k not in ('experiments', 'figures', 'raw_series')
+                            },
+                            "options": dict(
+                                zip(
+                                    ACTIONS,
+                                    (
+                                        "研究约定草稿",
+                                        "任务计划",
+                                        "图表描述",
+                                        "直接回答",
+                                        "按需查阅只读信息",
+                                        "智能接入项目",
+                                    ),
+                                )
+                            ),
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+            ],
+            selection,
+            tag="director.choice",
+        )
         head, payload = prompt.split('{"input":', 1)
         data = {k: v for k, v in json.loads('{"input":' + payload).items() if k != 'tools'}
-        data['context'] = {**context, 'experiments': context['experiments'][-4:],
-                           'figures': context['figures'][-6:], 'raw_series': context['raw_series'][-4:]}
+        data['context'] = {
+            **context,
+            'experiments': context['experiments'][-4:],
+            'figures': context['figures'][-6:],
+            'raw_series': context['raw_series'][-4:],
+        }
         if picked.option != 'answer':
             data['context'].pop('experiment_summary')
             entries = [entry for entry in entries if not entry.id.startswith('director:summary:')]
         if picked.option in ('research', 'answer'):
-            data['context'] = {k: v for k, v in data['context'].items() if k not in ('figures', 'raw_series', 'columns')}
+            data['context'] = {
+                k: v for k, v in data['context'].items() if k not in ('figures', 'raw_series', 'columns')
+            }
         for key in ('experiments', 'figures', 'raw_series', 'columns'):
             values = data['context'].pop(key, [])
             if values:
-                index = [{k: item[k] for k in ('id', 'experiment', 'name', 'dataset', 'candidate') if k in item}
-                         if isinstance(item, dict) else item for item in values]
-                entries.append(Entry('director:page:' + key, 'current_evidence', dump({key: values}),
-                    card=dump({key: values[-2:]}), index=dump({key: index}), strength=4))
-        spans = {'research': [('research:', 'task: args')], 'task': [('task: args', 'figure: args'), ('描述表达不了', 'answer: args')],
-                 'figure': [('figure: args', '描述表达不了')], 'answer': [('answer: args', None)]}
-        instructions = ''.join(head[head.index(start):head.index(end) if end else None] for start, end in spans.get(picked.option, []))
+                index = [
+                    {k: item[k] for k in ('id', 'experiment', 'name', 'dataset', 'candidate') if k in item}
+                    if isinstance(item, dict)
+                    else item
+                    for item in values
+                ]
+                entries.append(
+                    Entry(
+                        'director:page:' + key,
+                        'current_evidence',
+                        dump({key: values}),
+                        card=dump({key: values[-2:]}),
+                        index=dump({key: index}),
+                        strength=4,
+                    )
+                )
+        spans = {
+            'research': [('research:', 'task: args')],
+            'task': [('task: args', 'figure: args'), ('描述表达不了', 'answer: args')],
+            'figure': [('figure: args', '描述表达不了')],
+            'answer': [('answer: args', None)],
+        }
+        instructions = ''.join(
+            head[head.index(start) : head.index(end) if end else None] for start, end in spans.get(picked.option, [])
+        )
         if picked.option in ('read', 'onboard', 'answer'):
-            instructions = head[:head.index('research: args')] + instructions
+            instructions = head[: head.index('research: args')] + instructions
         action = 'answer 或 read' if picked.option == 'answer' else picked.option
-        messages = [{'role': 'user', 'content': f'生成 action={action} 的 action/args JSON。{instructions}\n' + json.dumps(data, ensure_ascii=False)}]
+        messages = [
+            {
+                'role': 'user',
+                'content': f'生成 action={action} 的 action/args JSON。{instructions}\n'
+                + json.dumps(data, ensure_ascii=False),
+            }
+        ]
         allowed = Literal['answer', 'read'] if picked.option == 'answer' else Literal[picked.option]
         schema = create_model("DirectorSelected", __base__=Result, action=(allowed, ...))
         if picked.option != 'research':
-            schema.model_config = {**schema.model_config, 'json_schema_extra': {'allOf': [TASK_SHAPE]} if picked.option == 'task' else {}}
+            schema.model_config = {
+                **schema.model_config,
+                'json_schema_extra': {'allOf': [TASK_SHAPE]} if picked.option == 'task' else {},
+            }
     else:
         schema = Result
     local = getattr(llm, '_local', None)
@@ -441,7 +765,12 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                     break
                 if reads >= 3 or attempt == 3:
                     schema = create_model('DirectorAnswer', __base__=Result, action=(Literal['answer'], ...))
-                    messages.append({'role': 'user', 'content': '已到读取上限，立即依据已有证据回答；明确哪些内容没有查到，不能继续读取。'})
+                    messages.append(
+                        {
+                            'role': 'user',
+                            'content': '已到读取上限，立即依据已有证据回答；明确哪些内容没有查到，不能继续读取。',
+                        }
+                    )
                 if local is not None:
                     local.context_request['facts_only'] = bool(summary and reads == 1)
                 with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
@@ -449,11 +778,32 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                     if value.action == 'read':
                         from mars.inspection import read, references as saved_references
                         from mars.activity import action, current
+
                         if reads >= 3:
                             break
-                        options = {k: v for k, v in value.args.items() if k in ('object_id', 'section', 'path', 'query', 'sections', 'object_ids', 'requests', 'fields', 'offset', 'limit')}
+                        options = {
+                            k: v
+                            for k, v in value.args.items()
+                            if k
+                            in (
+                                'object_id',
+                                'section',
+                                'path',
+                                'query',
+                                'sections',
+                                'object_ids',
+                                'requests',
+                                'fields',
+                                'offset',
+                                'limit',
+                            )
+                        }
                         topic = value.args.get('topic', 'research')
-                        with action(current(root), {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'}, inputs=value.args) as activity:
+                        with action(
+                            current(root),
+                            {'zh': '查阅研究与项目记录', 'en': 'Reading project and research records'},
+                            inputs=value.args,
+                        ) as activity:
                             information = read(root, topic, context=context, **options)
                             activity.finish(information)
                         if topic == 'research':
@@ -461,23 +811,58 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                         references.update(saved_references(information))
                         reads += 1
                         evidence_id = 'director:read:' + str(attempt)
-                        entries.append(Entry(evidence_id, 'current_evidence', dump(information),
-                            card=dump(information), index=dump({'topic': topic, 'state': information.get('state', '')}) if isinstance(information, dict) else topic,
-                            strength=10, required=True))
-                        messages = [*messages, {'role': 'assistant', 'content': dump(value.model_dump())},
-                                    {'role': 'user', 'content': '只读查询结果见上下文条目 ' + evidence_id + '。根据记录回答原问题，必要时用路径展开产物。'}]
+                        entries.append(
+                            Entry(
+                                evidence_id,
+                                'current_evidence',
+                                dump(information),
+                                card=dump(information),
+                                index=dump({'topic': topic, 'state': information.get('state', '')})
+                                if isinstance(information, dict)
+                                else topic,
+                                strength=10,
+                                required=True,
+                            )
+                        )
+                        messages = [
+                            *messages,
+                            {'role': 'assistant', 'content': dump(value.model_dump())},
+                            {
+                                'role': 'user',
+                                'content': '只读查询结果见上下文条目 '
+                                + evidence_id
+                                + '。根据记录回答原问题，必要时用路径展开产物。',
+                            },
+                        ]
                         schema = Result
                         continue
                     if value.action == 'answer' and value.args.get('facts'):
                         value.args['text'] = '\n\n'.join(blocks[key] for key in dict.fromkeys(value.args['facts']))
                         if value.args.get('incomplete'):
                             value.args['text'] += '\n\n已到模型等待上限；未展开的细节尚未查到。'
-                    elif value.action == 'answer' and summary and reads == 1 and re.search(
+                    elif (
+                        value.action == 'answer'
+                        and summary
+                        and reads == 1
+                        and re.search(
                             r'达标|达到期望|未达到目标|未实施|降级|跳过|未修订|提前收尾|(?:用时|耗时|预算|核验|精读|证据卡|检索).{0,30}\d|'
-                            r'expected|not.implemented|degrad|downgrad|\d[\d.,]*\s*(?:seconds?|minutes?|hours?|篇|条|次|秒|分钟|小时)', value.args.get('text', ''), re.I):
-                        messages.append({'role': 'user', 'content': '摘要中的事实只能用 args.facts 选择确定性事实项，不能自由改写。若问题需要摘要之外的信息，先批量 read 对应字段，再回答。'})
+                            r'expected|not.implemented|degrad|downgrad|\d[\d.,]*\s*(?:seconds?|minutes?|hours?|篇|条|次|秒|分钟|小时)',
+                            value.args.get('text', ''),
+                            re.I,
+                        )
+                    ):
+                        messages.append(
+                            {
+                                'role': 'user',
+                                'content': '摘要中的事实只能用 args.facts 选择确定性事实项，不能自由改写。若问题需要摘要之外的信息，先批量 read 对应字段，再回答。',
+                            }
+                        )
                         continue
-                    result = {'action': 'onboard', 'args': {}} if value.action == 'onboard' else validate_result(root, value, registry=tools)
+                    result = (
+                        {'action': 'onboard', 'args': {}}
+                        if value.action == 'onboard'
+                        else validate_result(root, value, registry=tools)
+                    )
                 break
             except (TimeoutError, ModelUnavailable):
                 break
@@ -493,21 +878,40 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                     detail = SCHEMAS.get(kind, TASK_RESULT_SCHEMA) if isinstance(kind, str) else TASK_RESULT_SCHEMA
                     if isinstance(params, dict):
                         detail = next((tool for tool in tools if tool['name'] == params.get('name')), detail)
-                messages = [{'role': 'user', 'content': dump({'input': text, 'previous': value.model_dump()}) +
-                    '\n参数校验失败：' + str(error) + '\n按 schema 修正，或输出 answer 追问缺少的信息。' + dump(detail)}]
+                messages = [
+                    {
+                        'role': 'user',
+                        'content': dump({'input': text, 'previous': value.model_dump()})
+                        + '\n参数校验失败：'
+                        + str(error)
+                        + '\n按 schema 修正，或输出 answer 追问缺少的信息。'
+                        + dump(detail),
+                    }
+                ]
                 schema = Result
     finally:
         if local is not None:
             local.context_request = previous
     if 'result' not in locals():
         from mars.inspection import available_answer
+
         result = {'action': 'answer', 'args': {'text': available_answer(summary), 'experiments': []}}
     if result['action'] == 'answer':
         if not result['args']['text'].strip():
             result['args']['text'] = '没有足够的记录回答这个问题。'
         from mars.inspection import display_names
+
         references.update({p['id']: p['title'] for p in summary.get('proposals', []) if p.get('id') and p.get('title')})
-        result['args']['text'] = public_text(display_names(root, result['args']['text'], reference_context, references, candidate_names, max_reads=max(0, 3 - reads)))
+        result['args']['text'] = public_text(
+            display_names(
+                root,
+                result['args']['text'],
+                reference_context,
+                references,
+                candidate_names,
+                max_reads=max(0, 3 - reads),
+            )
+        )
     _history(root, text, context, result)
     return result
 
@@ -516,7 +920,9 @@ def _salvage_answer(content: str) -> str | None:
     """Recover the answer text when the model wrapped a good answer in malformed JSON (e.g. unescaped quotes)."""
     if not re.search(r'"action"\s*:\s*"answer"', content or ''):
         return None
-    match = re.search(r'"text"\s*:\s*"(.*)"\s*(?:,\s*"experiments"\s*:\s*\[[^\]]*\]\s*)?\}\s*\}\s*(?:```)?\s*$', content, re.S)
+    match = re.search(
+        r'"text"\s*:\s*"(.*)"\s*(?:,\s*"experiments"\s*:\s*\[[^\]]*\]\s*)?\}\s*\}\s*(?:```)?\s*$', content, re.S
+    )
     if not match:
         return None
     text = re.sub(r'\\(["\\/nt])', lambda m: {'n': '\n', 't': '\t'}.get(m.group(1), m.group(1)), match.group(1)).strip()
@@ -529,7 +935,10 @@ def _history(root, text, context, result):
     with path.open("a+", encoding="utf-8") as handle:
         lock(handle, blocking=True)
         try:
-            handle.write(json.dumps({"ts": time.time(), "text": text, "context": context, "result": result}, ensure_ascii=False) + "\n")
+            handle.write(
+                json.dumps({"ts": time.time(), "text": text, "context": context, "result": result}, ensure_ascii=False)
+                + "\n"
+            )
         finally:
             unlock(handle)
 

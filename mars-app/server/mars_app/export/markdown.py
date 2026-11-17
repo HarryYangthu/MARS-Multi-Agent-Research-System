@@ -1,4 +1,5 @@
 """Markdown → blocks for the Office writers (taken from MARS-Product reporting/generators.py)."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -32,6 +33,7 @@ def table_rows(token: dict[str, Any]) -> list[list[str]]:
 
 def write(path, ctx):
     from mars_app.export.context import overview_lines
+
     text = ctx.get('report_markdown') or '# ' + ctx['title'] + '\n\n' + '\n\n'.join(overview_lines(ctx))
     text += '\n\n## Sources\n\n' + '\n'.join('- ' + name for name in ctx['sources']) + '\n'
     path.write_text(text, encoding='utf-8')

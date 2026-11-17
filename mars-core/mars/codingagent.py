@@ -1,4 +1,5 @@
 """Drive the official coding app-server inside a candidate checkout and an OS sandbox."""
+
 from __future__ import annotations
 
 import asyncio
@@ -34,8 +35,22 @@ def resolve_command() -> list[str]:
 class PermissionPolicy:
     """Allow only actions whose paths stay inside allowed roots and whose shell commands match an allowlist."""
 
-    DENY_TOKENS = ("sudo", "rm -rf /", "curl ", "wget ", "ssh ", "scp ", "git push", "git remote", "pip install",
-                   "chmod 777", "mkfs", "> /", "~/.ssh", ".env")
+    DENY_TOKENS = (
+        "sudo",
+        "rm -rf /",
+        "curl ",
+        "wget ",
+        "ssh ",
+        "scp ",
+        "git push",
+        "git remote",
+        "pip install",
+        "chmod 777",
+        "mkfs",
+        "> /",
+        "~/.ssh",
+        ".env",
+    )
 
     def __init__(self, roots: list[Path], command_prefixes: list[str]) -> None:
         self.roots = [r.resolve() for r in roots]
@@ -81,8 +96,10 @@ class PermissionPolicy:
             return (len(words) == 2 and self._inside(words[1]), f"cd 目标不在允许范围内：{segment[:200]}")
         if words and words[0] == "rm" and set(words[1:2]) <= {"-f"}:
             targets = [w for w in words[1:] if not w.startswith("-")]
-            return (bool(targets) and all(not _absolute(w) and ".." not in w or self._inside(w) for w in targets),
-                    f"删除目标不在允许范围内：{segment[:200]}")
+            return (
+                bool(targets) and all(not _absolute(w) and ".." not in w or self._inside(w) for w in targets),
+                f"删除目标不在允许范围内：{segment[:200]}",
+            )
         if any(segment.startswith(prefix) for prefix in self.prefixes):
             return True, ""
         return False, f"命令不在白名单：{segment[:200]}"
@@ -130,6 +147,7 @@ def _keyed_strings(value: Any, key: str = "") -> Any:
 def secret_paths() -> list[Path]:
     """Credential paths hidden from the agent, including model env files and SSH keys."""
     import yaml
+
     root = Path(__file__).resolve().parents[1]
     found = [Path.home() / ".ssh"]
     models = Path(os.environ.get("MARS_MODELS_CONFIG") or root / "configs/models.yaml")
@@ -138,6 +156,7 @@ def secret_paths() -> list[Path]:
         cfg = yaml.safe_load(models.read_text(encoding="utf-8")) or {}
         found += [(models.parent / p) for p in cfg.get("env_files", [])]
     from mars.project import machine_config
+
     key = (machine_config().get("remote") or {}).get("key")
     if key:
         key_path = Path(key).expanduser()
@@ -153,16 +172,25 @@ def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Pa
     """Build the OS sandbox command with write roots and an optional strict read allow-list."""
     secrets = secret_paths()
     if os.environ.get("MARS_SANDBOX_COMMAND"):
-        return [*json.loads(os.environ["MARS_SANDBOX_COMMAND"]), *(f"--write={p.resolve()}" for p in writable),
-                *(f"--read={p.resolve()}" for p in readable or []),
-                *(f"--deny-read={p}" for p in secrets), f"--port={gateway_port}", "--"]
+        return [
+            *json.loads(os.environ["MARS_SANDBOX_COMMAND"]),
+            *(f"--write={p.resolve()}" for p in writable),
+            *(f"--read={p.resolve()}" for p in readable or []),
+            *(f"--deny-read={p}" for p in secrets),
+            f"--port={gateway_port}",
+            "--",
+        ]
     if readable is None and os.environ.get("MARS_ALLOW_UNSANDBOXED_AGENT") == "1":
         return []
     if not Path("/usr/bin/sandbox-exec").exists():
-        raise RuntimeError("当前系统没有可用的编码 Agent 沙箱（macOS sandbox-exec）。请用 MARS_SANDBOX_COMMAND 配置等价的系统沙箱；"
-                           "确需无沙箱运行时显式设置 MARS_ALLOW_UNSANDBOXED_AGENT=1")
+        raise RuntimeError(
+            "当前系统没有可用的编码 Agent 沙箱（macOS sandbox-exec）。请用 MARS_SANDBOX_COMMAND 配置等价的系统沙箱；"
+            "确需无沙箱运行时显式设置 MARS_ALLOW_UNSANDBOXED_AGENT=1"
+        )
     roots = " ".join(f'(subpath "{p.resolve()}")' for p in writable)
-    denied = " ".join(f'({"subpath" if p.is_dir() else "literal"} {json.dumps(str(p), ensure_ascii=False)})' for p in secrets)
+    denied = " ".join(
+        f'({"subpath" if p.is_dir() else "literal"} {json.dumps(str(p), ensure_ascii=False)})' for p in secrets
+    )
     deny_read = f"(deny file-read* {denied})" if denied else ""
     profile = f"""(version 1)
 (allow default)
@@ -174,8 +202,10 @@ def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Pa
 (allow network-outbound (remote ip "localhost:{gateway_port}"))
 """
     if readable is not None:
+
         def paths(items):
             return " ".join(f'(subpath {json.dumps(str(p.resolve()), ensure_ascii=False)})' for p in items)
+
         profile = f'''(version 1)
 (allow default)
 (deny file-read-data file-write* network*)
@@ -189,23 +219,60 @@ def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Pa
 
 def provider_config(model: str, endpoint: str, token: str, max_tokens: int, context_window: int) -> dict[str, Any]:
     """The only credential written for CodingAgent is the loopback gateway's short-lived token."""
-    return {"schemaVersion": 1, "config": {
-        "providerConfigRules": {"providerRules": [{
-            "providerId": "mars", "providerName": "MARS", "enabled": True,
-            "config": {"group": "standard-personal", "access": {"type": "api-key", "apiKey": token},
-                       "api": {"type": "openai-chat-completions", "baseUrl": endpoint},
-                       "personalModelIds": [model], "visibility": "visible"}}]},
-        "modelConfigRules": {"manualProviderModelRules": [], "providerModelRules": [{
-            "providerId": "mars", "modelId": model, "config": {"enabled": True,
-                "properties": {"requiresMfjsToolSchema": False, "contextWindow": context_window,
-                    "inputFormat": {"supportsText": True, "supportsImage": False, "supportsAudio": False,
-                                    "supportsVideo": False, "supportsPdf": False},
-                    "outputFormat": {"supportsText": True}, "supportsToolCall": True,
-                    "supportsJsonSchemaOutput": False, "supportsNativeWebSearch": False,
-                    "supportsMidConversationSystem": True},
-                "optionSpecs": {"reasoningLevel": {"values": ["low"], "map": "{}"},
-                                "maxOutputTokens": {"max": max_tokens, "map": '{"max_tokens": maxOutputTokens}'}}}}]},
-        "defaultModelSelection": {"providerId": "mars", "modelId": model, "options": {"reasoningLevel": "low"}}}}
+    return {
+        "schemaVersion": 1,
+        "config": {
+            "providerConfigRules": {
+                "providerRules": [
+                    {
+                        "providerId": "mars",
+                        "providerName": "MARS",
+                        "enabled": True,
+                        "config": {
+                            "group": "standard-personal",
+                            "access": {"type": "api-key", "apiKey": token},
+                            "api": {"type": "openai-chat-completions", "baseUrl": endpoint},
+                            "personalModelIds": [model],
+                            "visibility": "visible",
+                        },
+                    }
+                ]
+            },
+            "modelConfigRules": {
+                "manualProviderModelRules": [],
+                "providerModelRules": [
+                    {
+                        "providerId": "mars",
+                        "modelId": model,
+                        "config": {
+                            "enabled": True,
+                            "properties": {
+                                "requiresMfjsToolSchema": False,
+                                "contextWindow": context_window,
+                                "inputFormat": {
+                                    "supportsText": True,
+                                    "supportsImage": False,
+                                    "supportsAudio": False,
+                                    "supportsVideo": False,
+                                    "supportsPdf": False,
+                                },
+                                "outputFormat": {"supportsText": True},
+                                "supportsToolCall": True,
+                                "supportsJsonSchemaOutput": False,
+                                "supportsNativeWebSearch": False,
+                                "supportsMidConversationSystem": True,
+                            },
+                            "optionSpecs": {
+                                "reasoningLevel": {"values": ["low"], "map": "{}"},
+                                "maxOutputTokens": {"max": max_tokens, "map": '{"max_tokens": maxOutputTokens}'},
+                            },
+                        },
+                    }
+                ],
+            },
+            "defaultModelSelection": {"providerId": "mars", "modelId": model, "options": {"reasoningLevel": "low"}},
+        },
+    }
 
 
 def runtime_environment(root: Path, provider: dict[str, Any]) -> dict[str, str]:
@@ -213,30 +280,69 @@ def runtime_environment(root: Path, provider: dict[str, Any]) -> dict[str, str]:
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     home = root / "home"
     (home / ".zcode/cli").mkdir(parents=True, exist_ok=True)
-    (home / ".zcode/cli/config.json").write_text(json.dumps({
-        "plugins": {"enabled": False, "dirs": [], "enabledPlugins": {}}, "skills": {"enabled": False},
-        "memory": {"use": False}, "features": {"subagent": False, "memory": False, "skill": False},
-        "mcp": {"servers": {}}}), encoding="utf-8")
+    (home / ".zcode/cli/config.json").write_text(
+        json.dumps(
+            {
+                "plugins": {"enabled": False, "dirs": [], "enabledPlugins": {}},
+                "skills": {"enabled": False},
+                "memory": {"use": False},
+                "features": {"subagent": False, "memory": False, "skill": False},
+                "mcp": {"servers": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
     builtin, personal = root / "builtin.json", root / "provider.json"
-    builtin.write_text(json.dumps({"schemaVersion": 1, "revision": 1, "config": {
-        "providerConfigRules": {"templateRules": [], "providerRules": []},
-        "modelConfigRules": {k: [] for k in ("modelRules", "modelApiRules", "providerSiteRules",
-                                             "templateModelRules", "builtinProviderModelRules")}}}), encoding="utf-8")
+    builtin.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "revision": 1,
+                "config": {
+                    "providerConfigRules": {"templateRules": [], "providerRules": []},
+                    "modelConfigRules": {
+                        k: []
+                        for k in (
+                            "modelRules",
+                            "modelApiRules",
+                            "providerSiteRules",
+                            "templateModelRules",
+                            "builtinProviderModelRules",
+                        )
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     personal.write_text(json.dumps(provider), encoding="utf-8")
     personal.chmod(0o600)
-    env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith("ZCODE_") and k not in {"NODE_OPTIONS", "NODE_PATH"} and not SECRET_ENV.search(k)}
-    return {**env, "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
-            "XDG_DATA_HOME": str(home / ".local/share"), "XDG_CACHE_HOME": str(home / ".cache"),
-            "ZCODE_HOME": str(root), "ZCODE_DATA_BASE_DIR": str(root), "ZCODE_STORAGE_DIR": str(root / "storage"),
-            "ZCODE_LOG_DIR": str(root / "logs"), "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE": str(builtin),
-            "ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE": str(builtin),
-            "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": str(personal), "ZCODE_MODEL_TELEMETRY_ENABLED": "false"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("ZCODE_") and k not in {"NODE_OPTIONS", "NODE_PATH"} and not SECRET_ENV.search(k)
+    }
+    return {
+        **env,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "ZCODE_HOME": str(root),
+        "ZCODE_DATA_BASE_DIR": str(root),
+        "ZCODE_STORAGE_DIR": str(root / "storage"),
+        "ZCODE_LOG_DIR": str(root / "logs"),
+        "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE": str(builtin),
+        "ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE": str(builtin),
+        "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": str(personal),
+        "ZCODE_MODEL_TELEMETRY_ENABLED": "false",
+    }
 
 
 @dataclass
 class CodingAgentResult:
-    status: str                      # completed | failed | stopped | timeout | error
+    status: str  # completed | failed | stopped | timeout | error
     seconds: float
     final_text: str = ""
     error: str = ""
@@ -249,9 +355,21 @@ def remaining_budget(timeout: float, elapsed: float, waiting: float) -> float:
 
 
 class CodingAgentSession:
-    def __init__(self, workdir: Path, runtime_root: Path, endpoint: str, token: str, model: str,
-                 policy: PermissionPolicy, log_path: Path, rpc_timeout: int = 60, max_tokens: int = 16000, *,
-                 context_window: int = 128000, paused_seconds: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        workdir: Path,
+        runtime_root: Path,
+        endpoint: str,
+        token: str,
+        model: str,
+        policy: PermissionPolicy,
+        log_path: Path,
+        rpc_timeout: int = 60,
+        max_tokens: int = 16000,
+        *,
+        context_window: int = 128000,
+        paused_seconds: Callable[[], float] | None = None,
+    ) -> None:
         self.workdir, self.runtime_root = workdir.resolve(), runtime_root
         self.endpoint, self.token, self.model, self.policy = endpoint, token, model, policy
         self.log_path, self.rpc_timeout, self.max_tokens = log_path, rpc_timeout, max_tokens
@@ -267,16 +385,21 @@ class CodingAgentSession:
     def _log(self, kind: str, payload: Any) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"ts": round(time.time(), 2), "kind": kind, "payload": payload}, ensure_ascii=False) + "\n")
+            handle.write(
+                json.dumps({"ts": round(time.time(), 2), "kind": kind, "payload": payload}, ensure_ascii=False) + "\n"
+            )
         activity = getattr(self, 'activity', None)
         if activity and activity.record['status'] == 'running' and kind in {'event', 'stderr', 'server_request'}:
-            activity.record['output'] = (activity.record.get('output') or '') + json.dumps(payload, ensure_ascii=False) + '\n'
+            activity.record['output'] = (
+                (activity.record.get('output') or '') + json.dumps(payload, ensure_ascii=False) + '\n'
+            )
             activity.delta({})
             if kind == 'event' and isinstance(payload, dict) and payload.get('method') == 'session/event':
                 self._tool_activity((payload.get('params') or {}).get('payload') or {})
 
     def _tool_activity(self, event):
         from mars.activity import Action
+
         if not isinstance(event, dict):
             return
         self.tool_names = getattr(self, 'tool_names', {})
@@ -288,15 +411,27 @@ class CodingAgentSession:
             name = self.tool_names.get(identifier, event.get('toolName', ''))
             args = event.get('input') or {}
             args = args if isinstance(args, dict) else {'input': args}
-            verbs = {'Read': ('读取文件', 'Reading file'), 'Write': ('写入文件', 'Writing file'),
-                     'Edit': ('修改文件', 'Editing file'), 'MultiEdit': ('修改文件', 'Editing files'),
-                     'Bash': ('执行命令', 'Running command'), 'Grep': ('搜索代码', 'Searching code'),
-                     'Glob': ('查找文件', 'Finding files')}
+            verbs = {
+                'Read': ('读取文件', 'Reading file'),
+                'Write': ('写入文件', 'Writing file'),
+                'Edit': ('修改文件', 'Editing file'),
+                'MultiEdit': ('修改文件', 'Editing files'),
+                'Bash': ('执行命令', 'Running command'),
+                'Grep': ('搜索代码', 'Searching code'),
+                'Glob': ('查找文件', 'Finding files'),
+            }
             zh, en = verbs.get(name, ('执行工作区操作', 'Working in the repository'))
             target = str(args.get('file_path') or args.get('path') or args.get('command') or args.get('pattern') or '')
-            self.tool_activities[identifier] = Action(self.activity.path, {'zh': zh + ' ' + target, 'en': en + ' ' + target},
-                inputs=args, role='coder', model=self.model, secrets=[self.token], parent_activity=self.activity.id,
-                **{k: self.activity.record.get(k) for k in ('family', 'iteration')})
+            self.tool_activities[identifier] = Action(
+                self.activity.path,
+                {'zh': zh + ' ' + target, 'en': en + ' ' + target},
+                inputs=args,
+                role='coder',
+                model=self.model,
+                secrets=[self.token],
+                parent_activity=self.activity.id,
+                **{k: self.activity.record.get(k) for k in ('family', 'iteration')},
+            )
         elif kind in {'tool_result', 'tool_output', 'tool_error'} and identifier in self.tool_activities:
             item = self.tool_activities[identifier]
             if item.record['status'] != 'running':
@@ -310,8 +445,10 @@ class CodingAgentSession:
     def _finish_tools(self):
         for item in getattr(self, 'tool_activities', {}).values():
             if item.record['status'] == 'running':
-                item.finish({'session_record': self.activity.id, 'message': '工具返回事件未单独记录，完整输出见编码会话'},
-                            status='completed' if self.activity.record['status'] == 'completed' else 'interrupted')
+                item.finish(
+                    {'session_record': self.activity.id, 'message': '工具返回事件未单独记录，完整输出见编码会话'},
+                    status='completed' if self.activity.record['status'] == 'completed' else 'interrupted',
+                )
 
     async def start(self) -> None:
         provider = provider_config(self.model, self.endpoint, self.token, self.max_tokens, self.context_window)
@@ -320,22 +457,40 @@ class CodingAgentSession:
         sandbox = sandbox_prefix([self.workdir, self.runtime_root], port)
         self._log("sandbox", {"enabled": bool(sandbox), "writable": [str(self.workdir), str(self.runtime_root)]})
         self.process = await asyncio.create_subprocess_exec(
-            *sandbox, *resolve_command(), "app-server", cwd=self.workdir, env=env, limit=64 * 1024 * 1024,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            start_new_session=not bool(os.environ.get("MARS_JOB_DIR")))
+            *sandbox,
+            *resolve_command(),
+            "app-server",
+            cwd=self.workdir,
+            env=env,
+            limit=64 * 1024 * 1024,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=not bool(os.environ.get("MARS_JOB_DIR")),
+        )
         asyncio.create_task(self._read())
         asyncio.create_task(self._drain_stderr())
         await self.call("runtime/capabilities", {})
-        result = await self.call("session/create", {
-            "workspace": {"workspacePath": str(self.workdir), "workspaceKey": self.workdir.name},
-            "mode": "build", "titleGenerationEnabled": False, "thoughtLevel": "low",
-            "toolDenylist": [], "offPeakToolEnabled": False, "dynamicWorkflowEnabled": False,
-            "model": {"providerId": "mars", "modelId": self.model, "options": {"reasoningLevel": "low"}}})
+        result = await self.call(
+            "session/create",
+            {
+                "workspace": {"workspacePath": str(self.workdir), "workspaceKey": self.workdir.name},
+                "mode": "build",
+                "titleGenerationEnabled": False,
+                "thoughtLevel": "low",
+                "toolDenylist": [],
+                "offPeakToolEnabled": False,
+                "dynamicWorkflowEnabled": False,
+                "model": {"providerId": "mars", "modelId": self.model, "options": {"reasoningLevel": "low"}},
+            },
+        )
         self.session_id = _session_id(result)
         if not self.session_id:
             raise RuntimeError(f"CodingAgent session/create returned no session id: {str(result)[:500]}")
-        await self.call("session/subscribe", {"sessionId": self.session_id,
-                                              "deliveryKind": "web-remote-replayable", "includeSnapshot": False})
+        await self.call(
+            "session/subscribe",
+            {"sessionId": self.session_id, "deliveryKind": "web-remote-replayable", "includeSnapshot": False},
+        )
 
     async def call(self, method: str, params: dict[str, Any]) -> Any:
         assert self.process is not None and self.process.stdin is not None
@@ -343,7 +498,14 @@ class CodingAgentSession:
         key = self.counter
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self.pending[key] = future
-        self._log("call", {"id": key, "method": method, "params": params if method != "session/send" else {"chars": len(str(params))}})
+        self._log(
+            "call",
+            {
+                "id": key,
+                "method": method,
+                "params": params if method != "session/send" else {"chars": len(str(params))},
+            },
+        )
         self.process.stdin.write(json.dumps({"id": key, "method": method, "params": params}).encode() + b"\n")
         await self.process.stdin.drain()
         try:
@@ -364,12 +526,18 @@ class CodingAgentSession:
             except ValueError:
                 continue
             key = message.get("id")
-            if "method" in message and key is not None:          # server → client request
+            if "method" in message and key is not None:  # server → client request
                 method = message["method"]
                 self._log("server_request", message)
                 if method == "session/requestRuntimePreferences":
-                    await self._respond(key, {"nativeSearchEnhancementsEnabled": False, "memoryEnabled": False,
-                                              "askUserQuestionAutoResolutionEnabled": True})
+                    await self._respond(
+                        key,
+                        {
+                            "nativeSearchEnhancementsEnabled": False,
+                            "memoryEnabled": False,
+                            "askUserQuestionAutoResolutionEnabled": True,
+                        },
+                    )
                 elif method == "interaction/requestPermission":
                     try:
                         allowed, reason = self.policy.decide(message.get("params"))
@@ -398,7 +566,9 @@ class CodingAgentSession:
                 await asyncio.wait_for(self.process.wait(), 2)
         await asyncio.sleep(0)
         code, stderr = getattr(self.process, 'returncode', None), getattr(self, 'stderr_tail', '')[-1200:]
-        diagnostic = f"编码代理已退出（退出码 {code}）：{stderr}。请检查 ZCode 安装和系统沙箱权限。日志：{self.log_path}"
+        diagnostic = (
+            f"编码代理已退出（退出码 {code}）：{stderr}。请检查 ZCode 安装和系统沙箱权限。日志：{self.log_path}"
+        )
         self._log('process_exit', {'returncode': code, 'stderr': stderr})
         for future in self.pending.values():
             if not future.done():
@@ -414,18 +584,39 @@ class CodingAgentSession:
     async def send(self, prompt: str, timeout: float) -> CodingAgentResult:
         started = time.monotonic()
         from mars.activity import Action, current
+
         path = next((p for p in self.log_path.parents if (p / 'contract.yaml').is_file()), current())
-        iteration_path = next((p for p in self.log_path.parents if p.name.startswith('i') and p.name[1:].isdigit() and p.parent.parent.name == 'step2'), None)
-        self.activity = Action(path, {'zh': '让编码 Agent 读取并修改代码', 'en': 'Asking the coding agent to read and modify code'}, inputs={'task': prompt, 'workdir': str(self.workdir)}, model=self.model, role='coder', tag='step2.implement',
+        iteration_path = next(
+            (
+                p
+                for p in self.log_path.parents
+                if p.name.startswith('i') and p.name[1:].isdigit() and p.parent.parent.name == 'step2'
+            ),
+            None,
+        )
+        self.activity = Action(
+            path,
+            {'zh': '让编码 Agent 读取并修改代码', 'en': 'Asking the coding agent to read and modify code'},
+            inputs={'task': prompt, 'workdir': str(self.workdir)},
+            model=self.model,
+            role='coder',
+            tag='step2.implement',
             family=iteration_path.parent.name if iteration_path else None,
-            iteration=int(iteration_path.name[1:]) if iteration_path else None, subject=iteration_path.parent.name if iteration_path else self.workdir.name)
+            iteration=int(iteration_path.name[1:]) if iteration_path else None,
+            subject=iteration_path.parent.name if iteration_path else self.workdir.name,
+        )
         self.tool_names, self.tool_activities = {}, {}
         paused_at_start = self.paused_seconds()
         while not self.events.empty():
             self.events.get_nowait()
-        await self.call("session/send", {"sessionId": self.session_id, "content": prompt,
-                                         "modelSelection": {"providerId": "mars", "modelId": self.model,
-                                                            "options": {"reasoningLevel": "low"}}})
+        await self.call(
+            "session/send",
+            {
+                "sessionId": self.session_id,
+                "content": prompt,
+                "modelSelection": {"providerId": "mars", "modelId": self.model, "options": {"reasoningLevel": "low"}},
+            },
+        )
         count, tools, last_text = 0, [], ""
         while True:
             remaining = remaining_budget(timeout, time.monotonic() - started, self.paused_seconds() - paused_at_start)
@@ -434,7 +625,9 @@ class CodingAgentSession:
                     await self.call("session/stop", {"sessionId": self.session_id})
                 self.activity.finish(self.activity.record.get('output'), error='编码用时已到，可增加编码时间后继续')
                 self._finish_tools()
-                return CodingAgentResult("timeout", time.monotonic() - started, last_text, "active time exhausted", count, tools)
+                return CodingAgentResult(
+                    "timeout", time.monotonic() - started, last_text, "active time exhausted", count, tools
+                )
             try:
                 event = await asyncio.wait_for(self.events.get(), remaining)
             except TimeoutError:
@@ -456,13 +649,21 @@ class CodingAgentSession:
             if kind in TERMINAL_EVENTS:
                 status = kind.split(".")[1]
                 error = payload.get('error') or params.get('error')
-                self.activity.finish({'answer': last_text, 'events': self.activity.record.get('output'), 'log_path': str(self.log_path)}, status=status,
-                                     error=json.dumps(error, ensure_ascii=False) if error else None)
+                self.activity.finish(
+                    {'answer': last_text, 'events': self.activity.record.get('output'), 'log_path': str(self.log_path)},
+                    status=status,
+                    error=json.dumps(error, ensure_ascii=False) if error else None,
+                )
                 self._finish_tools()
                 last_text = _text_of((params.get("payload") or {}).get("response", "")) or last_text
-                return CodingAgentResult(status, time.monotonic() - started, last_text or await self.final_text(),
-                                   "" if status == "completed" else json.dumps(error or params, ensure_ascii=False),
-                                   count, tools)
+                return CodingAgentResult(
+                    status,
+                    time.monotonic() - started,
+                    last_text or await self.final_text(),
+                    "" if status == "completed" else json.dumps(error or params, ensure_ascii=False),
+                    count,
+                    tools,
+                )
 
     async def final_text(self) -> str:
         with suppress(Exception):
@@ -504,14 +705,25 @@ def _session_id(result: Any) -> str:
     if not isinstance(result, dict):
         return ''
     value = result.get('sessionId')
-    return value if isinstance(value, str) and value.startswith('sess_') else next((found for item in result.values() if (found := _session_id(item))), '')
+    return (
+        value
+        if isinstance(value, str) and value.startswith('sess_')
+        else next((found for item in result.values() if (found := _session_id(item))), '')
+    )
 
 
 def _text_of(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        return next((found for key in ('text', 'content', 'message', 'delta') if key in value and (found := _text_of(value[key]))), '')
+        return next(
+            (
+                found
+                for key in ('text', 'content', 'message', 'delta')
+                if key in value and (found := _text_of(value[key]))
+            ),
+            '',
+        )
     if isinstance(value, list):
         return "".join(_text_of(v) for v in value)
     return ""
@@ -546,6 +758,11 @@ def summarize_log(path: Path) -> dict[str, Any]:
                     touched.add(target)
             elif event.get("kind") == "tool_error":
                 errors += 1
-    return {"tools": tools, "tool_errors": errors, "permissions": {"approved": approved, "denied": denied},
-            "files_touched": sorted(touched), "started": first, "ended": last}
-
+    return {
+        "tools": tools,
+        "tool_errors": errors,
+        "permissions": {"approved": approved, "denied": denied},
+        "files_touched": sorted(touched),
+        "started": first,
+        "ended": last,
+    }

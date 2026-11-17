@@ -1,4 +1,5 @@
 """Task-scoped MCP SDK clients. Credentials are resolved only when a connection opens."""
+
 from __future__ import annotations
 
 import asyncio
@@ -31,12 +32,20 @@ def server_specs(value: Any) -> dict[str, dict[str, Any]]:
             raise ValueError(f'MCP {name} 需要 command 或 url 二选一')
         for key in ('env', 'headers'):
             values = spec.get(key, {})
-            if not isinstance(values, dict) or not all(isinstance(k, str) and ENV.fullmatch(str(v))
-                                                       for k, v in values.items()):
+            if not isinstance(values, dict) or not all(
+                isinstance(k, str) and ENV.fullmatch(str(v)) for k, v in values.items()
+            ):
                 raise ValueError(f'MCP {name}.{key} 必须是名称到环境变量名的映射')
         if spec.get('url'):
             url = urlsplit(spec['url'])
-            if url.scheme not in {'http', 'https'} or not url.hostname or url.username or url.password or url.query or url.fragment:
+            if (
+                url.scheme not in {'http', 'https'}
+                or not url.hostname
+                or url.username
+                or url.password
+                or url.query
+                or url.fragment
+            ):
                 raise ValueError(f'MCP {name} 的 URL 不允许携带凭据或查询参数')
         else:
             command_tokens(spec['command'], placeholders={'python', 'project', 'pack'})
@@ -53,17 +62,35 @@ def server_specs(value: Any) -> dict[str, dict[str, Any]]:
 
 def event(scope: Scope, server: str, error: BaseException, secrets: list[str]) -> None:
     from mars import jobs
+
     path = (jobs.current_directory() or scope.runs) / 'events.jsonl'
+
     # ExceptionGroup's top-level message often omits the useful underlying error.
     def detail(exc: BaseException) -> str:
-        return '; '.join(detail(e) for e in exc.exceptions) if isinstance(exc, BaseExceptionGroup) else f'{type(exc).__name__}: {exc}'
+        return (
+            '; '.join(detail(e) for e in exc.exceptions)
+            if isinstance(exc, BaseExceptionGroup)
+            else f'{type(exc).__name__}: {exc}'
+        )
+
     text = detail(error)
     for value in secrets:
         if value:
             text = text.replace(value, '[redacted]')
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({'ts': time.strftime('%Y-%m-%d %H:%M:%S'), 'stage': 'mcp', 'event': 'mcp_failed',
-                          'server': server, 'error': text[:1200]}, ensure_ascii=False) + '\n'
+    payload = (
+        json.dumps(
+            {
+                'ts': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'stage': 'mcp',
+                'event': 'mcp_failed',
+                'server': server,
+                'error': text[:1200],
+            },
+            ensure_ascii=False,
+        )
+        + '\n'
+    )
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         os.write(fd, payload.encode())
@@ -73,10 +100,14 @@ def event(scope: Scope, server: str, error: BaseException, secrets: list[str]) -
 
 class Connection:
     """Keep SDK context managers in one event-loop task, including their cancellation scopes."""
-    def __init__(self, scope: Scope, name: str, spec: dict[str, Any], *, python: str | None = None, authorize=None) -> None:
+
+    def __init__(
+        self, scope: Scope, name: str, spec: dict[str, Any], *, python: str | None = None, authorize=None
+    ) -> None:
         self.scope, self.name, self.spec = scope, name, spec
         if authorize is None:
             from mars.tools import ACTIVE, Registry
+
             registry = ACTIVE.get()
             if registry is None or registry.scope.root != scope.root:
                 registry = Registry(scope.root)
@@ -107,6 +138,7 @@ class Connection:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         from mcp.client.streamable_http import streamable_http_client
+
         self.loop, self.stop = asyncio.get_running_loop(), asyncio.Event()
         try:
             env, headers = {}, {}
@@ -121,22 +153,37 @@ class Connection:
                     if self.spec.get('url'):
                         # httpx2 is the installed MCP 2.x SDK's own HTTP dependency.
                         import httpx2
-                        client = await stack.enter_async_context(httpx2.AsyncClient(headers=headers, timeout=self.timeout))
-                        streams = await stack.enter_async_context(streamable_http_client(self.spec['url'], http_client=client))
+
+                        client = await stack.enter_async_context(
+                            httpx2.AsyncClient(headers=headers, timeout=self.timeout)
+                        )
+                        streams = await stack.enter_async_context(
+                            streamable_http_client(self.spec['url'], http_client=client)
+                        )
                     else:
-                        values = {'python': self.python, 'project': self.scope.root, 'pack': self.scope.path('.mars/pack')}
+                        values = {
+                            'python': self.python,
+                            'project': self.scope.root,
+                            'pack': self.scope.path('.mars/pack'),
+                        }
                         command = fill(command_tokens(self.spec['command'], placeholders=set(values)), values)
-                        params = StdioServerParameters(command=command[0],
+                        params = StdioServerParameters(
+                            command=command[0],
                             args=[*command[1:], *fill(self.spec.get('args', []), values)],
-                            env=env, cwd=self.scope.root)
+                            env=env,
+                            cwd=self.scope.root,
+                        )
                         errors = stack.enter_context(open(os.devnull, 'w'))
                         streams = await stack.enter_async_context(stdio_client(params, errlog=errors))
                     read, write = streams
-                    self.session = await stack.enter_async_context(ClientSession(read, write, read_timeout_seconds=self.timeout))
+                    self.session = await stack.enter_async_context(
+                        ClientSession(read, write, read_timeout_seconds=self.timeout)
+                    )
                     await self.session.initialize()
                     cursor = None
                     while True:
                         from mcp import types
+
                         page = await self.session.list_tools(params=types.PaginatedRequestParams(cursor=cursor))
                         self.tools.extend(page.tools)
                         cursor = page.next_cursor
@@ -156,9 +203,11 @@ class Connection:
             self.authorize(f'mcp:{self.name}.{name}')
         if not self.session or not self.loop:
             raise RuntimeError(f'MCP 服务不可用：{self.name}')
+
         async def invoke() -> dict[str, Any]:
             result = await self.session.call_tool(name, args, read_timeout_seconds=self.timeout)
             return result.model_dump(mode='json', by_alias=True, exclude_none=True)
+
         future = asyncio.run_coroutine_threadsafe(invoke(), self.loop)
         try:
             result = future.result(timeout=self.timeout + 1)

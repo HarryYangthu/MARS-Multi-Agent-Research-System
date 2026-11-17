@@ -1,4 +1,5 @@
 """Best-effort kernel hooks. A projection failure never invalidates a raw evaluation."""
+
 from __future__ import annotations
 
 import logging
@@ -15,6 +16,7 @@ log = logging.getLogger(__name__)
 @contextmanager
 def write_lock(root):
     from mars import osutil
+
     path = scoped(root, 'runs/memory/memory.lock')
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a+') as stream:
@@ -27,7 +29,11 @@ def write_lock(root):
 
 def notify(store, event='open', candidate_id=None, epoch=None):
     try:
-        with write_lock(store.scope.root), open_source(store.scope.root) as source, connect(scoped(store.scope.root, 'runs/memory/memory.sqlite')) as db:
+        with (
+            write_lock(store.scope.root),
+            open_source(store.scope.root) as source,
+            connect(scoped(store.scope.root, 'runs/memory/memory.sqlite')) as db,
+        ):
             initialize(db)
             db.execute('BEGIN IMMEDIATE')
             result = project(db, source, candidate_id=candidate_id if event == 'candidate' else None)
@@ -45,6 +51,7 @@ def notify(store, event='open', candidate_id=None, epoch=None):
 def enrich(workspace, job, result):
     try:
         from .capture import enrich as capture
+
         return capture(workspace, job, result)
     except Exception as error:
         log.warning('记忆协议记录未完成：%s: %s', type(error).__name__, error)
@@ -54,6 +61,7 @@ def enrich(workspace, job, result):
 def prompt_material(root):
     try:
         from .service import prompt_material as read
+
         return read(root)
     except Exception as error:
         log.warning('记忆上下文不可用，保留原有上下文：%s: %s', type(error).__name__, error)
@@ -63,6 +71,7 @@ def prompt_material(root):
 def candidate_metadata(*args):
     try:
         from .capture import candidate_metadata as capture
+
         return capture(*args)
     except Exception as error:
         log.warning('实验元数据记录未完成，保留候选档案：%s: %s', type(error).__name__, error)

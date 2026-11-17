@@ -1,14 +1,17 @@
 """Block-report endpoints; kernel access only through the public facade."""
+
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from mars_app.presentation import report_view
 
 
-MEDIA_TYPES = {'md': 'text/markdown; charset=utf-8',
-               'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-               'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-               'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
+MEDIA_TYPES = {
+    'md': 'text/markdown; charset=utf-8',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
 
 
 class ReportBody(BaseModel):

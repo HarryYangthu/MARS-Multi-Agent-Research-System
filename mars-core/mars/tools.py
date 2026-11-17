@@ -1,4 +1,5 @@
 """One registry for built-in, project and task-scoped MCP tools; execution never uses a shell."""
+
 from __future__ import annotations
 
 from contextvars import ContextVar
@@ -23,12 +24,15 @@ from mars.materials import declaration
 ACTIVE: ContextVar['Registry | None'] = ContextVar('mars_tools', default=None)
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_-]{0,63}\Z')
 
+
 def schema(properties: dict[str, Any], required: tuple[str, ...] = ()) -> dict[str, Any]:
     return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
+
 
 def arguments(parameters: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
     """Validate the full declared JSON schema, then apply only top-level defaults."""
     from copy import deepcopy
+
     result = deepcopy(args)
     if isinstance(result, dict):
         for name, spec in parameters.get('properties', {}).items():
@@ -38,10 +42,15 @@ def arguments(parameters: dict[str, Any], args: dict[str, Any]) -> dict[str, Any
         validators.validator_for(parameters)(parameters).validate(result)
     except ValidationError as error:
         path = '.'.join(map(str, error.absolute_path))
-        allowed = sorted(error.schema.get('properties', {})) if isinstance(error.schema, dict) and error.validator == 'additionalProperties' else []
+        allowed = (
+            sorted(error.schema.get('properties', {}))
+            if isinstance(error.schema, dict) and error.validator == 'additionalProperties'
+            else []
+        )
         hint = f'。可用字段 {allowed}' if allowed else ''
         raise ValueError(f'工具参数无效（{path or "参数"}）：{error.message}{hint}') from None
     return result
+
 
 def project_tools(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
@@ -81,20 +90,34 @@ def project_tools(value: Any) -> list[dict[str, Any]]:
         names.add(name)
     return found
 
+
 def validate_estimate(result: Any) -> None:
     """Never accept an estimate whose number has lost its basis, assumptions or bounds."""
     if not isinstance(result, dict) or not isinstance(result.get('basis'), str) or not result['basis'].strip():
         raise ValueError('估算结果需要 basis')
     if not isinstance(result.get('assumptions'), list) or not all(isinstance(s, str) for s in result['assumptions']):
         raise ValueError('估算结果需要 assumptions 列表')
+
     def bounds(value: Any) -> bool:
-        pair = [value.get('lower'), value.get('upper')] if isinstance(value, dict) and set(value) == {'lower', 'upper'} else value
+        pair = (
+            [value.get('lower'), value.get('upper')]
+            if isinstance(value, dict) and set(value) == {'lower', 'upper'}
+            else value
+        )
         if isinstance(pair, list):
-            return (len(pair) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                    and -float('inf') < v < float('inf') for v in pair) and pair[0] <= pair[1])
+            return (
+                len(pair) == 2
+                and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and -float('inf') < v < float('inf')
+                    for v in pair
+                )
+                and pair[0] <= pair[1]
+            )
         return isinstance(value, dict) and bool(value) and all(bounds(v) for v in value.values())
+
     if not bounds(result.get('range')):
         raise ValueError('估算结果需要有效的 range 上下限')
+
 
 @dataclass
 class Tool:
@@ -108,13 +131,18 @@ class Tool:
     network: bool = False
 
     def describe(self) -> dict[str, Any]:
-        return {key: getattr(self, key) for key in ('name', 'description', 'parameters', 'consumes_compute', 'entrypoint', 'origin', 'network')}
+        return {
+            key: getattr(self, key)
+            for key in ('name', 'description', 'parameters', 'consumes_compute', 'entrypoint', 'origin', 'network')
+        }
+
 
 class Registry:
     def __init__(self, project_root: str | Path | None = None, *, contract=None, run_dir=None, params=None) -> None:
         self.scope = Scope(project_root)
         self.config = declaration(self.scope.root)
         from mars import jobs
+
         directory = jobs.current_directory()
         if params is None and directory:
             job = json.loads((directory / 'job.json').read_text(encoding='utf-8'))
@@ -138,20 +166,36 @@ class Registry:
                 if spec.get('network', True) or spec.get('consumes_compute', False):
                     raise ValueError('数据查看工具必须 network: false 且不消耗算力')
                 self.tools.pop('inspect_data')
-            self.add(Tool(spec['name'], spec['description'], spec['parameters'], spec.get('consumes_compute', False),
-                          lambda args, spec=spec: self._command(spec, args), 'project.command', 'project', spec.get('network', True)))
+            self.add(
+                Tool(
+                    spec['name'],
+                    spec['description'],
+                    spec['parameters'],
+                    spec.get('consumes_compute', False),
+                    lambda args, spec=spec: self._command(spec, args),
+                    'project.command',
+                    'project',
+                    spec.get('network', True),
+                )
+            )
 
     def require_external(self, operation: str) -> None:
         if research_settings(self.contract, declaration(self.scope.root))['external_research']:
             return
         from mars.activity import Action, current
         from mars import jobs
+
         message = '外部调研已关闭，拒绝对外请求'
         path = self.run_dir
         if path is None or not (path / 'contract.yaml').is_file():
             path = jobs.current_directory() or path or current(self.scope.root)
-        item = Action(path, {'zh': message, 'en': 'External research disabled, request denied'},
-                      tag='external_research.blocked', tool=operation, event='external_research_blocked')
+        item = Action(
+            path,
+            {'zh': message, 'en': 'External research disabled, request denied'},
+            tag='external_research.blocked',
+            tool=operation,
+            event='external_research_blocked',
+        )
         item.finish(error=message, status='skipped')
         raise PermissionError(message)
 
@@ -165,8 +209,16 @@ class Registry:
 
     def run(self, name: str, args: dict[str, Any]) -> Any:
         tool = self.tools.get(name)
-        if (name == 'search_papers' or name == 'read_pdf' and isinstance(args, dict) and 'source' in args or tool and tool.network
-                or name.split('.')[0] in self.config.get('mcp_servers', {}) and tool is None):
+        if (
+            name == 'search_papers'
+            or name == 'read_pdf'
+            and isinstance(args, dict)
+            and 'source' in args
+            or tool
+            and tool.network
+            or name.split('.')[0] in self.config.get('mcp_servers', {})
+            and tool is None
+        ):
             self.require_external(name)
         if name not in self.tools:
             raise ValueError(f'工具未登记：{name}')
@@ -176,22 +228,50 @@ class Registry:
         args = arguments(tool.parameters, args)
         if name in ('batch', 'hpo', 'evaluate'):
             from mars.task_schema import evaluation, parse
-            args = evaluation(args, self.scope.root, resolve=True) if name == 'evaluate' else parse(name, args, self.scope.root, resolve=True)
+
+            args = (
+                evaluation(args, self.scope.root, resolve=True)
+                if name == 'evaluate'
+                else parse(name, args, self.scope.root, resolve=True)
+            )
         from mars.activity import action, current
         from mars.presentation import VOCABULARY
+
         source = args.get('source') if isinstance(args.get('source'), dict) else {}
         subject = source.get('title') or (Path(args['path']).name if args.get('path') else None)
         spec = args.get('spec') if isinstance(args.get('spec'), dict) else {}
-        objects = next((value for value in [args.get(key) for key in ('datasets', 'paper_queries', 'web_queries', 'experiments')] + [spec.get('columns')] if isinstance(value, list) and value), [])
-        subject = subject or spec.get('title') or args.get('query') or args.get('name') or args.get('dataset') or ', '.join(map(str, objects)) or '项目'
-        with action(current(self.scope.root), VOCABULARY['tools'].get(name, {'zh': tool.description, 'en': tool.description}),
-                    inputs=args, subject=str(subject), tag='step1.fetch' if name == 'read_pdf' else 'tool.' + name) as activity:
+        objects = next(
+            (
+                value
+                for value in [args.get(key) for key in ('datasets', 'paper_queries', 'web_queries', 'experiments')]
+                + [spec.get('columns')]
+                if isinstance(value, list) and value
+            ),
+            [],
+        )
+        subject = (
+            subject
+            or spec.get('title')
+            or args.get('query')
+            or args.get('name')
+            or args.get('dataset')
+            or ', '.join(map(str, objects))
+            or '项目'
+        )
+        with action(
+            current(self.scope.root),
+            VOCABULARY['tools'].get(name, {'zh': tool.description, 'en': tool.description}),
+            inputs=args,
+            subject=str(subject),
+            tag='step1.fetch' if name == 'read_pdf' else 'tool.' + name,
+        ) as activity:
             result = tool.execute(args)
             activity.finish(result)
             return result
 
     def __enter__(self) -> 'Registry':
         from mars.mcp_tools import Connection, event, server_specs
+
         try:
             for name, spec in server_specs(self.config.get('mcp_servers', {})).items():
                 if not spec.get('enabled', True):
@@ -202,14 +282,25 @@ class Registry:
                         self.require_external('mcp:' + name)
                 except PermissionError:
                     continue
-                connection = Connection(self.scope, name, spec, python=self.config.get('python'), authorize=self.require_external)
+                connection = Connection(
+                    self.scope, name, spec, python=self.config.get('python'), authorize=self.require_external
+                )
                 self.connections.append(connection)
                 connection.start()
                 for item in connection.tools:
                     try:
-                        self.add(Tool(f'{name}.{item.name}', item.description or item.name, item.input_schema,
-                            not bool(item.annotations and item.annotations.read_only_hint),
-                            lambda args, c=connection, n=item.name: c.call(n, args), f'mcp:{name}.{item.name}', 'mcp', network))
+                        self.add(
+                            Tool(
+                                f'{name}.{item.name}',
+                                item.description or item.name,
+                                item.input_schema,
+                                not bool(item.annotations and item.annotations.read_only_hint),
+                                lambda args, c=connection, n=item.name: c.call(n, args),
+                                f'mcp:{name}.{item.name}',
+                                'mcp',
+                                network,
+                            )
+                        )
                     except ValueError as error:
                         event(self.scope, name, error, connection.secrets)
             self.token = ACTIVE.set(self)
@@ -230,21 +321,40 @@ class Registry:
         if spec.get('network', True):
             self.require_external(spec['name'])
         from mars import jobs
+
         invocation = jobs.current_directory().name if jobs.current_directory() else uuid.uuid4().hex
         output = self.scope.path(fill([spec['output_dir']], {'name': spec['name'], 'invocation': invocation})[0])
         output.mkdir(parents=True, exist_ok=True)
         jobs.atomic_json(output / 'args.json', args)
         python = Path(str(self.config.get('python') or sys.executable)).expanduser()
         python = python if python.is_absolute() else self.scope.root / python
-        values = {'python': str(python), 'project': str(self.scope.root), 'pack': str(self.scope.path('.mars/pack')),
-                  'workdir': str(self.scope.root), 'output': str(output), 'args': str(output / 'args.json'),
-                  **{key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) for key, value in args.items()}}
+        values = {
+            'python': str(python),
+            'project': str(self.scope.root),
+            'pack': str(self.scope.path('.mars/pack')),
+            'workdir': str(self.scope.root),
+            'output': str(output),
+            'args': str(output / 'args.json'),
+            **{
+                key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+                for key, value in args.items()
+            },
+        }
         command = fill(spec['command'], values)
         log = output / 'log.txt'
         # stdout is both the local audit log and the command's final JSON result; no shell quoting is involved.
         with log.open('w', encoding='utf-8') as stream:
-            process = subprocess.Popen(command, cwd=self.scope.root, env={**os.environ,
-                'PATH': str(python.parent) + os.pathsep + os.environ.get('PATH', ''), 'PYTHONIOENCODING': 'utf-8'}, stdout=stream, stderr=subprocess.STDOUT)
+            process = subprocess.Popen(
+                command,
+                cwd=self.scope.root,
+                env={
+                    **os.environ,
+                    'PATH': str(python.parent) + os.pathsep + os.environ.get('PATH', ''),
+                    'PYTHONIOENCODING': 'utf-8',
+                },
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
             try:
                 process.wait(timeout=float(spec.get('timeout_seconds', 3600)))
             except BaseException:
@@ -255,8 +365,11 @@ class Registry:
             raise RuntimeError(f'工具 {spec["name"]} 退出码 {process.returncode}：{log}')
         saved = output / 'result.json'
         self.scope.path(saved.relative_to(self.scope.root).as_posix())
-        raw = saved.read_text(encoding='utf-8') if saved.is_file() else next(
-            (line for line in reversed(log.read_text(encoding='utf-8').splitlines()) if line.strip()), '')
+        raw = (
+            saved.read_text(encoding='utf-8')
+            if saved.is_file()
+            else next((line for line in reversed(log.read_text(encoding='utf-8').splitlines()) if line.strip()), '')
+        )
         try:
             result = json.loads(raw)
         except ValueError:
@@ -268,45 +381,135 @@ class Registry:
 
     def _builtins(self) -> None:
         from mars.task_schema import BATCH, EVALUATION, HPO
+
         string, obj = {'type': 'string'}, {'type': 'object'}
         strings = {'type': 'array', 'items': string}
         integer = lambda default, minimum=0: {'type': 'integer', 'minimum': minimum, 'default': default}
+
         def add(name: str, description: str, params: dict[str, Any], compute: bool, entry: str, fn: Any = None) -> None:
             self.add(Tool(name, description, params, compute, fn or (lambda args: self._lazy(entry, args)), entry))
-        add('search_papers', '检索论文与网页来源。', schema({'paper_queries': {**strings, 'default': []},
-            'web_queries': {**strings, 'default': []}, 'cache_dir': string}), False, 'mars.research.Library.search', self._papers)
-        add('read_pdf', '读取项目 PDF 或已检索来源的正文。', {**schema({'path': string, 'source': obj,
-            'max_chars': {'type': 'integer', 'minimum': 1}, 'cache_dir': string}), 'oneOf': [{'required': ['path']}, {'required': ['source']}]},
-            False, 'mars.research.Library.fetch', self._read)
+
+        add(
+            'search_papers',
+            '检索论文与网页来源。',
+            schema(
+                {
+                    'paper_queries': {**strings, 'default': []},
+                    'web_queries': {**strings, 'default': []},
+                    'cache_dir': string,
+                }
+            ),
+            False,
+            'mars.research.Library.search',
+            self._papers,
+        )
+        add(
+            'read_pdf',
+            '读取项目 PDF 或已检索来源的正文。',
+            {
+                **schema(
+                    {'path': string, 'source': obj, 'max_chars': {'type': 'integer', 'minimum': 1}, 'cache_dir': string}
+                ),
+                'oneOf': [{'required': ['path']}, {'required': ['source']}],
+            },
+            False,
+            'mars.research.Library.fetch',
+            self._read,
+        )
         from mars.dataset_view import inspect_data
-        add('inspect_data', '只读查看指定数据集的文件信息与结构；不联网，不载入大数组。项目同名工具优先。',
-            schema({'datasets': {**strings, 'minItems': 1}}, ('datasets',)), False,
-            'mars.dataset_view.inspect_data', lambda args: inspect_data(self.scope.root, args['datasets']))
+
+        add(
+            'inspect_data',
+            '只读查看指定数据集的文件信息与结构；不联网，不载入大数组。项目同名工具优先。',
+            schema({'datasets': {**strings, 'minItems': 1}}, ('datasets',)),
+            False,
+            'mars.dataset_view.inspect_data',
+            lambda args: inspect_data(self.scope.root, args['datasets']),
+        )
         add('evaluate', '按项目声明评测基线或已提交的候选。', EVALUATION, True, 'mars.api.evaluate', self._evaluate)
         add('batch', '运行配置、数据集和种子组成的批量评测。', BATCH, True, 'mars.worker.batch')
         add('hpo', '按项目搜索空间运行超参数寻优。', HPO, True, 'mars.job_hpo.run')
-        filters = schema({key: string for key in ('id', 'source', 'task_id', 'candidate_id', 'dataset', 'status', 'conditions')})
-        add('experiments', '按实验档案字段查询本项目的实测和外部记录。', schema({'filters': {**filters, 'default': {}},
-            'limit': {**integer(500, 1), 'maximum': 10000}, 'offset': integer(0)}), False, 'mars.store.Store.rows', self._experiments)
-        add('search_knowledge', '检索项目资料与已有研究经验。', schema({'query': string, 'k': integer(6, 1)}, ('query',)),
-            False, 'mars.knowledge.KnowledgeBase.search', self._knowledge)
-        add('plot', '按图表描述渲染项目图像。', schema({'spec': obj, 'out_path': string}, ('spec',)),
-            False, 'mars.figures.render', self._plot)
-        correlation = schema({'columns': {**strings, 'minItems': 2},
-            'sources': {'type': 'array', 'items': obj, 'minItems': 2}, 'filters': obj})
+        filters = schema(
+            {key: string for key in ('id', 'source', 'task_id', 'candidate_id', 'dataset', 'status', 'conditions')}
+        )
+        add(
+            'experiments',
+            '按实验档案字段查询本项目的实测和外部记录。',
+            schema(
+                {
+                    'filters': {**filters, 'default': {}},
+                    'limit': {**integer(500, 1), 'maximum': 10000},
+                    'offset': integer(0),
+                }
+            ),
+            False,
+            'mars.store.Store.rows',
+            self._experiments,
+        )
+        add(
+            'search_knowledge',
+            '检索项目资料与已有研究经验。',
+            schema({'query': string, 'k': integer(6, 1)}, ('query',)),
+            False,
+            'mars.knowledge.KnowledgeBase.search',
+            self._knowledge,
+        )
+        add(
+            'plot',
+            '按图表描述渲染项目图像。',
+            schema({'spec': obj, 'out_path': string}, ('spec',)),
+            False,
+            'mars.figures.render',
+            self._plot,
+        )
+        correlation = schema(
+            {
+                'columns': {**strings, 'minItems': 2},
+                'sources': {'type': 'array', 'items': obj, 'minItems': 2},
+                'filters': obj,
+            }
+        )
         correlation['anyOf'] = [{'required': ['columns']}, {'required': ['sources']}]
-        add('correlate', '分析两列或原始序列的相关性。跨数据集可用 sources=[{table:列名,filter:{dataset:名称},join:true},...] 按配置与种子配对。',
-            schema({'spec': correlation}, ('spec',)), False, 'mars.figures.correlate', self._correlate)
-        add('analysis_script', '在只读 runs 数据的沙箱执行 Python 分析，保存脚本、图片、数据及可选派生列。',
-            schema({'script': {**string, 'minLength': 1}, 'experiments': {**strings, 'minItems': 1, 'uniqueItems': True}},
-                   ('script', 'experiments')), False, 'mars.tools.Registry._analysis', self._analysis)
-        add('report', '生成 Markdown(md)、Word(docx)、PowerPoint(pptx)、Excel(xlsx)报告，格式由 out_path 后缀决定。', schema({'spec': {**obj, 'description':
-            '{title,blocks:[{type:text,text}|{type:figure,figure:已保存图表id}|{type:table,query:{filters:{}},columns:[]}|{type:number,experiment:id,metric:指标名}],template?:templates/文件名}。'},
-            'out_path': {**string, 'pattern': r'\.(md|docx|pptx|xlsx)$'}}, ('spec', 'out_path')),
-            False, 'mars.report.generate', self._report)
+        add(
+            'correlate',
+            '分析两列或原始序列的相关性。跨数据集可用 sources=[{table:列名,filter:{dataset:名称},join:true},...] 按配置与种子配对。',
+            schema({'spec': correlation}, ('spec',)),
+            False,
+            'mars.figures.correlate',
+            self._correlate,
+        )
+        add(
+            'analysis_script',
+            '在只读 runs 数据的沙箱执行 Python 分析，保存脚本、图片、数据及可选派生列。',
+            schema(
+                {'script': {**string, 'minLength': 1}, 'experiments': {**strings, 'minItems': 1, 'uniqueItems': True}},
+                ('script', 'experiments'),
+            ),
+            False,
+            'mars.tools.Registry._analysis',
+            self._analysis,
+        )
+        add(
+            'report',
+            '生成 Markdown(md)、Word(docx)、PowerPoint(pptx)、Excel(xlsx)报告，格式由 out_path 后缀决定。',
+            schema(
+                {
+                    'spec': {
+                        **obj,
+                        'description': '{title,blocks:[{type:text,text}|{type:figure,figure:已保存图表id}|{type:table,query:{filters:{}},columns:[]}|{type:number,experiment:id,metric:指标名}],template?:templates/文件名}。',
+                    },
+                    'out_path': {**string, 'pattern': r'\.(md|docx|pptx|xlsx)$'},
+                },
+                ('spec', 'out_path'),
+            ),
+            False,
+            'mars.report.generate',
+            self._report,
+        )
 
     def _report(self, args: dict) -> dict:
         from mars import report
+
         path = self.scope.path(args['out_path'])
         saved = report.save(args['spec'], self.scope.root)
         path = report.generate(args['spec'], self.scope.root, path)
@@ -314,6 +517,7 @@ class Registry:
 
     def _plot(self, args: dict) -> dict:
         from mars import figures
+
         if 'out_path' in args:
             self.scope.path(args['out_path'])
         saved = figures.save(args['spec'], self.scope.root)
@@ -323,6 +527,7 @@ class Registry:
 
     def _correlate(self, args: dict) -> dict:
         from mars import figures
+
         result = figures.correlate(**args['spec'], project_root=self.scope.root)
         result['saved_figures'] = [self._plot({'spec': spec}) for spec in result['figures']]
         return result
@@ -334,6 +539,7 @@ class Registry:
         from mars import jobs
         from mars.codingagent import sandbox_prefix
         from mars.store import Store
+
         root, store = self.scope.root, Store(self.scope.root)
         rows = [store.rows(id=eid) for eid in args['experiments']]
         if any(not row for row in rows):
@@ -358,15 +564,29 @@ runpy.run_path("analysis.py", init_globals={{
 }})
 '''
         env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'WINDIR') if key in os.environ}
-        env.update(HOME=str(output), USERPROFILE=str(output), TMPDIR=str(output), TEMP=str(output), TMP=str(output),
-                   MPLCONFIGDIR=str(output / 'matplotlib'), MPLBACKEND='Agg', PYTHONIOENCODING='utf-8')
+        env.update(
+            HOME=str(output),
+            USERPROFILE=str(output),
+            TMPDIR=str(output),
+            TEMP=str(output),
+            TMP=str(output),
+            MPLCONFIGDIR=str(output / 'matplotlib'),
+            MPLBACKEND='Agg',
+            PYTHONIOENCODING='utf-8',
+        )
         with (output / 'log.txt').open('w', encoding='utf-8') as log:
-            process = subprocess.Popen([*prefix, sys.executable, '-I', '-B', '-c', bootstrap], cwd=output, env=env,
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+            process = subprocess.Popen(
+                [*prefix, sys.executable, '-I', '-B', '-c', bootstrap],
+                cwd=output,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=os.name != 'nt',
+            )
             deadline = time.monotonic() + 120
             try:
                 while process.poll() is None:
-                    if jobs.cancelled.wait(.1) or time.monotonic() >= deadline:
+                    if jobs.cancelled.wait(0.1) or time.monotonic() >= deadline:
                         raise RuntimeError('分析已停止或超过 120 秒')
             finally:
                 jobs._terminate(process.pid, force=True)
@@ -375,23 +595,45 @@ runpy.run_path("analysis.py", init_globals={{
             failure = (output / 'log.txt').read_text(encoding='utf-8')[:500]
             if 'sandbox_apply' in failure or 'Operation not permitted' in failure:
                 raise RuntimeError(f'分析脚本的系统沙箱不可用，请在允许启动沙箱的环境重试。日志：{output / "log.txt"}')
-            raise RuntimeError(f'分析脚本执行失败（退出码 {process.returncode}）：{failure.splitlines()[-1:] or "无错误输出"}。日志：{output / "log.txt"}')
+            raise RuntimeError(
+                f'分析脚本执行失败（退出码 {process.returncode}）：{failure.splitlines()[-1:] or "无错误输出"}。日志：{output / "log.txt"}'
+            )
         files = [p for p in output.rglob('*') if p.is_file()]
         if any(p.is_symlink() or not p.resolve().is_relative_to(output) for p in output.rglob('*')):
             raise ValueError('分析产物不能包含链接或越界路径')
         script.write_text(args['script'], encoding='utf-8')
         jobs.atomic_json(output / 'experiments.json', rows)
-        derived = json.loads((output / 'result.json').read_text(encoding='utf-8')) if (output / 'result.json').is_file() else {}
-        provenance = {'script': str(script.relative_to(root)), 'sha256': hashlib.sha256(script.read_bytes()).hexdigest(),
-                      'experiments': {row['id']: row['conditions'] for row in rows}}
+        derived = (
+            json.loads((output / 'result.json').read_text(encoding='utf-8'))
+            if (output / 'result.json').is_file()
+            else {}
+        )
+        provenance = {
+            'script': str(script.relative_to(root)),
+            'sha256': hashlib.sha256(script.read_bytes()).hexdigest(),
+            'experiments': {row['id']: row['conditions'] for row in rows},
+        }
         if derived:
             values, name = derived.get('values'), derived.get('column')
-            if (not isinstance(name, str) or not name.strip() or not isinstance(values, dict) or not values
-                    or set(values) - set(args['experiments']) or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values.values())):
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or not isinstance(values, dict)
+                or not values
+                or set(values) - set(args['experiments'])
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                    for v in values.values()
+                )
+            ):
                 raise ValueError('派生列需要 column 和已选实验的有限数值 values')
             store.save_derived(name, values, provenance)
-        result = {'artifact_dir': str(output.relative_to(root)), 'files': [str(p.relative_to(root)) for p in files],
-                  'derived': derived, 'provenance': provenance}
+        result = {
+            'artifact_dir': str(output.relative_to(root)),
+            'files': [str(p.relative_to(root)) for p in files],
+            'derived': derived,
+            'provenance': provenance,
+        }
         jobs.atomic_json(output / 'receipt.json', result)
         return result
 
@@ -405,48 +647,63 @@ runpy.run_path("analysis.py", init_globals={{
 
     def _papers(self, args: dict[str, Any]) -> dict[str, Any]:
         from mars.research import Library
-        library = Library(self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')), authorize=self.require_external)
+
+        library = Library(
+            self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')), authorize=self.require_external
+        )
         return {'sources': library.search(args['paper_queries'], args['web_queries']), 'log': library.log}
 
     def _read(self, args: dict[str, Any]) -> dict[str, Any]:
         if 'path' in args:
             import pymupdf
+
             with pymupdf.open(self.scope.path(args['path'])) as doc:
                 text = '\n'.join(page.get_text() for page in doc)
             result = {'text': text, 'source': args['path'], 'full_text': True}
         else:
             from mars.research import Library
-            library = Library(self.scope.path(args.get('cache_dir', 'workspace/cache/literature')), authorize=self.require_external)
+
+            library = Library(
+                self.scope.path(args.get('cache_dir', 'workspace/cache/literature')), authorize=self.require_external
+            )
             source = dict(args['source'])
             result = {'text': library.fetch(source), 'source': source, 'log': library.log}
         if 'max_chars' in args:
-            result['text'] = result['text'][:args['max_chars']]
+            result['text'] = result['text'][: args['max_chars']]
         return result
 
     def _evaluate(self, args: dict[str, Any]) -> dict[str, Any]:
         from mars import api, jobs
+
         labels = {'source': 'verify', 'task_id': jobs.current_directory().name} if jobs.current_directory() else {}
         return api.evaluate(**args, **labels, project_root=self.scope.root)
 
     def _experiments(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         from mars.store import Store
+
         return Store(self.scope.root).rows(limit=args['limit'], offset=args['offset'], **args['filters'])
 
     def _knowledge(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         from mars.api import _kernel
         from mars.knowledge import KnowledgeBase
         from mars.store import Store
+
         kernel = _kernel(self.scope.root)
         kernel.ensure_base()
         return KnowledgeBase(kernel.knowledge_files(), Store(self.scope.root).history()).search(**args)
 
+
 def catalog(*, project_root: str | Path | None = None, research_run: str | None = None) -> list[dict[str, Any]]:
     current = ACTIVE.get()
-    if (current and (project_root is None or current.scope.root == Scope(project_root).root)
-            and (research_run is None or current.run_dir == current.scope.run(research_run))):
+    if (
+        current
+        and (project_root is None or current.scope.root == Scope(project_root).root)
+        and (research_run is None or current.run_dir == current.scope.run(research_run))
+    ):
         return current.catalog()
     with Registry(project_root, params={'research_run': research_run} if research_run else None) as registry:
         return registry.catalog()
+
 
 def run(name: str, args: dict[str, Any], *, project_root: str | Path | None = None) -> Any:
     current = ACTIVE.get()

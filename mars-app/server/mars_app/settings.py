@@ -1,4 +1,5 @@
 """Where mars-core lives and where this app keeps its own files."""
+
 from __future__ import annotations
 
 import os

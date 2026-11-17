@@ -1,4 +1,5 @@
 """Structured outputs exchanged between stages; every model answer is validated against one of these."""
+
 from __future__ import annotations
 
 import copy
@@ -9,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, create_model
 
+
 class ContentModel(BaseModel):
     model_config = ConfigDict(coerce_numbers_to_str=True)
 
@@ -16,6 +18,7 @@ class ContentModel(BaseModel):
     @classmethod
     def readable_fields(cls, value):
         from mars.llm import normalize_fields
+
         value = normalize_fields(cls, value)
         if not isinstance(value, dict):
             return value
@@ -27,12 +30,21 @@ class ContentModel(BaseModel):
                     value[name] = ''
                 elif not isinstance(value[name], str):
                     value[name] = json.dumps(value[name], ensure_ascii=False)
-        for name in ('strengths', 'bottlenecks', 'knowledge_gaps', 'evidence_for', 'evidence_against', 'alternative_explanations'):
+        for name in (
+            'strengths',
+            'bottlenecks',
+            'knowledge_gaps',
+            'evidence_for',
+            'evidence_against',
+            'alternative_explanations',
+        ):
             if name in cls.model_fields and isinstance(value.get(name), str):
                 value[name] = [value[name]]
         return value
 
+
 Module = str  # the part of the system a change touches, in the project's own terms (e.g. model, loss, training)
+
 
 class ResearchQuestion(ContentModel):
     id: str
@@ -41,9 +53,11 @@ class ResearchQuestion(ContentModel):
     paper_queries: list[str] = Field(min_length=1, max_length=3, description="English academic search queries")
     web_queries: list[str] = Field(default_factory=list, max_length=2, description="blog/tutorial search queries")
 
+
 class Claim(ContentModel):
     claim: str
     kb_ids: list[str] = Field(description="knowledge chunk ids (K....) supporting the claim")
+
 
 class Direction(ContentModel):
     id: str
@@ -52,8 +66,11 @@ class Direction(ContentModel):
     why_promising: str
     risks: str
 
+
 class ProblemAnalysis(ContentModel):
-    baseline_understanding: str = Field(default='', description="how the baseline works and where its cost and limitations lie")
+    baseline_understanding: str = Field(
+        default='', description="how the baseline works and where its cost and limitations lie"
+    )
     bottlenecks: list[str] = Field(default_factory=list)
     history_lessons: list[Claim] = Field(default_factory=list)
     knowledge_gaps: list[str] = Field(default_factory=list)
@@ -61,16 +78,26 @@ class ProblemAnalysis(ContentModel):
     research_questions: list[ResearchQuestion] = Field(default_factory=list)
 
 
-LocalProblemAnalysis = create_model('LocalProblemAnalysis', __base__=ContentModel,
-    **{key: (field.annotation, field) for key, field in ProblemAnalysis.model_fields.items() if key != 'research_questions'})
+LocalProblemAnalysis = create_model(
+    'LocalProblemAnalysis',
+    __base__=ContentModel,
+    **{
+        key: (field.annotation, field)
+        for key, field in ProblemAnalysis.model_fields.items()
+        if key != 'research_questions'
+    },
+)
+
 
 class Selection(ContentModel):
     source_id: str
     question_id: str
     reason: str
 
+
 class Screening(BaseModel):
     selected: list[Selection] = Field(max_length=14)
+
 
 class EvidenceCard(ContentModel):
     source_id: str
@@ -80,18 +107,24 @@ class EvidenceCard(ContentModel):
     limitations: str
     quote: str = Field(description="a verbatim sentence copied from the source text supporting the mechanism")
 
+
 class ModuleChange(ContentModel):
     module: Module
     change: str
+
 
 class EvidenceUse(ContentModel):
     id: str = Field(description="evidence card id (E..) or knowledge chunk id (K....)")
     how_used: str
 
+
 class Diagnostic(ContentModel):
     name: str = Field(description="a declared project diagnostic or a registered tool")
-    args: dict[str, Any] = Field(default_factory=dict, description="arguments for that diagnostic, as the project describes them")
+    args: dict[str, Any] = Field(
+        default_factory=dict, description="arguments for that diagnostic, as the project describes them"
+    )
     question: str = Field(description="what the result decides")
+
 
 class Proposal(ContentModel):
     id: str
@@ -100,19 +133,39 @@ class Proposal(ContentModel):
     one_sentence: str = ''
     mechanism_hypothesis: str = ''
     changes: list[ModuleChange] = Field(default_factory=list)
-    removed_or_shrunk: str = Field(default='', description="which baseline parts change: for a parameter goal what is removed or shrunk "
-                                   "and where parameters are saved; for a performance goal which baseline limitation is removed")
-    added_capability: str = Field(default='', description="what the new part expresses: compensating what was removed, or what the baseline lacks")
-    resource_estimate: str = Field(default='', description="estimated cost against the contract's check gates (e.g. size, latency), with the arithmetic")
-    constraints_argument: str = Field(default='', description="why every gate and hard constraint of the contract is met")
+    removed_or_shrunk: str = Field(
+        default='',
+        description="which baseline parts change: for a parameter goal what is removed or shrunk "
+        "and where parameters are saved; for a performance goal which baseline limitation is removed",
+    )
+    added_capability: str = Field(
+        default='', description="what the new part expresses: compensating what was removed, or what the baseline lacks"
+    )
+    resource_estimate: str = Field(
+        default='',
+        description="estimated cost against the contract's check gates (e.g. size, latency), with the arithmetic",
+    )
+    constraints_argument: str = Field(
+        default='', description="why every gate and hard constraint of the contract is met"
+    )
     evidence: list[EvidenceUse] = Field(default_factory=list)
-    history_relation: str = Field(default='', description="how it differs from historical attempts and rejected ideas in the project knowledge")
+    history_relation: str = Field(
+        default='', description="how it differs from historical attempts and rejected ideas in the project knowledge"
+    )
     expected_effect: str = ''
     falsification: str = Field(default='', description="which measured outcome would refute the mechanism hypothesis")
-    implementation_spec: str = Field(min_length=1, description="concrete spec for the editable files: structure, shapes, initialization")
-    training_overrides: dict[str, Any] = Field(default_factory=dict, description="values for the project's editable_config_keys")
-    diagnostics: list[Diagnostic] = Field(default_factory=list, max_length=2,
-                                          description="project diagnostics the system runs before prequick; results land in record evidence")
+    implementation_spec: str = Field(
+        min_length=1, description="concrete spec for the editable files: structure, shapes, initialization"
+    )
+    training_overrides: dict[str, Any] = Field(
+        default_factory=dict, description="values for the project's editable_config_keys"
+    )
+    diagnostics: list[Diagnostic] = Field(
+        default_factory=list,
+        max_length=2,
+        description="project diagnostics the system runs before prequick; results land in record evidence",
+    )
+
 
 class Issue(ContentModel):
     severity: Literal["fatal", "major", "minor"]
@@ -131,27 +184,56 @@ class Issue(ContentModel):
                 value['severity'] = 'major'
         return value
 
+
 class Critique(ContentModel):
     proposal_id: str
     strengths: list[str] = Field(default_factory=list)
     issues: list[Issue] = Field(default_factory=list)
     verdict: str = 'revise'
 
+
 class Rebuttal(ContentModel):
     issue: str
     response: str
 
+
 class ProposalEdit(ContentModel):
     model_config = ConfigDict(extra='ignore')
-    field: Literal['implementation_spec', 'mechanism_hypothesis', 'changes', 'removed_or_shrunk', 'added_capability',
-                   'resource_estimate', 'constraints_argument', 'evidence', 'history_relation', 'expected_effect',
-                   'falsification', 'training_overrides', 'diagnostics', 'one_sentence', 'title']
+    field: Literal[
+        'implementation_spec',
+        'mechanism_hypothesis',
+        'changes',
+        'removed_or_shrunk',
+        'added_capability',
+        'resource_estimate',
+        'constraints_argument',
+        'evidence',
+        'history_relation',
+        'expected_effect',
+        'falsification',
+        'training_overrides',
+        'diagnostics',
+        'one_sentence',
+        'title',
+    ]
     old: Any = Field(description='Exact unique substring for text; the existing JSON value for arrays/objects')
     new: Any = Field(description='Replacement substring or JSON value; only the actual change')
 
+
 def _normalized(text):
     chars, positions = [], []
-    punctuation = {'，': ',', '。': '.', '：': ':', '；': ';', '“': '"', '”': '"', '‘': "'", '’': "'", '–': '-', '—': '-'}
+    punctuation = {
+        '，': ',',
+        '。': '.',
+        '：': ':',
+        '；': ';',
+        '“': '"',
+        '”': '"',
+        '‘': "'",
+        '’': "'",
+        '–': '-',
+        '—': '-',
+    }
     for i, ch in enumerate(text):
         for c in unicodedata.normalize('NFKC', punctuation.get(ch, ch)):
             if not c.isspace():
@@ -159,28 +241,45 @@ def _normalized(text):
                 positions.append(i)
     return ''.join(chars), positions
 
+
 def _matches(value, old):
     normalized, positions = _normalized(value)
     needle, _ = _normalized(old)
-    return [(positions[m.start()], positions[m.start() + len(needle) - 1] + 1)
-            for m in re.finditer('(?=' + re.escape(needle) + ')', normalized)] if needle else []
+    return (
+        [
+            (positions[m.start()], positions[m.start() + len(needle) - 1] + 1)
+            for m in re.finditer('(?=' + re.escape(needle) + ')', normalized)
+        ]
+        if needle
+        else []
+    )
+
 
 def _candidates(value, old):
     from difflib import SequenceMatcher
+
     matches = _matches(value, old)
     if not matches:
-        matches = [(max(0, m.b - 40), min(len(value), m.b + m.size + 40))
-                   for m in sorted(SequenceMatcher(None, old, value, autojunk=False).get_matching_blocks(),
-                                   key=lambda m: -m.size)[:3] if m.size]
+        matches = [
+            (max(0, m.b - 40), min(len(value), m.b + m.size + 40))
+            for m in sorted(
+                SequenceMatcher(None, old, value, autojunk=False).get_matching_blocks(), key=lambda m: -m.size
+            )[:3]
+            if m.size
+        ]
     return [{'start': start, 'end': end, 'text': value[start:end]} for start, end in matches[:6]]
+
 
 class Revision(ContentModel):
     model_config = ConfigDict(extra='ignore')
     rebuttals: list[Rebuttal] = Field(default_factory=list)
-    edits: list[ProposalEdit] = Field(description='Surgical replacements; unchanged fields and identifiers are never output')
+    edits: list[ProposalEdit] = Field(
+        description='Surgical replacements; unchanged fields and identifiers are never output'
+    )
 
     def apply(self, proposal: dict) -> Proposal:
         from mars.llm import extract_json
+
         result = copy.deepcopy(proposal)
         for edit in self.edits:
             value = result.get(edit.field)
@@ -195,7 +294,9 @@ class Revision(ContentModel):
                     old = extract_json(edit.old) if isinstance(edit.old, str) else edit.old
                     new = extract_json(edit.new) if isinstance(edit.new, str) else edit.new
                 except ValueError as error:
-                    raise ValueError(f'{edit.field}: old/new 需要数组或对象；当前原文={json.dumps(value, ensure_ascii=False)}；{error}') from error
+                    raise ValueError(
+                        f'{edit.field}: old/new 需要数组或对象；当前原文={json.dumps(value, ensure_ascii=False)}；{error}'
+                    ) from error
                 if value != old:
                     raise ValueError(f'{edit.field}: old 与当前字段不匹配')
                 result[edit.field] = new
@@ -208,15 +309,32 @@ class Revision(ContentModel):
             def repair_context(cls, value):
                 edits = value.get('edits', []) if isinstance(value, dict) else []
                 fields = {e.get('field') for e in edits if isinstance(e, dict)} & proposal.keys()
-                current = {name: {'current': proposal[name], 'candidate_positions': _candidates(proposal[name], str(next(
-                    (e.get('old', '') for e in edits if isinstance(e, dict) and e.get('field') == name), ''))) if isinstance(proposal[name], str) else []}
-                    for name in fields or proposal.keys()}
-                return '出错字段的当前原文和候选位置（空列表表示未匹配；请从 current 复制片段）：\n' + json.dumps(current, ensure_ascii=False)
+                current = {
+                    name: {
+                        'current': proposal[name],
+                        'candidate_positions': _candidates(
+                            proposal[name],
+                            str(
+                                next(
+                                    (e.get('old', '') for e in edits if isinstance(e, dict) and e.get('field') == name),
+                                    '',
+                                )
+                            ),
+                        )
+                        if isinstance(proposal[name], str)
+                        else [],
+                    }
+                    for name in fields or proposal.keys()
+                }
+                return '出错字段的当前原文和候选位置（空列表表示未匹配；请从 current 复制片段）：\n' + json.dumps(
+                    current, ensure_ascii=False
+                )
 
             @model_validator(mode='after')
             def check_edits(self):
                 self.apply(proposal)
                 return self
+
         return CheckedRevision
 
     @classmethod
@@ -231,12 +349,15 @@ class Revision(ContentModel):
                 if set(self.fields) - set(allowed):
                     raise ValueError('只能替换可编辑字段，不可改变标识')
                 from mars.llm import extract_json
+
                 for name, value in self.fields.items():
                     if isinstance(proposal.get(name), (list, dict)) and isinstance(value, str):
                         self.fields[name] = extract_json(value)
                 Proposal.model_validate({**proposal, **self.fields})
                 return self
+
         return FieldReplacement
+
 
 class Score(ContentModel):
     proposal_id: str
@@ -247,8 +368,10 @@ class Score(ContentModel):
     history_distinct: int = Field(ge=1, le=10)
     rationale: str
 
+
 class Judgement(BaseModel):
     scores: list[Score] = Field(default_factory=list)
+
 
 class NextChange(ContentModel):
     summary: str
@@ -256,12 +379,17 @@ class NextChange(ContentModel):
     implementation_spec: str
     expected_observation: str
     discriminates_between: str = Field(description="which competing explanations this change tells apart")
-    diagnostics: list[Diagnostic] = Field(default_factory=list, max_length=2,
-                                          description="project diagnostics the system runs before prequick; results land in record evidence")
+    diagnostics: list[Diagnostic] = Field(
+        default_factory=list,
+        max_length=2,
+        description="project diagnostics the system runs before prequick; results land in record evidence",
+    )
+
 
 class Suggestion(ContentModel):
     kind: Literal["evaluation", "constraints", "budget"]
     text: str
+
 
 class Decision(ContentModel):
     verdict: Literal["continue", "promote", "refuted", "stop"]
@@ -271,6 +399,15 @@ class Decision(ContentModel):
     alternative_explanations: list[str] = Field(default_factory=list)
     next_change: NextChange | None = None
     rationale: str
-    operator_notes: list[dict[str, Any]] = Field(default_factory=list, description="per operator note: {note, adopted, reason}")
-    card: str = Field(default="", max_length=300, description="record card: change, measured numbers, causal assessment and next step; at most 300 characters")
-    suggestions: list[Suggestion] = Field(default_factory=list, description="requests to change evaluation/data, relax constraints or add budget; suggestions only")
+    operator_notes: list[dict[str, Any]] = Field(
+        default_factory=list, description="per operator note: {note, adopted, reason}"
+    )
+    card: str = Field(
+        default="",
+        max_length=300,
+        description="record card: change, measured numbers, causal assessment and next step; at most 300 characters",
+    )
+    suggestions: list[Suggestion] = Field(
+        default_factory=list,
+        description="requests to change evaluation/data, relax constraints or add budget; suggestions only",
+    )

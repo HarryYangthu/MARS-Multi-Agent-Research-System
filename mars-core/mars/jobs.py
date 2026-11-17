@@ -1,4 +1,5 @@
 """File-backed, process-independent tasks in each project's runs/jobs directory."""
+
 from __future__ import annotations
 
 import builtins
@@ -142,15 +143,27 @@ def windows_job_limits():
     import ctypes as c
 
     class BasicLimits(c.Structure):
-        _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", c.c_uint32),
-                    ("min_working_set", c.c_size_t), ("max_working_set", c.c_size_t),
-                    ("active_processes", c.c_uint32), ("affinity", c.c_size_t),
-                    ("priority", c.c_uint32), ("scheduling", c.c_uint32)]
+        _fields_ = [
+            ("process_time", c.c_int64),
+            ("job_time", c.c_int64),
+            ("flags", c.c_uint32),
+            ("min_working_set", c.c_size_t),
+            ("max_working_set", c.c_size_t),
+            ("active_processes", c.c_uint32),
+            ("affinity", c.c_size_t),
+            ("priority", c.c_uint32),
+            ("scheduling", c.c_uint32),
+        ]
 
     class ExtendedLimits(c.Structure):
-        _fields_ = [("basic", BasicLimits), ("io_counters", c.c_uint64 * 6),
-                    ("process_memory", c.c_size_t), ("job_memory", c.c_size_t),
-                    ("peak_process_memory", c.c_size_t), ("peak_job_memory", c.c_size_t)]
+        _fields_ = [
+            ("basic", BasicLimits),
+            ("io_counters", c.c_uint64 * 6),
+            ("process_memory", c.c_size_t),
+            ("job_memory", c.c_size_t),
+            ("peak_process_memory", c.c_size_t),
+            ("peak_job_memory", c.c_size_t),
+        ]
 
     limits = ExtendedLimits()
     limits.basic.flags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -162,6 +175,7 @@ def contain_process_tree() -> None:
     if os.name != "nt":
         return
     import ctypes as c
+
     kernel = c.WinDLL("kernel32", use_last_error=True)
     kernel.CreateJobObjectW.argtypes, kernel.CreateJobObjectW.restype = [c.c_void_p, c.c_wchar_p], c.c_void_p
     kernel.GetCurrentProcess.restype = c.c_void_p
@@ -172,8 +186,9 @@ def contain_process_tree() -> None:
     if not handle:
         raise c.WinError(c.get_last_error())
     limits = windows_job_limits()
-    if not kernel.SetInformationJobObject(handle, 9, c.byref(limits), c.sizeof(limits)) \
-            or not kernel.AssignProcessToJobObject(handle, kernel.GetCurrentProcess()):
+    if not kernel.SetInformationJobObject(
+        handle, 9, c.byref(limits), c.sizeof(limits)
+    ) or not kernel.AssignProcessToJobObject(handle, kernel.GetCurrentProcess()):
         error = c.get_last_error()
         kernel.CloseHandle(handle)
         raise c.WinError(error)
@@ -195,6 +210,7 @@ def _alive(path: Path, data: dict[str, Any]) -> bool:
 
 def _launch(path: Path, data: dict[str, Any]) -> None:
     from mars.activity import interrupt
+
     interrupt(path)
     if data.get('params', {}).get('run_id'):
         interrupt(Scope(data['project_root']).run(data['params']['run_id']))
@@ -202,15 +218,35 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
     _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else time.time())
     (path / "worker.started").unlink(missing_ok=True)
     (path / "heartbeat").touch()
-    env = {**os.environ, "PYTHONUTF8": "1", "MARS_JOB_DIR": str(path),
-           "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH")]))}
-    data.update(state="running", error=None, pid=None, stop_requested=False, started_at=time.time(), clock_at=time.time(),
-                boot_time=time.time() - time.monotonic())
+    env = {
+        **os.environ,
+        "PYTHONUTF8": "1",
+        "MARS_JOB_DIR": str(path),
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH")])
+        ),
+    }
+    data.update(
+        state="running",
+        error=None,
+        pid=None,
+        stop_requested=False,
+        started_at=time.time(),
+        clock_at=time.time(),
+        boot_time=time.time() - time.monotonic(),
+    )
     with (path / "log.txt").open("a", encoding="utf-8") as log:
         try:
-            child = subprocess.Popen([sys.executable, "-m", "mars.worker", str(path)], cwd=path,
-                                     env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True,
-                                     **process_options())
+            child = subprocess.Popen(
+                [sys.executable, "-m", "mars.worker", str(path)],
+                cwd=path,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                **process_options(),
+            )
             data["pid"] = child.pid
         except OSError as error:
             data.update(state="interrupted", error=str(error))
@@ -228,9 +264,22 @@ def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None
     if kind in ("research", "verify", "refine", "survey"):
         params.setdefault("run_id", f"{kind}-{job_id[4:]}")
     path.mkdir(parents=True)
-    atomic_json(path / "job.json", {"id": job_id, "kind": kind, "params": params, "state": "interrupted",
-                "pid": None, "project_root": str(scope.root), "created_at": time.time(), "current_step": None,
-                "completed_steps": [], "error": None, "result_level": None})
+    atomic_json(
+        path / "job.json",
+        {
+            "id": job_id,
+            "kind": kind,
+            "params": params,
+            "state": "interrupted",
+            "pid": None,
+            "project_root": str(scope.root),
+            "created_at": time.time(),
+            "current_step": None,
+            "completed_steps": [],
+            "error": None,
+            "result_level": None,
+        },
+    )
     with edit(path) as data:
         if launch:
             _launch(path, data)
@@ -250,10 +299,16 @@ def status(job_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         heartbeat = path / "heartbeat"
         age = time.time() - (heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
         dead = data.get('pid') and not process_alive(data['pid'])
-        if data["state"] in ("running", "waiting_model") and not running and (dead or age > STALE_SECONDS or (path / "worker.started").exists()):
+        if (
+            data["state"] in ("running", "waiting_model")
+            and not running
+            and (dead or age > STALE_SECONDS or (path / "worker.started").exists())
+        ):
             _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else data["created_at"])
             log = path / "log.txt"
-            tail = log.read_text(encoding="utf-8", errors="replace")[-4000:].strip().splitlines() if log.is_file() else []
+            tail = (
+                log.read_text(encoding="utf-8", errors="replace")[-4000:].strip().splitlines() if log.is_file() else []
+            )
             reason = tail[-1] if tail else "Worker exited before completion"
             if "No module named" in reason:
                 reason += "；请使用安装目录的 Python，并运行 mars doctor 检查依赖和模块路径"
@@ -327,11 +382,22 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
 def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
     path = directory(job_id, project_root)
     saved = status(job_id, project_root=project_root)
-    if saved.get('command') and not saved['command'].get('confirmed') and saved['state'] == 'interrupted' and (
-            saved.get('error') or saved.get('started_at')) and saved['current_step'] in ('interpret', 'fetch_data', 'generate_chart', 'finish'):
+    if (
+        saved.get('command')
+        and not saved['command'].get('confirmed')
+        and saved['state'] == 'interrupted'
+        and (saved.get('error') or saved.get('started_at'))
+        and saved['current_step'] in ('interpret', 'fetch_data', 'generate_chart', 'finish')
+    ):
         from mars.commands import issue
-        issue(saved['project_root'], saved['command']['text'], saved['command'].get('context'), job_id=job_id,
-              background=bool(saved.get('started_at')))
+
+        issue(
+            saved['project_root'],
+            saved['command']['text'],
+            saved['command'].get('context'),
+            job_id=job_id,
+            background=bool(saved.get('started_at')),
+        )
         return
     with control(path), edit(path) as data:
         if data.get('command') and not data['command'].get('confirmed'):
@@ -340,8 +406,12 @@ def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any 
             raise RuntimeError("任务已经完成")
         if _alive(path, data):
             raise RuntimeError("任务正在运行")
-        if data.get("pid") and os.name != "nt" and not process_alive(data["pid"]) \
-                and abs(data.get("boot_time", 0) - (time.time() - time.monotonic())) < 5:
+        if (
+            data.get("pid")
+            and os.name != "nt"
+            and not process_alive(data["pid"])
+            and abs(data.get("boot_time", 0) - (time.time() - time.monotonic())) < 5
+        ):
             try:
                 _terminate(data["pid"], force=True, probe=data['pid'] in _evaluation_groups(path))
             except PermissionError as error:
@@ -349,6 +419,7 @@ def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any 
         data["approve"] = approve
         if approve is not None:
             from mars.api import _validate_approval
+
             _validate_approval(data["params"]["run_id"], approve, data["project_root"])
         _launch(path, data)
 
@@ -392,17 +463,23 @@ def update(**fields: Any) -> None:
 def notification_command(title: str, message: str, platform: str | None = None) -> builtins.list[str]:
     platform = platform or sys.platform
     if platform == "darwin":
-        return ["osascript", "-e", f"display notification {json.dumps(message, ensure_ascii=False)} with title {json.dumps(title, ensure_ascii=False)}"]
+        return [
+            "osascript",
+            "-e",
+            f"display notification {json.dumps(message, ensure_ascii=False)} with title {json.dumps(title, ensure_ascii=False)}",
+        ]
     if platform == "win32":
         # Quote as PowerShell single-quoted strings, then XML-escape user content.
         title, message = title.replace("'", "''"), message.replace("'", "''")
-        script = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; "
-                  "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] > $null; "
-                  f"$toastTitle=[System.Security.SecurityElement]::Escape('{title}'); $toastBody=[System.Security.SecurityElement]::Escape('{message}'); "
-                  "$toastXml=New-Object Windows.Data.Xml.Dom.XmlDocument; "
-                  "$toastXml.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$toastTitle</text><text>$toastBody</text></binding></visual></toast>\"); "
-                  "$toastNotification=[Windows.UI.Notifications.ToastNotification]::new($toastXml); "
-                  "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('MARS').Show($toastNotification)")
+        script = (
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; "
+            "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] > $null; "
+            f"$toastTitle=[System.Security.SecurityElement]::Escape('{title}'); $toastBody=[System.Security.SecurityElement]::Escape('{message}'); "
+            "$toastXml=New-Object Windows.Data.Xml.Dom.XmlDocument; "
+            "$toastXml.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$toastTitle</text><text>$toastBody</text></binding></visual></toast>\"); "
+            "$toastNotification=[Windows.UI.Notifications.ToastNotification]::new($toastXml); "
+            "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('MARS').Show($toastNotification)"
+        )
         return ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
     return ["notify-send", title, message]
 
@@ -458,9 +535,12 @@ def step(name: str, execute: Callable[[], Any]) -> Any:
             return step(name, execute)
     else:
         from mars.activity import action
+
         with action(path, step_label(name), inputs={"step": name}) as activity:
             result = execute()
-            activity.finish(result, status='skipped' if isinstance(result, dict) and result.get('skipped') else 'completed')
+            activity.finish(
+                result, status='skipped' if isinstance(result, dict) and result.get('skipped') else 'completed'
+            )
         if cancelled.is_set():
             raise Stopped()
         atomic_json(output, result)
@@ -473,12 +553,16 @@ def step(name: str, execute: Callable[[], Any]) -> Any:
 
 
 def step_label(name: str) -> dict[str, str]:
-    names = {'implement': ('实现并检查方案', 'Implementing and checking the proposal'),
-             'analyze': ('分析项目问题', 'Analyzing the project'), 'survey': ('检索并精读资料', 'Searching and reading sources'),
-             'finish': ('汇总任务产出', 'Collecting task results'), 'onboarding/design': ('起草项目声明', 'Drafting the project declaration'),
-             'onboarding/evaluator': ('编写评测适配脚本', 'Writing the evaluation adapter'),
-             'onboarding/draft': ('整理接入确认卡', 'Preparing the setup confirmation'),
-             'onboarding/repair': ('根据评测错误修订接入配置', 'Revising setup using evaluation errors')}
+    names = {
+        'implement': ('实现并检查方案', 'Implementing and checking the proposal'),
+        'analyze': ('分析项目问题', 'Analyzing the project'),
+        'survey': ('检索并精读资料', 'Searching and reading sources'),
+        'finish': ('汇总任务产出', 'Collecting task results'),
+        'onboarding/design': ('起草项目声明', 'Drafting the project declaration'),
+        'onboarding/evaluator': ('编写评测适配脚本', 'Writing the evaluation adapter'),
+        'onboarding/draft': ('整理接入确认卡', 'Preparing the setup confirmation'),
+        'onboarding/repair': ('根据评测错误修订接入配置', 'Revising setup using evaluation errors'),
+    }
     if name in names:
         zh, en = names[name]
     elif name.startswith('onboarding/baseline/'):
@@ -504,7 +588,12 @@ def archive_evaluation(stage: str, result: dict[str, Any], params: dict[str, Any
     if result.get("experiment_id") and all(result.get(key) == value for key, value in labels.items()):
         return result
     from mars import api
-    saved = {**{key: params[key] for key in ("dataset", "steps", "seed", "baseline") if key in params}, **result, **labels}
+
+    saved = {
+        **{key: params[key] for key in ("dataset", "steps", "seed", "baseline") if key in params},
+        **result,
+        **labels,
+    }
     candidate = result.get("candidate_id", "")
     if not candidate:
         if params.get("baseline"):
@@ -524,5 +613,9 @@ def evaluate_step(name: str, params: dict[str, Any], project_root: str) -> dict[
     requests.mkdir(exist_ok=True)
     request = requests / (hashlib.sha256(name.encode()).hexdigest() + ".json")
     atomic_json(request, {"step": name, "params": params, "project_root": project_root})
-    subprocess.run([sys.executable, "-m", "mars.worker", "--evaluate", str(request)], stdin=subprocess.DEVNULL, check=True)
-    return json.loads((path / "steps" / (hashlib.sha256(name.encode()).hexdigest() + ".json")).read_text(encoding="utf-8"))
+    subprocess.run(
+        [sys.executable, "-m", "mars.worker", "--evaluate", str(request)], stdin=subprocess.DEVNULL, check=True
+    )
+    return json.loads(
+        (path / "steps" / (hashlib.sha256(name.encode()).hexdigest() + ".json")).read_text(encoding="utf-8")
+    )

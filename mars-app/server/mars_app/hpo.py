@@ -1,4 +1,5 @@
 """Search request validation and task views. Optuna execution is owned by the core worker."""
+
 from __future__ import annotations
 
 import json
@@ -13,6 +14,7 @@ from mars_app.gpu import MAX_PARALLEL
 MAX_TRIALS = 200
 SEARCHABLE_TYPES = {"float", "int", "str", "bool", "categorical"}
 STUDY_ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
+
 
 def _number(value: Any, kind: str) -> float | int:
     number = float(value)
@@ -35,7 +37,9 @@ def _choice(value: Any, kind: str) -> Any:
     return str(value)
 
 
-def normalize_spec(spec: dict[str, Any], space: dict[str, Any], target_exists: Callable[[str], bool]) -> tuple[dict[str, Any], list[str]]:
+def normalize_spec(
+    spec: dict[str, Any], space: dict[str, Any], target_exists: Callable[[str], bool]
+) -> tuple[dict[str, Any], list[str]]:
     """Validate a study request against api.search_space(); returns the cleaned spec and the problems found."""
     problems: list[str] = []
     environment = spec.get("environment")
@@ -92,7 +96,10 @@ def normalize_spec(spec: dict[str, Any], space: dict[str, Any], target_exists: C
                     raise ValueError("对数刻度要求下限大于 0")
                 params.append({"key": key, "type": info["type"], "mode": "range", "low": low, "high": high, "log": log})
             else:
-                choices = [c if info["type"] == "categorical" else _choice(c, kind_of_value) for c in raw.get("choices") or info.get("choices") or []]
+                choices = [
+                    c if info["type"] == "categorical" else _choice(c, kind_of_value)
+                    for c in raw.get("choices") or info.get("choices") or []
+                ]
                 if not choices or len(set(map(repr, choices))) != len(choices):
                     raise ValueError("候选值不能为空或重复")
                 params.append({"key": key, "type": info["type"], "mode": "choices", "choices": choices})
@@ -100,10 +107,19 @@ def normalize_spec(spec: dict[str, Any], space: dict[str, Any], target_exists: C
             problems.append(f"{key}：{error}")
     if not spec.get("params"):
         problems.append("至少设置一个搜索参数")
-    cleaned = {"title": str(spec.get("title") or "").strip()[:120], "target": {"kind": kind, "dir": target.get("dir"),
-               "label": str(target.get("label") or "")[:200]}, "datasets": datasets, "steps": steps, "seed": seed,
-               "n_trials": n_trials, "parallel": parallel, "params": params, "environment": environment,
-               "metric": metric, "direction": "minimize" if better == "lower" else "maximize"}
+    cleaned = {
+        "title": str(spec.get("title") or "").strip()[:120],
+        "target": {"kind": kind, "dir": target.get("dir"), "label": str(target.get("label") or "")[:200]},
+        "datasets": datasets,
+        "steps": steps,
+        "seed": seed,
+        "n_trials": n_trials,
+        "parallel": parallel,
+        "params": params,
+        "environment": environment,
+        "metric": metric,
+        "direction": "minimize" if better == "lower" else "maximize",
+    }
     return cleaned, problems
 
 
@@ -137,8 +153,9 @@ class HpoManager:
             self._api(self.project_root).resume(found["id"])
         else:
             spec = self.spec(sid)
-            self._api(self.project_root).submit("hpo", {**spec, "legacy_id": sid,
-                                      "legacy_storage": str(self.root / sid)})
+            self._api(self.project_root).submit(
+                "hpo", {**spec, "legacy_id": sid, "legacy_storage": str(self.root / sid)}
+            )
 
     def stop(self, sid: str) -> None:
         found = self._job(sid)
@@ -150,18 +167,34 @@ class HpoManager:
         found = self._job(sid)
         if found:
             data = self._api(self.project_root).job_detail(found["id"])
-            return {**data["result"], "id": sid, "job_id": data["id"], "state": data["state"],
-                    "running": data["running"], "error": data.get("error"), "result_level": data.get("result_level"), "stopping": False}
+            return {
+                **data["result"],
+                "id": sid,
+                "job_id": data["id"],
+                "state": data["state"],
+                "running": data["running"],
+                "error": data.get("error"),
+                "result_level": data.get("result_level"),
+                "stopping": False,
+            }
         data = self._api(self.project_root).legacy_hpo(str(self.root / sid), self.spec(sid))
         reference = data.get("reference") or {}
-        values = [result["metrics"][data["spec"]["metric"]] for result in reference.get("datasets", {}).values() if result.get("ok")]
+        values = [
+            result["metrics"][data["spec"]["metric"]]
+            for result in reference.get("datasets", {}).values()
+            if result.get("ok")
+        ]
         if reference.get("value") is None and len(values) == len(data["spec"]["datasets"]):
             reference["value"] = aggregate(values)
         return data
 
     def list(self) -> list[dict[str, Any]]:
         ids = [job["params"].get("legacy_id", job["id"]) for job in self._jobs()]
-        ids += [path.parent.name for path in sorted(self.root.glob("*/spec.json"), reverse=True) if path.parent.name not in ids]
+        ids += [
+            path.parent.name
+            for path in sorted(self.root.glob("*/spec.json"), reverse=True)
+            if path.parent.name not in ids
+        ]
         items = []
         for sid in ids:
             try:

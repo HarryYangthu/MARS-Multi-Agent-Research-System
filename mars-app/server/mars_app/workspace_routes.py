@@ -1,4 +1,5 @@
 """Folder management and artifact browsing. All project metadata belongs to mars-app, not mars-core."""
+
 from __future__ import annotations
 
 import os
@@ -131,7 +132,10 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
         if path.exists():
             path.with_suffix(".yaml.bak").write_bytes(path.read_bytes())
         tmp = path.with_suffix(".yaml.tmp")
-        tmp.write_text(yaml.safe_dump({**spec, "human_approval": body.human_approval}, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        tmp.write_text(
+            yaml.safe_dump({**spec, "human_approval": body.human_approval}, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
         tmp.replace(path)
         return {"path": str(path), "saved": True}
 
@@ -155,7 +159,10 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
             raise HTTPException(400, f"研究约定不是合法的 YAML：{error}") from error
         if body.environment is not None and isinstance(spec, dict):
             execution = spec.get("execution")
-            spec = {**spec, "execution": {**(execution if isinstance(execution, dict) else {}), "environment": body.environment}}
+            spec = {
+                **spec,
+                "execution": {**(execution if isinstance(execution, dict) else {}), "environment": body.environment},
+            }
         errors = validate_contract(spec)
         review = None
         if isinstance(spec, dict):
@@ -163,7 +170,12 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
                 review = api().review_contract(spec)
             except ValueError as error:
                 errors.append(str(error))
-        return {"contract": spec, "yaml": yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), "errors": errors, 'review': review}
+        return {
+            "contract": spec,
+            "yaml": yaml.safe_dump(spec, allow_unicode=True, sort_keys=False),
+            "errors": errors,
+            'review': review,
+        }
 
     @router.get("/artifacts")
     def artifacts():
@@ -177,8 +189,11 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
             names = [str(path.with_suffix(suffix)) for suffix in ('.svg', '.pdf')]
             names += [str(path) + suffix for suffix in ('.svg', '.pdf')]
             preview = next((row for name in names for row in entries() if row['path'] == name), None)
-            return {'format': 'structure', 'preview_id': preview['id'] if preview else None,
-                    'preview_format': 'pdf' if preview and preview['extension'] == '.pdf' else 'image'}
+            return {
+                'format': 'structure',
+                'preview_id': preview['id'] if preview else None,
+                'preview_format': 'pdf' if preview and preview['extension'] == '.pdf' else 'image',
+            }
         if item["virtual"]:
             diff = api().iteration_diff(item["run_id"], item["route"], item["iteration"])
             return {"format": "diff", "diff": diff}

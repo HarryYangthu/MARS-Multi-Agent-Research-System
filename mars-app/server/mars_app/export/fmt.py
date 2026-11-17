@@ -1,11 +1,16 @@
 """Cell formatting shared by the Word, PowerPoint and Excel writers."""
+
 from __future__ import annotations
 
 from typing import Any
 
 
 def num(value: Any, digits: int = 3) -> str:
-    return f"{value:.{digits}f}" if isinstance(value, (int, float)) and not isinstance(value, bool) else ("—" if value in (None, "") else str(value))
+    return (
+        f"{value:.{digits}f}"
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else ("—" if value in (None, "") else str(value))
+    )
 
 
 def signed(value: Any, digits: int = 3) -> str:
@@ -17,12 +22,13 @@ def pair(value: dict[str, Any] | None, digits: int = 3, sign: bool = False) -> s
     value = value or {}
     show = signed if sign else num
     from mars_app.artifacts import dataset_order
+
     keys = sorted(value, key=dataset_order)
     return " / ".join(show(value[d], digits) for d in keys) or "—"
 
 
 def datasets_label(datasets: list[str]) -> str:
-    """"a/b" for column headers; datasets in the run's order."""
+    """ "a/b" for column headers; datasets in the run's order."""
     return "/".join(datasets) or "—"
 
 
@@ -32,7 +38,9 @@ def metric_label(metrics: dict[str, Any], name: str) -> str:
     return f"{meta.get('label', name)}{unit}"
 
 
-def metric_rows(entries: dict[str, Any], metrics: dict[str, Any], baseline_key: str = "baseline_metrics") -> list[list[str]]:
+def metric_rows(
+    entries: dict[str, Any], metrics: dict[str, Any], baseline_key: str = "baseline_metrics"
+) -> list[list[str]]:
     """Rows [dataset, metric, candidate, baseline, worse than baseline, gate] for every dataset and declared metric."""
     rows = []
     for dataset, entry in entries.items():
@@ -41,10 +49,24 @@ def metric_rows(entries: dict[str, Any], metrics: dict[str, Any], baseline_key: 
             value = (entry.get("metrics") or {}).get(name)
             if value is None:
                 continue
-            rows.append([str(dataset), metric_label(metrics, name), num(value, 4), num((entry.get(baseline_key) or {}).get(name), 4),
-                         signed((entry.get("worse_by") or {}).get(name), 4),
-                         yes_no(gates[name]) if name in gates else ("噪声门槛内" if name == entry.get("primary") and entry.get("passed") else
-                                                                      "超出噪声门槛" if name == entry.get("primary") and entry.get("passed") is False else "")])
+            rows.append(
+                [
+                    str(dataset),
+                    metric_label(metrics, name),
+                    num(value, 4),
+                    num((entry.get(baseline_key) or {}).get(name), 4),
+                    signed((entry.get("worse_by") or {}).get(name), 4),
+                    yes_no(gates[name])
+                    if name in gates
+                    else (
+                        "噪声门槛内"
+                        if name == entry.get("primary") and entry.get("passed")
+                        else "超出噪声门槛"
+                        if name == entry.get("primary") and entry.get("passed") is False
+                        else ""
+                    ),
+                ]
+            )
     return rows
 
 

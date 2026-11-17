@@ -3,6 +3,7 @@
 Events and the coarse phase come from `mars.api`; these pure functions add the details the dashboard needs.
 Missing or partial artifacts (a run in progress) are normal.
 """
+
 from __future__ import annotations
 
 import json
@@ -14,8 +15,16 @@ from typing import Any
 
 import yaml
 
-STEP1_STAGES = [("analysis", "问题分析"), ("sources", "检索"), ("cards", "证据卡"), ("proposals", "提案"),
-                ("critiques", "质询"), ("debate", "答辩修订"), ("ranking", "评审排序"), ("handoff", "交接包")]
+STEP1_STAGES = [
+    ("analysis", "问题分析"),
+    ("sources", "检索"),
+    ("cards", "证据卡"),
+    ("proposals", "提案"),
+    ("critiques", "质询"),
+    ("debate", "答辩修订"),
+    ("ranking", "评审排序"),
+    ("handoff", "交接包"),
+]
 ROUTE_STARTED = re.compile(r"^(\S+) 第 (\d+) 轮：开始实现")
 ROUTE_FINISHED = re.compile(r"^(\S+) 第 (\d+) 轮完成：(\S+)")
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
@@ -73,27 +82,58 @@ def alerts(state: str, health: dict[str, Any] | None) -> list[dict[str, Any]]:
     idle = health.get("seconds_since_last_event")
     failure = health.get("last_failure") or {}
     last_at, failed_at = _epoch(health.get("last_event_ts")), _epoch(failure.get("ts"))
-    if failure.get("kind") in MODEL_FAILURES and last_at is not None and failed_at is not None \
-            and last_at - failed_at <= FAILURE_FRESH_SECONDS:
-        found.append({"level": "error", "code": failure["kind"],
-                      "title": f"{MODEL_FAILURES[failure['kind']]}，研究已停滞", "params": {},
-                      "detail": f"{failure.get('ts')} {failure.get('message', '')}",
-                      "error": str(failure.get("error", ""))[:600], "since": failure.get("ts")})
+    if (
+        failure.get("kind") in MODEL_FAILURES
+        and last_at is not None
+        and failed_at is not None
+        and last_at - failed_at <= FAILURE_FRESH_SECONDS
+    ):
+        found.append(
+            {
+                "level": "error",
+                "code": failure["kind"],
+                "title": f"{MODEL_FAILURES[failure['kind']]}，研究已停滞",
+                "params": {},
+                "detail": f"{failure.get('ts')} {failure.get('message', '')}",
+                "error": str(failure.get("error", ""))[:600],
+                "since": failure.get("ts"),
+            }
+        )
     if state == "running" and isinstance(idle, (int, float)) and idle > STALL_SECONDS:
-        found.append({"level": "warn", "code": "stalled", "title": f"可能停滞：{_hours(idle)}没有新事件", "params": {"hours": round(idle / 3600, 1)},
-                      "detail": "进程还在，但很久没有进展。常见原因：本机睡眠、GPU 远程任务卡住、模型调用挂起。",
-                      "since": health.get("last_event_ts")})
+        found.append(
+            {
+                "level": "warn",
+                "code": "stalled",
+                "title": f"可能停滞：{_hours(idle)}没有新事件",
+                "params": {"hours": round(idle / 3600, 1)},
+                "detail": "进程还在，但很久没有进展。常见原因：本机睡眠、GPU 远程任务卡住、模型调用挂起。",
+                "since": health.get("last_event_ts"),
+            }
+        )
     if state == "stopped":
-        found.append({"level": "warn", "code": "stopped", "title": "进程已退出，研究没有在推进",
-                      "params": {"last_event_ts": health.get("last_event_ts")},
-                      "detail": f"最后一条事件在 {health.get('last_event_ts')}"
-                                + (f"（{_hours(idle)}前）" if isinstance(idle, (int, float)) else "")
-                                + "。处理完原因后可以从检查点续跑。",
-                      "since": health.get("last_event_ts")})
+        found.append(
+            {
+                "level": "warn",
+                "code": "stopped",
+                "title": "进程已退出，研究没有在推进",
+                "params": {"last_event_ts": health.get("last_event_ts")},
+                "detail": f"最后一条事件在 {health.get('last_event_ts')}"
+                + (f"（{_hours(idle)}前）" if isinstance(idle, (int, float)) else "")
+                + "。处理完原因后可以从检查点续跑。",
+                "since": health.get("last_event_ts"),
+            }
+        )
     if state == "waiting_approval" and isinstance(idle, (int, float)) and idle > 600:
-        found.append({"level": "info", "code": "awaiting_approval", "title": f"等待你确认进入 Step2 的方案（已等 {_hours(idle)}）",
-                      "params": {"hours": round(idle / 3600, 1)},
-                      "detail": "运行停在 Step1 → Step2 的确认点，确认前不会继续。", "since": health.get("last_event_ts")})
+        found.append(
+            {
+                "level": "info",
+                "code": "awaiting_approval",
+                "title": f"等待你确认进入 Step2 的方案（已等 {_hours(idle)}）",
+                "params": {"hours": round(idle / 3600, 1)},
+                "detail": "运行停在 Step1 → Step2 的确认点，确认前不会继续。",
+                "since": health.get("last_event_ts"),
+            }
+        )
     return found
 
 
@@ -117,15 +157,29 @@ def _proposal_items(round_dir: Path) -> list[dict[str, Any]]:
 
 
 def activity_stages(events, *, round_name=None, latest_round=None, family=None, iteration=None):
-    aliases = {'analyze': 'analysis', 'search': 'sources', 'search_papers': 'sources', 'screen': 'sources' if round_name else 'screen',
-               'fetch': 'cards', 'card': 'cards', 'propose': 'proposals', 'critique': 'critiques', 'revise': 'debate',
-               'replace': 'debate', 'judge': 'ranking', 'implement': 'implementation', 'decide': 'decision'}
+    aliases = {
+        'analyze': 'analysis',
+        'search': 'sources',
+        'search_papers': 'sources',
+        'screen': 'sources' if round_name else 'screen',
+        'fetch': 'cards',
+        'card': 'cards',
+        'propose': 'proposals',
+        'critique': 'critiques',
+        'revise': 'debate',
+        'replace': 'debate',
+        'judge': 'ranking',
+        'implement': 'implementation',
+        'decide': 'decision',
+    }
     latest, grouped = {}, {}
     for index, event in enumerate(events):
         latest[event.get('activity_id') or f'event-{index}'] = event
     for event in latest.values():
         tag = str(event.get('tag') or event.get('step') or '')
-        if round_name and (not tag.startswith(('step1.', 'tool.search_papers')) or event.get('round', latest_round) != round_name):
+        if round_name and (
+            not tag.startswith(('step1.', 'tool.search_papers')) or event.get('round', latest_round) != round_name
+        ):
             continue
         if family and (event.get('family') or event.get('route')) != family:
             continue
@@ -147,28 +201,44 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
         directories = [run_dir / 'step1/r0']
     for directory in directories:
         states = activity_stages(events, round_name=directory.name, latest_round=directories[-1].name)
-        stages = [{"key": key, "label": label, "done": (directory / f"{key}.json").exists()} for key, label in STEP1_STAGES]
+        stages = [
+            {"key": key, "label": label, "done": (directory / f"{key}.json").exists()} for key, label in STEP1_STAGES
+        ]
         for stage in stages:
             stage['status'] = states.get(stage['key'], 'completed' if stage['done'] else 'not_started')
             if stage['done'] and stage['status'] in {'failed', 'interrupted'}:
                 stage['status'] = 'completed'
         ranking = _json(directory / "ranking.json", []) or []
-        proposals = {item.get("proposal", {}).get("id"): item.get("proposal", {}) for item in _proposal_items(directory)}
+        proposals = {
+            item.get("proposal", {}).get("id"): item.get("proposal", {}) for item in _proposal_items(directory)
+        }
         handoff = [p.get("id") for p in _json(directory / "handoff.json", []) or []]
         cards = _json(directory / "cards.json", []) or []
         analysis = _json(directory / "analysis.json", {}) or {}
-        rounds.append({
-            "round": directory.name,
-            "stages": stages,
-            "directions": [{"id": d.get("id"), "name": d.get("name"), "hypothesis": d.get("hypothesis_seed")}
-                           for d in analysis.get("directions", [])],
-            "cards": {"total": len(cards), "verified": sum(1 for c in cards if c.get("verified"))},
-            "ranking": [{"id": r.get("id"), "title": r.get("title"), "score": r.get("score"),
-                         "precheck": r.get("precheck", []), "duplicate_of": r.get("duplicate_of"),
-                         "one_sentence": proposals.get(r.get("id"), {}).get("one_sentence", ""),
-                         "handed_off": r.get("id") in handoff} for r in ranking],
-            "handoff": handoff,
-        })
+        rounds.append(
+            {
+                "round": directory.name,
+                "stages": stages,
+                "directions": [
+                    {"id": d.get("id"), "name": d.get("name"), "hypothesis": d.get("hypothesis_seed")}
+                    for d in analysis.get("directions", [])
+                ],
+                "cards": {"total": len(cards), "verified": sum(1 for c in cards if c.get("verified"))},
+                "ranking": [
+                    {
+                        "id": r.get("id"),
+                        "title": r.get("title"),
+                        "score": r.get("score"),
+                        "precheck": r.get("precheck", []),
+                        "duplicate_of": r.get("duplicate_of"),
+                        "one_sentence": proposals.get(r.get("id"), {}).get("one_sentence", ""),
+                        "handed_off": r.get("id") in handoff,
+                    }
+                    for r in ranking
+                ],
+                "handoff": handoff,
+            }
+        )
     return rounds
 
 
@@ -184,31 +254,48 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
         pid = entry.get("id")
         item = items.get(pid, {})
         proposal = item.get("proposal", {})
-        severities = [issue.get("severity") for critique in item.get("critiques", []) for issue in critique.get("issues", [])]
-        candidates.append({
-            "id": pid, "title": entry.get("title") or proposal.get("title", ""), "score": entry.get("score"),
-            "judge_scores": entry.get("judge_scores", []), "precheck": entry.get("precheck", []),
-            "duplicate_of": entry.get("duplicate_of"),
-            "one_sentence": proposal.get("one_sentence", ""),
-            "mechanism_hypothesis": proposal.get("mechanism_hypothesis", ""),
-            "removed_or_shrunk": proposal.get("removed_or_shrunk", ""),
-            "added_capability": proposal.get("added_capability", ""),
-            "resource_estimate": proposal.get("resource_estimate", ""),
-            "constraints_argument": proposal.get("constraints_argument", ""),
-            "history_relation": proposal.get("history_relation", ""),
-            "falsification": proposal.get("falsification", ""),
-            "evidence": [e.get("id") for e in proposal.get("evidence", [])],
-            "critiques": {"fatal": severities.count("fatal"), "major": severities.count("major"),
-                          "minor": severities.count("minor"), "verdicts": [c.get("verdict") for c in item.get("critiques", [])]},
-            "rebuttals": len(item.get("rebuttals", [])),
-            "proposal": proposal,
-            "critique_details": item.get("critiques", []),
-            "rebuttal_details": item.get("rebuttals", []),
-            "evidence_cards": [card for card in cards if card.get("id") in {e.get("id") for e in proposal.get("evidence", [])}],
-        })
+        severities = [
+            issue.get("severity") for critique in item.get("critiques", []) for issue in critique.get("issues", [])
+        ]
+        candidates.append(
+            {
+                "id": pid,
+                "title": entry.get("title") or proposal.get("title", ""),
+                "score": entry.get("score"),
+                "judge_scores": entry.get("judge_scores", []),
+                "precheck": entry.get("precheck", []),
+                "duplicate_of": entry.get("duplicate_of"),
+                "one_sentence": proposal.get("one_sentence", ""),
+                "mechanism_hypothesis": proposal.get("mechanism_hypothesis", ""),
+                "removed_or_shrunk": proposal.get("removed_or_shrunk", ""),
+                "added_capability": proposal.get("added_capability", ""),
+                "resource_estimate": proposal.get("resource_estimate", ""),
+                "constraints_argument": proposal.get("constraints_argument", ""),
+                "history_relation": proposal.get("history_relation", ""),
+                "falsification": proposal.get("falsification", ""),
+                "evidence": [e.get("id") for e in proposal.get("evidence", [])],
+                "critiques": {
+                    "fatal": severities.count("fatal"),
+                    "major": severities.count("major"),
+                    "minor": severities.count("minor"),
+                    "verdicts": [c.get("verdict") for c in item.get("critiques", [])],
+                },
+                "rebuttals": len(item.get("rebuttals", [])),
+                "proposal": proposal,
+                "critique_details": item.get("critiques", []),
+                "rebuttal_details": item.get("rebuttals", []),
+                "evidence_cards": [
+                    card for card in cards if card.get("id") in {e.get("id") for e in proposal.get("evidence", [])}
+                ],
+            }
+        )
     eligible = [c["id"] for c in candidates if not c["precheck"] and not c["duplicate_of"]]
-    return {"round": round_dir.name, "routes_budget": routes_budget, "candidates": candidates,
-            "default_selection": eligible[:routes_budget]}
+    return {
+        "round": round_dir.name,
+        "routes_budget": routes_budget,
+        "candidates": candidates,
+        "default_selection": eligible[:routes_budget],
+    }
 
 
 def validate_selection(selection: list[str], pending: dict[str, Any]) -> list[str]:
@@ -251,8 +338,9 @@ def _primary_gap(row: dict[str, Any]) -> Any:
     return (row.get("worse_by") or {}).get(row.get("primary")) if isinstance(row, dict) else None
 
 
-def iteration_score(item: dict[str, Any], targets: dict[str, Any] | None = None,
-                    datasets: list[str] | None = None) -> tuple[int, float, float]:
+def iteration_score(
+    item: dict[str, Any], targets: dict[str, Any] | None = None, datasets: list[str] | None = None
+) -> tuple[int, float, float]:
     """Prefer complete verification, then complete screening; compare the worst dataset over the contract's gates.
 
     This selects a record to inspect. It never changes the recorded gate result or promotes a candidate.
@@ -300,7 +388,11 @@ def followups(reports: Path, run_id: str) -> list[dict[str, Any]]:
         return []
     data = _json(path, {})
     groups = data.get("experiments", []) if isinstance(data, dict) and data.get("run_id") == run_id else []
-    return [g for g in groups if isinstance(g, dict) and isinstance(g.get("rows"), list)] if isinstance(groups, list) else []
+    return (
+        [g for g in groups if isinstance(g, dict) and isinstance(g.get("rows"), list)]
+        if isinstance(groups, list)
+        else []
+    )
 
 
 def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
@@ -316,7 +408,8 @@ def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
         "iteration": record.get("iteration"),
         "datasets": datasets,
         "summary": (record.get("task") or {}).get("summary", ""),
-        "branch": record.get("branch"), "commit": record.get("commit"),
+        "branch": record.get("branch"),
+        "commit": record.get("commit"),
         "implemented": (record.get("implementation") or {}).get("ok"),
         "stopped_at": evidence.get("stopped_at"),
         "check_gates": {"all": gates.get("all"), "stop": gates.get("stop"), "gates": gates.get("gates") or []},
@@ -330,14 +423,23 @@ def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
         "next_change": (decision.get("next_change") or {}).get("summary"),
         "operator_notes": [n for n in decision.get("operator_notes") or [] if isinstance(n, dict)],
         # Workbench step log: the measured numbers behind each gate, and the images the core copied into runs/.
-        "implementation": {"ok": (record.get("implementation") or {}).get("ok"),
-                           "turns": len((record.get("implementation") or {}).get("turns") or []),
-                           "files": record.get("diff_files") or []},
+        "implementation": {
+            "ok": (record.get("implementation") or {}).get("ok"),
+            "turns": len((record.get("implementation") or {}).get("turns") or []),
+            "files": record.get("diff_files") or [],
+        },
         "prequick": {k: (evidence.get("prequick") or {}).get(k) for k in ("passed", "metrics", "gates", "error")},
         "screen": {d: {k: (screen.get(d) or {}).get(k) for k in metric_keys} for d in datasets if d in screen},
-        "verify": {d: {k: (verify.get(d) or {}).get(k) for k in metric_keys + ("gates",)}
-                   for d in datasets if isinstance(verify.get(d), dict)},
-        "diagnostics": [x for x in (evidence.get("diagnostics") or []) + (evidence.get("auto_diagnostics") or []) if isinstance(x, dict)],
+        "verify": {
+            d: {k: (verify.get(d) or {}).get(k) for k in metric_keys + ("gates",)}
+            for d in datasets
+            if isinstance(verify.get(d), dict)
+        },
+        "diagnostics": [
+            x
+            for x in (evidence.get("diagnostics") or []) + (evidence.get("auto_diagnostics") or [])
+            if isinstance(x, dict)
+        ],
         "plots": {k: v for k, v in (evidence.get("plots") or {}).items() if Path(k).suffix.lower() in IMAGE_SUFFIXES},
         "parent_iteration": None,
         "base_commit": None,
@@ -351,7 +453,7 @@ def route_notes(run_dir: Path, route_id: str) -> list[dict[str, Any]]:
         return []
     path = run_dir / f"step2/{route_id}/notes.jsonl"
     notes = []
-    for line in (path.read_text(encoding="utf-8").splitlines() if path.is_file() else []):
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
         try:
             notes.append(json.loads(line))
         except ValueError:
@@ -409,11 +511,22 @@ def routes(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         records.sort(key=lambda r: r["iteration"] or 0)
         rid = directory.name
         route_final = final.get(rid, {})
-        found.append({"id": rid, "title": (route_final.get("proposal") or {}).get("title") or _title_from_handoff(run_dir, rid),
-                      "status": route_final.get("status") or status.get(rid, "active"),
-                      "running_iteration": in_progress.get(rid), "best": route_final.get("best"),
-                      "iterations": [{**record, 'step_status': activity_stages(events, family=rid, iteration=record['iteration'])} for record in records],
-                      'step_status': activity_stages(events, family=rid, iteration=in_progress.get(rid)) if rid in in_progress else {}})
+        found.append(
+            {
+                "id": rid,
+                "title": (route_final.get("proposal") or {}).get("title") or _title_from_handoff(run_dir, rid),
+                "status": route_final.get("status") or status.get(rid, "active"),
+                "running_iteration": in_progress.get(rid),
+                "best": route_final.get("best"),
+                "iterations": [
+                    {**record, 'step_status': activity_stages(events, family=rid, iteration=record['iteration'])}
+                    for record in records
+                ],
+                'step_status': activity_stages(events, family=rid, iteration=in_progress.get(rid))
+                if rid in in_progress
+                else {},
+            }
+        )
     return found
 
 
@@ -447,12 +560,23 @@ def plot_file(run_dir: Path, route_id: str, iteration: int | None, name: str) ->
         return None
     base = run_dir / 'step2/plots' if route_id == 'baseline' else run_dir / f'step2/{route_id}/i{iteration}/plots'
     path = base / name
-    return path if path.is_file() and path.resolve().is_relative_to(base.resolve()) and base.resolve().is_relative_to(run_dir.resolve()) else None
+    return (
+        path
+        if path.is_file()
+        and path.resolve().is_relative_to(base.resolve())
+        and base.resolve().is_relative_to(run_dir.resolve())
+        else None
+    )
 
 
 def _routes_for_state(run_dir: Path, events: list[dict[str, Any]], state: str) -> list[dict[str, Any]]:
     """An 'active' route of a run whose process is gone is not evolving: show it as interrupted."""
-    found = routes(run_dir, events if state == "running" else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events])
+    found = routes(
+        run_dir,
+        events
+        if state == "running"
+        else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events],
+    )
     if state != "running":
         for route in found:
             if route["status"] == "active":
@@ -466,22 +590,44 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
     last = events[-1] if events else None
     phase = str(status.get("phase", "unknown"))
     state = derive_state(phase, bool(status.get("running")), events)
-    state = {"running": "running", "waiting_model": "running", "awaiting_approval": "waiting_approval",
-             "interrupted": "stopped", "completed": "finished"}.get(status.get("task_state"), state)
-    if not status.get('task_state') and not status.get('running') and not status.get('pending_node') and (run_dir / 'result.json').is_file():
+    state = {
+        "running": "running",
+        "waiting_model": "running",
+        "awaiting_approval": "waiting_approval",
+        "interrupted": "stopped",
+        "completed": "finished",
+    }.get(status.get("task_state"), state)
+    if (
+        not status.get('task_state')
+        and not status.get('running')
+        and not status.get('pending_node')
+        and (run_dir / 'result.json').is_file()
+    ):
         state = 'finished'
     level = status.get('result_level') if state == 'finished' and not status.get('task_error') else None
-    return {"id": run_dir.name, **{k: status.get(k) for k in ("frontier", "frontier_view", "controls", "goal_progress", "result_summary")},
-            "result_level": level,
-            "task_state": status.get("task_state"), "task_error": status.get("task_error"),
-            "title": spec.get("title", ""), "task_id": spec.get("id", ""), "state": state,
-            "kind": status.get("kind", "rsi"), "alerts": alerts(state, status.get("health")),
-            "phase": phase, "pid": status.get("pid"), "step1_round": status.get("step1_round"),
-            "started": events[0]["ts"] if events else None,
-            "last_event": {"ts": last["ts"], "stage": last["stage"], "message": last["message"]} if last else None,
-            "events": len(events), "has_report": (run_dir / "report.md").exists(),
-            "routes": [{"id": r["id"], "status": r["status"], "iterations": len(r["iterations"])}
-                       for r in _routes_for_state(run_dir, events, state)]}
+    return {
+        "id": run_dir.name,
+        **{k: status.get(k) for k in ("frontier", "frontier_view", "controls", "goal_progress", "result_summary")},
+        "result_level": level,
+        "task_state": status.get("task_state"),
+        "task_error": status.get("task_error"),
+        "title": spec.get("title", ""),
+        "task_id": spec.get("id", ""),
+        "state": state,
+        "kind": status.get("kind", "rsi"),
+        "alerts": alerts(state, status.get("health")),
+        "phase": phase,
+        "pid": status.get("pid"),
+        "step1_round": status.get("step1_round"),
+        "started": events[0]["ts"] if events else None,
+        "last_event": {"ts": last["ts"], "stage": last["stage"], "message": last["message"]} if last else None,
+        "events": len(events),
+        "has_report": (run_dir / "report.md").exists(),
+        "routes": [
+            {"id": r["id"], "status": r["status"], "iterations": len(r["iterations"])}
+            for r in _routes_for_state(run_dir, events, state)
+        ],
+    }
 
 
 def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -496,8 +642,34 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
             route["status"] = "paused" if paused else "active"
         selected = recommended_iteration([route], spec)
         route["recommended_iteration"] = selected["iteration"] if selected else None
-    return {**head, **{k: status.get(k) for k in ("pending_node", "approval_mode", "controls", "budget_status", "frontier", "closest", "review_correlation", "contract_review")}, "contract": spec, "metrics": metrics_of(run_dir), "step1": step1_rounds(run_dir, events if head["state"] == "running" else [{**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events]), "routes": found,
-            "recommended": recommended_iteration(found, spec),
-            "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
-            "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,
-            "implementation": status.get("implementation")}
+    return {
+        **head,
+        **{
+            k: status.get(k)
+            for k in (
+                "pending_node",
+                "approval_mode",
+                "controls",
+                "budget_status",
+                "frontier",
+                "closest",
+                "review_correlation",
+                "contract_review",
+            )
+        },
+        "contract": spec,
+        "metrics": metrics_of(run_dir),
+        "step1": step1_rounds(
+            run_dir,
+            events
+            if head["state"] == "running"
+            else [
+                {**event, "status": "interrupted"} if event.get("status") == "running" else event for event in events
+            ],
+        ),
+        "routes": found,
+        "recommended": recommended_iteration(found, spec),
+        "datasets": sorted({d for r in found for it in r["iterations"] for d in it["datasets"]}, key=dataset_order),
+        "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,
+        "implementation": status.get("implementation"),
+    }

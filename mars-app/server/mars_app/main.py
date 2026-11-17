@@ -1,4 +1,5 @@
 """mars-app HTTP API: run dashboard data, live event stream, human approval, run control — all via mars.api."""
+
 from __future__ import annotations
 
 import asyncio
@@ -16,17 +17,39 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from mars_app import artifacts, core, evolution, export, gpu, hpo, models_config, verify, projects, workspace_routes, library, job_routes, memory_routes, figure_routes, report_routes
+from mars_app import (
+    artifacts,
+    core,
+    evolution,
+    export,
+    gpu,
+    hpo,
+    models_config,
+    verify,
+    projects,
+    workspace_routes,
+    library,
+    job_routes,
+    memory_routes,
+    figure_routes,
+    report_routes,
+)
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
 from mars_app import presentation, onboarding_routes
 
 settings = Settings.from_env()
 launcher = Launcher(settings)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await asyncio.to_thread(job_routes.scan, project_store, _api_for,
-                            job_routes.preferences(settings.data_dir / "job-settings.json")["auto_resume"])
+    await asyncio.to_thread(
+        job_routes.scan,
+        project_store,
+        _api_for,
+        job_routes.preferences(settings.data_dir / "job-settings.json")["auto_resume"],
+    )
     yield
 
 
@@ -36,7 +59,14 @@ project_store = projects.ProjectStore(settings.data_dir, settings.core_root)
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 DEV_PORTS = {"5180"}  # the Vite dev server proxies /api here
-READ_POSTS = {'/api/figures/prepare', '/api/figures/axes', '/api/figures/preset', '/api/figures/correlate', '/api/experiments/export', '/api/reports/prepare'}
+READ_POSTS = {
+    '/api/figures/prepare',
+    '/api/figures/axes',
+    '/api/figures/preset',
+    '/api/figures/correlate',
+    '/api/experiments/export',
+    '/api/reports/prepare',
+}
 
 
 def same_origin(origin: str | None, host: str | None) -> bool:
@@ -69,7 +99,9 @@ def local_host(host: str | None) -> bool:
 async def reject_cross_origin_writes(request: Request, call_next):
     if not local_host(request.headers.get("host")):
         return JSONResponse({"detail": "只接受通过 127.0.0.1 或 localhost 访问"}, status_code=403)
-    if request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(request.headers.get("origin"), request.headers.get("host")):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(
+        request.headers.get("origin"), request.headers.get("host")
+    ):
         return JSONResponse({"detail": "拒绝来自其他网页的修改请求"}, status_code=403)
     return await call_next(request)
 
@@ -86,9 +118,17 @@ async def project_scope(request: Request, call_next):
         read_only = request.method in ('GET', 'HEAD') or (request.method == 'POST' and request.url.path in READ_POSTS)
         if project.get("demo") and not read_only and request.url.path.startswith("/api/"):
             return JSONResponse({"detail": "演示项目只读：可以查看结果，不能启动或修改。"}, status_code=403)
-        if not project["connected"] and request.url.path.startswith(("/api/runs", "/api/refine", "/api/hpo", "/api/verify", "/api/jobs/")) \
-                and (request.method not in ("GET", "HEAD") or request.url.path.startswith(("/api/hpo", "/api/verify"))):
-            return JSONResponse({"detail": "此项目尚未连接可执行的内核工作区，可以保存设置和浏览产物；当前内核尚未提供独立项目运行接口。"}, status_code=409)
+        if (
+            not project["connected"]
+            and request.url.path.startswith(("/api/runs", "/api/refine", "/api/hpo", "/api/verify", "/api/jobs/"))
+            and (request.method not in ("GET", "HEAD") or request.url.path.startswith(("/api/hpo", "/api/verify")))
+        ):
+            return JSONResponse(
+                {
+                    "detail": "此项目尚未连接可执行的内核工作区，可以保存设置和浏览产物；当前内核尚未提供独立项目运行接口。"
+                },
+                status_code=409,
+            )
         return await call_next(request)
     finally:
         projects.selected.reset(token)
@@ -179,8 +219,13 @@ def _manager(kind: str) -> Any:
     key = (kind, root or "")
     if key not in _managers:
         base = Path(root) if root else settings.data_dir
-        _managers[key] = (hpo.HpoManager(base / "hpo", _api_for, root) if kind == "hpo"
-                          else verify.VerifyManager(base / "verify", Path(root) / "runs" if root else settings.runs_dir, _api_for, root))
+        _managers[key] = (
+            hpo.HpoManager(base / "hpo", _api_for, root)
+            if kind == "hpo"
+            else verify.VerifyManager(
+                base / "verify", Path(root) / "runs" if root else settings.runs_dir, _api_for, root
+            )
+        )
     return _managers[key]
 
 
@@ -194,8 +239,12 @@ def _candidates(api: Any) -> list[dict[str, Any]]:
     if project and (Path(project) / ".mars/candidate-imports.json").is_file():
         # The installer materializes exported Git commits through the public project API; it never trains.
         with project_store.lock:
-            result = subprocess.run([sys.executable, str(settings.deploy_root / "install/prepare_project.py"), project],
-                                    capture_output=True, text=True, timeout=180)
+            result = subprocess.run(
+                [sys.executable, str(settings.deploy_root / "install/prepare_project.py"), project],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
         if result.returncode:
             raise ValueError("历史候选准备失败：" + (result.stderr or result.stdout)[-1200:])
     for path in sorted(runs.iterdir(), reverse=True):
@@ -210,17 +259,34 @@ def _candidates(api: Any) -> list[dict[str, Any]]:
                 # only candidates the coding agent produced (an iteration that stopped at implementation has no model)
                 if it.get("candidate_dir") and it.get("stopped_at") != "implementation":
                     title = artifacts.contract(path).get('title') or '研究'
-                    found.append({"run_id": path.name, 'run_title': title, 'label': {'zh': f"{title} · {route.get('route')} · 第 {it.get('iteration')} 轮", 'en': f"{title} · {route.get('route')} · Round {it.get('iteration')}"}, "route": route.get("route"), "iteration": it.get("iteration"),
-                                  "dir": it["candidate_dir"], "branch": it.get("branch"), "change": it.get("change", ""),
-                                  "stopped_at": it.get("stopped_at"),
-                                  "screen": {d: (x or {}).get("worse_by") for d, x in (it.get("screen") or {}).items()}})
+                    found.append(
+                        {
+                            "run_id": path.name,
+                            'run_title': title,
+                            'label': {
+                                'zh': f"{title} · {route.get('route')} · 第 {it.get('iteration')} 轮",
+                                'en': f"{title} · {route.get('route')} · Round {it.get('iteration')}",
+                            },
+                            "route": route.get("route"),
+                            "iteration": it.get("iteration"),
+                            "dir": it["candidate_dir"],
+                            "branch": it.get("branch"),
+                            "change": it.get("change", ""),
+                            "stopped_at": it.get("stopped_at"),
+                            "screen": {d: (x or {}).get("worse_by") for d, x in (it.get("screen") or {}).items()},
+                        }
+                    )
     return found
 
 
 def _run_dir(run_id: str) -> Path:
     root = _runs_root()
     path = root / run_id
-    if not artifacts.RUN_ID.match(run_id) or not path.resolve().is_relative_to(root.resolve()) or not artifacts.is_run_dir(path):
+    if (
+        not artifacts.RUN_ID.match(run_id)
+        or not path.resolve().is_relative_to(root.resolve())
+        or not artifacts.is_run_dir(path)
+    ):
         raise HTTPException(404, f"运行 {run_id} 不存在")
     return path
 
@@ -260,8 +326,13 @@ def doctor_run():
 def health() -> dict[str, Any]:
     try:
         api = core.load(settings.core_root)
-        return {"core_root": str(settings.core_root), "core_found": True, "api_version": api.API_VERSION,
-                "version": api.version() if hasattr(api, 'version') else 'unknown', "error": None}
+        return {
+            "core_root": str(settings.core_root),
+            "core_found": True,
+            "api_version": api.API_VERSION,
+            "version": api.version() if hasattr(api, 'version') else 'unknown',
+            "error": None,
+        }
     except (core.CoreUnavailable, ImportError) as error:
         return {"core_root": str(settings.core_root), "core_found": False, "api_version": None, "error": str(error)}
 
@@ -272,8 +343,11 @@ def list_runs() -> list[dict[str, Any]]:
     root = _runs_root()
     if not root.exists():
         return []
-    runs = [artifacts.summary(path, _status(api, path.name), _events(path.name))
-            for path in root.iterdir() if artifacts.is_run_dir(path) and path.resolve().is_relative_to(root.resolve())]
+    runs = [
+        artifacts.summary(path, _status(api, path.name), _events(path.name))
+        for path in root.iterdir()
+        if artifacts.is_run_dir(path) and path.resolve().is_relative_to(root.resolve())
+    ]
     return sorted(runs, key=lambda r: (r["last_event"] or {}).get("ts") or "", reverse=True)
 
 
@@ -290,7 +364,9 @@ def run_detail(run_id: str) -> dict[str, Any]:
             # status already returns the public route summaries, including lineage. Avoid doing every Git
             # lookup twice on each workbench refresh; retain the explicit API fallback for older cores.
             summaries = status.get("routes")
-            artifacts.add_lineage(found["routes"], summaries if isinstance(summaries, list) else api.route_summaries(run_id))
+            artifacts.add_lineage(
+                found["routes"], summaries if isinstance(summaries, list) else api.route_summaries(run_id)
+            )
     except (OSError, ValueError, KeyError):
         pass  # a record caught mid-write; the next reload has it
     return found
@@ -341,7 +417,9 @@ def _core_call(call: Callable[[], Any], missing: str) -> Any:
     except (subprocess.CalledProcessError, TypeError, KeyError, OSError) as error:
         # e.g. a recorded commit no longer in the candidate repository: say so instead of a bare 500
         detail = (getattr(error, "stderr", "") or str(error)).strip().splitlines()
-        raise HTTPException(502, f"内核读取失败（{type(error).__name__}）：{detail[-1] if detail else ''}"[:300]) from error
+        raise HTTPException(
+            502, f"内核读取失败（{type(error).__name__}）：{detail[-1] if detail else ''}"[:300]
+        ) from error
     if found is None:
         raise HTTPException(404, missing)
     return found
@@ -401,7 +479,9 @@ def notes_add(run_id: str, route_id: str, body: NoteRequest) -> list[dict[str, A
 @app.get("/api/runs/{run_id}/evolution")
 def run_evolution(run_id: str, route: str | None = None, iteration: int | None = None) -> dict[str, Any]:
     """Animated evolution story: the Step1 round behind a route, then the route's rounds and researcher interventions."""
-    return evolution.build_evolution(_api(), _run_dir(run_id), run_id, route=route, iteration=iteration, project_root=_project_root())
+    return evolution.build_evolution(
+        _api(), _run_dir(run_id), run_id, route=route, iteration=iteration, project_root=_project_root()
+    )
 
 
 @app.get("/api/runs/{run_id}/step1/{round_name}/story")
@@ -417,7 +497,9 @@ def iteration_diff(run_id: str, route_id: str, iteration: int) -> dict[str, Any]
     """api.iteration_diff: the candidate's changes against the iteration it was built on (patches over 200 KB truncated)."""
     _run_dir(run_id)
     api = _api()
-    return _core_call(lambda: api.iteration_diff(run_id, route_id, iteration), f"{route_id} 第 {iteration} 轮代码不可用")
+    return _core_call(
+        lambda: api.iteration_diff(run_id, route_id, iteration), f"{route_id} 第 {iteration} 轮代码不可用"
+    )
 
 
 @app.get("/api/runs/{run_id}/routes/{route_id}/iterations/{iteration}/coding")
@@ -425,12 +507,21 @@ def iteration_coding(run_id: str, route_id: str, iteration: int) -> dict[str, An
     """api.codingagent_summary: the coding agent's repair turns and tool/permission counts, parsed by the core."""
     _run_dir(run_id)
     api = _api()
-    return _core_call(lambda: api.codingagent_summary(run_id, route_id, iteration), f"{route_id} 第 {iteration} 轮没有编码记录")
+    return _core_call(
+        lambda: api.codingagent_summary(run_id, route_id, iteration), f"{route_id} 第 {iteration} 轮没有编码记录"
+    )
 
 
 @app.get('/api/experiments')
-def experiments(limit: int = 500, offset: int = 0, source: str | None = None, task_id: str | None = None,
-                candidate_id: str | None = None, dataset: str | None = None, status: str | None = None):
+def experiments(
+    limit: int = 500,
+    offset: int = 0,
+    source: str | None = None,
+    task_id: str | None = None,
+    candidate_id: str | None = None,
+    dataset: str | None = None,
+    status: str | None = None,
+):
     filters = {k: v for k, v in locals().items() if k not in {'limit', 'offset'} and v is not None}
     rows = _api_for(_project_root()).experiments(limit=limit, offset=offset, **filters)
     declared = declaration()
@@ -484,7 +575,9 @@ def steps_per_epoch(body: EpochRequest) -> dict[str, Any]:
         raise HTTPException(501, "当前内核不提供每 epoch 步数，请升级内核")
     key = json.dumps([_project_root(), body.candidate_dir, body.overrides or {}], sort_keys=True, ensure_ascii=False)
     if key not in _epoch_cache:
-        _epoch_cache[key] = _core_call(lambda: api.steps_per_epoch(body.candidate_dir, body.overrides or None), "无法计算每 epoch 步数")
+        _epoch_cache[key] = _core_call(
+            lambda: api.steps_per_epoch(body.candidate_dir, body.overrides or None), "无法计算每 epoch 步数"
+        )
     return _epoch_cache[key]
 
 
@@ -493,7 +586,14 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
     """What is computing now: the core's registered jobs (training / coding) plus this app's own searches and
     verifications. remote_progress reads remote training progress over ssh (~1 s), so callers ask for it on demand."""
     if not _connected():
-        return {"tasks": [], "core": [], "app": [], "core_error": None, "max_parallel": gpu.MAX_PARALLEL, **library.compute_summary(_runs_root())}
+        return {
+            "tasks": [],
+            "core": [],
+            "app": [],
+            "core_error": None,
+            "max_parallel": gpu.MAX_PARALLEL,
+            **library.compute_summary(_runs_root()),
+        }
     api = _api()
     try:
         core_jobs = list(api.active_jobs(remote_progress=remote_progress))
@@ -502,13 +602,33 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
     else:
         core_error = None
     tasks = presentation.task_groups([presentation.task_view(api, row) for row in api.list()])
-    titles = {path.name: artifacts.contract(path).get('title') or '研究' for path in _runs_root().glob('*') if artifacts.is_run_dir(path)}
+    titles = {
+        path.name: artifacts.contract(path).get('title') or '研究'
+        for path in _runs_root().glob('*')
+        if artifacts.is_run_dir(path)
+    }
     core_jobs = [{**job, 'title': titles.get(job.get('run_id'), '研究')} for job in core_jobs]
-    app_jobs = [{"kind": task["kind"], "id": task["id"], "title": task['title'],
-                 "state": task["state"], "run_id": task["params"].get("run_id")} for task in tasks if task["state"] in ("running", "waiting_model")]
+    app_jobs = [
+        {
+            "kind": task["kind"],
+            "id": task["id"],
+            "title": task['title'],
+            "state": task["state"],
+            "run_id": task["params"].get("run_id"),
+        }
+        for task in tasks
+        if task["state"] in ("running", "waiting_model")
+    ]
     usage = library.compute_summary(_runs_root())
     usage['recent'] = [{**row, 'title': titles.get(row['run_id'], '研究')} for row in usage.get('recent', [])]
-    return {"tasks": tasks, "core": core_jobs, "app": app_jobs, "core_error": core_error, "max_parallel": gpu.MAX_PARALLEL, **usage}
+    return {
+        "tasks": tasks,
+        "core": core_jobs,
+        "app": app_jobs,
+        "core_error": core_error,
+        "max_parallel": gpu.MAX_PARALLEL,
+        **usage,
+    }
 
 
 @app.get('/api/dashboard')
@@ -522,9 +642,13 @@ def dashboard():
         run = next((r for r in runs if r['id'] == run_id), None)
         if run:
             represented.add(run_id)
-            task = {**task, 'title': run['title'], 'rounds': sum(r['iterations'] for r in run['routes']),
-                    'current_step': task.get('current_step') or run.get('phase'),
-                    'current_activity': (run.get('last_event') or {}).get('label')}
+            task = {
+                **task,
+                'title': run['title'],
+                'rounds': sum(r['iterations'] for r in run['routes']),
+                'current_step': task.get('current_step') or run.get('phase'),
+                'current_activity': (run.get('last_event') or {}).get('label'),
+            }
         key = run_id if run else task['id']
         previous = objects.get(key)
         link = _runs_root() / run_id / 'job_id' if run else None
@@ -537,10 +661,23 @@ def dashboard():
     combined = list(objects.values())
     for run in runs:
         if run['id'] not in represented and run['state'] == 'running':
-            combined.append({'id': run['id'], 'kind': 'research', 'title': run['title'], 'state': 'running',
-                             'params': {'run_id': run['id']}, 'completed_steps': [], 'current_step': run.get('phase'),
-                             'rounds': sum(r['iterations'] for r in run['routes'])})
-    recent = [task for task in combined if task['state'] == 'completed' and task['kind'] in {'research', 'refine', 'verify', 'batch', 'hpo'}]
+            combined.append(
+                {
+                    'id': run['id'],
+                    'kind': 'research',
+                    'title': run['title'],
+                    'state': 'running',
+                    'params': {'run_id': run['id']},
+                    'completed_steps': [],
+                    'current_step': run.get('phase'),
+                    'rounds': sum(r['iterations'] for r in run['routes']),
+                }
+            )
+    recent = [
+        task
+        for task in combined
+        if task['state'] == 'completed' and task['kind'] in {'research', 'refine', 'verify', 'batch', 'hpo'}
+    ]
     baseline_progress = []
     if _connected():
         ready = _api().project_readiness()
@@ -554,17 +691,31 @@ def dashboard():
                 change = gate.get('max_worse')
                 scale = abs(value) if gate.get('relative') else 1
                 direction = 1 if field.get('better') == 'lower' else -1
-                expected = value + direction * change * scale if change is not None else gate.get('max', gate.get('min'))
-                baseline_progress.append({'key': name, 'label': field.get('label', name), 'dataset': item['dataset'],
-                    'baseline': value, 'value': None, 'expected': expected, 'acceptable': None,
-                    'better': field.get('better', 'lower'), 'baseline_only': change == 0})
+                expected = (
+                    value + direction * change * scale if change is not None else gate.get('max', gate.get('min'))
+                )
+                baseline_progress.append(
+                    {
+                        'key': name,
+                        'label': field.get('label', name),
+                        'dataset': item['dataset'],
+                        'baseline': value,
+                        'value': None,
+                        'expected': expected,
+                        'acceptable': None,
+                        'better': field.get('better', 'lower'),
+                        'baseline_only': change == 0,
+                    }
+                )
     if _connected() and baseline_progress:
         datasets = {d['name']: d for d in decl.get('dataset_specs', [])}
         # The kernel supplies the same label/tag aggregation used by saved research reports.
         baseline_progress = _api().summarize_datasets(baseline_progress, datasets)
-    return {'active': [task for task in combined if task['state'] in {'running', 'waiting_model'}],
-            'recent': recent[:8], 'baseline_progress': baseline_progress}
-
+    return {
+        'active': [task for task in combined if task['state'] in {'running', 'waiting_model'}],
+        'recent': recent[:8],
+        'baseline_progress': baseline_progress,
+    }
 
 
 @app.get("/api/execution-environments")
@@ -627,11 +778,18 @@ def _pending(run_id: str) -> dict[str, Any] | None:
     if node:
         if node["kind"] != "proposals":
             return {"node": node, "kind": node["kind"]}
-        return {**artifacts.approval(run_dir, status["step1_round"], node["payload"]["choices"], artifacts.contract(run_dir)), "node": node, "kind": "proposals"}
+        return {
+            **artifacts.approval(
+                run_dir, status["step1_round"], node["payload"]["choices"], artifacts.contract(run_dir)
+            ),
+            "node": node,
+            "kind": "proposals",
+        }
     if status.get("phase") != "awaiting_approval" or not status.get("step1_round"):
         return None
-    return artifacts.approval(run_dir, status["step1_round"], status.get("pending_approval") or [],
-                              artifacts.contract(run_dir))
+    return artifacts.approval(
+        run_dir, status["step1_round"], status.get("pending_approval") or [], artifacts.contract(run_dir)
+    )
 
 
 @app.get("/api/runs/{run_id}/proposals/{round_name}")
@@ -670,7 +828,9 @@ def approve(run_id: str, body: ApprovalRequest) -> dict[str, Any]:
         raise HTTPException(409, "这个运行当前没有等待确认的方案")
     if pending.get("node"):
         answer = {"approve": body.approve} if isinstance(body.approve, bool) else body.approve
-        return _control(lambda: _api().approve_research(run_id, answer, approval_id=body.approval_id) or {"run_id": run_id})
+        return _control(
+            lambda: _api().approve_research(run_id, answer, approval_id=body.approval_id) or {"run_id": run_id}
+        )
     if isinstance(body.approve, bool):
         raise HTTPException(400, "此节点需要选择方案")
     selection = [s.strip() for s in body.approve if s.strip()]
@@ -724,8 +884,14 @@ class StudyRequest(BaseModel):
 def hpo_meta() -> dict[str, Any]:
     """Search space, the baseline checkout and every candidate iteration that still has a checkout."""
     api = _api()
-    return {"default_datasets": api.datasets('page', limit=1)['default_datasets'], "search_space": api.search_space(), "baseline_dir": str(api.baseline_dir()),
-            "max_parallel": gpu.MAX_PARALLEL, "max_trials": hpo.MAX_TRIALS, "candidates": _candidates(api)}
+    return {
+        "default_datasets": api.datasets('page', limit=1)['default_datasets'],
+        "search_space": api.search_space(),
+        "baseline_dir": str(api.baseline_dir()),
+        "max_parallel": gpu.MAX_PARALLEL,
+        "max_trials": hpo.MAX_TRIALS,
+        "candidates": _candidates(api),
+    }
 
 
 @app.get("/api/hpo")
@@ -781,11 +947,25 @@ class VerifyRequest(BaseModel):
 @app.get("/api/verify/meta")
 def verify_meta() -> dict[str, Any]:
     api = _api()
-    return {"default_datasets": api.datasets('page', limit=1)['default_datasets'], "templates": [{"name": t["name"], "title": t["title"]} for t in launcher.templates(_tasks_dir())],
-            "datasets": api.search_space().get("datasets", []), "max_parallel": gpu.MAX_PARALLEL,
-            "parents": [{"branch": c["branch"], 'run_title': c['run_title'], "label": c['label'], "change": c["change"],
-                         "run_id": c["run_id"], "route": c["route"], "iteration": c["iteration"]}
-                        for c in _candidates(api) if c.get("branch")]}
+    return {
+        "default_datasets": api.datasets('page', limit=1)['default_datasets'],
+        "templates": [{"name": t["name"], "title": t["title"]} for t in launcher.templates(_tasks_dir())],
+        "datasets": api.search_space().get("datasets", []),
+        "max_parallel": gpu.MAX_PARALLEL,
+        "parents": [
+            {
+                "branch": c["branch"],
+                'run_title': c['run_title'],
+                "label": c['label'],
+                "change": c["change"],
+                "run_id": c["run_id"],
+                "route": c["route"],
+                "iteration": c["iteration"],
+            }
+            for c in _candidates(api)
+            if c.get("branch")
+        ],
+    }
 
 
 @app.get("/api/verify")
@@ -812,8 +992,17 @@ def verify_create(body: VerifyRequest) -> dict[str, Any]:
         problems.append(str(error))
     if problems:
         raise HTTPException(400, "；".join(problems))
-    vid = _manager('verify').create(body.title.strip()[:120], task, body.spec, list(dict.fromkeys(body.datasets)),
-                               body.steps, body.seed, body.parent, body.environment, _project_root())
+    vid = _manager('verify').create(
+        body.title.strip()[:120],
+        task,
+        body.spec,
+        list(dict.fromkeys(body.datasets)),
+        body.steps,
+        body.seed,
+        body.parent,
+        body.environment,
+        _project_root(),
+    )
     return {"id": vid}
 
 
@@ -856,8 +1045,11 @@ def refine(body: RefineRequest) -> dict[str, Any]:
     except yaml.YAMLError as error:
         raise HTTPException(400, f"研究约定不是合法的 YAML：{error}") from error
     api = _api()
-    return _control(lambda: launcher.start_refine(api, body.run_id.strip(), spec, body.proposal, body.human_approval,
-                                                  _runs_root(), _tasks_dir()))
+    return _control(
+        lambda: launcher.start_refine(
+            api, body.run_id.strip(), spec, body.proposal, body.human_approval, _runs_root(), _tasks_dir()
+        )
+    )
 
 
 # ----- model connection settings (the file MARS_MODELS_CONFIG points at; keys only in its env file) -----
@@ -885,8 +1077,11 @@ class CheckRequest(BaseModel):
 def _editable_models() -> tuple[Path, dict[str, Any]]:
     path = models_config.config_path()
     if path is None:
-        raise HTTPException(409, "没有设置 MARS_MODELS_CONFIG：内核正在用自带的 configs/models.yaml，应用不修改内核目录。"
-                                 "请用 MARS_MODELS_CONFIG 指定一个配置文件后再编辑（内网部署包会自动设置）。")
+        raise HTTPException(
+            409,
+            "没有设置 MARS_MODELS_CONFIG：内核正在用自带的 configs/models.yaml，应用不修改内核目录。"
+            "请用 MARS_MODELS_CONFIG 指定一个配置文件后再编辑（内网部署包会自动设置）。",
+        )
     try:
         return path, models_config.load(path)
     except (OSError, ValueError, yaml.YAMLError) as error:
@@ -895,9 +1090,13 @@ def _editable_models() -> tuple[Path, dict[str, Any]]:
 
 @app.get("/api/models")
 def models_view() -> dict[str, Any]:
-    return {**models_config.view(settings.core_root), "roles_required": list(models_config.ROLES),
-            "check_available": model_checks.available(), "check_script": str(model_checks.script),
-            "checks": model_checks.latest()}
+    return {
+        **models_config.view(settings.core_root),
+        "roles_required": list(models_config.ROLES),
+        "check_available": model_checks.available(),
+        "check_script": str(model_checks.script),
+        "checks": model_checks.latest(),
+    }
 
 
 @app.put("/api/models")
@@ -944,22 +1143,34 @@ def models_check_status(cid: str) -> dict[str, Any]:
 # ----- run control -----
 app.include_router(onboarding_routes.routes(_api))
 
+
 @app.get("/api/declaration")
 def declaration() -> dict[str, Any]:
     """What the selected project declares (metrics, checks, datasets) and whether it can execute, read-only."""
     root = _project_root()
     if root is None:
-        return {"ready": False, "metrics": {"primary": None, "fields": {}}, "checks": [], "datasets": [], "problems": ["请先新建或打开一个项目文件夹"]}
+        return {
+            "ready": False,
+            "metrics": {"primary": None, "fields": {}},
+            "checks": [],
+            "datasets": [],
+            "problems": ["请先新建或打开一个项目文件夹"],
+        }
     found = _api_for(root).inspect_project(metadata_only=True)  # UI reads metadata; execution binds full fingerprints.
     binding = found.get("binding") or {}
     metrics = binding.get("metrics") or {"primary": None, "fields": {}}
     dataset_specs = _api_for(root).datasets()
-    return {"ready": bool(found["ready"].get("local")), "metrics": metrics, 'columns': presentation.columns(metrics),
-            'external_research': _api_for(root).review_contract({})['project_external_research'],
-            "checks": binding.get("checks") or [], "datasets": [d["name"] for d in dataset_specs],
-            "default_datasets": _api_for(root).datasets('page', limit=1)['default_datasets'],
-            "dataset_specs": dataset_specs,
-            "problems": [c["message"] for c in found["checks"] if c["status"] == "fail" and "local" in c["required_for"]]}
+    return {
+        "ready": bool(found["ready"].get("local")),
+        "metrics": metrics,
+        'columns': presentation.columns(metrics),
+        'external_research': _api_for(root).review_contract({})['project_external_research'],
+        "checks": binding.get("checks") or [],
+        "datasets": [d["name"] for d in dataset_specs],
+        "default_datasets": _api_for(root).datasets('page', limit=1)['default_datasets'],
+        "dataset_specs": dataset_specs,
+        "problems": [c["message"] for c in found["checks"] if c["status"] == "fail" and "local" in c["required_for"]],
+    }
 
 
 @app.get("/api/templates")
@@ -974,7 +1185,9 @@ def start_run(body: StartRequest) -> dict[str, Any]:
     except yaml.YAMLError as error:
         raise HTTPException(400, f"研究约定不是合法的 YAML：{error}") from error
     api = _api()
-    return _control(lambda: launcher.start(api, body.run_id.strip(), spec, body.human_approval, _runs_root(), _tasks_dir()))
+    return _control(
+        lambda: launcher.start(api, body.run_id.strip(), spec, body.human_approval, _runs_root(), _tasks_dir())
+    )
 
 
 @app.post("/api/runs/{run_id}/resume")
@@ -1026,4 +1239,6 @@ if DIST.exists():
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
-        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})  # an upgrade loads its new hashed assets
+        return FileResponse(
+            DIST / "index.html", headers={"Cache-Control": "no-cache"}
+        )  # an upgrade loads its new hashed assets

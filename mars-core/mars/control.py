@@ -1,4 +1,5 @@
 """Research controls shared by workers, CLI and the application facade."""
+
 from __future__ import annotations
 
 import json
@@ -49,7 +50,11 @@ def edit(run_dir, name="control.json"):
 
 
 def mode(contract: dict, controls: dict | None = None, auto: bool = False) -> str:
-    selected = (controls or {}).get("approval_mode") or ("ai" if auto else contract.get("approval_mode")) or ("ai" if not contract.get("human_approval", True) else "key")
+    selected = (
+        (controls or {}).get("approval_mode")
+        or ("ai" if auto else contract.get("approval_mode"))
+        or ("ai" if not contract.get("human_approval", True) else "key")
+    )
     return MODES[selected]
 
 
@@ -61,12 +66,20 @@ def validate(contract: dict) -> None:
         raise ValueError("approval_timeout_hours 必须为正数")
     for key in ("hours", "step1_minutes", "evaluations", "tokens", "max_families", "max_rounds"):
         value = contract.get("budget", {}).get(key)
-        if value is not None and (not numeric(value) or value <= 0 or key not in ("hours", "step1_minutes") and int(value) != value):
+        if value is not None and (
+            not numeric(value) or value <= 0 or key not in ("hours", "step1_minutes") and int(value) != value
+        ):
             raise ValueError(f"budget.{key} 必须为正数，次数必须为整数")
     from mars.recovery import RETRY_DEFAULTS
+
     for key in RETRY_DEFAULTS:
         value = contract.get('budget', {}).get(key, RETRY_DEFAULTS[key])
-        if not numeric(value) or value < 0 or key in ('step_retries', 'format_repairs', 'auto_resume_attempts') and int(value) != value:
+        if (
+            not numeric(value)
+            or value < 0
+            or key in ('step_retries', 'format_repairs', 'auto_resume_attempts')
+            and int(value) != value
+        ):
             raise ValueError(f'budget.{key} 必须为非负数，次数必须为整数')
 
 
@@ -77,7 +90,13 @@ def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False
         return previous["answer"]
     if confirmed:
         with edit(run.run_dir, "approvals.json") as data:
-            data[identity] = {"id": identity, "kind": kind, "payload": payload, "answer": {"approve": True}, "answered": time.time()}
+            data[identity] = {
+                "id": identity,
+                "kind": kind,
+                "payload": payload,
+                "answer": {"approve": True},
+                "answered": time.time(),
+            }
         jobs.atomic_json(run.run_dir / "pending.json", {})
         return {"approve": True}
     controls = read(run.run_dir)
@@ -89,15 +108,24 @@ def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False
         families = run.load("step2/families.json") if run.has("step2/families.json") else []
         known = {family["id"] for family in families}
         if len(families) < int(run.contract.get("budget", {}).get("max_families", 8)) and any(
-                "U" + proposal["request"] not in known for proposal in controls["proposals"]):
+            "U" + proposal["request"] not in known for proposal in controls["proposals"]
+        ):
             required = False
     if controls.get("stop"):
         required = False
-    timeout = controls.get("approval_timeout_hours", run.contract.get("approval_timeout_hours")) if selected == "key" else None
+    timeout = (
+        controls.get("approval_timeout_hours", run.contract.get("approval_timeout_hours"))
+        if selected == "key"
+        else None
+    )
     pending = read(run.run_dir, "pending.json")
     if not pending or pending.get("id") != identity:
         pending = {"id": identity, "kind": kind, "created": time.time(), "payload": payload}
-    timed_out = kind not in ("contract", "paused") and timeout is not None and time.time() >= pending["created"] + timeout * 3600
+    timed_out = (
+        kind not in ("contract", "paused")
+        and timeout is not None
+        and time.time() >= pending["created"] + timeout * 3600
+    )
     if not required or timed_out:
         jobs.atomic_json(run.run_dir / "pending.json", {})
         return None
@@ -144,10 +172,16 @@ class Budget:
             data = jobs.status(path.name, project_root=self.run.kernel.scope.root)
             seconds = data.get("elapsed_seconds", 0)
         else:
-            seconds = used.get("hours", 0) * 3600 + max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
+            seconds = used.get("hours", 0) * 3600 + max(
+                0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited)
+            )
         stages = data.get("stage_seconds", {}) if path else {}
         active = max(0, time.monotonic() - self.started - (self.run.llm.waiting_seconds - self.waited))
-        used["step1_minutes"] = stages.get("step1", 0) / 60 if path else used.get('step1_minutes', 0) + (active / 60 if getattr(self, 'phase', '') == 'step1' else 0)
+        used["step1_minutes"] = (
+            stages.get("step1", 0) / 60
+            if path
+            else used.get('step1_minutes', 0) + (active / 60 if getattr(self, 'phase', '') == 'step1' else 0)
+        )
         used["hours"] = seconds / 3600
         used["evaluations"] = len(ledger.get("evaluations", {}))
         log = self.run.run_dir / "llm_calls.jsonl"
@@ -159,16 +193,31 @@ class Budget:
                 except json.JSONDecodeError:
                     continue
         used["tokens"] = sum((c.get("input_tokens") or 0) + (c.get("output_tokens") or 0) for c in calls)
-        unknown = sum(c.get("ok") is True and bool(c.get("role")) and
-                      (c.get("input_tokens") is None or c.get("output_tokens") is None) for c in calls)
-        exhausted = [key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key]]
-        warning = [key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key] * 0.9]
+        unknown = sum(
+            c.get("ok") is True
+            and bool(c.get("role"))
+            and (c.get("input_tokens") is None or c.get("output_tokens") is None)
+            for c in calls
+        )
+        exhausted = [
+            key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key]
+        ]
+        warning = [
+            key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key] * 0.9
+        ]
         if unknown:
             used["tokens"] = None
             if "tokens" in limits:
                 exhausted.append("tokens_unknown")
-        return {"limits": limits, "used": used, "stage_seconds": stages, "unknown_token_calls": unknown,
-                "exhausted": exhausted, "warning": warning, "stop": controls.get("stop", False)}
+        return {
+            "limits": limits,
+            "used": used,
+            "stage_seconds": stages,
+            "unknown_token_calls": unknown,
+            "exhausted": exhausted,
+            "warning": warning,
+            "stop": controls.get("stop", False),
+        }
 
     def check(self, *, include_evaluations: bool = True) -> None:
         status = self.snapshot()
@@ -180,8 +229,11 @@ class Budget:
             suggest(self.run.run_dir, "budget", "预算剩余不足 10%")
             self.run.event("budget", "预算剩余不足 10%", items=fresh)
             try:
-                subprocess.run(jobs.notification_command(self.run.contract.get("title", "MARS"), "预算剩余不足 10%"),
-                               capture_output=True, timeout=5)
+                subprocess.run(
+                    jobs.notification_command(self.run.contract.get("title", "MARS"), "预算剩余不足 10%"),
+                    capture_output=True,
+                    timeout=5,
+                )
             except (OSError, subprocess.SubprocessError):
                 pass
         finalizing = not include_evaluations or getattr(self.run.llm._local, "research_finalizing", False)
@@ -201,6 +253,7 @@ class Budget:
         if saved and (saved.get("result") or {}).get('ok'):
             if not saved["result"].get("condition_fingerprint"):
                 from mars_memory.integration import enrich
+
                 return enrich(self.run.kernel, job, dict(saved["result"]))
             return saved["result"]
         self.check(include_evaluations=False)
@@ -214,17 +267,23 @@ class Budget:
                 ledger.setdefault("evaluations", {})[key] = {}
                 jobs.atomic_json(self.run.run_dir / "budget.json", ledger)
         from mars.recovery import attempt, detail, transient
+
         def measure():
             value = self.run.kernel.evaluate(job)
             if not value.get('ok') and transient(EvaluationFailure(value)):
                 raise EvaluationFailure(value)
             return value
+
         try:
             result = attempt(self.run, 'evaluation:' + key[:12], measure)
         except (RuntimeError, ValueError, OSError) as error:
             if isinstance(error, ModelStopped):
                 raise
-            result = getattr(error, 'result', {'ok': False, 'dataset': job.dataset, 'error': detail(self.run, error), 'run_dir': str(job.workdir)})
+            result = getattr(
+                error,
+                'result',
+                {'ok': False, 'dataset': job.dataset, 'error': detail(self.run, error), 'run_dir': str(job.workdir)},
+            )
             self.run.event('evaluation', '此项评测失败，继续处理其他评测', dataset=job.dataset, details=result['error'])
         with edit(self.run.run_dir, "budget.json") as ledger:
             ledger["evaluations"][key] = {"result": result}

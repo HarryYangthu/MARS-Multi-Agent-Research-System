@@ -1,4 +1,5 @@
 """Chat response assembly shared by streaming calls, gateway probes and non-streaming SSE compatibility."""
+
 from __future__ import annotations
 
 import json
@@ -8,6 +9,7 @@ import time
 from typing import Any, Iterable
 
 import httpx
+
 
 class UpstreamHTTPError(RuntimeError):
     def __init__(self, status_code: int, body: str) -> None:
@@ -22,8 +24,18 @@ def stream_error(chunk):
     fields = error if isinstance(error, dict) else {'message': str(error)}
     status = fields.get('status_code') or fields.get('status') or chunk.get('status') or fields.get('code')
     if not str(status).isdigit() or not 400 <= int(status) <= 599:
-        kind = str(fields.get('code') or fields.get('type') or '').lower() + ' ' + str(fields.get('message') or '').lower()
-        status = 429 if any(s in kind for s in ('rate_limit', 'ratelimit', 'too many requests', 'quota', '余额不足', '资源包')) else 400 if 'context' in kind or 'invalid' in kind else 401 if 'auth' in kind else 502
+        kind = (
+            str(fields.get('code') or fields.get('type') or '').lower() + ' ' + str(fields.get('message') or '').lower()
+        )
+        status = (
+            429
+            if any(s in kind for s in ('rate_limit', 'ratelimit', 'too many requests', 'quota', '余额不足', '资源包'))
+            else 400
+            if 'context' in kind or 'invalid' in kind
+            else 401
+            if 'auth' in kind
+            else 502
+        )
     raise UpstreamHTTPError(int(status), 'upstream stream error: ' + json.dumps(error, ensure_ascii=False))
 
 
@@ -52,8 +64,10 @@ def assemble(chunks: Iterable[dict[str, Any]]) -> dict[str, Any]:
             content.append(delta.get("content") or "")
             reasoning.append(delta.get("reasoning_content") or delta.get("reasoning") or "")
             for call in delta.get("tool_calls") or []:
-                slot = calls.setdefault(call.get("index", len(calls)), {"id": None, "type": "function",
-                                                                         "function": {"name": "", "arguments": ""}})
+                slot = calls.setdefault(
+                    call.get("index", len(calls)),
+                    {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
+                )
                 slot["id"] = call.get("id") or slot["id"]
                 slot["function"]["name"] += (call.get("function") or {}).get("name") or ""
                 slot["function"]["arguments"] += (call.get("function") or {}).get("arguments") or ""
@@ -61,13 +75,14 @@ def assemble(chunks: Iterable[dict[str, Any]]) -> dict[str, Any]:
     if not finish:
         raise IncompleteStream("incomplete stream: no finish_reason (empty response or connection ended early)")
     message = {"role": "assistant", "content": "".join(content), "reasoning_content": "".join(reasoning) or None}
-    if calls: message["tool_calls"] = [calls[i] for i in sorted(calls)]
-    return {"choices": [{"index": 0, "message": message, "finish_reason": finish}],
-            "usage": usage}
+    if calls:
+        message["tool_calls"] = [calls[i] for i in sorted(calls)]
+    return {"choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage}
 
 
 def read_stream(chunks: Iterable[Any], timeout: float, started: float) -> tuple[dict[str, Any], float | None, int]:
     first, count = None, 0
+
     def record(chunk: Any) -> dict[str, Any]:
         nonlocal first, count
         elapsed = time.monotonic() - started
@@ -79,6 +94,7 @@ def read_stream(chunks: Iterable[Any], timeout: float, started: float) -> tuple[
             first = round(elapsed, 3)
         count += 1
         return row
+
     return assemble(map(record, chunks)), first, count
 
 
@@ -90,10 +106,20 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
 
     def receive():
         try:
-            limits = httpx.Timeout(timeout, connect=min(timeout, 15), read=min(timeout, idle_timeout),
-                                   write=min(timeout, 60), pool=min(timeout, 15))
-            with httpx.stream("POST", api_base.rstrip("/") + "/chat/completions", json=body, timeout=limits,
-                              headers={"Authorization": f"Bearer {api_key}"}) as response:
+            limits = httpx.Timeout(
+                timeout,
+                connect=min(timeout, 15),
+                read=min(timeout, idle_timeout),
+                write=min(timeout, 60),
+                pool=min(timeout, 15),
+            )
+            with httpx.stream(
+                "POST",
+                api_base.rstrip("/") + "/chat/completions",
+                json=body,
+                timeout=limits,
+                headers={"Authorization": f"Bearer {api_key}"},
+            ) as response:
                 connection.append(response)
                 output.put(headers_ready)
                 if response.status_code >= 400:
@@ -110,9 +136,12 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
     reading = False
     try:
         while True:
-            idle = idle_timeout if reading else max(.25, idle_timeout)
-            remaining = min(timeout - (time.monotonic() - started), idle - (time.monotonic() - activity[0]),
-                            (activity[1] if len(activity) > 1 else float('inf')) - time.monotonic())
+            idle = idle_timeout if reading else max(0.25, idle_timeout)
+            remaining = min(
+                timeout - (time.monotonic() - started),
+                idle - (time.monotonic() - activity[0]),
+                (activity[1] if len(activity) > 1 else float('inf')) - time.monotonic(),
+            )
             if remaining <= 0:
                 raise TimeoutError("model total or idle timeout exceeded")
             try:
@@ -133,10 +162,14 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
             threading.Thread(target=connection[0].close, daemon=True).start()
 
 
-def complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
-             idle_timeout: float | None = None) -> dict[str, Any]:
-    body = {**{k: v for k, v in body.items() if k not in ("stream", "stream_options", "extra_body")},
-            **(body.get("extra_body") or {}), "stream": False}
+def complete(
+    api_base: str, api_key: str, body: dict[str, Any], timeout: float, idle_timeout: float | None = None
+) -> dict[str, Any]:
+    body = {
+        **{k: v for k, v in body.items() if k not in ("stream", "stream_options", "extra_body")},
+        **(body.get("extra_body") or {}),
+        "stream": False,
+    }
     activity, parts, pending, sse = [time.monotonic()], [], b"", None
     for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout or timeout, activity):
         parts.append(chunk)
@@ -160,15 +193,30 @@ def complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
 
 
 def _has_content(row):
-    return any(any((choice.get('delta') or choice.get('message') or {}).get(key)
-                   for key in ('content', 'reasoning_content', 'reasoning', 'tool_calls'))
-               for choice in row.get('choices') or [])
+    return any(
+        any(
+            (choice.get('delta') or choice.get('message') or {}).get(key)
+            for key in ('content', 'reasoning_content', 'reasoning', 'tool_calls')
+        )
+        for choice in row.get('choices') or []
+    )
 
 
-def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: float,
-                    idle_timeout: float, on_delta=None, first_output_timeout=None) -> tuple[dict[str, Any], float | None, int]:
-    body = {**{k: v for k, v in body.items() if k != "extra_body"}, **(body.get("extra_body") or {}),
-            "stream": True, "stream_options": {"include_usage": True}}
+def stream_complete(
+    api_base: str,
+    api_key: str,
+    body: dict[str, Any],
+    timeout: float,
+    idle_timeout: float,
+    on_delta=None,
+    first_output_timeout=None,
+) -> tuple[dict[str, Any], float | None, int]:
+    body = {
+        **{k: v for k, v in body.items() if k != "extra_body"},
+        **(body.get("extra_body") or {}),
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
     started = time.monotonic()
     activity = [started, started + first_output_timeout if first_output_timeout is not None else float('inf')]
 
@@ -187,7 +235,10 @@ def stream_complete(api_base: str, api_key: str, body: dict[str, Any], timeout: 
                         row = json.loads(payload)
                         if _has_content(row):
                             activity[0] = time.monotonic()
-                        if any((c.get('delta') or {}).get('content') or (c.get('delta') or {}).get('tool_calls') for c in row.get('choices') or []):
+                        if any(
+                            (c.get('delta') or {}).get('content') or (c.get('delta') or {}).get('tool_calls')
+                            for c in row.get('choices') or []
+                        ):
                             activity[1] = float('inf')
                         if on_delta:
                             on_delta(row)
