@@ -324,7 +324,22 @@ def build(source, rows, candidate, *, empty_conditions=None):
             'states': dict(states),
             'expected_evaluations': len(expected_pairs) if expected_pairs else None,
             'missing_evaluations': len(missing_pairs) if expected_pairs else None,
-            'completed_steps': max((s for s in observed_steps if finite(s)), default=None),
+            'completed_steps': next(
+                (value for key in ('steps_done', 'completed_steps') if finite(value := stop.get(key))),
+                max((s for s in observed_steps if finite(s)), default=None),
+            ),
+            'steps_planned': next(
+                (
+                    value
+                    for value in (
+                        stop.get('steps_planned'),
+                        cond.get('protocol', {}).get('steps'),
+                        first.get('budget', {}).get('steps'),
+                    )
+                    if finite(value)
+                ),
+                None,
+            ),
             'reason': (
                 stop.get('reason') or next((r['details'].get('error') for r in failed if r['details'].get('error')), '')
             )

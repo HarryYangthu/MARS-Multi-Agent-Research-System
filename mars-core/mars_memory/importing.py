@@ -165,6 +165,10 @@ def normalize(item, spec):
     value['intent_signature'] = intent_signature(change)
     if value['completion']['status'] not in {'unknown', 'completed', 'incomplete', 'gate_stopped', 'crashed'}:
         raise ValueError('完成状态无效')
+    for field in ('steps_done', 'steps_planned'):
+        progress = value['completion'].get(field)
+        if progress is not None and (type(progress) is not int or progress < 0):
+            raise ValueError(f'completion.{field} 必须为非负整数或 null')
     value['numeric_nature'] = annotate_numbers(value)
     return value
 

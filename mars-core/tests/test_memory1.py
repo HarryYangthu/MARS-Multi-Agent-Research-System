@@ -783,7 +783,8 @@ def test_history_summary_does_not_invent_a_crash(tmp_path):
     store.record_experiment({'status': 'legacy_summary', 'dataset': 'set-a'}, candidate_id='legacy')
     item = api.memory_query(project_root=tmp_path)['items'][0]
     assert item['completion']['status'] == 'unknown'
-    assert '状态未记录' in item['card'] and '崩溃' not in item['card']
+    assert '无结果' in item['card'] and '状态未记录' not in item['card'] and '崩溃' not in item['card']
+    assert 'No result' in item['card_en'] and 'unknown' not in item['card_en'] and 'Crashed' not in item['card_en']
 
 
 def test_opaque_configuration_keeps_fingerprint_and_marks_old_value_unknown(toy):

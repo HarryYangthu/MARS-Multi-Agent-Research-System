@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 from copy import deepcopy
+from decimal import Decimal
 
 SCHEMA_VERSION = 2
-DERIVATION_VERSION = 2
+DERIVATION_VERSION = 3
 CARD_LIMIT = 150
 GLOBAL_LIMIT = 1800
 DIRECTION_LIMIT = 1800
@@ -113,30 +115,78 @@ def conclusion(value=None, *, condition_fingerprint="", validate_scope=False):
 
 
 def clip(value, limit):
+    if limit <= 0:
+        return ''
     value = ' '.join(str(value).split())
     return value if len(value) <= limit else value[: limit - 1] + '…'
 
 
-def change_description(record, *, english=False):
+def fit_items(items, limit, *, separator='·', suffix=''):
+    text = separator.join(items)
+    if limit is None or len(text) <= limit:
+        return text
+    kept = []
+    for item in items:
+        if len(separator.join([*kept, item]) + suffix) > limit:
+            break
+        kept.append(item)
+    return separator.join(kept) + suffix if len(suffix) <= limit else ''
+
+
+def clip_summary(value, limit):
+    value = ' '.join(str(value).split())
+    if limit is None or len(value) <= limit:
+        return value
+    if limit <= 0:
+        return ''
+    end = 0
+    # Words, numbers and assignments (including spaced assignments) are indivisible.
+    assignment = r'''[^\s=,，、;；。]+\s*=\s*(?:"[^"]*"|'[^']*'|\[[^\]]*\]|\{[^}]*\}|[^\s]+)'''
+    number = r'[-+]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
+    tokens = assignment + '|' + number + r'|[^\s,，、;；。]+|[\s,，、;；。]+'
+    for match in re.finditer(tokens, value):
+        if match.end() > limit - 1:
+            break
+        end = match.end()
+    return value[:end].rstrip(' ,，、;；。') + '…'
+
+
+def configuration_labels(configuration):
+    return [
+        f"{item['key']} {item['old']}→{item['new']}"
+        if item.get('old_known', item.get('old') is not None)
+        else f"{item['key']}={item['new']}"
+        for item in configuration
+    ]
+
+
+def change_description(record, *, english=False, limit=None):
     change = record['change']
     if record.get('is_baseline') or record.get('candidate_id', '').startswith('baseline:'):
-        return 'Baseline' if english else '基线'
-    if change.get('summary') and change['summary'] != 'unknown':
-        return change['summary']
-    return '，'.join(
-        f"{item['key']} {item.get('old') if item.get('old_known', item.get('old') is not None) else '?'}→{item['new']}"
-        for item in change.get('configuration', [])
-    ) or ('Unknown change' if english else '改动未知')
+        return clip_summary('Baseline' if english else '基线', limit)
+    configuration = configuration_labels(change.get('configuration', []))
+    if configuration:
+        count = len(configuration)
+        count_text = f'{count} change' + ('s' if count != 1 else '')
+        suffix = f' ({count_text})' if english else f'等{count}项'
+        if english and limit is not None and len(suffix) > limit:
+            suffix = count_text
+        return fit_items(configuration, limit, separator=', ' if english else '、', suffix=suffix)
+    summary = change.get('summary')
+    return clip_summary(
+        summary if summary and summary != 'unknown' else ('Unknown change' if english else '改动未知'), limit
+    )
 
 
-def condition_description(record, *, english=False):
+def condition_description(record, *, english=False, limit=None):
     conditions = record['conditions']
     protocol = conditions.get('protocol', {})
     current = record.get('condition_relation', {})
-    if current.get('current'):
-        return 'Current conditions' if english else '当前条件'
+    external = record.get('origin', {}).get('kind') == 'external'
+    if current.get('current') and not external:
+        return fit_items(['Current conditions' if english else '当前条件'], limit)
     difference = current.get('differences', [])
-    if difference:
+    if difference and len(difference) <= 2 and not external:
         if english:
             names = {
                 '步数': 'steps',
@@ -150,76 +200,182 @@ def condition_description(record, *, english=False):
                 '项目条件': 'project conditions',
                 '协议': 'protocol',
             }
-            return 'Changed ' + ', '.join(names.get(item, item) for item in difference)
-        return ('Changed ' if english else '条件不同 ') + '、'.join(difference)
+            difference = [names.get(item, item) for item in difference]
+        prefix = 'Changed ' if english else '条件不同 '
+        text = fit_items(
+            difference, None if limit is None else limit - len(prefix), separator=', ' if english else '、'
+        )
+        return prefix + text if text else ''
     steps = protocol.get('steps')
-    budget = (
-        ('Full budget' if english else '全预算')
-        if steps == 0
-        else (f'{steps} steps' if english else f'{steps}步')
-        if finite(steps)
-        else ('Steps unknown' if english else '步数未知')
-    )
     seeds = protocol.get('seeds') or conditions.get('observed_seeds', [])
     datasets = protocol.get('datasets') or conditions.get('observed_datasets', [])
-    if english:
-        return (
-            budget
-            + '/'
-            + (f'{len(seeds)} seeds' if seeds else 'Seeds unknown')
-            + '/'
-            + (f'{len(datasets)} datasets' if datasets else 'Datasets unknown')
+    items = []
+    if finite(steps) and steps >= 0:
+        items.append(
+            ('Full budget' if english else '全预算') if steps == 0 else (f'{steps} steps' if english else f'{steps}步')
         )
-    return (
-        budget
-        + '/'
-        + (f'{len(seeds)}种子' if seeds else '种子未知')
-        + '/'
-        + (f'{len(datasets)}份数据' if datasets else '数据未知')
+    if seeds:
+        items.append(f'{len(seeds)} seed' + ('s' if len(seeds) != 1 else '') if english else f'{len(seeds)}种子')
+    if datasets:
+        items.append(
+            f'{len(datasets)} dataset' + ('s' if len(datasets) != 1 else '') if english else f'{len(datasets)}份数据'
+        )
+    return fit_items(items, limit)
+
+
+def step_text(value, *, compact=False):
+    if value is None:
+        return '?'
+    text = str(value)
+    return f'≈{Decimal(value):.3E}' if compact and len(text) > 12 else text
+
+
+def completion_description(record, *, english=False, compact=False):
+    completion = record['completion']
+    labels = {
+        'incomplete': ('未跑满', 'Incomplete'),
+        'gate_stopped': ('门槛中止', 'Gate stop'),
+        'crashed': ('崩溃', 'Crashed'),
+    }
+    if completion['status'] not in labels:
+        return ''
+    label = labels[completion['status']][english]
+    reason = completion.get('reason')
+    reason = reason if isinstance(reason, dict) else {}
+    done = next(
+        (
+            value
+            for source in (completion, reason)
+            for key in ('steps_done', 'completed_steps')
+            if finite(value := source.get(key)) and value >= 0
+        ),
+        None,
     )
+    planned = next(
+        (
+            value
+            for value in (
+                completion.get('steps_planned'),
+                reason.get('steps_planned'),
+                record['conditions'].get('protocol', {}).get('steps'),
+            )
+            if finite(value) and value >= 0
+        ),
+        None,
+    )
+    rows = record.get('external_evaluations', [])
+    if done is None:
+        done = max(
+            (
+                value
+                for row in rows
+                for value in (row.get('steps_done'), (row.get('info') or {}).get('completed_steps'))
+                if finite(value) and value >= 0
+            ),
+            default=None,
+        )
+    if planned is None:
+        planned = max(
+            (value for row in rows if finite(value := (row.get('budget') or {}).get('steps')) and value >= 0),
+            default=None,
+        )
+    unit = ' steps' if english else '步'
+    done_text = step_text(done, compact=compact)
+    planned_text = step_text(planned, compact=compact)
+    if planned == 0:
+        progress = (f'{done_text}{unit}/' if done is not None else '') + ('full budget' if english else '全预算')
+    elif planned is not None:
+        progress = f'{done_text}/{planned_text}{unit}'
+    else:
+        progress = f'{done_text}{unit}' if done is not None else ''
+    return label + (' ' + progress if progress else '')
+
+
+def render_card(record, *, english=False):
+    external = record.get('origin', {}).get('kind') == 'external'
+    prefix = ('External · ' if english else '外部·') if external else ''
+    labels = (
+        ('Change ', 'Conditions ', 'Control ', 'Result ', 'Conclusion ')
+        if english
+        else ('改动：', '条件：', '对照：', '结果：', '结论：')
+    )
+    separator, end = ('. ', '.') if english else ('。', '。')
+    overhead = len(prefix) + sum(map(len, labels)) + 4 * len(separator) + len(end)
+    metrics = record['results'].get('metrics', {})
+    primary = record.get('primary_metric') or next(iter(sorted(metrics)), '')
+    metric = metrics.get(primary)
+    delta = record['control'].get('deltas', {}).get(primary)
+    sign = -1 if metrics.get(primary, {}).get('better') == 'higher' else 1
+    control_values = 'No baseline' if english else '无同条件基线'
+    if delta:
+        control_values = (
+            f"Δ{sign * delta['median']:+.3g}/{sign * delta['worst']:+.3g}"
+            if english
+            else f"基线Δ中位{sign * delta['median']:+.4g}/最差{sign * delta['worst']:+.4g}"
+        )
+    dataset = f"({delta['worst_dataset']})" if delta else ''
+    result_values = 'No result' if english else '无结果'
+    if metric:
+        result_values = (
+            f"{metric['median']:.3g}/{metric['worst']:.3g}"
+            if english
+            else f"中位{metric['median']:.4g}/最差{metric['worst']:.4g}"
+        )
+    elif record['completion']['status'] == 'completed':
+        result_values = 'Completed' if english else '跑满'
+    name = (primary + ' ' if english else primary) if metric else ''
+    status = completion_description(record, english=english)
+    result = name + result_values if metric or not status else ''
+    outcome = '·'.join(part for part in (status, result) if part)
+    control = control_values + dataset
+    # Identifiers are omitted whole only when the mandatory numerical facts alone need the space.
+    if overhead + len(outcome) + len(control) > CARD_LIMIT and metric:
+        outcome = '·'.join(part for part in (status, result_values) if part)
+    if overhead + len(outcome) + len(control) > CARD_LIMIT:
+        control = control_values
+    if overhead + len(outcome) + len(control) > CARD_LIMIT:
+        # Empty optional sections yield their labels' space to large progress counters.
+        mandatory = prefix + separator.join(label + part for label, part in zip(labels[2:4], (control, outcome))) + end
+        if len(mandatory) > CARD_LIMIT:
+            status = completion_description(record, english=english, compact=True)
+            outcome = '·'.join(part for part in (status, result_values if metric else '') if part)
+            mandatory = (
+                prefix + separator.join(label + part for label, part in zip(labels[2:4], (control, outcome))) + end
+            )
+        return mandatory
+    available = max(0, CARD_LIMIT - overhead - len(outcome) - len(control))
+    category = record['conclusion']['category']
+    default_verdict = (
+        category or 'pending'
+        if english
+        else {'supported': '支持', 'refuted': '否定', 'inconclusive': '无定论'}.get(category, '待结论')
+    )
+    verdict = record['conclusion']['text'] or default_verdict
+    configuration = configuration_labels(record['change'].get('configuration', []))
+    minimum_change = len(configuration[0]) if configuration else 0
+    if len(configuration) > 1:
+        minimum_change += len(f' ({len(configuration)} changes)' if english else f'等{len(configuration)}项')
+    condition_reserve = min(len(condition_description(record, english=english)), 32 if english else 28)
+    conclusion_reserve = min(len(verdict), 8)
+    change_limit = min(available, max(minimum_change, available - condition_reserve - conclusion_reserve))
+    change = change_description(record, english=english, limit=change_limit)
+    conditions = condition_description(
+        record, english=english, limit=max(0, available - len(change) - conclusion_reserve)
+    )
+    verdict = clip(verdict, min(18 if english else 30, available - len(change) - len(conditions)))
+    change = change_description(record, english=english, limit=available - len(conditions) - len(verdict))
+    result_dataset = (metric or {}).get('worst_dataset')
+    if english and result_dataset and result_dataset != 'unknown':
+        result_dataset = f' ({result_dataset})'
+        spare = available - len(change) - len(conditions) - len(verdict)
+        if len(result_dataset) <= spare:
+            outcome += result_dataset
+    parts = (change, conditions, control, outcome, verdict)
+    return prefix + separator.join(label + part for label, part in zip(labels, parts)) + end
 
 
 def card(record):
-    external = '外部·' if record.get('origin', {}).get('kind') == 'external' else ''
-    label = change_description(record)
-    metrics = record['results'].get('metrics', {})
-    primary = record.get('primary_metric') or next(iter(sorted(metrics)), '')
-    delta = record['control'].get('deltas', {}).get(primary)
-    sign = -1 if metrics.get(primary, {}).get('better') == 'higher' else 1
-    control = (
-        f"基线Δ中位{sign * delta['median']:+.4g}/最差{sign * delta['worst']:+.4g}({delta['worst_dataset']})"
-        if delta
-        else '无同条件基线'
-    )
-    metric = metrics.get(primary)
-    result = (
-        f"{clip(primary, 12)}中位{metric['median']:.4g}/最差{metric['worst']:.4g}"
-        if metric
-        else {
-            'completed': '跑满',
-            'incomplete': '未跑满',
-            'gate_stopped': '门限中止',
-            'crashed': '崩溃',
-            'unknown': '状态未记录',
-        }.get(record['completion']['status'], record['completion']['status'])
-    )
-    verdict = record['conclusion']['text'] or {
-        'supported': '支持',
-        'refuted': '否定',
-        'inconclusive': '无定论',
-    }.get(record['conclusion']['category'], '待结论')
-    parts = [clip(label, 24), clip(condition_description(record), 28), control, clip(result, 30), clip(verdict, 30)]
-    overflow = len(external) + 20 + sum(len(part) for part in parts) - CARD_LIMIT
-    for index in (3, 0, 1, 4, 2):
-        reduction = min(max(0, overflow), max(0, len(parts[index]) - 8))
-        if reduction:
-            parts[index] = clip(parts[index], len(parts[index]) - reduction)
-            overflow -= reduction
-    return (
-        external
-        + '。'.join(label + part for label, part in zip(('改动：', '条件：', '对照：', '结果：', '结论：'), parts))
-        + '。'
-    )
+    return render_card(record)
 
 
 def corrected(record, changes, *, actor, reason):
@@ -243,38 +399,7 @@ def corrected(record, changes, *, actor, reason):
 
 
 def english_card(record):
-    metrics = record['results']['metrics']
-    primary = record.get('primary_metric') or next(iter(sorted(metrics)), '')
-    delta = record['control'].get('deltas', {}).get(primary)
-    sign = -1 if metrics.get(primary, {}).get('better') == 'higher' else 1
-    control = (
-        f"Baseline Δ {sign * delta['median']:+.3g}/{sign * delta['worst']:+.3g} ({delta['worst_dataset']})"
-        if delta
-        else 'No same-condition baseline'
-    )
-    result = metrics.get(primary)
-    outcome = (
-        f"{primary} {result['median']:.3g}/{result['worst']:.3g} ({result['worst_dataset']})"
-        if result
-        else record['completion']['status']
-    )
-    verdict = record['conclusion']['text'] or record['conclusion']['category'] or 'pending'
-    prefix = 'External · ' if record.get('origin', {}).get('kind') == 'external' else ''
-    labels = ('Change ', 'Conditions ', 'Control ', 'Result ', 'Conclusion ')
-    parts = [
-        clip(change_description(record, english=True), 18),
-        clip(condition_description(record, english=True), 24),
-        control,
-        clip(outcome, 30),
-        clip(verdict, 18),
-    ]
-    overflow = len(prefix) + sum(map(len, labels)) + 9 + sum(map(len, parts)) - CARD_LIMIT
-    for index in (3, 0, 1, 4, 2):
-        reduction = min(max(0, overflow), max(0, len(parts[index]) - 5))
-        if reduction:
-            parts[index] = clip(parts[index], len(parts[index]) - reduction)
-            overflow -= reduction
-    return prefix + '. '.join(label + part for label, part in zip(labels, parts)) + '.'
+    return render_card(record, english=True)
 
 
 def intent_signature(change):

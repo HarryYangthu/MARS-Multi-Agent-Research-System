@@ -56,3 +56,20 @@ test('unknown historical completion is shown without a crash label', async () =>
     view.unmount();
   }
 });
+
+test('compact cards render whole protocol and progress text without parsing their punctuation', async () => {
+  const compact = {
+    ...item,
+    card: '外部·改动：width 16→24、rate=0.001等3项。条件：15200步·1种子·1份数据。对照：基线Δ中位-2/最差-1(set-a)。结果：未跑满 300/15200步·quality中位2/最差3。结论：待结论。',
+    card_en: 'External · Change width 16→24 (3 changes). Conditions 15200 steps. Control Δ-2/-1(set-a). Result Incomplete 300/15200 steps·quality 2/3. Conclusion pending.',
+    completion: { status: 'incomplete', reason: '', steps_done: 300, steps_planned: 15200 },
+    origin: { kind: 'external' },
+  };
+  for (const lang of ['zh', 'en']) {
+    const h = harness({ lang });
+    const view = await h.mount(h.load('components/ExperimentMemory.tsx').ExperimentCard, { item: compact });
+    assert.ok(view.html().includes(lang === 'zh' ? compact.card : compact.card_en));
+    assert.ok(view.html().includes('300/15200'));
+    view.unmount();
+  }
+});

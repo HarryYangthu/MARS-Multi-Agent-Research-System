@@ -63,6 +63,10 @@ memories:
 
 只导数字时可用 metrics 映射及可选 dataset、seed。缺失字段记录为 unknown 或空的未知集合，完成状态和数字性质默认 unknown。禁止把未声明的数字当作实测。也可用实验对象的 results.metrics 汇总，每个指标包含 median、worst，worst_dataset 可缺省为 unknown。
 
+completion.status 支持 completed、incomplete、gate_stopped、crashed、unknown。可选 steps_done 表示实际已执行步数，steps_planned 表示计划步数，均为非负整数，省略或 null 表示未知。steps_planned 为 0 表示全预算。reason 可填写完成原因文字。例如 `completion: {status: incomplete, steps_done: 300, steps_planned: 15200, reason: Budget exhausted}`。
+
+卡片从 completion 的结构化步数字段、conditions.protocol.steps 及 evaluations 中的 budget.steps 读取进度。旧记录中的 completed_steps 继续可读。incomplete、gate_stopped、crashed 分别显示未跑满、门槛中止、崩溃，并显示已知进度。unknown 省略状态标记。缺失步数按未知处理，进度数值仅取结构化字段。
+
 条件指纹由 conditions 确定性计算。显式提供 condition_fingerprint 时程序核对一致性。否定实验必须声明 conditions，并提供 conclusion.scope。独立 refutation 必须提供 condition_fingerprint 和 conclusion.scope，正文最多 80 字。经验正文最多 200 字。来源保留 manual 或 external。
 
 相对差值只通过 control.baseline_external_id 声明的对照计算，程序检查双方条件指纹和逐数据、逐种子成员。差值按正值表示变差。缺少对照时保留原始指标，参数响应表的差值为空。已有标识冲突时使用库内原始对照。
