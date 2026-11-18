@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import suppress, nullcontext
 import json
 import os
 import copy
@@ -28,7 +28,8 @@ from mars.run import Run, render
 from mars.schemas import Decision, NextChange, Proposal, Suggestion
 from mars.archive import Archive, merge_pair, select
 from mars.control import Budget, ResearchStopped, notes, read
-from mars.objectives import assess, check_gates, field, gates as contract_gates, numeric
+from mars.objectives import assess, check_gates, gates as contract_gates, numeric
+from mars.objectives import field as field
 from mars.codingagent import PermissionPolicy
 from mars.coder import open_agent, TurnResult
 from mars.recovery import attempt, degraded, optional
@@ -76,7 +77,7 @@ class Evolver:
         self.datasets = list(dict.fromkeys([*self.stage_datasets['screen'], *self.stage_datasets['verify']]))
         if not self.datasets:
             raise ValueError('先导入数据并选择任务数据集')
-        self.kernel.context.validate(self.datasets)
+        self.kernel.validate(self.datasets)
         self.metrics = self.kernel.metrics
         self.primary = self.metrics["primary"]
         self._baseline_lock = threading.Lock()
@@ -91,6 +92,7 @@ class Evolver:
             return self._baseline(stage)
 
     def _baseline(self, stage: str) -> dict[str, Any]:
+        self.run.check_integrity('stage:step2.baseline')
         cache = f"step2/baseline_{stage}.json"
         if self.run.has(cache) and all(r.get("condition_fingerprint") for r in self.run.load(cache).values()):
             return self.run.load(cache)
@@ -187,6 +189,7 @@ class Evolver:
     def _implement(
         self, route: dict[str, Any], workdir: Path, task: dict[str, Any], tag: str, runtime: Path | None = None
     ) -> dict[str, Any]:
+        self.run.check_integrity('stage:step2.implement')
         runtime = runtime or self.run.path(f"step2/{route['id']}/{tag}/codingagent")
         cfg = self.kernel.cfg
         python, quote = cfg["python"], subprocess.list2cmdline if os.name == "nt" else shlex.join
@@ -502,6 +505,7 @@ class Evolver:
 
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
         """Implement and check once; api.evaluate measures the committed checkout."""
+        self.run.check_integrity('stage:step2.implement_once')
         from mars.jobs import atomic_json
 
         if self.run.has("implement/result.json") and self.run.load("implement/result.json").get('ok'):
@@ -676,6 +680,7 @@ class Evolver:
         *,
         defer_verify: bool = False,
     ) -> dict[str, Any]:
+        self.run.check_integrity('stage:step2.measure')
         task = task or {}
         evidence: dict[str, Any] = {}
         checks = self.kernel.checks(workdir, "measure")
@@ -831,6 +836,7 @@ class Evolver:
         return max(bounds)
 
     def _verify(self, workdir: Path, label: dict[str, Any] | None = None, checks: dict | None = None) -> dict[str, Any]:
+        self.run.check_integrity('stage:step2.verify')
         label = label or self._label("standalone", None, "verify")
         checks = self.kernel.checks(workdir, "measure") if checks is None else checks
         v = self.budget["verify"]
@@ -867,6 +873,7 @@ class Evolver:
         return {**report, "passed": all(r["ok"] for r in results) and assessment["level"] == "expected"}
 
     def _confirm(self, workdir: Path, route: dict, record: dict) -> dict:
+        self.run.check_integrity('stage:step2.confirm')
         config = self.budget["verify"]
         seed = int(config["seed"])
         seeds = [seed, seed + 1, seed + 2]
@@ -1036,6 +1043,8 @@ class Evolver:
             + '\n'
             + json.dumps(proposal_ref, ensure_ascii=False)
         )
+        if last.get('evidence'):
+            prompt += '\n# 父版本读数要求（完整字段）\n' + json.dumps(self._readings(last), ensure_ascii=False)
         change = structured(
             self.run,
             "strong",
@@ -1053,6 +1062,7 @@ class Evolver:
         return {**change.model_dump(), "kind": "evolve"}
 
     def step(self, route: dict[str, Any], *, defer_verify: bool = False) -> dict[str, Any]:
+        self.run.check_integrity('stage:step2.step')
         if route["status"] != "active":
             return route
         k = route["iteration"] + 1
@@ -1063,6 +1073,10 @@ class Evolver:
         else:
             task_path = f"step2/{route['id']}/{tag}/task.json"
             task = self.run.load(task_path) if self.run.has(task_path) else self._task(route)
+            if task.get('diagnostics'):
+                from mars.diagnostics import validate_task
+
+                task = validate_task(self.run, task)
             implementation_started = time.monotonic()
             self.run.save(task_path, task)
             selection = f'step2/{route["id"]}/{tag}/selection.json'
@@ -1151,6 +1165,7 @@ class Evolver:
         return route
 
     def finish_candidate(self, route: dict, record: dict) -> None:
+        self.run.check_integrity('stage:step2.finish_candidate')
         was_disabled = route["status"] == "refuted"
         tag = f"i{record['iteration']}"
         evidence, workdir = record["evidence"], self.kernel.candidates / record["branch"].removeprefix("cand/")
@@ -1165,18 +1180,16 @@ class Evolver:
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if "decision" not in record:
                 self.ledger.check()
-                record["decision"] = optional(
-                    self.run,
-                    f'step2.decide.{route["id"]}',
-                    lambda: self._decide(route, record),
-                    lambda: {
-                        'verdict': 'stop',
-                        'failed': True,
-                        'rationale': '判断未完成，保留已有实测与父版本',
-                        'card': '判断未完成，保留已有实测与父版本',
-                    },
-                    '此候选的模型判断未完成，保留实测结果继续研究',
-                )
+                try:
+                    with self.run.llm.decision_scope() if hasattr(self.run.llm, 'decision_scope') else nullcontext():
+                        record['decision'] = self._decide(route, record)
+                except (RuntimeError, ValueError, OSError) as error:
+                    from mars.llm import ModelStopped
+
+                    if isinstance(error, ModelStopped):
+                        raise
+                    record['decision'] = self._conservative_decision(record, error)
+                    degraded(self.run, f'step2.decide.{route["id"]}', error, '程序降级判断', subject=route['id'])
         except ResearchStopped as error:
             evidence["stop_reason"] = str(error)
         if "decision" not in record:
@@ -1273,19 +1286,36 @@ class Evolver:
         self.run.save(f"step2/{route['id']}/i{record['iteration']}/record.json", record)
 
     def _decide(self, route: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+        self.run.check_integrity('stage:step2.decide')
         context = self._pending_notes(route)
         pending_notes = context["pending"]
         remaining = self._remaining(record["iteration"])
         cfg = self.kernel.cfg
-        from mars.tools import catalog
+        from mars.diagnostics import catalog
 
-        diagnostics = {
-            item["name"]: {key: item[key] for key in ("description", "parameters", "consumes_compute")}
-            for item in catalog(project_root=self.kernel.scope.root)
+        diagnostics = catalog(self.run)
+        readings = self._readings(record)
+        record_ref = {key: record[key] for key in ('iteration', 'branch', 'parents', 'diff_files') if key in record}
+        record_ref['task'] = record.get('task', {})
+        record_ref['evidence'] = {
+            key: value
+            for key, value in record['evidence'].items()
+            if key in ('stopped_at', 'stop_reason', 'screen_passed', 'needs_verify')
         }
-        diagnostics.update(
-            {name: {"description": spec.get("description", "")} for name, spec in cfg["diagnostics"].items()}
-        )
+        record_ref['source'] = f"step2/{route['id']}/i{record['iteration']}/record.json"
+        from mars_memory.workflow import transfer
+
+        diagnostic_values = {
+            key: record['evidence'][key] for key in ('diagnostics', 'auto_diagnostics') if key in record['evidence']
+        }
+        diagnostic_entries = []
+        if diagnostic_values:
+            from mars.readings import check_facts
+
+            record_ref['diagnostics'], entry = transfer(
+                self.run, 'diagnostics', check_facts(self.run, diagnostic_values, baseline=False)
+            )
+            diagnostic_entries.append(entry)
         prompt = render(
             "decide",
             proposal=route["proposal"],
@@ -1295,15 +1325,18 @@ class Evolver:
             diagnostics=diagnostics,
             domain=cfg["prompts"].get("domain") or "（项目未提供领域说明）",
             domain_decide=cfg["prompts"].get("decide") or "（项目未提供证据说明）",
-            record={k: v for k, v in record.items() if k != "implementation"},
-            implementation=[
-                {k: v for k, v in t.items() if k != "final_text"} for t in record["implementation"]["turns"]
-            ],
+            record=record_ref,
+            readings=readings,
+            implementation={
+                key: record['implementation'][key]
+                for key in ('ok', 'method', 'error')
+                if key in record['implementation']
+            },
             remaining=remaining,
         )
         messages = [{"role": "user", "content": prompt}]
         weak = "strong" in self.run.llm.roles and self.run.llm.profile("strong")["tier"] == "weak"
-        for attempt in range(3):
+        for refinement in range(3):
             if weak:
                 decision = self._weak_decision(messages, route, record, remaining=remaining > 0)
             else:
@@ -1317,6 +1350,7 @@ class Evolver:
                     family=route["id"],
                     parent=record.get("parents", []),
                     query=route["proposal"].get("mechanism_hypothesis", ""),
+                    entries=diagnostic_entries,
                 ).model_dump()
             # Families remain available through three refutations and must retain a testable next change.
             first_refutation = (
@@ -1325,7 +1359,7 @@ class Evolver:
                 and route["refuted_streak"] < 3
                 and remaining > 0
             )
-            if not first_refutation or attempt == 2:
+            if not first_refutation or refinement == 2:
                 from mars.control import suggest
 
                 if not decision.get("card", "").strip():
@@ -1382,6 +1416,106 @@ class Evolver:
                 {"role": "user", "content": correction + "请重新给出完整决策。"},
             ]
         raise AssertionError("unreachable")
+
+    def _readings(self, record):
+        from mars.readings import rows
+
+        evidence, output = record['evidence'], []
+        for stage in ('prequick', 'screen', 'verify', 'confirm'):
+            value = evidence.get(stage)
+            if not value:
+                continue
+            cache = f'step2/baseline_{stage}.json'
+            baseline = self.run.load(cache) if self.run.has(cache) else {}
+            measured = value
+            targets = self.targets
+            if stage == 'prequick':
+                measured = value.get('datasets') or {value.get('dataset', ''): value}
+                targets = {'gates': (self.budget.get('prequick') or {}).get('gates') or []}
+            if stage == 'confirm':
+                measured, baseline = value.get('median', {}), value.get('baseline', {})
+                if not isinstance(baseline, dict):
+                    baseline = {}
+            output.extend(rows(targets, self.metrics, measured, baseline, stage=stage))
+        output.extend(
+            rows(
+                self.targets,
+                self.metrics,
+                {},
+                {},
+                checks=evidence.get('checks') or {},
+                baseline_checks=self.kernel.baseline_facts(),
+                stage='checks',
+            )
+        )
+        return output
+
+    def _conservative_decision(self, record, error):
+        from mars.recovery import detail
+
+        readings = self._readings(record)
+        evidence = record['evidence']
+        stage = 'verify' if evidence.get('verify') else 'screen'
+        measured = evidence.get(stage) or {}
+        complete = all(
+            isinstance(measured.get(dataset), dict)
+            and measured[dataset].get('metrics')
+            and measured[dataset].get('ok') is not False
+            for dataset in self.stage_datasets[stage]
+        )
+        cache = f'step2/baseline_{stage}.json'
+        baseline = (
+            self.run.load(cache)
+            if self.run.has(cache)
+            else {
+                dataset: {'metrics': item.get('baseline_metrics') or {}}
+                for dataset, item in measured.items()
+                if isinstance(item, dict) and 'metrics' in item
+            }
+        )
+        comparison_error = ''
+        try:
+            assessment = assess(
+                self.targets,
+                self.metrics,
+                {dataset: measured.get(dataset) or {} for dataset in self.stage_datasets[stage]},
+                evidence.get('checks') or {},
+                baseline,
+            )
+        except ValueError as comparison_failure:
+            comparison_error = str(comparison_failure)
+            assessment = {'level': 'not_reached'}
+        relevant = [row for row in readings if row['stage'] in (stage, 'checks') and row['thresholds']]
+        passed = bool(
+            record['implementation'].get('ok')
+            and complete
+            and assessment['level'] == 'expected'
+            and relevant
+            and all(row['passed'] for row in relevant)
+        )
+        if 'confirm' in evidence:
+            passed = passed and evidence['confirm'].get('passed') is True
+        reason = detail(self.run, error)
+        return {
+            'verdict': 'promote' if passed else 'stop',
+            'programmatic': True,
+            'passed': passed,
+            'rationale': '程序降级判断：' + ('通过' if passed else '不通过'),
+            'fallback_reason': reason,
+            'comparison_error': comparison_error,
+            'mechanism_assessment': '仅按实测读数与门槛判定',
+            'readings': readings,
+            'conclusion': {
+                'category': 'inconclusive',
+                'text': '程序降级判断，仅确认门槛结果',
+                'scope': stage,
+                'caveats': [reason],
+            },
+            'card': ('程序降级判断：' + ('通过' if passed else '不通过') + '；' + reason)[:300],
+            'next_change': None,
+            'operator_notes': [],
+            'suggestions': [],
+        }
 
     def _weak_decision(
         self,

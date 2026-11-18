@@ -128,7 +128,7 @@ def pack_files(pack: Path, commands: list) -> set[Path]:
         path = pending.pop()
         if path.suffix != '.py':
             continue
-        tree = ast.parse(read_stable(path))
+        tree = ast.parse(read_stable(path), filename=str(path))
         modules = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module]
         modules += [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
         for module in modules:
@@ -895,6 +895,10 @@ def prepare_run(
         "binding_id": context.binding["id"],
         "datasets": list(cfg["datasets"]),
     }
+    from mars.integrity import capture
+
+    protected = capture(context)
+    context.validate()
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
         run_dir.mkdir()
@@ -907,6 +911,9 @@ def prepare_run(
     (run_dir / "contract.yaml").write_text(
         yaml.safe_dump(contract, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
+    from mars.jobs import atomic_json
+
+    atomic_json(run_dir / 'protected_files.json', {'project_root': str(scope.root), 'files': protected})
 
 
 CONTRACT_FIELDS = frozenset(

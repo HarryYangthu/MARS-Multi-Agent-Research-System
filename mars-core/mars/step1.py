@@ -19,6 +19,7 @@ from mars_memory.workflow import (
     normalize_topics,
     register_proposal,
     proposal_check,
+    ComponentValidationError,
 )
 from mars.knowledge import KnowledgeBase, tokenize
 from mars.research import quote_found
@@ -73,6 +74,9 @@ def _kb_excerpts(run: Run, queries: list[str], limit: int = 14) -> list[dict[str
 
 
 def _common_context(run: Run) -> dict[str, Any]:
+    from mars.readings import baseline_facts as baseline_readings
+
+    run.check_integrity('stage:step1.context')
     cfg = run.kernel.cfg
     return {
         "contract": "",
@@ -80,7 +84,7 @@ def _common_context(run: Run) -> dict[str, Any]:
         "domain": cfg["prompts"].get("domain") or "（项目未提供领域说明，请依据基线代码、背景资料与研究约定理解问题）",
         "metrics": run.kernel.metrics,
         "lessons": "",
-        "baseline_facts": baseline_facts(run),
+        "baseline_facts": baseline_readings(run, baseline_facts(run)),
         "goal": goal(run),
         "config_scope": {
             key: cfg.get(key, {}) for key in ('editable_files', 'editable_config_keys', 'editable_configs')
@@ -108,6 +112,7 @@ def goal(run: Run) -> str:
 
 
 def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
+    run.check_integrity('stage:step1.analyze')
     target = f"{_dir(round_)}/analysis.json"
     external = research_settings(run.contract, declaration(run.kernel.scope.root))['external_research']
     if run.has(target):
@@ -179,6 +184,7 @@ def pick_sources(selected: list[Any], valid_ids: set[str], limit: int) -> list[A
 
 
 def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str, Any]]:
+    run.check_integrity('stage:step1.research')
     target = f"{_dir(round_)}/cards.json"
     if not research_settings(run.contract, declaration(run.kernel.scope.root))['external_research']:
         status = f'{_dir(round_)}/research_status.json'
@@ -434,6 +440,7 @@ def normalize_overrides(proposal: Proposal, run: Run) -> Proposal:
 
 
 def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    run.check_integrity('stage:step1.propose')
     target = f"{_dir(round_)}/proposals.json"
     if run.has(target):
         return run.load(target)
@@ -455,18 +462,39 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
             kb_excerpts=excerpts,
             proposal_id=f"P{round_}{index}",
         )
-        proposal = structured(
-            run,
-            "strong",
-            [{"role": "user", "content": prompt}],
-            Proposal,
-            tag="step1.propose",
-            subject=direction.name,
-            draft=True,
-            query=direction.name + " " + direction.hypothesis_seed,
-        )
-        proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
-        normalize_overrides(proposal, run)
+        messages = [{"role": "user", "content": prompt}]
+        for correction in range(2):
+            proposal = structured(
+                run,
+                "strong",
+                messages,
+                Proposal,
+                tag="step1.propose",
+                subject=direction.name,
+                draft=correction == 0,
+                query=direction.name + " " + direction.hypothesis_seed,
+            )
+            proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
+            try:
+                normalize_overrides(proposal, run)
+                break
+            except ComponentValidationError as error:
+                run.event(
+                    'step1',
+                    '提案部件标签校验失败',
+                    proposal=proposal.id,
+                    error=str(error),
+                    correction=correction,
+                    status='retrying' if correction == 0 else 'discarded',
+                )
+                if correction:
+                    raise
+                messages.extend(
+                    [
+                        {'role': 'assistant', 'content': proposal.model_dump_json()},
+                        {'role': 'user', 'content': str(error) + '。仅修正本提案的部件声明，重新给出完整提案。'},
+                    ]
+                )
         register_proposal(run, proposal)
         if not proposal.evidence:
             run.event('step1', f'{proposal.id} 未列出引用，作为待实测假设继续，不视为已有证据支持', status='degraded')
@@ -525,6 +553,7 @@ def _settled(critiques: list[dict[str, Any]]) -> bool:
 def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Critique → rebuttal and revision, repeated: each round the reviewer and a peer question the current version
     (seeing the earlier issues and rebuttals), until no fatal/major issue is left or budget.debate_rounds is used up."""
+    run.check_integrity('stage:step1.debate')
     target = f"{_dir(round_)}/debate.json"
     if run.has(target):
         return run.load(target)
@@ -768,6 +797,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
 
 
 def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    run.check_integrity('stage:step1.judge')
     target = f"{_dir(round_)}/ranking.json"
     context = _common_context(run)
     valid = {c["id"] for c in run.load(f"{_dir(round_)}/cards.json") if c.get("verified")} | {
@@ -1014,6 +1044,7 @@ def handoff(
     ranking: list[dict[str, Any]],
     approved_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    run.check_integrity('stage:step1.handoff')
     routes = int(run.contract["budget"]["routes"])
     eligible = [r["id"] for r in ranking if not r["precheck"] and "duplicate_of" not in r]
     if approved_ids is not None and (
@@ -1074,6 +1105,7 @@ REFINE_SCOPE = (
 def structure_user_proposal(run: Run, text: str, proposal_id: str = "U00") -> list[dict[str, Any]]:
     """Refine-mode Step1: turn the user's own design into a Proposal (no research, no debate) and
     write the round-0 artifacts the approval/handoff nodes read."""
+    run.check_integrity('stage:step1.structure_user_proposal')
     target = f"{_dir(0)}/debate.json"
     if run.has(target):
         return run.load(target)

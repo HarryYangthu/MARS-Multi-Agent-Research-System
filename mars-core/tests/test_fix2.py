@@ -89,7 +89,10 @@ def test_output_truncation_gets_bounded_schema_repair_instead_of_model_wait(tmp_
         assert llm.structured('strong', [], Answer).answer == 'repaired'
         assert len(requests) == 2 and requests[1]['max_tokens'] > requests[0]['max_tokens']
         assert llm.waiting_seconds == 0
-        failed = json.loads(llm.log_path.read_text().splitlines()[0])
+        logged = [json.loads(line) for line in llm.log_path.read_text().splitlines()]
+        calls = [entry for entry in logged if 'ok' in entry]
+        assert len(calls) == 2 and sum(entry.get('event') == 'model_request' for entry in logged) == 2
+        failed = calls[0]
         assert not failed['ok'] and failed['input_tokens'] == 30 and failed['output_tokens'] == 1024
 
 

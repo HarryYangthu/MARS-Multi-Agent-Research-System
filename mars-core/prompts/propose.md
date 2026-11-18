@@ -23,6 +23,7 @@
 
 # 基线事实（程序实测）
 {{baseline_facts}}
+指标使用 metric、direction、candidate_absolute、baseline_absolute、difference、difference_convention、thresholds、passed 字段。candidate_absolute 为空表示尚无候选实测。无基线时不得推算相对变化。
 
 # 问题分析
 {{analysis}}
@@ -45,4 +46,4 @@
 - training_overrides 只在有明确理由时填写，键只能来自项目允许的配置键。
 - 仅配置改动用 config_change.assignments 的 file/key/value 表达全部赋值，key 为点分键路径；只有完全无需代码改动时 requires_code=false。代码和配置混合或不确定时 requires_code=true。程序会核验文件、键范围和类型，training_overrides 本身不表示仅配置。
 
-- components 必须给出部件/主题标签，从记忆索引或项目声明中选择。新建名称同时列入 new_components，不使用提案编号。condition_difference 写与历史否定实验相比改变的协议条件。
+- components 给出部件/主题标签，优先从记忆索引或项目声明中选择。项目声明了部件表时，新建名称同时列入 new_components；未声明部件表时，程序会自动登记遗漏的新标签。不使用提案编号。condition_difference 写与历史否定实验相比改变的协议条件。

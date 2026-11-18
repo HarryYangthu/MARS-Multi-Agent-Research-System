@@ -25,6 +25,7 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 ROOT = Path(__file__).resolve().parents[1]
 Schema = TypeVar("Schema", bound=BaseModel)
 StateCallback = Callable[[str, dict[str, Any]], None]
+DECISION_RECOVERY = {'retries': 2, 'total_seconds': 120, 'backoff_seconds': 2, 'format_repairs': 2}
 
 
 class ModelStopped(InterruptedError):
@@ -267,6 +268,21 @@ class LLM:
         self.retry_window_minutes = float(cfg.get("retry_window_minutes", 30))
         if not math.isfinite(self.retry_window_minutes) or self.retry_window_minutes < 0:
             raise ValueError("retry_window_minutes must be nonnegative")
+        recovery = cfg.get('decision_recovery', {})
+        if not isinstance(recovery, dict) or set(recovery) - DECISION_RECOVERY.keys():
+            raise ValueError('decision_recovery contains invalid fields')
+        self.decision_recovery = {**DECISION_RECOVERY, **recovery}
+        for name, number in self.decision_recovery.items():
+            if (
+                isinstance(number, bool)
+                or not isinstance(number, (int, float))
+                or not math.isfinite(number)
+                or number < 0
+                or (name in ('retries', 'format_repairs') and int(number) != number)
+            ):
+                raise ValueError(
+                    'decision_recovery values must be finite nonnegative numbers; retry counts must be integers'
+                )
         self.profiles = ModelProfiles(profiles_path)
         self.state_callback = state_callback
         self.event_callback: StateCallback | None = None
@@ -320,6 +336,21 @@ class LLM:
 
     def context_budget(self, role: str) -> int:
         return context_budget(self.profile(role))
+
+    @contextmanager
+    def decision_scope(self):
+        """One deadline shared by choices, split fields, transport retries and format repairs."""
+        if getattr(self._local, 'decision_active', False):
+            yield
+            return
+        previous = getattr(self._local, 'recovery_deadline', float('inf'))
+        self._local.decision_active = True
+        self._local.recovery_deadline = min(previous, time.monotonic() + self.decision_recovery['total_seconds'])
+        try:
+            yield
+        finally:
+            self._local.recovery_deadline = previous
+            self._local.decision_active = False
 
     @contextmanager
     def interactive(self, deadline, seconds=60):
@@ -489,6 +520,7 @@ class LLM:
                 if remaining <= 0:
                     raise TimeoutError("model retry window exhausted before protocol retry") from error
                 spec["timeout"] = min(float(spec["timeout"]), remaining)
+            self._event('model_request', role=role, protocol_retry=True)
             data = raw_completion(
                 spec, messages, not streaming, on_delta=getattr(self._local, "activity_delta", None), **params
             )
@@ -517,6 +549,7 @@ class LLM:
                     self._sleep(0)
                     remaining = max(0.001, deadline - time.monotonic()) if window_minutes else None
                     request_started = time.monotonic()
+                    self._event('model_request', role=role, tag=tag)
                     result = self._adaptive(role, messages, timeout_seconds=remaining, **params)
                     self._sleep(0)
                     return result
@@ -535,6 +568,8 @@ class LLM:
                         self._error(role, error) + "；修正此角色的连接或模型配置后继续"
                     ) from error
                 remaining = deadline - time.monotonic()
+                if getattr(self._local, 'decision_active', False):
+                    raise
                 if remaining <= 0:
                     raise
                 self._event(
@@ -592,6 +627,7 @@ class LLM:
                             else self.profile(role).get("transport") != "nonstream"
                         )
                         streaming = preferred if attempt % 2 == 0 else not preferred
+                        self._event('model_request', role=role, tag=tag, probe=True)
                         raw_completion(
                             spec,
                             [{"role": "user", "content": "Reply with the single word pong."}],
@@ -748,6 +784,8 @@ class LLM:
                     )
                     if isinstance(error, ModelConfigurationError):
                         raise
+                    if getattr(self._local, 'decision_active', False) and current == chain[-1]:
+                        raise
                     continue
                 message = data["choices"][0]["message"]
                 activity.finish(
@@ -815,6 +853,9 @@ class LLM:
     def structured(
         self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str = "", repairs: int = 2
     ) -> Schema:
+        if tag.startswith('step2.decide') and not getattr(self._local, 'decision_active', False):
+            with self.decision_scope():
+                return self.structured(role, messages, schema, tag=tag, repairs=repairs)
         if getattr(self._local, 'interactive', False):
             repairs = 0
         run = getattr(self, "context_run", None)
@@ -822,6 +863,13 @@ class LLM:
             from mars.recovery import limits
 
             repairs = int(limits(run)["format_repairs"])
+        if getattr(self._local, 'decision_active', False):
+            repairs = int(self.decision_recovery['format_repairs'])
+        names = getattr(self._local, 'context_request', {}).get('diagnostic_names')
+        if names is not None:
+            from mars.diagnostics import enum_schema
+
+            schema = enum_schema(schema, names)
         fields = list(schema.model_fields)
         if self.profile(role)["tier"] == "weak" and len(fields) > 6:
             result: dict[str, Any] = {}
@@ -858,12 +906,8 @@ class LLM:
             received = False
             try:
                 with self.output_repair(role) if attempt else nullcontext():
-                    content = self.text(
-                        role,
-                        messages,
-                        json_mode=True,
-                        tag=tag if attempt == 0 else tag + ':repair',
-                        max_tokens=output_limit,
+                    content = self._structured_text(
+                        role, messages, tag=tag if attempt == 0 else tag + ':repair', max_tokens=output_limit
                     )
                     received = True
                     return schema.model_validate(normalize_fields(schema, extract_json(content)))
@@ -881,6 +925,18 @@ class LLM:
                 error=self._error(role, failure),
             )
             if attempt == repairs:
+                names = getattr(self._local, 'context_request', {}).get('diagnostic_names')
+                if names is not None and content:
+                    from mars.diagnostics import invalid, record_removal, strip
+
+                    try:
+                        value = normalize_fields(schema, extract_json(content))
+                        if isinstance(value, dict) and invalid(value, names):
+                            clean = schema.model_validate(strip(value, names))
+                            record_removal(self.context_run, value, names, tag)
+                            return clean
+                    except (ValueError, ValidationError):
+                        pass
                 raise StructuredOutputError(tag, failure, content) from failure
             output_limit = min(
                 max(8192, output_limit * 2), max(1024, self.profile(role)['context_length'] - self.context_budget(role))
@@ -901,3 +957,30 @@ class LLM:
                 },
             ]
         raise AssertionError("unreachable")
+
+    def _structured_text(self, role, messages, *, tag, max_tokens):
+        if not getattr(self._local, 'decision_active', False):
+            return self.text(role, messages, json_mode=True, tag=tag, max_tokens=max_tokens)
+        from mars.recovery import transport_failure
+
+        config = self.decision_recovery
+        for attempt in range(int(config['retries']) + 1):
+            try:
+                self._sleep(0)
+                return self.text(role, messages, json_mode=True, tag=tag, max_tokens=max_tokens)
+            except Exception as error:
+                remaining = self._local.recovery_deadline - time.monotonic()
+                if not transport_failure(error) or attempt == config['retries'] or remaining <= 0:
+                    raise
+                delay = min(config['backoff_seconds'] * 2**attempt, 30, remaining)
+                self._event(
+                    'decision_retry',
+                    role=role,
+                    tag=tag,
+                    attempt=attempt + 1,
+                    delay_seconds=delay,
+                    error=self._error(role, error),
+                    failure_kind='transport',
+                )
+                self._sleep(delay)
+        raise AssertionError('unreachable')

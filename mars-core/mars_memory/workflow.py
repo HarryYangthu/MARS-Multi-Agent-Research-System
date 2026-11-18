@@ -13,6 +13,10 @@ from .model import fingerprint, intent_signature
 from .service import check_refuted, snapshot
 
 
+class ComponentValidationError(ValueError):
+    pass
+
+
 def transfer(run, stage, value):
     from mars.context import Entry
 
@@ -62,7 +66,11 @@ def normalize_topics(proposal, run):
     from mars.materials import declaration
 
     spec = declaration(root)
-    new = labels(proposal.new_components)
+    try:
+        new = labels(proposal.new_components)
+        labels(proposal.components)
+    except ValueError as error:
+        raise ComponentValidationError(str(error)) from error
     names = {item['name'] for item in spec.get('memory', {}).get('components', [])}
     try:
         with snapshot(root) as (db, _):
@@ -90,12 +98,17 @@ def normalize_topics(proposal, run):
         )
     chosen = labels(proposal.components)
     if proposal.id in chosen:
-        raise ValueError('部件标签不能使用当前提案编号')
+        raise ComponentValidationError('部件标签不能使用当前提案编号')
     unknown = set(chosen) - names - set(new) - {'未归类'}
-    if unknown:
-        raise ValueError('新部件标签须在 new_components 声明：' + '、'.join(sorted(unknown)))
+    if unknown and not spec.get('memory', {}).get('components'):
+        proposal.new_components = sorted(set(new) | unknown)
+        run.event(
+            'memory', '自动登记提案部件标签', proposal=proposal.id, components=sorted(unknown), registration='自动登记'
+        )
+    elif unknown:
+        raise ComponentValidationError('新部件标签须在 new_components 声明：' + '、'.join(sorted(unknown)))
     if set(new) - set(chosen):
-        raise ValueError('new_components 必须包含在 components 中')
+        raise ComponentValidationError('new_components 必须包含在 components 中')
     proposal.components = chosen
     return proposal
 

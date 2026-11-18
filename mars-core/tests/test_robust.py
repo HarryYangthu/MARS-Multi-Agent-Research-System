@@ -304,7 +304,13 @@ def test_research_completes_with_candidate_failures_and_truthful_markers(researc
     elif fault == 'evaluation_crash':
         assert '此项评测失败' in run.path('events.jsonl').read_text()
     else:
-        assert '此候选的模型判断未完成' in run.path('events.jsonl').read_text()
+        assert '程序降级判断' in run.path('events.jsonl').read_text()
+        records = [run.load(str(path.relative_to(run.run_dir))) for path in run.path('step2').glob('*/i*/record.json')]
+        assert records and all(record['decision']['programmatic'] for record in records)
+        assert all(
+            isinstance(record['decision']['passed'], bool) and record['decision']['fallback_reason']
+            for record in records
+        )
 
 
 @pytest.mark.parametrize('recovers', [True, False])

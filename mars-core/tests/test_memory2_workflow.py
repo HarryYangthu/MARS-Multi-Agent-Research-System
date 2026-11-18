@@ -97,6 +97,12 @@ def test_stage_output_references_survive_new_handoff_and_legacy_resume(configure
 
 def test_proposal_labels_validate_existing_or_explicitly_new_and_decisions_populate_conclusion(configured_run):
     run, peer = configured_run
+    import yaml
+
+    declaration = run.kernel.scope.root / '.mars/project.yaml'
+    spec = yaml.safe_load(declaration.read_text())
+    spec['memory'] = {'components': [{'name': 'existing-topic', 'match': []}]}
+    declaration.write_text(yaml.safe_dump(spec))
     value = Proposal(
         id='P1', title='Topic', direction_id='D1', implementation_spec='Local change', components=['new-topic']
     )

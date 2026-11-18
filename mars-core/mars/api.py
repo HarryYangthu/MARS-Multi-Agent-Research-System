@@ -356,6 +356,10 @@ def _artifact(run_id: str, name: str, project_root: str | Path | None) -> Path:
 def _saved_context(run_id: str, project_root: str | Path | None, validate: bool = False) -> ExecutionContext:
     scope = _scope(project_root)
     snapshot = scope.run(run_id) / "execution.json"
+    if validate:
+        from mars.integrity import refuse_invalidated
+
+        refuse_invalidated(snapshot.parent)
     if not snapshot.is_file():
         raise ValueError(f"项目运行 {run_id} 缺少执行快照 execution.json")
     return ExecutionContext.restore(scope, snapshot, validate=validate)
@@ -622,7 +626,9 @@ def _resume_run(run_id: str, approve: Any = None, *, project_root: str | Path | 
     if _process(run_id, project_root)[0]:
         raise RuntimeError(f"run {run_id} is already running")
     _validate_approval(run_id, approve, project_root)
-    _saved_context(run_id, project_root, validate=True)
+    from mars.run import Run
+
+    Run.open(path, project_root=project_root)
     if (path / "job_id").is_file():
         return jobs.resume((path / "job_id").read_text(encoding="utf-8"), project_root=project_root, approve=approve)
     params: dict[str, Any] = {"task": str(path / "contract.yaml")}
@@ -727,6 +733,15 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
         result.update(job_id=job["id"], task_state=job["state"], task_error=job.get("error"))
     result.update(research_state(run_id, project_root=project_root))
+    invalidation = read(run, 'invalidation.json')
+    if invalidation:
+        result.update(
+            valid=False,
+            invalidated=True,
+            invalidation=invalidation,
+            phase='finished',
+            task_error=invalidation['reason'],
+        )
     if phase == "awaiting_approval" and latest and (latest / 'ranking.json').is_file():
         result["pending_approval"] = json.loads((latest / "ranking.json").read_text(encoding="utf-8"))
     result["project_root"] = str(_scope(project_root).root)

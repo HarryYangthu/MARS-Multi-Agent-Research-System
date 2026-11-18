@@ -43,13 +43,29 @@ class Run:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
         self.llm.context_run = self
+        from mars.integrity import ProtectedFiles
+
+        self.protection = ProtectedFiles(self)
+        self.kernel.integrity_check = self.check_integrity
         self.kernel.ensure_base()
         self.refresh_kb()
         from mars.control import Budget
 
         self.budget = Budget(self)
-        self.llm.before_call = self.budget.check
-        self.llm.cancel_check = self.budget.check
+        self.llm.before_call = self.before_call
+        self.llm.cancel_check = self.before_call
+
+    def check_integrity(self, stage='stage', datasets=None):
+        self.protection.check(stage)
+        binding = self.kernel.context.binding
+        for name in datasets or []:
+            path = Path(binding['config']['datasets'][name]['data'])
+            if binding['data_hashes'].get(name) is None or not path.exists():
+                raise ValueError(f'数据集 {name} 缺失或内容与启动快照不一致：{path}')
+
+    def before_call(self):
+        self.check_integrity('before_model')
+        self.budget.check()
 
     @classmethod
     def open(
@@ -61,6 +77,9 @@ class Run:
         environment: str | None = None,
     ) -> "Run":
         run_dir = run_dir.resolve()  # child processes (CodingAgent) run in other directories
+        from mars.integrity import refuse_invalidated
+
+        refuse_invalidated(run_dir)
         scope = Scope(Path(project_root) if project_root is not None else None)
         if run_dir != scope.run(run_dir.name).resolve():
             raise ValueError("运行目录与项目归属不一致")
@@ -71,7 +90,7 @@ class Run:
         snapshot = run_dir / "execution.json"
         if not snapshot.is_file():
             raise ValueError("项目运行缺少 execution.json，无法安全恢复原始绑定")
-        context = ExecutionContext.restore(scope, snapshot, validate=True)
+        context = ExecutionContext.restore(scope, snapshot)
         if environment and environment != context.environment:
             raise ValueError("此运行已固定执行环境；更换环境请使用新的 run-id")
         contract = yaml.safe_load((run_dir / "contract.yaml").read_text(encoding="utf-8"))
@@ -107,6 +126,10 @@ class Run:
         try:
             return distill(self, trigger, family=family, round_=round_)
         except (RuntimeError, ValueError, KeyError, OSError, sqlite3.Error) as error:
+            from mars.integrity import RunInvalidated
+
+            if isinstance(error, RunInvalidated):
+                raise
             self.event("insights", "经验提炼未完成，已跳过", trigger=trigger, error=str(error), status='skipped')
             return {"error": str(error)}
         finally:

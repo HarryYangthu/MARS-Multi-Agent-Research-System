@@ -357,16 +357,32 @@ def evaluate(request_file: str) -> None:
                     Scope(Path(request["project_root"])),
                     Path(workspace["binding"]),
                     environment=workspace["environment"],
-                    validate=True,
                 )
-                kernel = Workspace(context)
+                research = workspace.get('research_run') or (workspace['job'].get('label') or {}).get('run_id')
+                run = None
+                if research and (context.scope.run(research) / 'execution.json').is_file():
+                    from mars.run import Run
+
+                    run = Run.open(
+                        context.scope.run(research), project_root=context.scope.root, environment=context.environment
+                    )
+                    if run.kernel.context.binding['id'] != context.binding['id']:
+                        raise ValueError('研究评测请求与运行的执行绑定不一致')
+                    kernel = run.kernel
+                else:
+                    context.validate()
+                    kernel = Workspace(context)
                 width = int(kernel.cfg["evaluate"]["max_parallel"])
                 if kernel.environment == "remote":
                     width = min(width, int(kernel.cfg["remote"].get("max_parallel") or 1))
                 with jobs.evaluation_slot(kernel.scope.root, width):
-                    return kernel.evaluate(
-                        EvalJob(**{**workspace["job"], "workdir": Path(workspace["job"]["workdir"])})
-                    )
+                    try:
+                        return kernel.evaluate(
+                            EvalJob(**{**workspace["job"], "workdir": Path(workspace["job"]["workdir"])})
+                        )
+                    finally:
+                        if run:
+                            run.check_integrity('after_evaluation_child')
             return api.evaluate(project_root=request["project_root"], **request["params"])
 
         if request.get("workspace"):

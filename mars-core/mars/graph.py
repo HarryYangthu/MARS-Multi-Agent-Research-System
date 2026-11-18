@@ -61,6 +61,7 @@ def guarded(function):
         jobs.update(current_step=phase, research_stage=phase)
         run.budget.phase = phase
         try:
+            run.check_integrity('stage:' + phase)
             return attempt(run, phase, lambda: function(state, config, run))
         except ResearchStopped as error:
             return {"stop_reason": str(error)}

@@ -394,6 +394,11 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
 def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
     path = directory(job_id, project_root)
     saved = status(job_id, project_root=project_root)
+    research = saved.get('params', {}).get('run_id') or saved.get('params', {}).get('research_run')
+    if research:
+        from mars.integrity import refuse_invalidated
+
+        refuse_invalidated(Scope(project_root).run(research))
     if (
         saved.get('command')
         and not saved['command'].get('confirmed')

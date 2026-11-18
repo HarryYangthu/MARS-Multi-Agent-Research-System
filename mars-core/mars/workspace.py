@@ -126,6 +126,12 @@ class Workspace:
         self._job_locks_guard = threading.Lock()
         self._verified_remote: set[tuple[str, str]] = set()
 
+    def validate(self, datasets=None):
+        if getattr(self, 'integrity_check', None):
+            self.integrity_check('workspace', datasets)
+        else:
+            self.context.validate(datasets)
+
     @staticmethod
     def _repair_worktrees(workspace: Path) -> None:
         """git records absolute worktree paths; after the project folder moved, re-link base and candidates."""
@@ -141,7 +147,7 @@ class Workspace:
         repo = self.cfg["repo"]
         if not self.base.resolve().is_relative_to(self.workspace.resolve()):
             raise ValueError("项目基线路径链接到绑定工作区以外")
-        self.context.validate()
+        self.validate()
         self.workspace.mkdir(parents=True, exist_ok=True)
         with (self.workspace / "base.lock").open("a+", encoding="utf-8") as handle:
             osutil.lock(handle, blocking=True)
@@ -374,7 +380,7 @@ class Workspace:
             raise ValueError(f"数据集 {job.dataset} 未在本项目声明；可选 {list(self.cfg['datasets'])}")
         if type(job.steps) is not int or job.steps < 0:
             raise ValueError("steps 必须是非负整数（0 表示完整预算）")
-        self.context.validate([job.dataset])
+        self.validate([job.dataset])
         if not job.workdir.resolve().is_relative_to(self.workspace.resolve()):
             raise ValueError("评测目录不属于此项目绑定的工作区")
         dirty = git(job.workdir, "status", "--porcelain")
@@ -596,7 +602,7 @@ class Workspace:
         if "config_sha256" in identity:
             result["config_sha256"] = identity["config_sha256"]
         if result["ok"]:
-            self.context.validate()
+            self.validate()
             after = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")
             if after != commit or git(job.workdir, "status", "--porcelain") or digest(identity) != cache_identity:
                 raise ValueError("评测期间源码或配置发生变化，未缓存此次结果")

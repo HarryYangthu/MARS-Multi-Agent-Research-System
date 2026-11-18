@@ -113,12 +113,14 @@ def test_b02_zero_exit_keeps_stdout_success_with_stderr(toy):
 def baseline_evolver(values, failed_seed=None):
     saved = {}
     evolver = object.__new__(Evolver)
+    evolver.integrity_checks = []
     evolver.run = SimpleNamespace(
         run_dir=Path("synthetic"),
         has=lambda key: key in saved,
         load=lambda key: saved[key],
         save=lambda key, value: saved.update({key: value}),
         event=lambda *args, **kwargs: None,
+        check_integrity=evolver.integrity_checks.append,
     )
     evolver.kernel = SimpleNamespace(base=Path("synthetic"))
     evolver.budget = {"screen": {"steps": 5, "seeds": list(range(1, len(values) + 1)), "margin_floor": 0}}
@@ -147,6 +149,7 @@ def test_b04_screen_decisions_and_statistics_keep_full_precision():
     result = evolver._baseline("screen")["set-a"]
     spread = 1.4826 * statistics.median([1e-9, 0, 2e-9])
     assert result["spread"] == spread and result["margin"] == 2 * spread
+    assert evolver.integrity_checks == ['stage:step2.baseline']
 
 
 def test_b04_existing_rounded_baseline_remains_readable():
@@ -154,6 +157,7 @@ def test_b04_existing_rounded_baseline_remains_readable():
     historical = {"set-a": {"condition_fingerprint": "same", "spread": 0.0, "margin": 0.0}}
     saved["step2/baseline_screen.json"] = copy.deepcopy(historical)
     assert evolver._baseline("screen") == historical and saved["step2/baseline_screen.json"] == historical
+    assert evolver.integrity_checks == ['stage:step2.baseline']
 
 
 @pytest.mark.parametrize("bad", [None, True, float("nan"), float("inf"), -float("inf")])
@@ -184,12 +188,14 @@ def test_b07_any_failed_baseline_seed_aborts_without_saving_summary():
     with pytest.raises(RuntimeError, match="set-a.*2.*synthetic seed failure"):
         evolver._baseline("screen")
     assert "step2/baseline_screen.json" not in saved
+    assert evolver.integrity_checks == ['stage:step2.baseline']
 
 
 def test_b07_complete_baseline_uses_every_requested_seed():
     evolver, _ = baseline_evolver([1.0, 2.0])
     result = evolver._baseline("screen")["set-a"]
     assert result["primary_seeds"] == [1.0, 2.0] and result["evaluation_ids"] == ["seed-1", "seed-2"]
+    assert evolver.integrity_checks == ['stage:step2.baseline']
 
 
 @pytest.mark.parametrize("difference", ["content", "missing-file", "missing-directory", "match"])

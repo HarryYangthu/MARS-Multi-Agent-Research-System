@@ -249,6 +249,7 @@ class Budget:
         return status['used']['step1_minutes'] >= status['limits']['step1_minutes']
 
     def evaluate(self, job):
+        self.run.check_integrity('before_evaluation')
         key = digest([str(job.workdir), job.dataset, job.steps, job.seed, job.baseline, job.label])
         saved = read(self.run.run_dir, "budget.json").get("evaluations", {}).get(key)
         if saved and (saved.get("result") or {}).get('ok'):
@@ -270,20 +271,25 @@ class Budget:
         from mars.recovery import attempt, detail, transient
 
         def measure():
-            if jobs.current_directory():
-                kernel = self.run.kernel
-                value = jobs.evaluate_step(
-                    "research-evaluate/" + key,
-                    {},
-                    str(kernel.scope.root),
-                    workspace={
-                        "binding": str(kernel.workspace / "binding.json"),
-                        "environment": kernel.environment,
-                        "job": {**asdict(job), "workdir": str(job.workdir)},
-                    },
-                )
-            else:
-                value = self.run.kernel.evaluate(job)
+            self.run.check_integrity('before_evaluation_submit')
+            try:
+                if jobs.current_directory():
+                    kernel = self.run.kernel
+                    value = jobs.evaluate_step(
+                        "research-evaluate/" + key,
+                        {},
+                        str(kernel.scope.root),
+                        workspace={
+                            "binding": str(kernel.workspace / "binding.json"),
+                            "environment": kernel.environment,
+                            "research_run": self.run.run_dir.name,
+                            "job": {**asdict(job), "workdir": str(job.workdir)},
+                        },
+                    )
+                else:
+                    value = self.run.kernel.evaluate(job)
+            finally:
+                self.run.check_integrity('after_evaluation')
             if not value.get('ok') and transient(EvaluationFailure(value)):
                 raise EvaluationFailure(value)
             return value

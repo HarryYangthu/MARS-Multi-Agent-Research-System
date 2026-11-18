@@ -13,11 +13,16 @@
 # 指标定义（better 表示方向；worse_by = 候选比基线差多少，负数表示更好）
 {{metrics}}
 
-# 项目可用的诊断
+# 项目可用的诊断要求（完整清单）
 {{diagnostics}}
+诊断只能从此清单选择，参数遵循各工具定义。清单为空时不得要求诊断。
 
 # 本轮记录（任务、分支、改动文件、实测证据）
 {{record}}
+
+# 指标读数要求（完整字段）
+{{readings}}
+解释任何指标时引用 metric、direction、candidate_absolute、baseline_absolute、difference、difference_convention、thresholds、passed。绝对值与相对差值各使用其字段。无基线时不得推算差值。thresholds.kind 的 absolute 表示绝对门槛，relative 表示差值门槛，relative_ratio 表示差值除以基线绝对值的比例门槛。
 
 # 本轮编码过程（各轮检查结果）
 {{implementation}}
@@ -25,7 +30,7 @@
 # 证据说明
 - checks / check_gates：项目检查在训练前的输出，以及研究约定中检查门槛的判断；stop 门槛不满足时不训练。
 - prequick：短预算评测与其门槛，用于尽早发现不学习的候选。
-- screen：各数据集在筛选预算下的指标；主指标与多种子基线的中位数比较，margin 为噪声门槛；worse_by 为候选比基线差多少。
+- screen 的指标解释使用读数字段，筛选噪声门槛单独列为 screening_threshold。
 - auto_diagnostics / diagnostics：项目诊断的输出。
 - verify：完整预算下与完整基线的对比，按研究约定的指标门槛判断，这才是验收标准；screen 只是代理，两者排名可能翻转，verify 存在时以 verify 为准。
 - stopped_at：在哪一级被拦下（implementation / checks / prequick），说明还没有更高一级的数据。

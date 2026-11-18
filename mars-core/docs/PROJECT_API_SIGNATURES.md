@@ -4,6 +4,8 @@ API_VERSION = 13。应用经 mars.api 调用。字段约定与迁移规则见 [�
 
 配置直写只增加内部提案、任务卡及实现产物字段，公开函数签名不变，API 仍为 13。旧项目与检查点无需迁移；卡片派生版本由 3 升至 4，规则见 [配置直写与恢复](config-only.md)。
 
+运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 增加可选 valid、invalidated、invalidation，公开签名与 API_VERSION 继续为 13。
+
 ```python
 compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'

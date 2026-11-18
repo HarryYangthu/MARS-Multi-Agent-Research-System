@@ -19,6 +19,11 @@ RETRY_DEFAULTS = {
 
 
 def transient(error) -> bool:
+    from mars.context import ContextBudgetExceeded
+    from mars_memory.workflow import ComponentValidationError
+
+    if isinstance(error, (ContextBudgetExceeded, ComponentValidationError)):
+        return False
     if isinstance(error, (ModelStopped, ModelConfigurationError, GraphBubbleUp)):
         return False
     return isinstance(error, (StructuredOutputError, ModelUnavailable, TimeoutError, ConnectionError)) or bool(
@@ -27,6 +32,20 @@ def transient(error) -> bool:
             str(error),
             re.I,
         )
+    )
+
+
+def transport_failure(error):
+    from mars.nostream import UpstreamHTTPError
+    from mars.llm import ModelReplyError
+
+    if isinstance(error, (ModelStopped, ModelConfigurationError, ModelReplyError, StructuredOutputError)):
+        return False
+    return (
+        isinstance(error, UpstreamHTTPError)
+        and error.status_code in (408, 409, 425, 429, 500, 502, 503, 504)
+        or isinstance(error, (TimeoutError, ConnectionError, ModelUnavailable))
+        or bool(re.search(r'timeout|timed out|connection|429|50[0234]|超时', str(error), re.I))
     )
 
 

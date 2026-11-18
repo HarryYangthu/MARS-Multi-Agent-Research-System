@@ -138,7 +138,7 @@ def assemble(
     )
     minimum = sum(measure(e.render(e.forms()[-1][1])) for e in fixed)
     if reserve + minimum > budget:
-        raise ValueError("固定上下文超过模型预算；请缩短约定、批注或必带 Skill")
+        raise ContextBudgetExceeded("固定上下文超过模型预算；请缩短约定、批注或必带 Skill")
     used, selected, dropped, text = reserve, [], [], []
     for e in [*fixed, *optional]:
         is_fixed = e in fixed
@@ -605,6 +605,8 @@ def structured(
 ):
     """Attach task-local retrieval options; weak proposal/change calls expand a fixed-context draft first."""
     llm = run.llm
+    if hasattr(run, 'check_integrity'):
+        run.check_integrity('stage:' + tag)
     previous = getattr(llm._local, "context_request", {})
     request = {
         "query": query,
@@ -617,6 +619,13 @@ def structured(
     }
     try:
         llm._local.context_request = request
+        from mars import diagnostics
+
+        tool_output = bool({'diagnostics', 'next_change'} & schema.model_fields.keys())
+        menu = diagnostics.catalog(run) if tool_output else []
+        if tool_output:
+            request['diagnostic_names'] = [item['name'] for item in menu]
+            messages = [*messages, {'role': 'user', 'content': diagnostics.instruction(menu)}]
         if draft and run.contract.get("context", {}).get("draft_then_expand", llm.profile(role)["tier"] == "weak"):
             llm._local.context_request = {**request, "fixed_only": True}
             from mars.recovery import optional
@@ -635,6 +644,20 @@ def structured(
             )
             llm._local.context_request = {**request, "query": outline.plan}
             messages = [*messages, {"role": "user", "content": "展开草稿：\n" + outline.plan}]
-        return llm.structured(role, messages, schema, tag=tag)
+        for correction in range(diagnostics.REPAIRS + 1):
+            answer = llm.structured(role, messages, schema, tag=tag)
+            value = answer.model_dump()
+            names = request.get('diagnostic_names', [])
+            bad = diagnostics.invalid(value, names) if tool_output else []
+            if not bad:
+                return answer
+            if correction == diagnostics.REPAIRS:
+                return schema.model_validate(diagnostics.record_removal(run, value, names, tag))
+            run.event('diagnostics', '诊断工具越界，正在重给', tag=tag, attempt=correction + 1, requests=bad)
+            messages = [
+                *messages,
+                {'role': 'assistant', 'content': answer.model_dump_json()},
+                {'role': 'user', 'content': '诊断工具名称越界，请从完整清单选择并重新给出输出。'},
+            ]
     finally:
         llm._local.context_request = previous

@@ -1,4 +1,5 @@
 """Research acceptance on real toy checkouts with offline model peers."""
+
 from __future__ import annotations
 
 import json
@@ -36,11 +37,18 @@ class OfflineModel:
 
     def structured(self, role, messages, schema, tag=""):
         from mars.context import prepare_call
+
         messages, _ = prepare_call(self, role, messages, tag, {})
         self.calls.append((tag, messages))
         value = schema_value(schema.model_json_schema())
         if schema is Decision:
-            value.update(verdict="continue", card="改用三项特征，实测见记录，拟继续比较。", suggestions=[], operator_notes=[])
+            value.update(
+                verdict="continue", card="改用三项特征，实测见记录，拟继续比较。", suggestions=[], operator_notes=[]
+            )
+        if 'diagnostics' in value:
+            value['diagnostics'] = []
+        if isinstance(value.get('next_change'), dict):
+            value['next_change']['diagnostics'] = []
         return schema.model_validate(value)
 
     def context_budget(self, role):
@@ -50,11 +58,25 @@ class OfflineModel:
 @pytest.fixture
 def research(toy, monkeypatch):
     task = yaml.safe_load((toy / "tasks/research.yaml").read_text())
-    task.update(approval_mode="key", targets={"gates": [
-        {"check": "build", "field": "params", "max": 0, "acceptable": 4},
-        {"metric": "val_mse", "max_worse": 10}], "checks": []})
-    task["budget"].update(routes=1, max_rounds=2, max_iterations_per_route=6, proposers=1, prequick=None,
-                          screen={"steps": 200, "seeds": [1], "margin_floor": 0.0001}, verify={"steps": 300, "seed": 1, "window": 100})
+    task.update(
+        approval_mode="key",
+        targets={
+            "gates": [
+                {"check": "build", "field": "params", "max": 0, "acceptable": 4},
+                {"metric": "val_mse", "max_worse": 10},
+            ],
+            "checks": [],
+        },
+    )
+    task["budget"].update(
+        routes=1,
+        max_rounds=2,
+        max_iterations_per_route=6,
+        proposers=1,
+        prequick=None,
+        screen={"steps": 200, "seeds": [1], "margin_floor": 0.0001},
+        verify={"steps": 300, "seed": 1, "window": 100},
+    )
     path = toy / "tasks/new.yaml"
     path.write_text(yaml.safe_dump(task))
     run = Run.open(toy / "runs/research", path, project_root=toy)
@@ -85,7 +107,10 @@ def research(toy, monkeypatch):
     def implement(self, family, workdir, task, tag, runtime=None):
         implementations.append(task)
         (workdir / "model.py").write_text("def features(x):\n    return [1.0, x, x * x]\n")
-        return {"ok": not self.kernel.check_scope(workdir), "turns": [{"checks": self.kernel.checks(workdir, "implement")}]}
+        return {
+            "ok": not self.kernel.check_scope(workdir),
+            "turns": [{"checks": self.kernel.checks(workdir, "implement")}],
+        }
 
     monkeypatch.setattr(Evolver, "_implement", implement)
     return run, proposal, implementations
@@ -100,7 +125,11 @@ def invoke_all(run, initial=None):
         while result.get("__interrupt__"):
             pending = result["__interrupt__"][0].value
             waits.append(pending)
-            answer = [r["id"] for r in pending["payload"]["choices"]] if pending["kind"] == "proposals" else {"approve": True}
+            answer = (
+                [r["id"] for r in pending["payload"]["choices"]]
+                if pending["kind"] == "proposals"
+                else {"approve": True}
+            )
             result = engine.invoke(Command(resume=answer), config)
         return result, waits
     finally:
@@ -139,8 +168,15 @@ def test_expected_requires_three_seed_medians_then_stops(research):
 
 
 def candidate(id, vector, family="A", parents=None, **extra):
-    return {"id": id, "family": family, "parents": parents or [], "card": id, "commit_hash": id, "stage": "verify",
-            "details": {"vector": vector, "feasible": True, **extra}}
+    return {
+        "id": id,
+        "family": family,
+        "parents": parents or [],
+        "card": id,
+        "commit_hash": id,
+        "stage": "verify",
+        "details": {"vector": vector, "feasible": True, **extra},
+    }
 
 
 def test_fixed_pareto_sampling_diversity_children_and_refutation_weights():
@@ -156,14 +192,21 @@ def test_fixed_pareto_sampling_diversity_children_and_refutation_weights():
         if picked in counts:
             counts[picked] += 1
     assert counts["b"] > counts["a"] * 2
-    assert all(c["family"] != "A" for c in select(items, baseline, [{"id": "A", "refuted_streak": 4}, {"id": "B"}], 3, random.Random(5)))
+    assert all(
+        c["family"] != "A"
+        for c in select(items, baseline, [{"id": "A", "refuted_streak": 4}, {"id": "B"}], 3, random.Random(5))
+    )
 
 
 def test_acceptable_check_fields_relative_limits_missing_values_and_legacy(research):
     run, _, _ = research
-    targets = {"gates": [{"metric": "val_mse", "max_worse": -4, "acceptable": -2},
-                         {"check": "build", "field": "layers.*.x", "min": 4, "acceptable": 2}],
-               "checks": [{"check": "build", "field": "params", "max": 4}]}
+    targets = {
+        "gates": [
+            {"metric": "val_mse", "max_worse": -4, "acceptable": -2},
+            {"check": "build", "field": "layers.*.x", "min": 4, "acceptable": 2},
+        ],
+        "checks": [{"check": "build", "field": "params", "max": 4}],
+    }
     validate(targets, run.kernel.cfg)
     measured = {"clean": {"metrics": {"val_mse": 7}}}
     checks = {"build": {"params": 3, "layers": {"one": {"x": 3}, "two": {"x": 2}}}}
@@ -175,14 +218,24 @@ def test_acceptable_check_fields_relative_limits_missing_values_and_legacy(resea
             validate({"gates": [{"metric": "val_mse", "max": 0, "acceptable": value}]}, run.kernel.cfg)
     validate({"gates": [{"metric": "val_mse", "max_worse": 0}]}, run.kernel.cfg)
     with pytest.raises(ValidationError):
-        Decision(verdict="stop", mechanism_assessment="m", evidence_for=[], evidence_against=[], alternative_explanations=[], rationale="r", card="字" * 301)
+        Decision(
+            verdict="stop",
+            mechanism_assessment="m",
+            evidence_for=[],
+            evidence_against=[],
+            alternative_explanations=[],
+            rationale="r",
+            card="字" * 301,
+        )
 
 
 def test_six_rounds_cross_family_lineage_and_frontier_flags(research, monkeypatch):
     run, proposal, _ = research
     run.contract["budget"].update(routes=2, max_rounds=6)
-    run.contract["targets"]["gates"] = [{"check": "build", "field": "params", "max": 0, "acceptable": 4},
-                                         {"metric": "val_mse", "max": 0, "acceptable": 10}]
+    run.contract["targets"]["gates"] = [
+        {"check": "build", "field": "params", "max": 0, "acceptable": 4},
+        {"metric": "val_mse", "max": 0, "acceptable": 10},
+    ]
     implement = Evolver._implement
 
     def distinct_family(self, family, workdir, task, tag, runtime=None):
@@ -223,8 +276,14 @@ def test_merge_creates_two_parents_and_evaluates_each_pair_once(research):
         workdir = run.kernel.create_candidate(f"research-{family}-i1")
         (workdir / "model.py").write_text(f"# {family}\ndef features(x):\n    return [1.0, x, x*x]\n")
         commit = run.kernel.commit(workdir, "Create a merge parent")
-        evolver.archive.store.record_candidate(workdir.name, family=family, parents=[base], commit_hash=commit, card=family,
-            details={"run": run.run_dir.name, "vector": vector, "feasible": True, "parent_commit": base.split(":")[1]})
+        evolver.archive.store.record_candidate(
+            workdir.name,
+            family=family,
+            parents=[base],
+            commit_hash=commit,
+            card=family,
+            details={"run": run.run_dir.name, "vector": vector, "feasible": True, "parent_commit": base.split(":")[1]},
+        )
     pairs = [candidate(base, [1, 1], ""), *evolver.archive.candidates()]
     pair = merge_pair(pairs, [0, 0])
     assert len(pair) == 2
@@ -244,7 +303,9 @@ def test_stagnation_triggers_new_proposals_before_round_four(research):
     run.contract["budget"].update(max_rounds=4, max_families=2)
     result, waits = invoke_all(run)
     assert result["round"] == 1 and len(result["routes"]) == 2
-    event = next(e for e in api.events(run.run_dir.name, project_root=run.kernel.scope.root) if "前沿停滞" in e["message"])
+    event = next(
+        e for e in api.events(run.run_dir.name, project_root=run.kernel.scope.root) if "前沿停滞" in e["message"]
+    )
     assert event["evolution_round"] == 4 and len(implementations) == 4 and len(waits) == 1
 
 
@@ -274,9 +335,14 @@ def test_evaluation_budget_reservation_replay_token_limit_and_one_warning(resear
     run, _, _ = research
     notifications = []
     import subprocess
+
     execute = subprocess.run
-    monkeypatch.setattr("mars.control.subprocess.run", lambda command, **kw:
-                        notifications.append(command) if command[0] in ("osascript", "notify-send", "powershell") else execute(command, **kw))
+    monkeypatch.setattr(
+        "mars.control.subprocess.run",
+        lambda command, **kw: notifications.append(command)
+        if command[0] in ("osascript", "notify-send", "powershell")
+        else execute(command, **kw),
+    )
     run.contract["budget"].update(evaluations=10)
     for i in range(9):
         run.budget.evaluate(EvalJob(run.kernel.base, "clean", 2, i, baseline=True))
@@ -302,9 +368,15 @@ def test_cli_api_interventions_reach_the_next_model_context(research):
     family = evo.new_route({"id": "A", "proposal": proposal})
     evo.step(family)
     cid = Archive(run).candidates()[0]["id"]
-    for args in (["note", id, "use the measured parent", "--family", "A"], ["pause", id, "A"],
-                 ["pause", id, "A", "--resume"], ["continue", id, cid], ["proposal", id, "try a smaller feature map"],
-                 ["budget", id, "--set", "evaluations=100"], ["mode", id, "ai"]):
+    for args in (
+        ["note", id, "use the measured parent", "--family", "A"],
+        ["pause", id, "A"],
+        ["pause", id, "A", "--resume"],
+        ["continue", id, cid],
+        ["proposal", id, "try a smaller feature map"],
+        ["budget", id, "--set", "evaluations=100"],
+        ["mode", id, "ai"],
+    ):
         result = CliRunner().invoke(app, ["--project", str(root), "research", *args, "--json"])
         assert result.exit_code == 0, result.output
     controls = api.research_state(id, project_root=root)["controls"]
@@ -326,15 +398,28 @@ def test_cli_api_interventions_reach_the_next_model_context(research):
 
 def test_closest_three_sort_by_normalized_hard_constraint_excess(research):
     run, _, _ = research
-    Archive(run).store.record_candidate("unmeasured", family="A", details={"run": run.run_dir.name,
-        "feasible": False, "violation": None, "known_violation": 0, "missing_hard": 0, "vector": []})
+    Archive(run).store.record_candidate(
+        "unmeasured",
+        family="A",
+        details={
+            "run": run.run_dir.name,
+            "feasible": False,
+            "violation": None,
+            "known_violation": 0,
+            "missing_hard": 0,
+            "vector": [],
+        },
+    )
     for i in (4, 1, 3, 2):
-        Archive(run).store.record_candidate(f"bad{i}", family="A", details={"run": run.run_dir.name, "feasible": False, "violation": i, "vector": [i]})
+        Archive(run).store.record_candidate(
+            f"bad{i}", family="A", details={"run": run.run_dir.name, "feasible": False, "violation": i, "vector": [i]}
+        )
     assert [c["id"] for c in Archive(run).summary()["closest"]] == ["bad1", "bad2", "bad3"]
 
 
 def test_expired_key_approval_delegates_and_mode_switch_preserves_contract(research):
     from mars.control import approval
+
     run, _, _ = research
     run.contract["approval_timeout_hours"] = 1
     run.save("pending.json", {"id": "test", "kind": "proposals", "created": 0, "payload": {}})
@@ -348,15 +433,22 @@ def test_automatic_merge_reserves_one_slot_and_replay_keeps_measurements(researc
     run, proposal, implementations = research
     run.contract["targets"]["gates"] = [
         {"metric": "val_mse", "max": 0, "acceptable": 10},
-        {"check": "build", "field": "params", "max": 0, "acceptable": 10}]
+        {"check": "build", "field": "params", "max": 0, "acceptable": 10},
+    ]
     evolver = Evolver(run)
     base = git(run.kernel.base, "rev-parse", "mars/base")
     for family, vector in (("A", [-1, 0]), ("B", [0, -1])):
         checkout = run.kernel.create_candidate(f"research-{family}-i1")
         (checkout / "model.py").write_text(f"# {family}\ndef features(x):\n    return [1.0, x, x*x]\n")
         commit = run.kernel.commit(checkout, "Prepare a merge parent")
-        evolver.archive.store.record_candidate(checkout.name, family=family, parents=["baseline:" + base],
-            commit_hash=commit, card=family, details={"run": run.run_dir.name, "vector": vector, "feasible": True, "parent_commit": base})
+        evolver.archive.store.record_candidate(
+            checkout.name,
+            family=family,
+            parents=["baseline:" + base],
+            commit_hash=commit,
+            card=family,
+            details={"run": run.run_dir.name, "vector": vector, "feasible": True, "parent_commit": base},
+        )
     families = [evolver.new_route({"id": f, "proposal": proposal}) for f in ("A", "B")]
     for family in families:
         family["iteration"] = 1
@@ -389,7 +481,9 @@ def test_confirmation_uses_the_median_and_never_one_favorable_seed(research, mon
         return results
 
     monkeypatch.setattr(evolver.ledger, "evaluate_many", seeded)
-    result = evolver._confirm(workdir, evolver.new_route({"id": "A", "proposal": proposal}), {"iteration": 1, "evidence": {}})
+    result = evolver._confirm(
+        workdir, evolver.new_route({"id": "A", "proposal": proposal}), {"iteration": 1, "evidence": {}}
+    )
     assert result["median"]["clean"]["metrics"]["val_mse"] == 3 and not result["passed"]
 
 
@@ -407,6 +501,7 @@ def test_model_waiting_is_excluded_from_hours_and_stop_interrupts_a_wait(researc
         run.budget.check()
     # The installed client checks the same stop condition inside its waiting loop.
     from mars.llm import LLM
+
     llm = LLM()
     api.stop_research(run.run_dir.name, project_root=run.kernel.scope.root)
     llm.cancel_check = run.budget.check
@@ -442,25 +537,37 @@ def test_detached_worker_propagates_result_level_and_cli_approvals(toy, tmp_path
     from mars import jobs
     from mars.schemas import ProblemAnalysis
     from model_upstream import Upstream
+
     monkeypatch.setenv("MARS_LOOPBACK_TEST_KEY", "local-test-token")
     with Upstream() as peer:
         config = peer.config(tmp_path / "worker-models.yaml", tier="strong", stream=False)
         monkeypatch.setenv("MARS_MODELS_CONFIG", str(config))
         task = yaml.safe_load((toy / "tasks/research.yaml").read_text())
-        task.update(approval_mode="key", targets={"gates": [{"check": "build", "field": "params", "max": 0, "acceptable": 4}]})
+        task.update(
+            approval_mode="key", targets={"gates": [{"check": "build", "field": "params", "max": 0, "acceptable": 4}]}
+        )
         if timeout is not None:
             task["approval_timeout_hours"] = timeout
-        task["budget"].update(routes=1, max_rounds=1, prequick=None,
-            screen={"steps": 200, "seeds": [1], "margin_floor": 0.0001}, verify={"steps": 300, "seed": 1, "window": 100})
+        task["budget"].update(
+            routes=1,
+            max_rounds=1,
+            prequick=None,
+            screen={"steps": 200, "seeds": [1], "margin_floor": 0.0001},
+            verify={"steps": 300, "seed": 1, "window": 100},
+        )
         task_path = toy / "tasks/worker.yaml"
         task_path.write_text(yaml.safe_dump(task))
         run = Run.open(toy / "runs/worker", task_path, project_root=toy)
         proposal = schema_value(Proposal.model_json_schema())
         proposal.update(id="P00", title="Toy", evidence=[])
         revised = [{"proposal": proposal, "precheck": [], "rebuttals": [], "critiques": []}]
-        for name, value in (("analysis", schema_value(ProblemAnalysis.model_json_schema())), ("cards", []),
-                            ("proposals", revised), ("debate", revised),
-                            ("ranking", [{"id": "P00", "title": "Toy", "score": 7, "precheck": []}])):
+        for name, value in (
+            ("analysis", schema_value(ProblemAnalysis.model_json_schema())),
+            ("cards", []),
+            ("proposals", revised),
+            ("debate", revised),
+            ("ranking", [{"id": "P00", "title": "Toy", "score": 7, "precheck": []}]),
+        ):
             run.save(f"step1/r0/{name}.json", value)
         checkout = run.kernel.create_candidate("worker-P00-i1")
         (checkout / "model.py").write_text("def features(x):\n    return [1.0, x, x*x]\n")
@@ -468,15 +575,25 @@ def test_detached_worker_propagates_result_level_and_cli_approvals(toy, tmp_path
         run.save("step2/P00/i1/implementation.json", {"commit": commit, "implementation": {"ok": True, "turns": []}})
         job_id = api._task_for_run("research", "worker", {"task": str(task_path)}, toy)
         try:
-            for kind in (("contract",) if timeout is not None else ("contract", "proposals", "conclusion")):
-                data = wait_for(lambda: (d if (d := api.status(job_id, project_root=toy))["state"] == "awaiting_approval" and not d["running"] else None), timeout=60)
+            for kind in ("contract",) if timeout is not None else ("contract", "proposals", "conclusion"):
+                data = wait_for(
+                    lambda: (
+                        d
+                        if (d := api.status(job_id, project_root=toy))["state"] == "awaiting_approval"
+                        and not d["running"]
+                        else None
+                    ),
+                    timeout=60,
+                )
                 assert api.status("worker", project_root=toy)["pending_node"]["kind"] == kind
                 args = ["--project", str(toy), "research", "approve", "worker", "--json"]
                 if kind == "proposals":
                     args += ["--ids", "P00"]
                 result = CliRunner().invoke(app, args)
                 assert result.exit_code == 0, result.output
-            data = wait_for(lambda: (d if (d := api.status(job_id, project_root=toy))["state"] == "completed" else None), timeout=60)
+            data = wait_for(
+                lambda: (d if (d := api.status(job_id, project_root=toy))["state"] == "completed" else None), timeout=60
+            )
             assert data["result_level"] == "acceptable" and not data.get("error"), (run.run_dir / "job_id").read_text()
             assert data["result"]["result_level"] == "acceptable"
             assert peer.requests
@@ -509,6 +626,7 @@ def test_sampling_weights_and_twenty_percent_exploration_are_exact():
 
 def test_ai_takeover_only_suggests_protected_changes_and_keeps_working(research, monkeypatch):
     from mars.schemas import Suggestion
+
     run, _, implementations = research
     run.contract["approval_mode"] = "ai"
     original = json.loads(json.dumps(run.contract))
@@ -517,7 +635,9 @@ def test_ai_takeover_only_suggests_protected_changes_and_keeps_working(research,
     def decide(role, messages, schema, tag=""):
         answer = structured(role, messages, schema, tag)
         if schema is Decision:
-            answer.suggestions = [Suggestion(kind=kind, text=f"Review {kind}") for kind in ("evaluation", "constraints", "budget")]
+            answer.suggestions = [
+                Suggestion(kind=kind, text=f"Review {kind}") for kind in ("evaluation", "constraints", "budget")
+            ]
         return answer
 
     monkeypatch.setattr(run.llm, "structured", decide)
@@ -561,8 +681,10 @@ def test_unreachable_expectation_runs_until_evaluation_budget_and_reports_accept
 def test_missing_model_usage_stays_unknown_and_cannot_bypass_a_token_budget(research):
     run, _, _ = research
     run.contract['budget']['tokens'] = 100
-    (run.run_dir / 'llm_calls.jsonl').write_text(json.dumps({'ok': True, 'role': 'strong', 'model': 'offline',
-                                                         'input_tokens': None, 'output_tokens': None}) + '\n')
+    (run.run_dir / 'llm_calls.jsonl').write_text(
+        json.dumps({'ok': True, 'role': 'strong', 'model': 'offline', 'input_tokens': None, 'output_tokens': None})
+        + '\n'
+    )
     with pytest.raises(ResearchStopped, match='tokens_unknown'):
         run.budget.check()
     assert run.budget.snapshot()['used']['tokens'] is None
@@ -590,8 +712,10 @@ def test_remaining_budget_uses_global_rounds_when_one_family_owns_many_slots(res
 
 def test_absolute_acceptable_primary_threshold_can_admit_a_screen_tradeoff(research):
     run, _, _ = research
-    run.contract['targets']['gates'] = [{'metric': 'val_mse', 'max': 0, 'acceptable': 100},
-                                        {'check': 'build', 'field': 'params', 'max': 4}]
+    run.contract['targets']['gates'] = [
+        {'metric': 'val_mse', 'max': 0, 'acceptable': 100},
+        {'check': 'build', 'field': 'params', 'max': 4},
+    ]
     run.contract['budget']['verify']['window'] = 0
     evolver = Evolver(run)
     workdir = run.kernel.create_candidate('research-A-i1')
@@ -617,15 +741,21 @@ def test_omitted_model_card_is_built_from_the_same_decision_and_measured_numbers
 
     monkeypatch.setattr(run.llm, 'structured', omitted)
     evolver = Evolver(run)
-    record = {'iteration': 1, 'task': {'summary': 'change'}, 'implementation': {'turns': []},
-              'evidence': {'screen': {'clean': {'metrics': {'val_mse': 0.5}}}}}
+    record = {
+        'iteration': 1,
+        'task': {'summary': 'change'},
+        'implementation': {'turns': []},
+        'evidence': {'screen': {'clean': {'metrics': {'val_mse': 0.5}}}},
+    }
     result = evolver._decide(evolver.new_route({'id': 'A', 'proposal': proposal}), record)
     assert '0.5' in result['card'] and 'change' in result['card'] and 0 < len(result['card']) <= 300
     assert len(run.llm.calls) == 1 and result['verdict'] == 'continue'
+    assert result['next_change']['diagnostics'] == []
 
 
 def test_report_failure_keeps_the_previous_complete_artifact(research, monkeypatch):
     from mars import report
+
     run, _, _ = research
     run.save('report.md', 'previous complete report')
 
@@ -642,6 +772,7 @@ def test_report_failure_keeps_the_previous_complete_artifact(research, monkeypat
 def test_worker_recovery_of_a_finished_report_keeps_the_result_level(research, monkeypatch):
     from mars import worker
     from test_job_store import saved_job
+
     run, _, _ = research
     run.save('report.md', 'complete report')
     run.save('result.json', {'result_level': 'acceptable'})
@@ -649,4 +780,6 @@ def test_worker_recovery_of_a_finished_report_keeps_the_result_level(research, m
     directory = saved_job(run.kernel.scope.root, 'research', params)
     monkeypatch.setenv('MARS_JOB_DIR', str(directory))
     assert worker.research(params, str(run.kernel.scope.root), 'research') == {
-        'run_id': run.run_dir.name, 'result_level': 'acceptable'}
+        'run_id': run.run_dir.name,
+        'result_level': 'acceptable',
+    }
