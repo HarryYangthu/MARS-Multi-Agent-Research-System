@@ -106,10 +106,8 @@ def test_proposal_labels_validate_existing_or_explicitly_new_and_decisions_popul
     value = Proposal(
         id='P1', title='Topic', direction_id='D1', implementation_spec='Local change', components=['new-topic']
     )
-    import pytest
-
-    with pytest.raises(ValueError, match='new_components'):
-        normalize_topics(value, run)
+    normalized = normalize_topics(value, run)
+    assert normalized.components == ['new-topic'] and normalized.new_components == ['new-topic']
     value.new_components = ['new-topic']
     assert normalize_topics(value, run).components == ['new-topic']
     run.contract['budget'].update(proposers=1)

@@ -100,15 +100,17 @@ def normalize_topics(proposal, run):
     if proposal.id in chosen:
         raise ComponentValidationError('部件标签不能使用当前提案编号')
     unknown = set(chosen) - names - set(new) - {'未归类'}
-    if unknown and not spec.get('memory', {}).get('components'):
+    missing = [name for name in new if name not in chosen]
+    if unknown or missing:
         proposal.new_components = sorted(set(new) | unknown)
+        chosen = [*chosen, *missing]
         run.event(
-            'memory', '自动登记提案部件标签', proposal=proposal.id, components=sorted(unknown), registration='自动登记'
+            'memory',
+            '自动登记提案部件标签',
+            proposal=proposal.id,
+            components=sorted(unknown | set(missing)),
+            registration='自动登记',
         )
-    elif unknown:
-        raise ComponentValidationError('新部件标签须在 new_components 声明：' + '、'.join(sorted(unknown)))
-    if set(new) - set(chosen):
-        raise ComponentValidationError('new_components 必须包含在 components 中')
     proposal.components = chosen
     return proposal
 

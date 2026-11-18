@@ -80,8 +80,7 @@ def test_undeclared_components_auto_register_and_complete_step1(run, monkeypatch
     assert api.memory_objects(kind='direction', project_root=run.kernel.scope.root)['total'] >= 1
 
 
-@pytest.mark.parametrize('repair_succeeds', [True, False])
-def test_declared_components_repair_only_invalid_proposal_once(run, monkeypatch, repair_succeeds):
+def test_declared_components_never_drop_a_proposal_for_label_bookkeeping(run, monkeypatch):
     path = run.kernel.scope.root / '.mars/project.yaml'
     spec = yaml.safe_load(path.read_text())
     spec['memory'] = {'components': [{'name': 'encoder'}]}
@@ -90,24 +89,25 @@ def test_declared_components_repair_only_invalid_proposal_once(run, monkeypatch,
     calls = {}
 
     def answer(role, messages, schema, tag=''):
-        text = str(messages)
-        pid = 'P00' if 'P00' in text else 'P01'
+        pid = 'P00' if 'P00' in str(messages) else 'P01'
         calls[pid] = calls.get(pid, 0) + 1
         value = proposal()
-        if pid == 'P00' and (calls[pid] == 1 or not repair_succeeds):
-            value.components = ['json-topic']
-        if calls[pid] > 1:
-            assert 'new_components' in text
+        if pid == 'P00':
+            value.components = ['encoder', 'novel-block']
+            value.new_components = ['other-block']
         return value
 
     monkeypatch.setattr(run.llm, 'structured', answer)
     generated = step1.propose(
         run, 0, ProblemAnalysis.model_validate(schema_value(ProblemAnalysis.model_json_schema())), []
     )
-    assert calls == {'P00': 2, 'P01': 1}
-    assert len(generated) == (2 if repair_succeeds else 1)
-    assert run.has('step1/r0/proposals.json') and not run.has('step1/r1/proposals.json')
-    assert any(row.get('status') == ('retrying' if repair_succeeds else 'discarded') for row in events(run))
+    assert calls == {'P00': 1, 'P01': 1}
+    assert len(generated) == 2
+    first = next(item['proposal'] for item in generated if item['proposal']['id'] == 'P00')
+    assert first['components'] == ['encoder', 'novel-block', 'other-block']
+    assert first['new_components'] == ['novel-block', 'other-block']
+    assert any(row.get('registration') == '自动登记' for row in events(run))
+    assert not any(row.get('status') == 'discarded' for row in events(run))
 
 
 @pytest.mark.parametrize('boundary', ['stage', 'before_model', 'before_evaluation', 'after_evaluation'])
