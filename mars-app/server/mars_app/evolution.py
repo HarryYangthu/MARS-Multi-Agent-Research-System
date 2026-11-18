@@ -156,6 +156,8 @@ def step1_story(run_dir: Path, round_name: str, focus: str | None = None) -> dic
                 "original_title": _short((j.get("original") or {}).get("title"), 60),
                 "score": r.get("score"),
                 "judge_scores": [round(s, 2) for s in r.get("judge_scores") or []],
+                'rank': next((index for index, row in enumerate(ranking) if row.get('id') == p.get('id')), None),
+                'pretest': r.get('pretest'),
                 "precheck": r.get("precheck") or j.get("precheck") or [],
                 "approved": p.get("id") in handoff,
                 "peer": order[(i + 1) % len(order)] if len(order) > 1 else None,

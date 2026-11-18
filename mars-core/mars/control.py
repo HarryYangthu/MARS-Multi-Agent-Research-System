@@ -65,7 +65,16 @@ def validate(contract: dict) -> None:
     timeout = contract.get("approval_timeout_hours")
     if timeout is not None and (not numeric(timeout) or timeout <= 0):
         raise ValueError("approval_timeout_hours 必须为正数")
-    for key in ("hours", "step1_minutes", "evaluations", "tokens", "max_families", "max_rounds"):
+    for key in (
+        "hours",
+        "step1_minutes",
+        "evaluations",
+        "training_steps",
+        "tokens",
+        "max_families",
+        "max_rounds",
+        "configuration_trials",
+    ):
         value = contract.get("budget", {}).get(key)
         if value is not None and (
             not numeric(value) or value <= 0 or key not in ("hours", "step1_minutes") and int(value) != value
@@ -184,7 +193,16 @@ class Budget:
             else used.get('step1_minutes', 0) + (active / 60 if getattr(self, 'phase', '') == 'step1' else 0)
         )
         used["hours"] = seconds / 3600
-        used["evaluations"] = len(ledger.get("evaluations", {}))
+        evaluations = list(ledger.get('evaluations', {}).values())
+        used["evaluations"] = sum(item.get('status') != 'cancelled' for item in evaluations)
+        used['cancelled_evaluations'] = sum(item.get('status') == 'cancelled' for item in evaluations)
+        used['training_steps'] = sum(item.get('charged_training_steps', 0) or 0 for item in evaluations)
+        used['reserved_training_steps'] = sum(
+            item.get('planned_training_steps', 0) or 0
+            for item in evaluations
+            if not item.get('result') and item.get('status') != 'cancelled'
+        )
+        used['unknown_training_steps'] = sum(bool(item.get('training_steps_unknown')) for item in evaluations)
         log = self.run.run_dir / "llm_calls.jsonl"
         calls = []
         if log.is_file():
@@ -201,15 +219,21 @@ class Budget:
             for c in calls
         )
         exhausted = [
-            key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key]
+            key
+            for key in ("hours", "evaluations", "training_steps", "tokens")
+            if key in limits and used.get(key, 0) >= limits[key]
         ]
         warning = [
-            key for key in ("hours", "evaluations", "tokens") if key in limits and used.get(key, 0) >= limits[key] * 0.9
+            key
+            for key in ("hours", "evaluations", "training_steps", "tokens")
+            if key in limits and used.get(key, 0) >= limits[key] * 0.9
         ]
         if unknown:
             used["tokens"] = None
             if "tokens" in limits:
                 exhausted.append("tokens_unknown")
+        if used['unknown_training_steps'] and 'training_steps' in limits:
+            exhausted.append('training_steps_unknown')
         return {
             "limits": limits,
             "used": used,
@@ -238,7 +262,9 @@ class Budget:
             except (OSError, subprocess.SubprocessError):
                 pass
         finalizing = not include_evaluations or getattr(self.run.llm._local, "research_finalizing", False)
-        exhausted = [key for key in status["exhausted"] if not finalizing or key != "evaluations"]
+        exhausted = [
+            key for key in status["exhausted"] if not finalizing or key not in ('evaluations', 'training_steps')
+        ]
         if status["stop"] or exhausted:
             raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(exhausted))
         if getattr(self, 'phase', '') == 'step1' and self.step1_exhausted(status):
@@ -248,9 +274,63 @@ class Budget:
         status = status or self.snapshot()
         return status['used']['step1_minutes'] >= status['limits']['step1_minutes']
 
+    def evaluation_key(self, job):
+        from mars.strategy import policy
+
+        if policy(self.run)['version'] == 1:
+            from mars.workspace import git
+
+            kernel = self.run.kernel
+            commit = (
+                kernel.baseline_commit('HEAD', job.workdir) if job.baseline else git(job.workdir, 'rev-parse', 'HEAD')
+            )
+            return digest(
+                [
+                    kernel.evaluation_identity(job, commit, kernel.validate_overrides(job.overrides, job.baseline)),
+                    str(job.workdir),
+                    job.label,
+                ]
+            )
+        return digest([str(job.workdir), job.dataset, job.steps, job.seed, job.baseline, job.label])
+
+    def cancel(self, job, reason):
+        key = self.evaluation_key(job)
+        with edit(self.run.run_dir, 'budget.json') as ledger:
+            saved = ledger.get('evaluations', {}).get(key)
+            if saved and saved.get('result'):
+                return saved['result']
+            result = {
+                'ok': False,
+                'status': 'cancelled',
+                'reason': reason,
+                'error': reason,
+                'dataset': job.dataset,
+                'seed': job.seed,
+                'steps': job.steps,
+                'training_steps': 0,
+                'charged_training_steps': 0,
+            }
+            ledger.setdefault('evaluations', {})[key] = {
+                'status': 'cancelled',
+                'result': result,
+                'charged_training_steps': 0,
+            }
+        from mars.store import Store
+
+        Store(self.run.kernel.scope.root).record_experiment(
+            result,
+            source='research',
+            task_id=self.run.run_dir.name,
+            candidate_id=job.workdir.name,
+            stage=(job.label or {}).get('stage', ''),
+            id=digest([self.run.run_dir.name, 'cancelled', key])[:32],
+        )
+        self.run.event('evaluation', '评测已取消', dataset=job.dataset, seed=job.seed, reason=reason)
+        return result
+
     def evaluate(self, job):
         self.run.check_integrity('before_evaluation')
-        key = digest([str(job.workdir), job.dataset, job.steps, job.seed, job.baseline, job.label])
+        key = self.evaluation_key(job)
         saved = read(self.run.run_dir, "budget.json").get("evaluations", {}).get(key)
         if saved and (saved.get("result") or {}).get('ok'):
             if not saved["result"].get("condition_fingerprint"):
@@ -259,6 +339,9 @@ class Budget:
                 return enrich(self.run.kernel, job, dict(saved["result"]))
             return saved["result"]
         self.check(include_evaluations=False)
+        from mars.training import cost
+
+        planned = cost(self.run.kernel, job)
         # Reserve under the cross-process lock, before any evaluation starts.
         with jobs.control(self.run.run_dir):
             ledger = read(self.run.run_dir, "budget.json")
@@ -266,7 +349,20 @@ class Budget:
                 status = self.snapshot()
                 if status["stop"] or status["exhausted"]:
                     raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(status["exhausted"]))
-                ledger.setdefault("evaluations", {})[key] = {}
+                limit = status['limits'].get('training_steps')
+                if limit is not None and (
+                    planned is None
+                    or status['used']['training_steps'] + status['used']['reserved_training_steps'] + planned > limit
+                ):
+                    raise ResearchStopped(
+                        'budget:training_steps' if planned is not None else 'budget:training_steps_unknown'
+                    )
+                ledger.setdefault("evaluations", {})[key] = {
+                    'status': 'queued',
+                    'planned_training_steps': planned,
+                    'label': job.label,
+                    'reserved_at': time.time(),
+                }
                 jobs.atomic_json(self.run.run_dir / "budget.json", ledger)
         from mars.recovery import attempt, detail, transient
 
@@ -290,6 +386,21 @@ class Budget:
                     value = self.run.kernel.evaluate(job)
             finally:
                 self.run.check_integrity('after_evaluation')
+            with edit(self.run.run_dir, 'budget.json') as ledger:
+                entry = ledger['evaluations'][key]
+                charged = value.get('charged_training_steps', value.get('training_steps'))
+                identity = (
+                    digest([value.get('cache_identity'), value.get('executed_at')])
+                    if value.get('cache_identity')
+                    else digest([value.get('experiment_id'), value.get('attempt_id'), value.get('error')])
+                )
+                accounted = entry.setdefault('accounted_evaluations', [])
+                if value.get('cache_hit') and value.get('executed_at', 0) >= entry.get('reserved_at', float('inf')):
+                    charged = value.get('training_steps')
+                if identity not in accounted:
+                    entry['charged_training_steps'] = entry.get('charged_training_steps', 0) + (charged or 0)
+                    entry['training_steps_unknown'] = entry.get('training_steps_unknown', False) or charged is None
+                    accounted.append(identity)
             if not value.get('ok') and transient(EvaluationFailure(value)):
                 raise EvaluationFailure(value)
             return value
@@ -306,7 +417,7 @@ class Budget:
             )
             self.run.event('evaluation', '此项评测失败，继续处理其他评测', dataset=job.dataset, details=result['error'])
         with edit(self.run.run_dir, "budget.json") as ledger:
-            ledger["evaluations"][key] = {"result": result}
+            ledger['evaluations'][key].update(result=result, status='completed' if result.get('ok') else 'failed')
         return result
 
     def evaluate_many(self, requests):

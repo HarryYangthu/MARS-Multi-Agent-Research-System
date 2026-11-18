@@ -63,6 +63,11 @@
         "judge"
       ]
     },
+    "pretest": {
+      "zh": "小测",
+      "en": "Pretest",
+      "aliases": ["step1.pretest", "pretest"]
+    },
     "handoff": {
       "zh": "交接包",
       "en": "Handoff",

@@ -21,6 +21,7 @@ const STATUS: Record<string, string | { zh: string; en: string }> = {
 const EVALUATION_STATUS: Record<string, { zh: string; en: string }> = {
   completed: { zh: '完成', en: 'Completed' },
   failed: { zh: '失败', en: 'Failed' },
+  cancelled: { zh: '已取消', en: 'Cancelled' },
   legacy: { zh: '历史记录', en: 'Historical record' },
   legacy_summary: { zh: '历史摘要', en: 'Historical summary' },
   external_unverified: { zh: '外部导入', en: 'External import' },

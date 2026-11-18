@@ -985,6 +985,11 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
 
 def rank(run, round_, revised, judgements):
     """Deterministic closeout also works with a partially saved reviewer panel."""
+    prior = (
+        {row['id']: row for row in run.load(f'{_dir(round_)}/ranking.json')}
+        if not judgements and run.has(f'{_dir(round_)}/ranking.json')
+        else {}
+    )
     scores = {item['proposal']['id']: [] for item in revised}
     for value in judgements.values():
         for score in Judgement.model_validate(value).scores:
@@ -993,7 +998,8 @@ def rank(run, round_, revised, judgements):
     ranking = []
     for item in revised:
         pid = item["proposal"]["id"]
-        values = scores.get(pid) or [0.0]
+        values = scores.get(pid) or prior.get(pid, {}).get('judge_scores') or [prior.get(pid, {}).get('score', 0.0)]
+        values = [value for value in values if isinstance(value, (int, float))] or [0.0]
         ranking.append(
             {
                 "id": pid,
@@ -1024,17 +1030,99 @@ def rank(run, round_, revised, judgements):
             ]
             if accepted:
                 row['precheck'] = [problem for problem in row['precheck'] if problem != '记忆重复未解决，须显式裁决']
-    ranking.sort(key=lambda r: (bool(r["precheck"]), -r["score"]))
+    from mars.strategy import policy, task_type
+
+    measured_order = policy(run)['pretest'] or task_type(run) == 'configuration'
+    test_path = f'{_dir(round_)}/pretest.json'
+    tests = (
+        {item['id']: item for item in run.load(test_path).get('items', [])}
+        if measured_order and run.has(test_path)
+        else {}
+    )
+    if measured_order:
+        from mars.pretest import order
+        from mars.store import Store
+        from mars.objectives import numeric
+
+        store = Store(run.kernel.scope.root)
+        history = []
+        while batch := store.rows('candidates', limit=10000, offset=len(history)):
+            history.extend(batch)
+        for row in ranking:
+            proposal = next(item['proposal'] for item in revised if item['proposal']['id'] == row['id'])
+            test = tests.get(row['id'])
+            row['pretest'] = test
+            if test and not test.get('passed'):
+                row['precheck'] = [*row['precheck'], '小测未过']
+            components = set(proposal.get('components', []))
+            past = [
+                candidate
+                for candidate in history
+                if components & set(candidate.get('details', {}).get('memory', {}).get('components', []))
+                and candidate.get('details', {}).get('primary_improvement') is not None
+                and not candidate.get('details', {}).get('duplicate_of')
+            ]
+            row['historical_success_rate'] = (
+                sum(candidate['details'].get('level') == 'expected' for candidate in past) + 1
+            ) / (len(past) + 2)
+            cost = proposal.get('validation_cost', '')
+            try:
+                row['estimated_cost'] = float(cost)
+                if not numeric(row['estimated_cost']) or row['estimated_cost'] < 0:
+                    row['estimated_cost'] = None
+            except (TypeError, ValueError):
+                row['estimated_cost'] = None
+            row['selection_order'] = 'measured' if test else 'pending_pretest'
+        ranking.sort(key=order)
+    else:
+        ranking.sort(key=lambda r: (bool(r["precheck"]), -r["score"], r['id']))
     for i, a in enumerate(ranking):
         for b in ranking[:i]:
             pa = next(r["proposal"] for r in revised if r["proposal"]["id"] == a["id"])
             pb = next(r["proposal"] for r in revised if r["proposal"]["id"] == b["id"])
-            if _similarity(pa, pb) > 0.55:
+            if _similarity(pa, pb) > 0.55 and (
+                not measured_order or pa.get('config_change') == pb.get('config_change')
+            ):
                 a["duplicate_of"] = b["id"]
+    if measured_order:
+        selected = default_selection(ranking, revised, int(run.contract['budget']['routes']))
+        for row in ranking:
+            row['selected_by_default'] = row['id'] in selected
     run.save(f"{_dir(round_)}/judgements.json", judgements)
     run.save(f'{_dir(round_)}/ranking.json', ranking)
     run.event("step1", "评审排序完成", ranking=[(r["id"], r["score"], len(r["precheck"])) for r in ranking])
     return ranking
+
+
+def default_selection(ranking, revised, routes):
+    proposals = {item['proposal']['id']: item['proposal'] for item in revised}
+    eligible = [
+        row['id']
+        for row in ranking
+        if not row['precheck']
+        and not row.get('duplicate_of')
+        and (not row.get('pretest') or row['pretest'].get('passed'))
+    ]
+    chosen = []
+    for pid in eligible:
+        if len(chosen) >= routes - 1:
+            break
+        components = set(proposals[pid].get('components', []))
+        overlap = [
+            len(components & set(proposals[other].get('components', [])))
+            / max(1, len(components | set(proposals[other].get('components', []))))
+            for other in chosen
+        ]
+        if not overlap or max(overlap) <= 0.7:
+            chosen.append(pid)
+    new = next((pid for pid in eligible if pid not in chosen and proposals[pid].get('new_components')), None)
+    if len(chosen) < routes and new:
+        chosen.append(new)
+    elif len(chosen) < routes:
+        remaining = next((pid for pid in eligible if pid not in chosen), None)
+        if remaining:
+            chosen.append(remaining)
+    return chosen[:routes]
 
 
 def handoff(
@@ -1053,7 +1141,15 @@ def handoff(
         or any(pid not in {r["id"] for r in ranking} for pid in approved_ids)
     ):
         raise ValueError("人工确认只能包含当前轮次中不重复的方案 ID")
-    chosen = approved_ids or eligible[:routes]
+    from mars.strategy import policy, task_type
+
+    chosen = approved_ids or (
+        default_selection(ranking, revised, routes)
+        if policy(run)['pretest'] or task_type(run) == 'configuration'
+        else eligible[:routes]
+    )
+    tests_path = f'{_dir(round_)}/pretest.json'
+    tests = {item['id']: item for item in run.load(tests_path).get('items', [])} if run.has(tests_path) else {}
     packages = []
     for pid in chosen:
         item = next(r for r in revised if r["proposal"]["id"] == pid)
@@ -1065,12 +1161,30 @@ def handoff(
                 "rebuttals": item["rebuttals"],
                 "critiques": item["critiques"],
                 "score": next(r["score"] for r in ranking if r["id"] == pid),
+                'manual_override': bool(
+                    approved_ids is not None and next(r['precheck'] for r in ranking if r['id'] == pid)
+                ),
+                **(
+                    {
+                        'pretested': tests[pid]['prepared'],
+                        'pretest': tests[pid],
+                    }
+                    if tests.get(pid, {}).get('prepared')
+                    else {}
+                ),
                 "proposal_ref": transfer(run, "proposal", item["proposal"])[0],
                 "critique_ref": transfer(run, "critique", item["critiques"])[0],
                 "review_ref": transfer(run, "review", next(r for r in ranking if r["id"] == pid))[0],
             }
         )
     run.save(f"{_dir(round_)}/handoff.json", packages)
+    if approved_ids is not None:
+        run.event(
+            'step1',
+            '人工选择已保存',
+            chosen=chosen,
+            overrides=[pid for pid in chosen if next(r for r in ranking if r['id'] == pid)['precheck']],
+        )
     cited = {e["id"] for item in revised for e in item["proposal"].get("evidence", [])} | {
         i for item in revised for i in item.get("kb_context", [])
     }

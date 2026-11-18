@@ -91,6 +91,8 @@ class EvalJob:
     overrides: dict[str, Any] | None = None  # extra config for this job only (hyperparameter search)
     label: dict[str, Any] | None = None  # who asked (run_id, route, iteration, stage); shown by active_jobs only
     checks: dict[str, Any] | None = None
+    resume_training: bool = False
+    protocol: str | None = None
 
 
 def sync_original(path: Path) -> Path | None:
@@ -399,9 +401,12 @@ class Workspace:
         with self._job_locks_guard:
             lock = self._job_locks.setdefault(str(output), threading.Lock())
         output.parent.mkdir(parents=True, exist_ok=True)
+        from mars.training import trajectory
+
         with lock, (output.parent / f"{output.name}.lock").open("w", encoding="utf-8") as handle:
             osutil.lock(handle, blocking=True)  # also serializes the same job across processes
-            result = self._evaluate_locked(job, commit, output, overrides, key)
+            with trajectory(self, job, commit, overrides) as execution:
+                result = self._evaluate_locked(job, commit, output, overrides, key, execution)
             from mars.data import preserve
 
             return preserve(self, job, result)
@@ -435,6 +440,7 @@ class Workspace:
                 "python": self.cfg["python"],
                 "target": target,
                 "binding_id": self.context.binding["id"],
+                **({'training_protocol': job.protocol} if job.resume_training else {}),
             },
             self.cfg["datasets"][job.dataset]["config"],
         )
@@ -481,9 +487,25 @@ class Workspace:
         )
 
     def _evaluate_locked(
-        self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], cache_identity: str
+        self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], cache_identity: str, execution=None
     ) -> dict[str, Any]:
         cached = output / "mars_result.json"
+        if (
+            execution
+            and execution.get('completed_result')
+            and execution['completed_result'].get('cache_identity') == cache_identity
+        ):
+            from mars.project import rebase
+
+            saved = execution['completed_result']
+            recovered = {
+                **rebase(saved, saved.get('project_root', str(self.scope.root)), str(self.scope.root)),
+                'charged_training_steps': 0,
+                'cache_hit': True,
+                'cache_recovered': True,
+            }
+            atomic_json(cached, recovered)
+            return recovered
         if cached.exists():
             result = json.loads(cached.read_text(encoding="utf-8") or '{}')
             if result.get("ok") and self._cache_matches(result, output, cache_identity):
@@ -492,6 +514,8 @@ class Workspace:
                     **self._summarize(job, commit, output, result),
                     "run_dir": str(output),
                     "project_root": str(self.scope.root),
+                    'charged_training_steps': 0,
+                    'cache_hit': True,
                 }  # the folder may have moved
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
         elif output.exists():  # left by an interrupted or failed attempt: the command starts from an empty place
@@ -522,12 +546,13 @@ class Workspace:
             else None,
         }
         started = time.monotonic()
+        executed_at = time.time()
         timeout = int(self.cfg["evaluate"]["timeout_seconds"])
         try:
             if remote.get("enabled"):
                 with self._remote_slots, running_job(info, self.jobs):
                     try:
-                        completed = self._run_remote(job, commit, output, overrides, remote)
+                        completed = self._run_remote(job, commit, output, overrides, remote, execution)
                     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, OSError) as error:
                         detail = getattr(error, "stderr", "") or ""
                         completed = subprocess.CompletedProcess(
@@ -550,6 +575,10 @@ class Workspace:
                         baseline=int(job.baseline),
                         overrides=overrides_file,
                         data_dir=output / 'data',
+                        checkpoint=output / 'checkpoint',
+                        resume_from=execution['resume_from'] if execution else '',
+                        from_steps=execution['from_steps'] if execution else 0,
+                        target_steps=execution['target_steps'] if execution else job.steps,
                     ),
                 )
                 if self.cfg['evaluate'].get('sandbox'):
@@ -597,15 +626,23 @@ class Workspace:
             executed_on=target,
             overrides=overrides,
             elapsed_seconds=round(time.monotonic() - started, 6),
+            executed_at=executed_at,
         )
         identity = self.evaluation_identity(job, commit, overrides)
         if "config_sha256" in identity:
             result["config_sha256"] = identity["config_sha256"]
         if result["ok"]:
             self.validate()
+            if not output.resolve().is_relative_to(self.workspace.resolve()):
+                raise ValueError('评测输出目录越过绑定工作区')
             after = self.baseline_commit("HEAD", job.workdir) if job.baseline else git(job.workdir, "rev-parse", "HEAD")
             if after != commit or git(job.workdir, "status", "--porcelain") or digest(identity) != cache_identity:
                 raise ValueError("评测期间源码或配置发生变化，未缓存此次结果")
+        from mars.training import complete
+
+        result = complete(self, job, result, execution, output)
+        result['charged_training_steps'] = result.get('training_steps')
+        if result['ok']:
             output.mkdir(parents=True, exist_ok=True)
             atomic_json(cached, result)
         return result
@@ -662,6 +699,7 @@ class Workspace:
             "baseline": job.baseline,
             "commit": commit,
             "run_dir": str(output),
+            **{key: raw[key] for key in ('completed_steps', 'training_steps') if key in raw},
         }
         if not raw.get("ok"):
             return {
@@ -709,7 +747,7 @@ class Workspace:
         ]
 
     def _run_remote(
-        self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], remote: dict[str, Any]
+        self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], remote: dict[str, Any], execution=None
     ) -> subprocess.CompletedProcess[str]:
         """Evaluate the exact candidate commit remotely and retrieve its complete output directory."""
         root, name = remote["root"], output.parent.name + "/" + output.name
@@ -755,6 +793,27 @@ class Workspace:
                     timeout=300,
                 )
         run = f"{root}/runs/{name}"
+        resume_from = ''
+        if execution and execution['resume_from']:
+            source = Path(execution['resume_from'])
+            resume_from = f"{root}/checkpoints/{execution['folder'].name}/checkpoint"
+            with tempfile.TemporaryFile() as archive:
+                with tarfile.open(fileobj=archive, mode='w') as tar:
+                    tar.add(source, arcname='checkpoint')
+                archive.seek(0)
+                destination = str(Path(resume_from).parent).replace('\\', '/')
+                subprocess.run(
+                    [
+                        *self._ssh(remote),
+                        'bash',
+                        '-lc',
+                        shlex.quote(f'mkdir -p {shlex.quote(destination)} && tar -C {shlex.quote(destination)} -xf -'),
+                    ],
+                    stdin=archive,
+                    check=True,
+                    capture_output=True,
+                    timeout=300,
+                )
         argv = fill(
             self.cfg["evaluate"]["command"],
             {
@@ -771,6 +830,10 @@ class Workspace:
                 "data_dir": f"{run}/data",
                 "baseline": int(job.baseline),
                 "overrides": f"{run}.overrides.json",
+                'checkpoint': f'{run}/checkpoint',
+                'resume_from': resume_from,
+                'from_steps': execution['from_steps'] if execution else 0,
+                'target_steps': execution['target_steps'] if execution else job.steps,
             },
         )
         # reached only without a valid local result, so a remote run dir left by an interrupted attempt is stale

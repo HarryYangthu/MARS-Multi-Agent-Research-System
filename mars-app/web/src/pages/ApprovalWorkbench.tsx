@@ -10,6 +10,7 @@ import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
 import { ResearchPanel } from '../components/ResearchPanel';
 import { Step1StoryView, type Step1Story } from '../components/EvolutionStory';
+import { PretestResult } from '../components/PretestResult';
 
 export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { run: RunDetail; onDone: () => void; round?: string; sidebarWidth?: number }) {
   run = normalizeRun(run);
@@ -66,11 +67,11 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
       {round && <div className="note note-muted">{t('历史提案（只读）')}</div>}
       <section className="stack" style={{ gap: 8 }}><div className="section-head"><h2>{t('候选方案')}</h2></div>
         {!approval && !error && <p className="muted">{t('正在读取…')}</p>}
-        <div className="table-wrap candidate-table"><table><thead><tr><th></th><th>{t('方案')}</th><th>{t('评分')}</th><th>{t('资源估计')}</th><th>{t('质询')}</th><th>{t('预检')}</th></tr></thead><tbody>
+        <div className="table-wrap candidate-table"><table><thead><tr><th></th><th>{t('方案')}</th><th>{t('小测')}</th><th>{t('评分')}</th><th>{t('资源估计')}</th><th>{t('质询')}</th><th>{t('预检')}</th></tr></thead><tbody>
           {candidates.map((c) => <tr key={c.id} className={`clickable${candidate?.id === c.id ? ' selected-row' : ''}`} tabIndex={0}
             onClick={() => { setView(c.id); setTab('detail'); }} onKeyDown={(e) => { if (e.key === 'Enter') { setView(c.id); setTab('detail'); } }}>
             <td><input type="checkbox" aria-label={t('选择 {id}', { id: c.id })} checked={selected.includes(c.id)} onClick={(e) => e.stopPropagation()} onChange={() => toggle(c.id)} /></td>
-            <td><strong className="mono">{c.id}</strong><div>{c.title}</div></td><td>{scoreText(c.score)}</td>
+            <td><strong className="mono">{c.id}</strong><div>{c.title}</div></td><td><PretestResult test={c.pretest} /></td><td>{scoreText(c.score)}</td>
             <td className="small">{shorten(c.resource_estimate, 60)}</td>
             <td className="small">{t('致命 {n}', { n: c.critiques.fatal })}</td><td><span className={c.precheck.length ? 'tone-bad-text' : 'tone-good-text'}>{t(c.precheck.length ? '✕ 未通过' : '✓ 通过')}</span></td>
           </tr>)}
@@ -104,7 +105,8 @@ const shorten = (text: string, n: number) => (text && text.length > n ? `${text.
 function CandidateDetail({ candidate: c }: { candidate: ApprovalCandidate }) {
   const t = useT();
   return <div className="stack"><div><span className="mono muted">{c.id}</span><h2>{c.title}</h2><p className="prose">{c.one_sentence}</p></div>
-    <dl className="kv"><dt>{t('评分')}</dt><dd>{scoreText(c.score)} ({c.judge_scores.map((s) => num(s)).join(' / ') || '—'})</dd>
+    <dl className="kv"><dt>{t('小测')}</dt><dd><PretestResult test={c.pretest} /></dd>
+      <dt>{t('评分')}</dt><dd>{scoreText(c.score)} ({c.judge_scores.map((s) => num(s)).join(' / ') || '—'})</dd>
       <dt>{t('资源估计')}</dt><dd>{c.resource_estimate || '—'}</dd>
       <dt>{t('质询')}</dt><dd>{t('致命 {f} · 重要 {m}', { f: c.critiques.fatal, m: c.critiques.major })}</dd>
       <dt>{t('预检')}</dt><dd className={c.precheck.length ? 'tone-bad-text' : 'tone-good-text'}>{c.precheck.join('；') || t('通过')}{c.duplicate_of && ` · ${t('与 {id} 重复', { id: c.duplicate_of })}`}</dd></dl>

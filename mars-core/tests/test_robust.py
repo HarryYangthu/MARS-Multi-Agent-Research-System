@@ -14,8 +14,8 @@ from mars.research import Library
 from mars.schemas import Critique, ProblemAnalysis, Proposal, Revision
 from mars.step2 import Evolver
 from model_upstream import schema_value
-from test_context import memory_run
-from test_research_kernel import research, invoke_all
+from test_context import memory_run as memory_run
+from test_research_kernel import research as research, invoke_all
 
 
 def proposal(pid='P00'):
@@ -274,6 +274,8 @@ def test_stage_clock_excludes_downtime_user_wait_and_other_phases(memory_run, mo
 @pytest.mark.parametrize('fault', ['coding_timeout', 'evaluation_crash', 'decision_format'])
 def test_research_completes_with_candidate_failures_and_truthful_markers(research, monkeypatch, fault):
     run, _, _ = research
+    # Faults below target evolution after proposal approval. Pretest failure recovery has separate acceptance cases.
+    run.contract['strategy']['pretest'] = False
     run.contract['budget'].update(step_retries=0, retry_backoff_seconds=0)
     if fault == 'coding_timeout':
 

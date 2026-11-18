@@ -7,6 +7,8 @@ export interface GoalProgress {
   source?: { run_id: string; title: string; started: string | null };
 }
 export interface ResearchContract {
+  task_type?: 'structural' | 'configuration';
+  strategy?: Record<string, unknown>;
   title: string; objective: string; constraints: string[];
   targets: { datasets?: string[]; gates: { metric?: string; check?: string; field?: string; direction?: 'lower' | 'higher'; max_worse?: number; max?: number; min?: number; acceptable?: number; relative?: boolean }[]; checks?: Record<string, unknown>[] };
   budget: Record<string, unknown> & { hours?: number; evaluations?: number; tokens?: number };
@@ -189,6 +191,15 @@ export interface RankingItem {
   duplicate_of: string | null;
   one_sentence: string;
   handed_off: boolean;
+  pretest?: Pretest | null;
+}
+
+export interface Pretest {
+  status: string;
+  passed: boolean;
+  improvement?: number | null;
+  metrics?: Record<string, Record<string, number>>;
+  reason?: unknown;
 }
 
 export interface Step1Round {
@@ -262,6 +273,7 @@ export interface ApprovalCandidate {
   critique_details?: unknown[];
   rebuttal_details?: unknown[];
   evidence_cards?: unknown[];
+  pretest?: Pretest | null;
 }
 
 export interface Approval {

@@ -18,11 +18,13 @@ from mars.recovery import attempt, degraded
 from mars.report import write_report
 from mars.run import Run
 from mars.step2 import Evolver
+from mars.strategy import task_type, policy
 
 
 class State(TypedDict, total=False):
     round: int
     evolution_round: int
+    scheduling_round: int
     routes: list[dict[str, Any]]
     approved: list[str]
     feedback: str
@@ -97,6 +99,18 @@ def node_step1(state, config, run):
     round_ = state.get("round", 0)
     (run.run_dir / "step1" / f"r{round_}").mkdir(parents=True, exist_ok=True)
     run.event("graph", f"Step1 第 {round_} 轮开始")
+    if task_type(run) == 'configuration':
+        from mars.job_hpo import configuration_research
+
+        try:
+            ranking = configuration_research(run, round_)
+        except StageBudgetExhausted:
+            return {'stop_reason': 'budget:step1'}
+        if ranking is None:
+            return {'stop_reason': 'configuration_domain_exhausted'}
+        if not any(not row['precheck'] for row in ranking):
+            return {'stop_reason': 'pretest_failed'}
+        return {'step1_skipped': False}
     try:
         run.budget.check()
         analysis = step1.analyze(run, round_, state.get("feedback", ""))
@@ -146,7 +160,21 @@ def node_step1(state, config, run):
         degraded(run, 'step1.judge', error, '评审未完成，按已有分数和预检结果收尾')
         cached = f'step1/r{round_}/judgements.json'
         ranking = step1.rank(run, round_, revised, run.load(cached) if run.has(cached) else {})
+    from mars import pretest
+
+    prechecks = {row['id']: row['precheck'] for row in ranking}
+    for item in revised:
+        item['precheck'] = list(prechecks.get(item['proposal']['id'], item.get('precheck', [])))
+    if pretest.run_all(run, round_, revised, ranking) is not None:
+        cached = f'step1/r{round_}/judgements.json'
+        ranking = step1.rank(run, round_, revised, run.load(cached) if run.has(cached) else {})
     if not any(not item['precheck'] for item in ranking):
+        status = run.budget.snapshot()
+        if status['exhausted'] or run.budget.step1_exhausted(status):
+            return {'stop_reason': 'budget:' + ','.join(status['exhausted'] or ['step1'])}
+        tested = f'step1/r{round_}/pretest.json'
+        if run.has(tested) and run.load(tested).get('items') and not state.get('routes'):
+            return {'stop_reason': 'pretest_failed'}
         if state.get('routes'):
             run.event('step1', '补充提案未通过检查，保留已有研究结果与家族', status='degraded')
             return (
@@ -161,7 +189,13 @@ def node_step1(state, config, run):
 @guarded
 def node_refine(state, config, run):
     run.budget.check()
-    step1.structure_user_proposal(run, run.path("step1/r0/user_proposal.md").read_text(encoding="utf-8"))
+    revised = step1.structure_user_proposal(run, run.path("step1/r0/user_proposal.md").read_text(encoding="utf-8"))
+    from mars import pretest
+
+    if policy(run)['pretest']:
+        ranking = run.load('step1/r0/ranking.json')
+        if pretest.run_all(run, 0, revised, ranking) is not None:
+            step1.rank(run, 0, revised, {})
     return {}
 
 
@@ -201,13 +235,21 @@ def node_approve(state, config, run):
 @guarded
 def node_evolve(state, config, run):
     run.budget.check()
-    number = state.get("evolution_round", 0) + 1
-    routes = Evolver(run).round(state["routes"], number)
+    scheduling = state.get('scheduling_round', state.get('evolution_round', 0)) + 1
+    routes = Evolver(run).round(state["routes"], scheduling)
     previous = {f['id']: len(f['history']) for f in state['routes']}
+    counted = any(len(family['history']) > previous.get(family['id'], 0) for family in routes)
+    previous_failures = {f['id']: len(f.get('failures', [])) for f in state['routes']}
+    counted = counted or any(
+        failure.get('status') == 'skipped'
+        for family in routes
+        for failure in family.get('failures', [])[previous_failures.get(family['id'], 0) :]
+    )
+    number = state.get('evolution_round', 0) + int(counted)
     for family in routes:
         for record in family['history'][previous.get(family['id'], 0) :]:
             record['round'] = number
-    return {"routes": routes, "evolution_round": number}
+    return {"routes": routes, "evolution_round": number, 'scheduling_round': scheduling}
 
 
 @guarded
@@ -220,7 +262,13 @@ def node_verify(state, config, run):
         for record in family["history"]:
             if record.get("finalized"):
                 continue
-            if record["evidence"].get("needs_verify") and "verify" not in record["evidence"]:
+            status = run.budget.snapshot()
+            if (
+                record["evidence"].get("needs_verify")
+                and "verify" not in record["evidence"]
+                and not status['stop']
+                and not status['exhausted']
+            ):
                 answer = approval(
                     run,
                     "verify",
@@ -258,7 +306,7 @@ def node_summary(state, config, run):
         numeric(v)
         for f in state['routes']
         for r in f['history']
-        if r.get('round', r['iteration']) == state['evolution_round']
+        if r.get('round', r['iteration']) == state['evolution_round'] and not r.get('duplicate_of')
         for row in r['evidence'].get('screen', {}).values()
         for v in (row.get('metrics') or {}).values()
     )
@@ -391,6 +439,8 @@ def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
     )
     graph.add_edge("wait", "evolve")
     graph.add_conditional_edges("restart", lambda s: 'finish' if s.get('stop_reason') else 'step1')
-    graph.add_conditional_edges("finish", lambda s: END if s.get("result_level") else "evolve")
+    graph.add_conditional_edges(
+        "finish", lambda s: END if s.get("result_level") else "evolve" if s.get('routes') else 'step1'
+    )
     connection = sqlite3.connect(run_dir / "checkpoint.sqlite", check_same_thread=False)
     return graph.compile(checkpointer=SqliteSaver(connection)), connection

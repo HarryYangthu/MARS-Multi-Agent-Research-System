@@ -11,7 +11,7 @@ from copy import deepcopy
 from decimal import Decimal
 
 SCHEMA_VERSION = 2
-DERIVATION_VERSION = 4
+DERIVATION_VERSION = 5
 CARD_LIMIT = 150
 GLOBAL_LIMIT = 1800
 DIRECTION_LIMIT = 1800
@@ -291,6 +291,22 @@ def render_card(record, *, english=False):
         )
     elif record['completion']['status'] == 'completed':
         result_values = 'Completed' if english else '跑满'
+    seed_counts = list(record['results'].get('seed_counts', {}).values())
+    if seed_counts and all(count > 0 for count in seed_counts):
+        if min(seed_counts) == max(seed_counts):
+            count = seed_counts[0]
+            seed_label = (
+                f'{count} seed' + ('s' if count != 1 else '')
+                if english
+                else '单种子'
+                if count == 1
+                else '三种子'
+                if count == 3
+                else f'{count}种子'
+            )
+        else:
+            seed_label = 'Mixed seeds' if english else '混合种子数'
+        result_values += '·' + seed_label
     name = (primary + ' ' if english else primary) if metric else ''
     status = completion_description(record, english=english)
     result = name + result_values if metric or not status else ''

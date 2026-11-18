@@ -190,6 +190,7 @@ class Proposal(ContentModel):
     config_change: ConfigChange | None = Field(
         default=None, description='optional complete configuration assignment plan'
     )
+    implementation_claims: dict[str, dict[str, Any]] = Field(default_factory=dict)
     diagnostics: list[Diagnostic] = Field(
         default_factory=list,
         max_length=2,
@@ -418,6 +419,7 @@ class NextChange(ContentModel):
     config_change: ConfigChange | None = Field(
         default=None, description='optional complete configuration assignment plan'
     )
+    implementation_claims: dict[str, dict[str, Any]] = Field(default_factory=dict)
     diagnostics: list[Diagnostic] = Field(
         default_factory=list,
         max_length=2,

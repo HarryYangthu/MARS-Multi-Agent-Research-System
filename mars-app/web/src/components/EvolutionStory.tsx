@@ -2,12 +2,20 @@ import { normalizeEvolution } from '../payload';
 import { formatNumber } from '../format';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import './EvolutionStory.css';
+import type { Pretest } from '../api';
+import { pretestLabel } from './PretestResult';
 
 // ----- data (server/mars_app/evolution.py) -----
 interface Issue { severity: string; criterion: string; text: string }
 interface Proposal {
   id: string; title: string; original_title: string; score: number | null; judge_scores: number[]; precheck: string[]; approved: boolean;
   peer: string | null; critiques: { role: string; verdict: string; issues: Issue[] }[]; rebuttals: { kind: string; issue: string; response: string }[];
+  rank?: number | null; pretest?: Pretest | null;
+}
+
+export function proposalOrder(a: Proposal, b: Proposal) {
+  if (typeof a.rank === 'number' || typeof b.rank === 'number') return (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id);
+  return Number(a.precheck.length > 0) - Number(b.precheck.length > 0) || (b.score ?? 0) - (a.score ?? 0) || a.id.localeCompare(b.id);
 }
 export interface Step1Story {
   round: string; focus: string | null; focus_rq: string | null;
@@ -291,7 +299,7 @@ function Step1View({ story, stage, ms, researcher, t }: { story: Step1Story; sta
       })()}
 
       {stage === 'judge' && (() => {
-        const ranked = [...story.proposals].sort((a, b) => (a.precheck.length > 0 ? 1 : 0) - (b.precheck.length > 0 ? 1 : 0) || (b.score ?? 0) - (a.score ?? 0));
+        const ranked = [...story.proposals].sort(proposalOrder);
         const approval = researcher.find((e) => e.kind === 'approval' && story.focus && e.approve.includes(story.focus));
         const approvedAt = 3600;
         return <div className="es-judge">
@@ -303,7 +311,7 @@ function Step1View({ story, stage, ms, researcher, t }: { story: Step1Story; sta
                 <span className="mono">{p.id}</span><span className="es-ellipsis">{p.title}</span>
                 <span className="es-scorebar"><span style={{ width: `${Math.max(0, ((p.score ?? 5) - 5) / 4) * 100 * f}%` }} /></span>
                 <span className="mono">{f > 0.98 && p.score != null ? formatNumber(p.score) : ''}</span>
-                <span className="es-tag">{p.precheck.length && at(2400) ? t('预检未过') : ok ? t('批准') : ''}</span>
+                <span className="es-tag">{at(2400) && p.pretest ? t(pretestLabel(p.pretest)) : p.precheck.length && at(2400) ? t('预检未过') : ok ? t('批准') : ''}</span>
               </div>;
             })}
           </div>

@@ -31,14 +31,33 @@ def conditions(workspace, job, epoch):
     run_id = label.get('run_id') or label.get('task_id', '')
     contract = scoped(workspace.scope.root, f'runs/{run_id}/contract.yaml') if run_id else None
     params = {}
+    expected_override = None
     if contract and contract.is_file():
         spec = yaml.safe_load(contract.read_text(encoding='utf-8')) or {}
+        from mars.strategy import policy
+
+        behavior = policy(SimpleNamespace(contract=spec))
         stage = label.get('stage', '')
         budget = spec.get('budget', {}).get('verify' if stage == 'confirm' else stage, {}) or {}
         seeds = budget.get('seeds') or ([budget['seed']] if 'seed' in budget else [])
+        if stage == 'screen' and behavior['adaptive_seeds']:
+            expected_override = list(seeds) if getattr(job, 'baseline', False) else [spec['budget']['verify']['seed']]
+            seeds = sorted(set([*seeds, spec['budget']['verify']['seed']]))
         if stage == 'confirm' and seeds:
-            seeds = list(range(int(seeds[0]), int(seeds[0]) + 3))
-        datasets = budget.get('datasets') or spec.get('targets', {}).get('datasets') or sorted(cfg['datasets'])
+            if behavior['version'] == 1:
+                from mars.strategy import confirmation_seeds
+
+                seeds = confirmation_seeds(SimpleNamespace(contract=spec))
+            else:
+                seeds = list(range(int(seeds[0]), int(seeds[0]) + 3))
+        if stage == 'prequick' and (behavior['resume_training'] or behavior['adaptive_seeds']):
+            seeds = [spec['budget']['verify']['seed']]
+            datasets = budget.get('datasets') or ([budget['dataset']] if budget.get('dataset') else None)
+        else:
+            datasets = None
+        datasets = (
+            datasets or budget.get('datasets') or spec.get('targets', {}).get('datasets') or sorted(cfg['datasets'])
+        )
         thresholds = spec.get('targets', {})
     else:
         path = scoped(workspace.scope.root, f'runs/jobs/{run_id}/job.json') if run_id else None
@@ -49,7 +68,7 @@ def conditions(workspace, job, epoch):
     from mars.datasets import select
 
     planned_datasets = select([{'name': name, **item} for name, item in cfg['datasets'].items()], datasets)
-    expected_seeds = seeds or [getattr(job, 'seed', 2026)]
+    expected_seeds = expected_override if expected_override is not None else seeds or [getattr(job, 'seed', 2026)]
     if contract and contract.is_file() and label.get('stage') == 'screen' and not getattr(job, 'baseline', False):
         expected_seeds = expected_seeds[:1]
     if not contract or not contract.is_file():
@@ -218,6 +237,9 @@ def candidate_metadata(evolver, route, record):
             or record['implementation'].get('error')
             or next((t['error'] for t in reversed(record['implementation'].get('turns', [])) if t.get('error')), ''),
             'implementation_ok': record['implementation']['ok'],
+            'outcome_code': record.get('outcome_code'),
+            'seed_evidence': record.get('seed_evidence', {}),
+            'result_level': record.get('result_level', 'not_reached'),
         },
         'conditions': conditions(evolver.kernel, job, epoch(evolver.kernel.context)),
     }

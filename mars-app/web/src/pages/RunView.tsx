@@ -17,6 +17,7 @@ import {
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
 import { TaskBadge } from '../components/TaskBadge';
+import { PretestResult } from '../components/PretestResult';
 import { ContextManifest } from '../components/ContextManifest';
 import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
@@ -492,7 +493,7 @@ export function Step1Card({ runId, round, open }: { runId: string; round: Step1R
       {round.ranking.length > 0 && (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>{t('方案')}</th><th>{t('评分')}</th><th>{t('预检')}</th><th>{t('进入实施与评测')}</th></tr></thead>
+            <thead><tr><th>{t('方案')}</th><th>{t('小测')}</th><th>{t('评分')}</th><th>{t('预检')}</th><th>{t('进入实施与评测')}</th></tr></thead>
             <tbody>
               {round.ranking.map((r) => (
                 <tr key={r.id}>
@@ -501,6 +502,7 @@ export function Step1Card({ runId, round, open }: { runId: string; round: Step1R
                     {r.one_sentence && <div className="muted small">{r.one_sentence}</div>}
                     {r.duplicate_of && <div className="muted small">{t('与 {id} 重复', { id: r.duplicate_of })}</div>}
                   </td>
+                  <td><PretestResult test={r.pretest} /></td>
                   <td className="num">{scoreText(r.score)}</td>
                   <td>{r.precheck.length === 0 ? <span className="tone-good-text">{t('通过')}</span> : <span className="small">{r.precheck.join('；')}</span>}</td>
                   <td>{r.handed_off ? '✓' : ''}</td>

@@ -169,13 +169,22 @@ def build(source, rows, candidate, *, empty_conditions=None):
         source.spec(), meta.get('components') or [], change['configuration'], change['paths']
     )
     definitions = first.get('details', {}).get('metric_definitions') or source.metrics()
+    measurements = {}
+    for row in sorted(rows, key=lambda row: (bool(row.get('details', {}).get('cache_hit')), row['id'])):
+        cache = row.get('details', {}).get('cache_identity') if row['status'] in {'completed', 'legacy'} else None
+        key = (cache, row['dataset'], row['seed']) if cache else row['id']
+        measurements.setdefault(key, row)
+    measured_ids = {row['id'] for row in measurements.values()}
     points, by_dataset, numeric_events, evidence = defaultdict(list), defaultdict(lambda: defaultdict(list)), [], []
     for row in rows:
-        for name, value in row['metrics'].items():
-            if finite(value):
-                points[name].append((value, row['id'], row['dataset'], measurement_kind(row, name)))
-                by_dataset[row['dataset']][name].append((value, row['id'], row['dataset'], measurement_kind(row, name)))
-        numeric_events.extend(row.get('details', {}).get('info', {}).get('numerical_events') or [])
+        if row['id'] in measured_ids:
+            for name, value in row['metrics'].items():
+                if finite(value):
+                    points[name].append((value, row['id'], row['dataset'], measurement_kind(row, name)))
+                    by_dataset[row['dataset']][name].append(
+                        (value, row['id'], row['dataset'], measurement_kind(row, name))
+                    )
+            numeric_events.extend(row.get('details', {}).get('info', {}).get('numerical_events') or [])
         path = row['artifact_dir'].rstrip('/') + '/result.json' if row.get('artifact_dir') else ''
         files = []
         if row.get('artifact_dir'):
@@ -200,7 +209,7 @@ def build(source, rows, candidate, *, empty_conditions=None):
     controls, delta_points, dataset_deltas = [], defaultdict(list), defaultdict(lambda: defaultdict(list))
     if rows and not first['candidate_id'].startswith('baseline:') and not first.get('external_import'):
         base = baselines(source, first['task_id'])
-        for row in rows:
+        for row in measurements.values():
             matches = [
                 r
                 for r in base
@@ -303,7 +312,7 @@ def build(source, rows, candidate, *, empty_conditions=None):
                 d: {name: statistics_for(p) for name, p in values.items()} for d, values in dataset_deltas.items()
             },
             'convention': 'positive_is_worse',
-            'missing': len(rows) - len(controls),
+            'missing': len(measurements) - len(controls),
         },
         'results': {
             'metrics': metrics,
@@ -316,12 +325,47 @@ def build(source, rows, candidate, *, empty_conditions=None):
             },
             'secondary': {r['id']: r['checks'] for r in rows if r['checks']},
             'numerical_events': numeric_events,
-            'elapsed_seconds': sum(r['details'].get('elapsed_seconds', 0) or 0 for r in rows),
+            'elapsed_seconds': sum(
+                r['details'].get('elapsed_seconds', 0) or 0
+                for r in measurements.values()
+                if not r['details'].get('cache_hit')
+            ),
             'evaluation_count': len(rows),
+            'measurement_count': len(measurements),
+            'seed_counts': {
+                dataset: len(
+                    {row['seed'] for row in rows if row['dataset'] == dataset and row['status'] == 'completed'}
+                )
+                for dataset in by_dataset
+            },
         },
         'completion': {
             'status': status,
             'states': dict(states),
+            'outcome_code': stop.get('outcome_code'),
+            'evidence_stage': first.get('details', {}).get('stage', ''),
+            'seed_evidence': {
+                dataset: {
+                    'seeds': sorted(
+                        {
+                            row['seed']
+                            for row in rows
+                            if row['dataset'] == dataset and row['status'] == 'completed' and row['seed'] is not None
+                        }
+                    ),
+                    'count': len(
+                        {
+                            row['seed']
+                            for row in rows
+                            if row['dataset'] == dataset and row['status'] == 'completed' and row['seed'] is not None
+                        }
+                    ),
+                }
+                for dataset in by_dataset
+            },
+            'candidate_seed_evidence': stop.get('seed_evidence', {}),
+            'rejection': stop.get('rejection'),
+            'result_level': stop.get('result_level', 'not_reached'),
             'expected_evaluations': len(expected_pairs) if expected_pairs else None,
             'missing_evaluations': len(missing_pairs) if expected_pairs else None,
             'steps_done': next(
@@ -403,6 +447,8 @@ def project(db, source, *, candidate_id=None, force=False):
     dirty, changed = set(), set()
     candidates = {c['id']: c for c in source.candidates()} if force or not cursor else {}
     for row in fresh:
+        if row['status'] == 'cancelled':
+            continue
         oid = object_id(row)
         db.execute('INSERT OR IGNORE INTO members VALUES (?,?,?)', (row['id'], oid, row['dataset']))
         changed.add(oid)
@@ -443,6 +489,8 @@ def project(db, source, *, candidate_id=None, force=False):
             dirty.update(value['change']['components'])
     # Candidates stopped before the first evaluation are experiments too.
     for candidate in candidates.values():
+        if candidate.get('details', {}).get('duplicate_of'):
+            continue
         meta = candidate.get('details', {}).get('memory') or {}
         stopped = meta.get('completion', {}).get('implementation_ok') is False or meta.get('completion', {}).get(
             'stopped_at'

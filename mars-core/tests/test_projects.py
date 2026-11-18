@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from mars import api
 from mars.project import ExecutionContext, Scope, prepare_run
@@ -59,6 +60,12 @@ def test_without_project_there_is_no_workspace(monkeypatch) -> None:
 
 def test_same_run_ids_status_events_and_approvals_are_scoped(toy: Path, tmp_path: Path) -> None:
     roots = [toy, make_toy(tmp_path / "second")]
+    for root in roots:
+        # This fixture creates an approval-ready round directly. Measured pretest gating is tested separately.
+        task = root / 'tasks/research.yaml'
+        contract = yaml.safe_load(task.read_text())
+        contract['strategy'] = {'pretest': False}
+        task.write_text(yaml.safe_dump(contract))
     contexts = [prepare(root) for root in roots]
     assert contexts[0].workspace != contexts[1].workspace
     for root, proposal in zip(roots, ("P00", "P99")):

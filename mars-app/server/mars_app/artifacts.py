@@ -23,6 +23,7 @@ STEP1_STAGES = [
     ("critiques", "质询"),
     ("debate", "答辩修订"),
     ("ranking", "评审排序"),
+    ('pretest', '小测'),
     ("handoff", "交接包"),
 ]
 ROUTE_STARTED = re.compile(r"^(\S+) 第 (\d+) 轮：开始实现")
@@ -196,15 +197,25 @@ def activity_stages(events, *, round_name=None, latest_round=None, family=None, 
 
 def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]:
     rounds = []
+    strategy = contract(run_dir).get('strategy')
+    pretest_enabled = isinstance(strategy, dict) and strategy.get('version') == 1 and strategy.get('pretest')
     directories = _round_dirs(run_dir)
     if not directories and any(str(e.get('tag', e.get('step', ''))).startswith('step1.') for e in events):
         directories = [run_dir / 'step1/r0']
     for directory in directories:
         states = activity_stages(events, round_name=directory.name, latest_round=directories[-1].name)
         stages = [
-            {"key": key, "label": label, "done": (directory / f"{key}.json").exists()} for key, label in STEP1_STAGES
+            {"key": key, "label": label, "done": (directory / f"{key}.json").exists()}
+            for key, label in STEP1_STAGES
+            if key != 'pretest' or (directory / 'pretest.json').is_file() or pretest_enabled
         ]
         for stage in stages:
+            if stage['key'] == 'pretest' and stage['done']:
+                value = _json(directory / 'pretest.json', {}) or {}
+                stage.update(
+                    done=value.get('status', 'completed') == 'completed', status=value.get('status', 'completed')
+                )
+                continue
             stage['status'] = states.get(stage['key'], 'completed' if stage['done'] else 'not_started')
             if stage['done'] and stage['status'] in {'failed', 'interrupted'}:
                 stage['status'] = 'completed'
@@ -233,6 +244,7 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
                         "duplicate_of": r.get("duplicate_of"),
                         "one_sentence": proposals.get(r.get("id"), {}).get("one_sentence", ""),
                         "handed_off": r.get("id") in handoff,
+                        'pretest': r.get('pretest'),
                     }
                     for r in ranking
                 ],
@@ -265,6 +277,8 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
                 "judge_scores": entry.get("judge_scores", []),
                 "precheck": entry.get("precheck", []),
                 "duplicate_of": entry.get("duplicate_of"),
+                'pretest': entry.get('pretest'),
+                'selected_by_default': entry.get('selected_by_default'),
                 "one_sentence": proposal.get("one_sentence", ""),
                 "mechanism_hypothesis": proposal.get("mechanism_hypothesis", ""),
                 "removed_or_shrunk": proposal.get("removed_or_shrunk", ""),
@@ -289,7 +303,13 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
                 ],
             }
         )
-    eligible = [c["id"] for c in candidates if not c["precheck"] and not c["duplicate_of"]]
+    eligible = [
+        c["id"]
+        for c in candidates
+        if not c["precheck"] and not c["duplicate_of"] and (not c.get('pretest') or c['pretest'].get('passed'))
+    ]
+    if any(c.get('selected_by_default') is not None for c in candidates):
+        eligible = [c['id'] for c in candidates if c.get('selected_by_default') and c['id'] in eligible]
     return {
         "round": round_dir.name,
         "routes_budget": routes_budget,

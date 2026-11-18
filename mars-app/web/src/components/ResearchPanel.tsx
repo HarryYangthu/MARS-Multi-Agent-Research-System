@@ -70,6 +70,8 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
       <span>{t('已用时')} {duration(budget?.used?.hours)} / {duration(budget?.limits?.hours)}</span>
       <span>Token {formatNumber(budget?.used?.tokens)} / {formatNumber(budget?.limits?.tokens)}</span>
       <span>{t('评测')} {formatNumber(budget?.used?.evaluations)} / {formatNumber(budget?.limits?.evaluations)}</span>
+      {budget?.used?.training_steps != null && <span>{t('训练步数')} {formatNumber(budget.used.training_steps)}{!!budget.used.unknown_training_steps && ' + ?'} / {formatNumber(budget.limits?.training_steps)}</span>}
+      {!!budget?.used?.cancelled_evaluations && <span>{t('已取消')} {formatNumber(budget.used.cancelled_evaluations)}</span>}
     </div>}
     {(run.task_state === 'interrupted' && budgetPause || run.task_state === 'awaiting_approval' && pending?.kind === 'conclusion' && exhausted.length > 0) && <div className="form">
       {exhausted.includes('tokens') && <label>{t('追加 Token')}<input type="number" min={0} value={extraTokens} onChange={(e) => setExtraTokens(Number(e.target.value))} /></label>}

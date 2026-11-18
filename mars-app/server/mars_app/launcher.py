@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import math
-from types import ModuleType
 from typing import Any
 
 import yaml
@@ -34,6 +33,10 @@ def validate_contract(spec: Any) -> list[str]:
         problems.append("constraints 必须是列表")
     if type(spec.get('external_research', True)) is not bool:
         problems.append('external_research 必须是布尔值')
+    if spec.get('task_type', 'structural') not in ('structural', 'configuration'):
+        problems.append('task_type 必须为 structural 或 configuration')
+    if 'strategy' in spec and not isinstance(spec['strategy'], dict):
+        problems.append('strategy 必须是映射')
     execution = spec.get("execution")
     if execution is not None and (
         not isinstance(execution, dict) or execution.get("environment") not in ("local", "remote")
@@ -68,7 +71,15 @@ def validate_contract(spec: Any) -> list[str]:
     timeout = spec.get("approval_timeout_hours")
     if timeout is not None and (not _finite(timeout) or timeout <= 0):
         problems.append("approval_timeout_hours 必须为正数")
-    for key in ("hours", "evaluations", "tokens", "max_families", "max_rounds"):
+    for key in (
+        "hours",
+        "evaluations",
+        "training_steps",
+        "configuration_trials",
+        "tokens",
+        "max_families",
+        "max_rounds",
+    ):
         value = (spec.get("budget") or {}).get(key)
         if value is not None and (not _finite(value) or value <= 0 or key != "hours" and int(value) != value):
             problems.append(f"budget.{key} 必须为正数，次数必须为整数")

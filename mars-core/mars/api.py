@@ -421,6 +421,19 @@ def _prepare_task(
     return scope.run(run_id) / "contract.yaml"
 
 
+def _pretest_pending(run, latest):
+    import yaml
+
+    if latest is None or (latest / 'handoff.json').exists():
+        return False
+    contract = yaml.safe_load((run / 'contract.yaml').read_text(encoding='utf-8')) or {}
+    strategy = contract.get('strategy')
+    if not isinstance(strategy, dict) or strategy.get('version') != 1 or not strategy.get('pretest'):
+        return False
+    path = latest / 'pretest.json'
+    return not path.is_file() or json.loads(path.read_text(encoding='utf-8')).get('status', 'completed') != 'completed'
+
+
 def _validate_approval(run_id: str, approve: Any, project_root: str | Path | None = None) -> None:
     if approve is None:
         return
@@ -446,6 +459,8 @@ def _validate_approval(run_id: str, approve: Any, project_root: str | Path | Non
     latest = rounds[-1] if rounds else None
     if not latest or not (latest / "ranking.json").is_file() or (latest / "handoff.json").exists():
         raise ValueError("当前运行没有待确认轮次")
+    if _pretest_pending(run, latest):
+        raise ValueError('方案小测尚未完成，请先继续小测')
     allowed = {r["id"] for r in json.loads((latest / "ranking.json").read_text(encoding="utf-8"))}
     if not approve or len(set(approve)) != len(approve) or any(a not in allowed for a in approve):
         raise ValueError(f"只能批准当前轮次中的方案 ID：{sorted(allowed)}")
@@ -707,7 +722,7 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     elif (run / "report.md").exists():
         phase = "finished"
     elif latest and (latest / "ranking.json").exists() and not (latest / "handoff.json").exists():
-        phase = "step1" if running else "awaiting_approval"  # judging finished; the graph stops at the approval
+        phase = "step1" if running or _pretest_pending(run, latest) else "awaiting_approval"
     elif latest and (latest / "handoff.json").exists():
         phase = "step2"
     else:
@@ -864,8 +879,8 @@ def add_proposal(run_id: str, proposal: str, *, project_root: str | Path | None 
 def set_budget(run_id: str, values: dict, *, project_root: str | Path | None = None) -> None:
     from mars.control import edit, validate
 
-    if not values or set(values) - {"hours", "step1_minutes", "evaluations", "tokens", "max_rounds"}:
-        raise ValueError("可改预算为 hours、step1_minutes、evaluations、tokens、max_rounds")
+    if not values or set(values) - {"hours", "step1_minutes", "evaluations", "training_steps", "tokens", "max_rounds"}:
+        raise ValueError("可改预算为 hours、step1_minutes、evaluations、training_steps、tokens、max_rounds")
     validate({"budget": values})
     if "max_rounds" in values and (not isinstance(values["max_rounds"], int) or values["max_rounds"] <= 0):
         raise ValueError("max_rounds 必须是正整数")

@@ -2,7 +2,9 @@
 
 API_VERSION = 13。应用经 mars.api 调用。字段约定与迁移规则见 [项目接口](项目接口.md) 和 [评测迁移](evaluation-migration.md)。
 
-配置直写只增加内部提案、任务卡及实现产物字段，公开函数签名不变，API 仍为 13。旧项目与检查点无需迁移；卡片派生版本由 3 升至 4，规则见 [配置直写与恢复](config-only.md)。
+task_type、configuration 项目声明、resource 输出与 resume 命令占位符的完整写法见 [配置搜索与分级评测](strategy-a.md)。新运行冻结 strategy.version=1，旧运行缺字段时保留原协议。公开函数签名与 API_VERSION 维持 13，set_budget/adjust_budget 增加可选 training_steps 项，ranking/人选产物增加 pretest、selected_by_default、manual_override，实验记录增加取消原因、实际训练步数和种子证据字段。
+
+配置直写只增加内部提案、任务卡及实现产物字段，公开函数签名不变，API 仍为 13。旧项目与检查点无需迁移。卡片派生版本现为 5，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。
 
 运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 增加可选 valid、invalidated、invalidation，公开签名与 API_VERSION 继续为 13。
 

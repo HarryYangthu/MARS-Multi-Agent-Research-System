@@ -103,10 +103,14 @@ def research(toy, monkeypatch):
     monkeypatch.setattr(step1, "debate", lambda run, r, proposals, cards: proposals)
     monkeypatch.setattr(step1, "judge", judge)
     implementations = []
+    implementation_lock = threading.Lock()
 
     def implement(self, family, workdir, task, tag, runtime=None):
-        implementations.append(task)
-        (workdir / "model.py").write_text("def features(x):\n    return [1.0, x, x * x]\n")
+        with implementation_lock:
+            implementations.append(task)
+            scale = 1 + len(implementations) * 1e-7
+        # Each scheduled candidate changes the fitted features. Duplicate-code behavior has separate acceptance cases.
+        (workdir / "model.py").write_text(f"def features(x):\n    return [1.0, x, x * x * {scale!r}]\n")
         return {
             "ok": not self.kernel.check_scope(workdir),
             "turns": [{"checks": self.kernel.checks(workdir, "implement")}],
@@ -161,7 +165,8 @@ def test_expected_requires_three_seed_medians_then_stops(research):
     assert len(implementations) == 1
     record = run.load("step2/P00/i1/record.json")
     assert set(record["evidence"]["verify"]) == {*run.kernel.cfg["datasets"], "passed"}
-    assert record["evidence"]["confirm"]["seeds"] == [1, 2, 3]
+    assert record["evidence"]["confirm"]["seeds"] == [4, 5, 6]
+    assert set(record['evidence']['confirm']['seeds']).isdisjoint({1, 2, 3})
     assert len(record["evidence"]["confirm"]["results"]) == 6
     assert all(c["stage"] == "confirm" for c in Archive(run).candidates())
     assert [w["kind"] for w in waits] == ["contract", "proposals", "conclusion"]
@@ -241,7 +246,8 @@ def test_six_rounds_cross_family_lineage_and_frontier_flags(research, monkeypatc
     def distinct_family(self, family, workdir, task, tag, runtime=None):
         result = implement(self, family, workdir, task, tag, runtime)
         if family["id"] == "P01" and task["kind"] != "merge":
-            (workdir / "model.py").write_text("def features(x):\n    return [x*x]\n")
+            scale = 1 + (family['iteration'] + 1) * 1e-7
+            (workdir / "model.py").write_text(f"def features(x):\n    return [x*x*{scale!r}]\n")
         return result
 
     monkeypatch.setattr(Evolver, "_implement", distinct_family)
@@ -307,6 +313,7 @@ def test_stagnation_triggers_new_proposals_before_round_four(research):
         e for e in api.events(run.run_dir.name, project_root=run.kernel.scope.root) if "前沿停滞" in e["message"]
     )
     assert event["evolution_round"] == 4 and len(implementations) == 4 and len(waits) == 1
+    assert run.has('step1/r1/pretest.json')
 
 
 def test_four_refutations_disable_a_family(research):
@@ -475,9 +482,11 @@ def test_confirmation_uses_the_median_and_never_one_favorable_seed(research, mon
     evaluate = evolver.ledger.evaluate_many
 
     def seeded(requests):
+        from mars.strategy import confirmation_seeds
+
         results = evaluate(requests)
         for request, result in zip(requests, results):
-            result["metrics"]["val_mse"] = 0 if request.baseline or request.seed == 1 else 3
+            result["metrics"]["val_mse"] = 0 if request.baseline or request.seed == confirmation_seeds(run)[0] else 3
         return results
 
     monkeypatch.setattr(evolver.ledger, "evaluate_many", seeded)
@@ -534,7 +543,6 @@ def test_budget_can_be_extended_at_conclusion_before_finishing(research):
 @pytest.mark.parametrize("timeout", [None, 0.00001])
 def test_detached_worker_propagates_result_level_and_cli_approvals(toy, tmp_path, monkeypatch, timeout):
     from job_helpers import wait_for
-    from mars import jobs
     from mars.schemas import ProblemAnalysis
     from model_upstream import Upstream
 

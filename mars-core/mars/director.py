@@ -63,6 +63,8 @@ CONTRACT_SCHEMA = {
         {
             'title': {'type': 'string'},
             'objective': {'type': 'string', 'minLength': 1},
+            'task_type': {'enum': ['structural', 'configuration']},
+            'strategy': {'type': 'object'},
             'constraints': {'type': 'array', 'items': {'type': 'string'}},
             'targets': {
                 **object_schema(
@@ -86,6 +88,8 @@ CONTRACT_SCHEMA = {
                         'prequick',
                         'hours',
                         'evaluations',
+                        'training_steps',
+                        'configuration_trials',
                         'tokens',
                         'max_rounds',
                         'max_families',
@@ -258,7 +262,9 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     budget = spec.get("budget") or {}
     template = root / "tasks/research.yaml"
     base = (yaml.safe_load(template.read_text()) or {}).get("budget", {}) if template.is_file() else {}
-    limits = {k: v for k, v in budget.items() if k in ("hours", "evaluations", "tokens") and v is not None}
+    limits = {
+        k: v for k, v in budget.items() if k in ("hours", "evaluations", "training_steps", "tokens") and v is not None
+    }
     if not limits:
         budget["hours"] = 24
     if any(not finite(v) or v <= 0 for v in limits.values()) or any(

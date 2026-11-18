@@ -89,10 +89,11 @@ def test_weak_continue_expands_one_change_in_two_small_schema_parts(configured_r
         json.loads(request['messages'][-1]['content'].split('JSON Schema：\n')[1]) for request in peer.requests[2:]
     ]
     assert [schema['title'] for schema in schemas] == ['NextChangePart1', 'NextChangePart2']
-    assert [len(schema['properties']) for schema in schemas] == [4, 3]
+    assert [len(schema['properties']) for schema in schemas] == [4, 4]
     assert set(schemas[0]['properties']).isdisjoint(schemas[1]['properties'])
     assert set(schemas[0]['properties']) | set(schemas[1]['properties']) == set(NextChange.model_fields)
     assert 'config_change' in decision['next_change']
+    assert 'implementation_claims' in decision['next_change']
 
 
 @pytest.mark.parametrize("tier", ["strong", "weak"])

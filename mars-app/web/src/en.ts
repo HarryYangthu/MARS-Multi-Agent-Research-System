@@ -1,5 +1,9 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '小测': 'Pretest',
+  '小测通过': 'Pretest passed',
+  '小测未过': 'Pretest failed',
+  '修复后通过': 'Passed after repair',
   '记忆配额': 'Memory quotas',
   '写代码': 'Coding',
 

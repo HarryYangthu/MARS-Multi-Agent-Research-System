@@ -1,6 +1,6 @@
 # 实验记忆 v2
 
-API 13。项目声明与记忆记录的 schema_version 仍为 2，derivation_version 为 4。应用与内核配套升级后，旧项目和研究检查点可直接读取。
+API 13。项目声明与记忆记录的 schema_version 仍为 2，derivation_version 为 5。应用与内核配套升级后，旧项目和研究检查点可直接读取。
 
 ## 实验与方向
 
@@ -38,7 +38,9 @@ match 采用区分大小写的通配模式。带 config 前缀匹配配置键，
 
 当前条件描述在读取时根据最新协议渲染。原始修订中的条件事实和卡片快照仍可通过 revisions 读取。外部导入不会改变项目当前协议。
 
-未跑满、门槛中止与崩溃卡片仅用 completion.steps_done 和 completion.steps_planned 显示进度：两项齐全显示 a/b步；只有实际步数显示“到a步”，只有计划步数显示“计划b步”，均缺失时仅显示状态词。英文对应 at a steps、planned b steps。不从 conditions.protocol.steps、外部评测预算或 reason 推断计划与实际步数。内部投影从明确的实际执行计数和评测预算填充完成字段，旧 completed_steps 字段保留可读。计划 0 仍表示全预算。派生版本 4 沿用原有按版本重算机制，旧原始实验与导入记录不改写。
+未跑满、门槛中止与崩溃卡片仅用 completion.steps_done 和 completion.steps_planned 显示进度：两项齐全显示 a/b步；只有实际步数显示“到a步”，只有计划步数显示“计划b步”，均缺失时仅显示状态词。英文对应 at a steps、planned b steps。不从 conditions.protocol.steps、外部评测预算或 reason 推断计划与实际步数。内部投影从明确的实际执行计数和评测预算填充完成字段，旧 completed_steps 字段保留可读。计划 0 仍表示全预算。派生版本 5 沿用原有按版本重算机制，旧原始实验与导入记录不改写。
+
+验收记录保存 `seed_counts`、`seed_evidence` 和 `outcome_code`，卡片区分单种子验收、边界补至三种子与三颗新种子的独立确认。多个阶段复用同一缓存读数时，保留全部原始行与引用，种子中位数与实测次数按物理评测身份去重。取消项保留在原始实验表与预算账本中，不进入实测证据。小测失败保存一级否定，其范围限定为本次初始化或实现。重复实现只指向被沿用的记录，不增加实验证据。
 
 配置直写候选的原补丁签名、条件指纹和配置旧值、新值一并保存，仍进入原有重复检查与记忆流程。可编辑配置的判定及兼容规则见 [配置直写与恢复](config-only.md)。
 

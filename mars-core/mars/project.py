@@ -37,6 +37,9 @@ PLACEHOLDERS = {
     "overrides",
     "checkpoint",
     "data_dir",
+    "resume_from",
+    "from_steps",
+    "target_steps",
 }
 SECRET_KEYS = {"api_key", "password", "private_key", "ssh_key", "api_token", "secret"}
 
@@ -536,7 +539,11 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             "timeout_seconds": int(evaluate.get("timeout_seconds", 43200)),
             "max_parallel": int(evaluate.get("max_parallel", 1)),
             **({'sandbox': True} if evaluate.get('sandbox') else {}),
+            **({'resume': evaluate['resume']} if 'resume' in evaluate else {}),
         }
+        from mars.training import validate_declaration
+
+        validate_declaration(evaluate)
         require(
             "evaluate",
             evaluate["timeout_seconds"] > 0 and evaluate["max_parallel"] > 0,
@@ -567,6 +574,9 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         from mars.config_edit import declarations
 
         editable_configs = declarations(spec.get('editable_configs'), patterns)
+        from mars.resource_map import declaration as configuration_declaration
+
+        configuration = configuration_declaration(spec.get('configuration'), patterns, keys, editable_configs)
         search_space = spec.get("search_space") or {}
         require(
             "search_space",
@@ -657,6 +667,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             "editable_config_keys": keys,
             **({'editable_configs': editable_configs} if editable_configs else {}),
             "search_space": search_space,
+            **({'configuration': configuration} if configuration else {}),
             "prompts": prompts,
             "name": str(spec.get("name") or scope.root.name),
             "objective": str(spec.get("objective") or ""),
@@ -672,6 +683,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             tokens,
             *(v['command'] for v in checks_cfg.values()),
             *(v['command'] for v in diagnostics.values()),
+            *([configuration['resource']['command']] if configuration else []),
         ]
         binding = {
             "schema_version": version,
@@ -832,6 +844,9 @@ def prepare_run(
         raise ValueError("研究约定必须是 YAML 映射")
     project = yaml.safe_load(scope.path('.mars/project.yaml').read_text(encoding='utf-8'))
     research_settings(contract, project)
+    from mars.strategy import freeze
+
+    freeze(contract)
     contract.setdefault('external_research', project.get('external_research', True))
     if auto_approve:
         contract.update(approval_mode="ai", human_approval=False)
@@ -841,6 +856,8 @@ def prepare_run(
         raise ValueError("研究约定的 execution.environment 与本次选择不一致")
     context = resolve(scope.root, environment or saved)
     cfg = context.binding["config"]
+    if contract['task_type'] == 'configuration' and not cfg.get('configuration'):
+        raise ValueError('配置组合型任务需要项目声明 configuration')
     if not Path(context.binding["models_config"]).is_file():
         raise ValueError("缺少本机共享模型配置：" + context.binding["models_config"])
     pq = (contract.get("budget") or {}).get("prequick") or {}
@@ -931,6 +948,8 @@ CONTRACT_FIELDS = frozenset(
         'memory',
         'execution',
         'external_research',
+        'task_type',
+        'strategy',
     )
 )
 
@@ -941,8 +960,15 @@ def research_settings(contract: dict, project: dict) -> dict:
         if type(value.get('external_research', True)) is not bool:
             raise ValueError('external_research 必须是布尔值')
     from mars_memory.components import validate_settings
+    from mars.strategy import validate as validate_strategy
 
     validate_settings(contract.get('memory', {}))
+    strategy = contract.get('strategy')
+    saved_legacy = (contract.get('execution') or {}).get('binding_id') and (
+        not isinstance(strategy, dict) or 'version' not in strategy
+    )
+    if not saved_legacy:
+        validate_strategy(contract)
     sources = (contract.get('budget') or {}).get('research_sources', 6)
     if type(sources) is not int or sources < 0:
         raise ValueError('budget.research_sources 必须是非负整数')

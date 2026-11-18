@@ -1,4 +1,5 @@
 """Evaluation command of the toy project: train once and print MARS's result JSON (last line)."""
+
 import argparse
 import csv
 import json
@@ -31,6 +32,32 @@ with (data_dir / 'training.csv').open('w', newline='', encoding='utf-8') as hand
     writer = csv.writer(handle)
     writer.writerow(['step', 'loss'])
     writer.writerows(result['curve'])
-(data_dir / 'manifest.json').write_text(json.dumps({'series': [{'name': 'training', 'file': 'training.csv',
-    'x': 'step', 'y': 'loss', 'kind': 'curve', 'unit': {'x': 'step', 'y': ''}, 'label': 'Training'}]}), encoding='utf-8')
-print(json.dumps({"ok": True, "metrics": {"val_mse": result["val_mse"], "params": result["params"]}, "curve": result["curve"]}))
+(data_dir / 'manifest.json').write_text(
+    json.dumps(
+        {
+            'series': [
+                {
+                    'name': 'training',
+                    'file': 'training.csv',
+                    'x': 'step',
+                    'y': 'loss',
+                    'kind': 'curve',
+                    'unit': {'x': 'step', 'y': ''},
+                    'label': 'Training',
+                }
+            ]
+        }
+    ),
+    encoding='utf-8',
+)
+print(
+    json.dumps(
+        {
+            "ok": True,
+            "metrics": {"val_mse": result["val_mse"], "params": result["params"]},
+            "curve": result["curve"],
+            "completed_steps": args.steps or 2000,
+            "training_steps": args.steps or 2000,
+        }
+    )
+)
