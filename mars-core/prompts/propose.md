@@ -46,4 +46,4 @@
 - training_overrides 只在有明确理由时填写，键只能来自项目允许的配置键。
 - 仅配置改动用 config_change.assignments 的 file/key/value 表达全部赋值，key 为点分键路径；只有完全无需代码改动时 requires_code=false。代码和配置混合或不确定时 requires_code=true。程序会核验文件、键范围和类型，training_overrides 本身不表示仅配置。
 
-- components 给出部件/主题标签，优先从记忆索引或项目声明中选择。项目声明了部件表时，新建名称同时列入 new_components；未声明部件表时，程序会自动登记遗漏的新标签。不使用提案编号。condition_difference 写与历史否定实验相比改变的协议条件。
+- components 给出部件/主题标签，优先从记忆索引或项目声明中选择。新建名称同时列入 new_components；遗漏时程序会自动登记，不要为了避开登记而改用不贴切的已有标签。不使用提案编号。condition_difference 写与历史否定实验相比改变的协议条件。
