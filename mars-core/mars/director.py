@@ -599,6 +599,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "用时只取 elapsed_seconds/budget 的字段，篇数只取 counts，禁止从长文推断。摘要未给出的内容才补充读取。"
         "记忆正文按需读取。read 的 topic=memory_query 时传 filters={component,dataset,hypothesis_id,change_signature,condition_fingerprint,conclusion_category,text}，limit<=100，offset 可翻页。"
         "topic=memory_objects 查询假设与否定，filters={kind,source,status,component,text}。topic=memory_artifact 用 object_id 读取引用。"
+        "topic=efficiency 用 object_id 读取运行效率；topic=literature 用 query 查文献；topic=evidence_table 用 proposal 生成有出处的依据表。"
         "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact/memory,object_id:可选对象,"
         "section:progress/analysis/search/sources/proposals/reviews/revisions/ranking/handoff/decisions/evaluations/checks/budget,path:可选产物路径}。"
         "一次 read 可用 sections:[多个阶段]、object_ids:[多个对象] 或 requests:[{topic,object_id,section,fields}]。"
@@ -974,6 +975,27 @@ def confirm(project_root, name: str, contract: dict) -> dict:
 
     verify_inheritance(spec)
     path = scope.path(f"tasks/{name}.yaml")
+    if path.exists():
+        raise FileExistsError(path)
+    from mars_memory.decisions import record
+
+    changed = (spec.get('inheritance') or {}).get('changes', [])
+    criteria = any(str(item.get('field', item.get('path', ''))).startswith('targets') for item in changed)
+    decision = record(
+        scope.root,
+        'contract:' + name,
+        'criteria' if criteria else 'contract',
+        spec['objective'],
+        impact={'contract': str(path), 'targets': spec['targets'], 'changes': changed},
+    )
+    spec.setdefault('execution', {})['decision_ids'] = [decision['object_id']]
+    if spec.get('discussion_id'):
+        from mars.discussions import read
+
+        discussion = read(scope.root, spec['discussion_id'])
+        if discussion['status'] != 'confirmed':
+            raise ValueError('讨论纪要尚未确认')
+        spec['execution']['decision_ids'].append(discussion['decision_id'])
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as handle:
         yaml.safe_dump(spec, handle, allow_unicode=True, sort_keys=False)

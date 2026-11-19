@@ -1,10 +1,10 @@
 # 项目 API 签名
 
-API_VERSION = 14。应用经 mars.api 调用。策略 B 的约定继承、冲突错误、提案例外、署名评分、分块账本、私有留出与记忆等级见 [策略 B](strategy-b.md)。`memory_check(change_signature, condition_fingerprint, *, condition_difference='', change=None, project_root=None)` 增加可选结构化改动。旧项目与检查点无需迁移，内核和应用须配套升级。
+API_VERSION = 15。新增依据、效率、文献与已确认纪要接口，见 [策略 C](strategy-c.md)。应用经 mars.api 调用。策略 B 的约定继承、冲突错误、提案例外、署名评分、分块账本、私有留出与记忆等级见 [策略 B](strategy-b.md)。`memory_check(change_signature, condition_fingerprint, *, condition_difference='', change=None, project_root=None)` 增加可选结构化改动。旧项目与检查点无需迁移，内核和应用须配套升级。
 
 task_type、configuration 项目声明、resource 输出与 resume 命令占位符的完整写法见 [配置搜索与分级评测](strategy-a.md)。新运行冻结 strategy.version=1，旧运行缺字段时保留原协议。公开函数签名与 API_VERSION 维持 13，set_budget/adjust_budget 增加可选 training_steps 项，ranking/人选产物增加 pretest、selected_by_default、manual_override，实验记录增加取消原因、实际训练步数和种子证据字段。
 
-配置直写只增加内部提案、任务卡及实现产物字段，旧项目与检查点无需迁移。卡片派生版本现为 6，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。以下第 A 期的 API 13 说明保留为历史记录，以本页首段 API 14 为准。
+配置直写只增加内部提案、任务卡及实现产物字段，旧项目与检查点无需迁移。卡片派生版本现为 7，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。以下第 A 期的 API 13 说明保留为历史记录，以本页首段 API 15 为准。
 
 运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 增加可选 valid、invalidated、invalidation，公开签名与 API_VERSION 继续为 13。
 
@@ -102,3 +102,20 @@ memory_settings(changes: dict | None = None, *, project_root=None)
 ```
 
 升级规则与派生层迁移见 memory.md，外部清单见 external-memory.md。
+
+
+## API 15 additions
+
+Core and app must be upgraded together; project schema_version remains 2. Missing new strategy flags on saved runs are false. Raw evaluations are unchanged. See [Strategy C](strategy-c.md).
+
+```python
+run_efficiency(run_id: str, *, project_root=None) -> dict
+evidence_table(proposal: dict, *, project_root=None) -> dict
+evidence_pair(left: str, right: str, *, project_root=None) -> dict
+literature(query: str, *, mechanism='', project_root=None) -> dict
+discussion(text: str = '', *, id='', request_id='', project_root=None) -> dict
+draft_minutes(id: str, *, project_root=None) -> dict
+confirm_minutes(id: str, minutes: dict, sections: list[str], *, actor='human', project_root=None) -> dict
+```
+
+`status` adds optional `efficiency` and `pipeline`. `write_memory_object` accepts `literature` and `decision` with mandatory provenance/confirmation fields. Read APIs do not call a model or modify raw records. The explicit discussion/draft operations call the configured controller; confirmation only records the approved minutes and hypotheses, and does not start experiments.

@@ -449,7 +449,33 @@ class Registry:
             self._experiments,
         )
         from mars_memory import service as memory
-        from mars_memory import entities, artifacts
+        from mars_memory import artifacts
+        from mars import api
+
+        add(
+            'run_efficiency',
+            '只读统计研究效率、训练和模型成本。',
+            schema({'run_id': string}, ('run_id',)),
+            False,
+            'mars.api.run_efficiency',
+            lambda args: api.run_efficiency(args['run_id'], project_root=self.scope.root),
+        )
+        add(
+            'evidence_table',
+            '从已有记忆生成带原始出处的提案依据表。',
+            schema({'proposal': obj}, ('proposal',)),
+            False,
+            'mars.api.evidence_table',
+            lambda args: api.evidence_table(args['proposal'], project_root=self.scope.root),
+        )
+        add(
+            'literature',
+            '只读检索已读文献卡及使用结局，不联网。',
+            schema({'query': string}, ('query',)),
+            False,
+            'mars.api.literature',
+            lambda args: api.literature(args['query'], project_root=self.scope.root),
+        )
 
         memory_filters = schema(
             {

@@ -24,7 +24,7 @@ def _implementation(params: dict[str, Any], project: str) -> dict[str, Any]:
     run_dir = api._run_path(run_id, project)
     if not (run_dir / "contract.yaml").exists():
         api._prepare_task(params["task"], run_id, project, params.get("environment"))
-    (run_dir / "job_id").write_text(jobs.current_directory().name, encoding="utf-8")
+    jobs.atomic_text(run_dir / "job_id", jobs.current_directory().name)
     run = Run.open(run_dir, project_root=project)
     target = run.path("implement/spec.md")
     if target.exists() and target.read_text(encoding="utf-8") != params["spec"]:
@@ -137,7 +137,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         api._prepare_task(
             params["task"], params["run_id"], project, params.get("environment"), params.get("auto_approve", False)
         )
-    (run_dir / "job_id").write_text(jobs.current_directory().name, encoding="utf-8")
+    jobs.atomic_text(run_dir / "job_id", jobs.current_directory().name)
     if kind == "refine":
         proposal = run_dir / "step1/r0/user_proposal.md"
         proposal.parent.mkdir(parents=True, exist_ok=True)

@@ -980,6 +980,7 @@ CONTRACT_FIELDS = frozenset(
         'task_type',
         'strategy',
         'inheritance',
+        'discussion_id',
         'editable_files',
         'max_parallel',
     )

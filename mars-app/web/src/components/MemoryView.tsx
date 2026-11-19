@@ -65,6 +65,7 @@ interface Parameters {
   total: number;
 }
 interface MemoryObject {
+  url?: string; retrieved_at?: number; confirmed_by?: string; confirmed_at?: number; reading?: unknown; sections?: unknown; uses?: unknown;
   object_id: string;
   kind: string;
   content: string;
@@ -694,6 +695,8 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
             ["refutation", { zh: "否定结论", en: "Refutations" }],
             ["direction", { zh: "候选方向", en: "Candidate directions" }],
             ["insight", { zh: "经验", en: "Insights" }],
+            ["literature", { zh: "文献库", en: "Literature" }],
+            ["decision", { zh: "纪要与决定", en: "Minutes and decisions" }],
           ].map(([value, label]) => (
             <option key={String(value)} value={String(value)}>
               {t(label as { zh: string; en: string })}
@@ -704,6 +707,10 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
       {page.items.map((item) => (
         <article key={item.object_id} className="stack">
           <div>{item.content}</div>
+          {item.url && <a href={item.url} target="_blank" rel="noreferrer">{item.url}</a>}
+          {item.retrieved_at && <span>{t({ zh: "获取时间", en: "Retrieved" })} · {new Date(item.retrieved_at * 1000).toLocaleString()}</span>}
+          {item.confirmed_by && <span>{item.confirmed_by} · {item.confirmed_at ? new Date(item.confirmed_at * 1000).toLocaleString() : "—"}</span>}
+          {Boolean(item.sections || item.uses || item.reading) && <details><summary>{t("记录")}</summary><pre>{JSON.stringify({ sections: item.sections, uses: item.uses, reading: item.reading }, null, 2)}</pre></details>}
           <span>
             {t({
               zh:
@@ -777,6 +784,7 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
           {t("下一页")}
         </button>
       </div>
+      {!['literature', 'decision'].includes(kind) && <>
       <label>
         {t({ zh: "来源", en: "Source" })}
         <select value={source} onChange={(e) => setSource(e.target.value)}>
@@ -861,6 +869,7 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
       >
         {t("添加")}
       </button>
+      </>}
       {error && <ErrorNote error={error} />}
     </section>
   );

@@ -558,7 +558,15 @@ def project(db, source, *, candidate_id=None, force=False):
     put_meta(db, 'derivation_version', DERIVATION_VERSION)
     put_meta(db, 'signature_settings', source.spec().get('memory', {}))
     put_meta(db, 'settings_digest', settings_digest)
-    return {'evaluations': len(fresh), 'objects_updated': len(changed), 'derivation_version': DERIVATION_VERSION}
+    from .legacy import sync
+
+    historical = sync(db, source)
+    return {
+        'evaluations': len(fresh),
+        'objects_updated': len(changed),
+        'historical_imported': historical,
+        'derivation_version': DERIVATION_VERSION,
+    }
 
 
 def historical_metadata(source, candidate):

@@ -24,6 +24,10 @@ DEFAULTS = {
     'review_disagreement_threshold': 2.0,
     'holdout': True,
     'block_ledger': True,
+    'evidence_tables': True,
+    'second_generation': True,
+    'literature_memory': True,
+    'pipeline': False,
 }
 
 
@@ -54,6 +58,10 @@ def validate(contract):
         'predictions',
         'holdout',
         'block_ledger',
+        'evidence_tables',
+        'second_generation',
+        'literature_memory',
+        'pipeline',
     ):
         if type(policy.get(key, True)) is not bool:
             raise ValueError(f'strategy.{key} 必须是布尔值')
@@ -102,7 +110,16 @@ def policy(run):
     if not isinstance(saved, dict) or saved.get('version') != 1:
         return {**DEFAULTS, 'version': 0, **{key: False for key in DEFAULTS if type(DEFAULTS[key]) is bool}}
     result = {**DEFAULTS, **saved}
-    for key in ('program_gate', 'predictions', 'holdout', 'block_ledger'):
+    for key in (
+        'program_gate',
+        'predictions',
+        'holdout',
+        'block_ledger',
+        'evidence_tables',
+        'second_generation',
+        'literature_memory',
+        'pipeline',
+    ):
         result[key] = saved.get(key, False)
     return result
 

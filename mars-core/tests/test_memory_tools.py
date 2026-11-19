@@ -12,7 +12,8 @@ from mars.llm import LLM
 from mars.store import Store
 from job_helpers import finish
 from model_upstream import Upstream
-from test_context import Answer, memory_run
+from test_context import Answer
+from test_context import memory_run as memory_run
 from test_mcp_tools import configure as configure_mcp, stdio
 from test_tools import configure_tool
 
@@ -107,7 +108,11 @@ def test_skills_are_retrieved_per_call_with_required_body_and_manifest_receipts(
     coder, path = prepare_call(run.llm, "coder", [{"role": "user", "content": "Edit model.py"}], "coder.gateway", {})
     assert coder[1:] == [{"role": "user", "content": "Edit model.py"}]
     assert '[current_evidence memory:index]' in coder[0]['content']
-    assert all(entry["kind"] != "skill" for entry in json.loads((root / path).read_text())["entries"])
+    manifest = json.loads((root / path).read_text())
+    skill = next(entry for entry in manifest["entries"] if entry["kind"] == "skill")
+    assert skill['id'] == 'skill:required' and skill['precision'] == 'full'
+    assert Path(skill['source']).is_file() and skill['source'] in coder[0]['content']
+    assert 'MANDATORY_PROCEDURE_BODY' not in coder[0]['content']
 
 
 def test_required_skill_is_deduplicated_and_its_body_survives_budget_pressure(tmp_path):
@@ -151,8 +156,9 @@ def test_coder_fallback_preserves_task_only_context_and_both_call_manifests(memo
     assert len({call["context_manifest"] for call in calls}) == 2
     for call in calls:
         manifest = api.call_context(call["id"], project_root=root)
-        assert {entry["id"] for entry in manifest["entries"]} == {"current_call", "memory:index"}
-        assert all(entry['kind'] == 'current_evidence' for entry in manifest['entries'])
+        assert {entry["id"] for entry in manifest["entries"]} == {"current_call", "memory:index", "skill:required"}
+        assert {entry['kind'] for entry in manifest['entries']} == {'current_evidence', 'skill'}
+        assert any(entry['id'] == 'skill:required' and Path(entry['source']).is_file() for entry in manifest['entries'])
         assert manifest["tokens"] <= run.llm.context_budget(call["role"])
     for request in peer.requests:
         assert "PRIVATE_RESEARCH" not in json.dumps(request)

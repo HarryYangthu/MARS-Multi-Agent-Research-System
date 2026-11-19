@@ -7,7 +7,7 @@ import pytest
 from mars import api
 from mars_app import core, main
 from mars_app.launcher import validate_contract
-from test_research_control import research_api
+from test_research_control import research_api as research_api
 
 
 def test_overview_and_research_use_the_same_saved_frontier_and_budget_suggestions(research_api, monkeypatch):
@@ -32,7 +32,7 @@ def test_overview_and_research_use_the_same_saved_frontier_and_budget_suggestion
     assert row['frontier'] == detail['frontier'] == frontier
     assert row['result_level'] == 'acceptable'
     assert row['controls']['suggestions'][0]['kind'] == 'budget'
-    assert api.API_VERSION == 14 and core.SUPPORTED_API_VERSIONS == {14}
+    assert api.API_VERSION == 15 and core.SUPPORTED_API_VERSIONS == {15}
 
 
 @pytest.mark.parametrize('mode', ['key_nodes', 'stepwise', 'ai_takeover', 'key', 'step', 'ai'])

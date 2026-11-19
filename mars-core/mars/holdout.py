@@ -1,7 +1,6 @@
 """Final-only private readings. Public artifacts contain a boolean and operational accounting."""
 
 import json
-from pathlib import Path
 
 import yaml
 
@@ -70,7 +69,18 @@ def public_result(workspace, job, result):
         'stage': 'holdout',
         **{
             key: result[key]
-            for key in ('charged_training_steps', 'training_steps', 'executed_at', 'cache_identity', 'cache_hit')
+            for key in (
+                'charged_training_steps',
+                'training_steps',
+                'executed_at',
+                'cache_identity',
+                'cache_hit',
+                'steps',
+                'seed',
+                'device_busy_started_at',
+                'device_busy_seconds',
+                'executed_on',
+            )
             if key in result
         },
     }

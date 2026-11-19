@@ -1,0 +1,242 @@
+"""Optional pre-research discussion: append-only turns, reviewable minutes and joint proposals."""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+
+from pydantic import BaseModel, Field
+
+from mars import jobs
+from mars.project import Scope, RUN_ID
+from mars.store import records
+from mars_memory.decisions import SECTIONS
+from mars_memory.model import digest
+
+
+class Hypothesis(BaseModel):
+    content: str
+    basis: str = ''
+
+
+class Minutes(BaseModel):
+    goals_constraints: list[str] = Field(default_factory=list)
+    hypotheses: list[Hypothesis] = Field(default_factory=list)
+    directions: list[dict] = Field(default_factory=list)
+    refuted_directions: list[str] = Field(default_factory=list)
+    search_space: list[str] = Field(default_factory=list)
+    ablation_plan: list[str] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+
+
+def directory(root, id):
+    if not RUN_ID.fullmatch(id) or not id.startswith('discussion-'):
+        raise ValueError('讨论编号无效')
+    path = Scope(root).path('runs/discussions/' + id)
+    if not path.is_dir():
+        raise ValueError('讨论不存在')
+    return path
+
+
+def read(root, id):
+    path = directory(root, id)
+    saved = json.loads((path / 'state.json').read_text(encoding='utf-8'))
+    turns = [row for _, row in records(path / 'turns.jsonl')]
+    complete = {row['request_id'] for row in turns}
+    pending = [json.loads(file.read_text(encoding='utf-8')) for file in (path / 'requests').glob('*.json')]
+    turns.extend(sorted((row for row in pending if row['request_id'] not in complete), key=lambda row: row['created']))
+    return {**saved, 'turns': turns}
+
+
+def create(root):
+    id = 'discussion-' + uuid.uuid4().hex
+    path = Scope(root).path('runs/discussions/' + id)
+    path.mkdir(parents=True)
+    jobs.atomic_json(path / 'state.json', {'id': id, 'status': 'open', 'created': time.time()})
+    return read(root, id)
+
+
+def turn(root, text, *, id='', request_id='', llm=None):
+    from mars.director import ask
+
+    if not text.strip():
+        raise ValueError('讨论内容不能为空')
+    if not id:
+        id = create(root)['id']
+    path = directory(root, id)
+    with jobs.control(path):
+        saved = read(root, id)
+        if saved['status'] == 'confirmed':
+            raise ValueError('纪要已确认，请新建讨论')
+        pending = next((row for row in saved['turns'] if not row.get('response') and row['text'] == text), None)
+        identity = request_id or (pending or {}).get('request_id') or uuid.uuid4().hex
+        if not RUN_ID.fullmatch(identity):
+            raise ValueError('讨论请求编号无效')
+        done = next((row for row in saved['turns'] if row.get('request_id') == identity), None)
+        if done and done.get('response'):
+            return saved
+        request = path / 'requests' / (identity + '.json')
+        request.parent.mkdir(exist_ok=True)
+        row = {'request_id': identity, 'text': text, 'created': (done or {}).get('created', time.time())}
+        if not request.is_file():
+            jobs.atomic_json(request, row)
+        response = ask(
+            root,
+            text,
+            {
+                'page': 'discussion',
+                'discussion': id,
+                'discussion_transcript': str(path / 'turns.jsonl'),
+                'discussion_recent': saved['turns'][-6:],
+                'discussion_only': True,
+            },
+            llm=llm,
+        )
+        row['response'] = response
+        with (path / 'turns.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+        saved['status'] = 'open'
+        jobs.atomic_json(path / 'state.json', {key: value for key, value in saved.items() if key != 'turns'})
+        return read(root, id)
+
+
+def draft(root, id, *, llm=None):
+    from mars.llm import LLM
+    from mars.context import Entry, structured
+    from types import SimpleNamespace
+
+    path = directory(root, id)
+    with jobs.control(path):
+        saved = read(root, id)
+        if saved['status'] == 'confirmed':
+            return saved
+        if not saved['turns'] or any(not row.get('response') for row in saved['turns']):
+            raise ValueError('讨论没有内容')
+        llm = llm or LLM(log_path=path / 'llm_calls.jsonl')
+        llm.project_root = str(root)
+        context = SimpleNamespace(llm=llm, contract={}, run_dir=path)
+        content = json.dumps(saved['turns'], ensure_ascii=False)
+        minutes = structured(
+            context,
+            'strong',
+            [
+                {
+                    'role': 'user',
+                    'content': '为研究前讨论起草七部分纪要。区分实测与估计，每个判断保留依据；未证实的写成假设。候选方向用 content、basis，若已有可执行方案可附 proposal。只列建议，不执行实验。',
+                }
+            ],
+            Minutes,
+            tag='director.minutes',
+            entries=[
+                Entry(
+                    'discussion',
+                    'current_evidence',
+                    content,
+                    card=content[-6000:],
+                    index=str(path / 'turns.jsonl'),
+                    source=str(path / 'turns.jsonl'),
+                )
+            ],
+        )
+        saved.update(status='draft', minutes=minutes.model_dump(), transcript_digest=digest(saved['turns']))
+        jobs.atomic_json(path / 'state.json', {key: value for key, value in saved.items() if key != 'turns'})
+        return read(root, id)
+
+
+def confirm(root, id, minutes, sections, *, actor='human'):
+    from mars_memory.decisions import record
+    from mars_memory.entities import put
+
+    path = directory(root, id)
+    if set(sections) != set(SECTIONS) or len(sections) != len(SECTIONS):
+        raise ValueError('请逐项确认全部七部分纪要')
+    value = Minutes.model_validate(minutes).model_dump()
+    with jobs.control(path):
+        saved = read(root, id)
+        if saved['status'] == 'confirmed':
+            if saved['minutes'] != value:
+                raise ValueError('已确认纪要的更正须追加记忆修订')
+            return saved
+        if saved.get('status') != 'draft' or saved.get('transcript_digest') != digest(saved['turns']):
+            raise ValueError('讨论已更新，请重新起草纪要')
+        decision = record(
+            root,
+            id,
+            'discussion',
+            '; '.join(value['goals_constraints']) or '研究前讨论',
+            actor=actor,
+            sections=value,
+            open_questions=value['open_questions'],
+            impact={'discussion': id, 'joint_directions': value['directions']},
+        )
+        hypotheses = []
+        for index, hypothesis in enumerate(value['hypotheses']):
+            hypotheses.append(
+                put(
+                    root,
+                    'hypothesis',
+                    {
+                        'source': 'discussion',
+                        **hypothesis,
+                        'metadata': {'discussion': id, 'decision': decision['object_id'], 'index': index},
+                    },
+                    actor=actor,
+                    reason='Confirmed discussion hypothesis',
+                )['object_id']
+            )
+        saved.update(status='confirmed', minutes=value, decision_id=decision['object_id'], hypothesis_ids=hypotheses)
+        jobs.atomic_json(path / 'state.json', {key: item for key, item in saved.items() if key != 'turns'})
+        return read(root, id)
+
+
+def proposals(run, round_):
+    id = run.contract.get('discussion_id')
+    if not id:
+        return []
+    from mars import step1
+    from mars.schemas import Proposal
+    from mars.context import structured
+    from mars_memory.workflow import register_proposal
+
+    saved = read(run.kernel.scope.root, id)
+    if saved['status'] != 'confirmed':
+        raise ValueError('讨论纪要尚未确认')
+    result = []
+    for index, direction in enumerate(saved['minutes']['directions']):
+        identity = f'J{round_}_{index}'
+        path = f'step1/r{round_}/parts/joint-{index}.json'
+        if run.has(path):
+            result.append(run.load(path))
+            continue
+        value = (
+            Proposal.model_validate(direction['proposal'])
+            if direction.get('proposal')
+            else structured(
+                run,
+                'strong',
+                [
+                    {
+                        'role': 'user',
+                        'content': '将已确认的人机共同方向结构化为可执行方案；保留原意与研究约定。\n'
+                        + json.dumps(direction, ensure_ascii=False),
+                    }
+                ],
+                Proposal,
+                tag='step1.joint_proposal',
+            )
+        )
+        value.id = identity
+        value.hypothesis_ids = saved['hypothesis_ids']
+        value = step1.normalize_overrides(value, run)
+        register_proposal(run, value)
+        item = {
+            'proposal': value.model_dump(),
+            'precheck': [],
+            'kb_context': [],
+            'origin': 'joint',
+            'decision_id': saved['decision_id'],
+        }
+        run.save(path, item)
+        result.append(item)
+    return result

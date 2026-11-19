@@ -75,6 +75,9 @@ def test_builtin_catalog_and_project_validation_are_domain_neutral(toy):
         'memory_read',
         'memory_objects',
         'memory_artifact',
+        'run_efficiency',
+        'evidence_table',
+        'literature',
     }
     assert all(
         {'name', 'description', 'parameters', 'consumes_compute', 'entrypoint'} <= tool.keys()
@@ -86,6 +89,12 @@ def test_builtin_catalog_and_project_validation_are_domain_neutral(toy):
     assert catalog['analysis_script']['parameters']['required'] == ['script', 'experiments']
     assert not catalog['analysis_script']['consumes_compute']
     assert catalog['evaluate']['consumes_compute'] and not catalog['experiments']['consumes_compute']
+    for name in ('run_efficiency', 'evidence_table', 'literature'):
+        assert catalog[name]['entrypoint'] == 'mars.api.' + name
+        assert not catalog[name]['consumes_compute']
+    assert catalog['run_efficiency']['parameters']['required'] == ['run_id']
+    assert catalog['evidence_table']['parameters']['required'] == ['proposal']
+    assert catalog['literature']['parameters']['required'] == ['query']
     assert inspect(toy)[0]['ready']['local']
 
 

@@ -2,14 +2,8 @@
 
 from __future__ import annotations
 
-import json
-from typing import Literal
 
-from pydantic import BaseModel, Field
-
-from mars.context import Entry, dump, structured
 from mars.knowledge import KnowledgeBase
-from mars.osutil import lock, unlock
 from mars.project import digest
 from mars.store import Store, conditions
 
@@ -17,8 +11,6 @@ from mars.store import Store, conditions
 def refresh_conditions(context) -> str:
     current = conditions(context)
     store = Store(context.scope.root)
-    with store.connection() as db:
-        db.execute("UPDATE insights SET status='pending_review' WHERE conditions!=?", (current,))
     from mars_memory.integration import notify
 
     notify(store, epoch=current)
@@ -123,96 +115,13 @@ def apply_operations(
     return {"applied": applied, "rejected": rejected}
 
 
-class InsightOperation(BaseModel):
-    op: Literal["add", "update", "refute"]
-    id: str = ""
-    body: str = Field(default="", max_length=200)
-    scope: str = "*"
-    evidence: list[str] = Field(min_length=1)
-    status: Literal["valid", "pending_review", "refuted"] = "valid"
-
-
-class InsightOperations(BaseModel):
-    operations: list[InsightOperation]
-
-
 def distill(run, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
-    """Public hook for family_disabled, every fifth round, and run_end. Replay is idempotent."""
+    """Former hook now refreshes deterministic memory only; no model extraction remains."""
+    from mars_memory.integration import notify
+
     if trigger not in ("family_disabled", "round", "run_end"):
         raise ValueError("未知提炼时机")
     if trigger == "round" and (not round_ or round_ % 5):
         return {"skipped": True}
-    current = refresh_conditions(run.kernel.context)
-    store = Store(run.kernel.scope.root)
-    cursor = store.scope.path("runs/insights/cursor.json")
-    cursor.parent.mkdir(parents=True, exist_ok=True)
-    with cursor.with_suffix(".lock").open("a+") as handle:
-        try:
-            lock(handle)
-        except BlockingIOError:
-            return {"skipped": "extraction_in_progress"}
-        try:
-            seen = set(json.loads(cursor.read_text()) if cursor.exists() else [])
-            candidates = {c["id"]: c for c in store.rows("candidates", limit=10000)}
-            fresh = [
-                e
-                for e in store.rows(limit=10000)
-                if not e["external_import"]
-                and e["status"] == "completed"
-                and e["id"] not in seen
-                and (not family or candidates.get(e["candidate_id"], {}).get("family") == family)
-            ]
-            if not fresh:
-                return {"skipped": True}
-            cards = [
-                {
-                    "experiment": e["id"],
-                    "conditions": e["conditions"],
-                    "metrics": e["metrics"],
-                    "card": (
-                        candidates.get(e["candidate_id"], {}).get("card")
-                        or candidates.get(e["candidate_id"], {}).get("summary", "")
-                    ),
-                }
-                for e in fresh
-            ]
-            # Existing entries are shown individually; the model returns operations, never a replacement list.
-            prompt = (
-                "提炼项目经验。只输出增量新增 add、修改 update、标为已否定 refute 操作。正文不超过 200 字。"
-                "每项引用至少一个实验 id。不得覆盖用户编辑或停用的经验。条件改变后，只有新条件的实测证据才可恢复有效或否定。\n"
-                + dump(
-                    {
-                        "conditions": current,
-                        "trigger": trigger,
-                        "family": family,
-                        "existing": store.rows("insights", limit=10000),
-                    }
-                )
-            )
-            result = structured(
-                run,
-                "strong",
-                [{"role": "user", "content": prompt}],
-                InsightOperations,
-                tag="insights.distill",
-                family=family,
-                query=family or run.contract.get("objective", ""),
-                entries=[
-                    Entry(
-                        "new_records",
-                        "current_evidence",
-                        dump(cards),
-                        card=dump(cards),
-                        index=dump([e["id"] for e in fresh]),
-                        required=True,
-                    )
-                ],
-            )
-            applied = apply_operations(
-                store, [op.model_dump() for op in result.operations], current, source="llm:" + run.run_dir.name
-            )
-            run.save(f"insights/{digest([trigger, sorted(e['id'] for e in fresh)])[:20]}.json", applied)
-            cursor.write_text(dump(sorted(seen | {e["id"] for e in fresh})), encoding="utf-8")
-            return applied
-        finally:
-            unlock(handle)
+    result = notify(Store(run.kernel.scope.root), event='consolidate')
+    return {"mode": "derived_memory", **(result or {})}

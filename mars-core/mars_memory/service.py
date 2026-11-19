@@ -19,6 +19,8 @@ def page(limit, offset):
 
 @contextmanager
 def snapshot(root):
+    from .legacy import signature as legacy_signature
+
     path = scoped(root, 'runs/memory/memory.sqlite')
     with open_source(root) as source:
         latest = source.db.execute('SELECT coalesce(max(rowid),0) FROM experiments').fetchone()[0]
@@ -28,6 +30,7 @@ def snapshot(root):
                     get_meta(saved, 'source_cursor', 0) == latest
                     and get_meta(saved, 'derivation_version') == DERIVATION_VERSION
                     and get_meta(saved, 'settings_digest') == digest(source.spec().get('memory', {}))
+                    and get_meta(saved, 'legacy_cursor') == legacy_signature(source)
                 ):
                     yield saved, source
                     return

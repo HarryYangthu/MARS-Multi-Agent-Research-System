@@ -543,9 +543,17 @@ def read(
             ],
             'remaining_requests': max(0, len(queries) - 12),
         }
-    if topic in {'memory_query', 'memory_objects', 'memory_artifact'}:
+    if topic in {'memory_query', 'memory_objects', 'memory_artifact', 'efficiency', 'literature', 'evidence_table'}:
         from mars import api
 
+        if topic == 'efficiency':
+            return api.run_efficiency(
+                options.get('object_id', '') or (options.get('context') or {}).get('object', ''), project_root=root
+            )
+        if topic == 'literature':
+            return api.literature(options.get('query', ''), mechanism=options.get('mechanism', ''), project_root=root)
+        if topic == 'evidence_table':
+            return api.evidence_table(options.get('proposal', {}), project_root=root)
         if topic == 'memory_query':
             return api.memory_query(project_root=root, limit=limit, offset=offset, **options.get('filters', {}))
         if topic == 'memory_objects':

@@ -64,6 +64,11 @@ def guarded(function):
         run.budget.phase = phase
         try:
             run.check_integrity('stage:' + phase)
+            if phase != 'finish' and read(run.run_dir, 'timing.json').get('finished_at'):
+                from mars.control import edit
+
+                with edit(run.run_dir, 'timing.json') as timing:
+                    timing.pop('finished_at', None)
             return attempt(run, phase, lambda: function(state, config, run))
         except ResearchStopped as error:
             return {"stop_reason": str(error)}
@@ -91,6 +96,22 @@ def node_contract(state, config, run):
         with edit(run.run_dir) as controls:
             controls["stop"] = True
         return {"stop_reason": "user"}
+    if policy(run)['evidence_tables'] and not run.has('contract_decision.json'):
+        from mars_memory.decisions import record
+
+        identifiers = run.contract.get('execution', {}).get('decision_ids', [])
+        if not identifiers:
+            actor = 'human' if state.get('contract_confirmed') or answer is not None else 'policy:ai'
+            decision = record(
+                run.kernel.scope.root,
+                'research-contract:' + run.run_dir.name,
+                'contract',
+                run.contract.get('objective') or run.run_dir.name,
+                actor=actor,
+                impact={'contract': str(run.run_dir / 'contract.yaml'), 'targets': run.contract.get('targets', {})},
+            )
+            identifiers = [decision['object_id']]
+        run.save('contract_decision.json', {'decision_ids': identifiers})
     return {}
 
 
@@ -99,6 +120,7 @@ def node_step1(state, config, run):
     round_ = state.get("round", 0)
     (run.run_dir / "step1" / f"r{round_}").mkdir(parents=True, exist_ok=True)
     run.event("graph", f"Step1 第 {round_} 轮开始")
+    analysis = None
     if task_type(run) == 'configuration':
         from mars.job_hpo import configuration_research
 
@@ -116,6 +138,9 @@ def node_step1(state, config, run):
         analysis = step1.analyze(run, round_, state.get("feedback", ""))
         cards = step1.research(run, round_, analysis)
         proposals = step1.propose(run, round_, analysis, cards)
+        from mars.discussions import proposals as joint_proposals
+
+        proposals = [*proposals, *joint_proposals(run, round_)]
     except StageBudgetExhausted:
         target = f'step1/r{round_}'
         proposals = (
@@ -150,6 +175,9 @@ def node_step1(state, config, run):
             else {'stop_reason': 'proposals_unavailable'}
         )
     revised = step1.debate(run, round_, proposals, cards)
+    from mars.generations import carry_forward
+
+    revised = carry_forward(run, round_, revised)
     try:
         ranking = step1.judge(run, round_, revised)
     except (RuntimeError, ValueError, OSError) as error:
@@ -168,6 +196,9 @@ def node_step1(state, config, run):
     if pretest.run_all(run, round_, revised, ranking) is not None:
         cached = f'step1/r{round_}/judgements.json'
         ranking = step1.rank(run, round_, revised, run.load(cached) if run.has(cached) else {})
+    from mars.generations import second
+
+    revised, ranking = second(run, round_, analysis, cards, revised, ranking)
     if not any(not item['precheck'] for item in ranking):
         status = run.budget.snapshot()
         if status['exhausted'] or run.budget.step1_exhausted(status):
@@ -366,7 +397,13 @@ def node_restart(state, config, run):
     limits = run.budget.snapshot()['limits']
     if 'max_rounds' not in limits and state.get('round', 0) + 1 >= int(limits.get('max_step1_rounds', 1000000)):
         return {'stop_reason': 'budget:research_rounds'}
-    feedback = "前沿连续三轮没有超出噪声的推进。依据上下文中的档案记录和经验提出新机制，避免重复已否定的尝试。"
+    from mars.generations import feedback as research_feedback
+
+    feedback = (
+        research_feedback(run, state.get('routes', []))
+        if policy(run)['second_generation']
+        else "前沿连续三轮没有超出噪声的推进。依据上下文中的档案记录和经验提出新机制，避免重复已否定的尝试。"
+    )
     run.event("graph", "前沿停滞，回到 Step1", evolution_round=state.get("evolution_round", 0) + 1)
     return {"round": state.get("round", 0) + 1, "feedback": feedback, 'step1_skipped': False}
 
@@ -406,10 +443,28 @@ def node_finish(state, config, run):
             best = max(route['history'], key=lambda record: record.get('outcome_code', 0))
             settle(run, route, best)
     run.save("result.json", {**summary, "stop_reason": state.get("stop_reason", "user")})
+    import time
+    from mars.control import edit
+
+    with edit(run.run_dir, 'timing.json') as timing:
+        timing.setdefault('finished_at', time.time())
+    from mars.efficiency import refresh
+
+    refresh(run)
     run.distill("run_end")
     write_report(run, routes, level)
     run.event("graph", f"结束 {level}", result_level=level, stop_reason=state.get("stop_reason"))
     return {"outcome": "success" if level == "expected" else level, "result_level": level}
+
+
+def after_finish(state):
+    if state.get('result_level'):
+        return END
+    if not state.get('routes'):
+        return 'step1'
+    if any(not record.get('finalized') for route in state['routes'] for record in route.get('history', [])):
+        return 'verify'
+    return 'evolve'
 
 
 def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
@@ -445,8 +500,6 @@ def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
     )
     graph.add_edge("wait", "evolve")
     graph.add_conditional_edges("restart", lambda s: 'finish' if s.get('stop_reason') else 'step1')
-    graph.add_conditional_edges(
-        "finish", lambda s: END if s.get("result_level") else "evolve" if s.get('routes') else 'step1'
-    )
+    graph.add_conditional_edges("finish", after_finish)
     connection = sqlite3.connect(run_dir / "checkpoint.sqlite", check_same_thread=False)
     return graph.compile(checkpointer=SqliteSaver(connection)), connection

@@ -7,6 +7,7 @@ export interface GoalProgress {
   source?: { run_id: string; title: string; started: string | null };
 }
 export interface ResearchContract {
+  discussion_id?: string;
   inheritance?: { source: string; source_hash: string; baseline?: Record<string, unknown>; changes: { field: string; before: unknown; after: unknown }[] };
   task_type?: 'structural' | 'configuration';
   strategy?: Record<string, unknown>;
@@ -216,7 +217,21 @@ export interface Step1Round {
 }
 
 export interface ResearchBudget { limits: Record<string, number>; used: Record<string, number | null>; exhausted: string[]; warning?: string[] }
+export interface RunEfficiency {
+  first_target_seconds: number | null; target_candidates: number; full_trainings: number | null;
+  full_trainings_per_target: number | null; gpu_idle_ratio: number | null;
+  model_calls_per_target: number | null; tokens_per_target: number | null;
+  round_waste?: { numerator: number; denominator: number; ratio: number | null };
+  duplicates?: { numerator: number; denominator: number; ratio: number | null };
+  time_composition?: Record<string, { seconds: number | null; wall_ratio: number | null }>;
+}
+export interface ProposalEvidence {
+  text: string; no_history?: string[];
+  rows?: { kind: string; sources: { object: string; revision: string; path: string }[] }[];
+}
 export interface RunDetail extends Omit<RunSummary, 'routes'> {
+  efficiency?: RunEfficiency;
+  pipeline?: { state: string; iteration: number; route: { id: string }; reason?: string }[];
   block_ledger?: { name: string; cost_account: unknown; remaining: number; attempts: number; wins: number; success_rate: number; priority: number }[];
   contract_review?: ContractReview;
   budget_status?: ResearchBudget;
@@ -257,6 +272,8 @@ export interface Followup {
 }
 
 export interface ApprovalCandidate {
+  generation?: number; operation?: string; parent_proposals?: string[];
+  evidence_table?: ProposalEvidence;
   forecast?: { status: string; reason?: string; prediction?: { start_probability: number; screen_probability: number; target_probability: number; delta_quantiles: number[]; dangerous_datasets: string[]; failure_mode: string } };
   settlement?: Record<string, unknown>;
   review_disagreement?: boolean;
@@ -671,7 +688,17 @@ export interface Skill {
   enabled: boolean;
 }
 
+export interface DiscussionState {
+  id: string; status: string; decision_id?: string;
+  turns: { text: string; response: { action: string; args?: Record<string, unknown> } }[];
+  minutes?: Record<string, unknown[]>;
+}
 export const api = {
+  beginDiscussion: () => post<DiscussionState>('/api/discussions', {}),
+  discussionTurn: (text: string, id = '') => post<DiscussionState>('/api/discussions', { text, id }),
+  discussionRead: (id: string) => request<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}`),
+  draftMinutes: (id: string) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/minutes`),
+  confirmMinutes: (id: string, minutes: Record<string, unknown[]>, sections: string[]) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/confirm`, { minutes, sections }),
   skills: () => request<Skill[]>('/api/skills'),
   setSkillEnabled: (name: string, enabled: boolean) => put<Skill[]>('/api/skills', { name, enabled }),
   ask: (text: string, context: Record<string, unknown>) => post<DirectorResult>('/api/ask', { text, context }),

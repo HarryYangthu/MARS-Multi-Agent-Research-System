@@ -1,3 +1,4 @@
+import { EfficiencyView } from './EfficiencyView';
 import { normalizeRun, reviewContract } from '../payload';
 import { ProposalExceptions } from './ProposalExceptions';
 import { useDatasetName } from '../useDatasetName';
@@ -58,6 +59,8 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
     {error && <ErrorNote error={error} />}
     <ResearchAccess review={run.contract_review ?? reviewContract(run.contract)} />
     {run.step1.map((round) => <ProposalExceptions key={round.round} items={round.proposal_exceptions} />)}
+    <EfficiencyView value={run.efficiency} />
+    {!!run.pipeline?.length && <details><summary>{t('流水线候选')}</summary>{run.pipeline.map((item) => <div key={`${item.route.id}:${item.iteration}`}>{item.route.id} · {item.iteration} · {t(({ queued: '排队中', preparing: '准备中', ready: '已准备', consuming: '评测中', consumed: '已使用', failed: '失败' } as Record<string, string>)[item.state] ?? item.state)}{item.reason && <span>{item.reason}</span>}</div>)}</details>}
     {!!run.block_ledger?.length && <details><summary>{t('分块账本')}</summary><table><thead><tr>
       {['主块', '成本账', '剩余量', '尝试', '胜出', '成功率', '建议顺序'].map((label) => <th key={label}>{t(label)}</th>)}
     </tr></thead><tbody>{run.block_ledger.map((row) => <tr key={row.name}><th>{row.name}</th>

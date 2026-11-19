@@ -557,10 +557,12 @@ class Workspace:
         }
         started = time.monotonic()
         executed_at = time.time()
+        device_busy_started_at = None
         timeout = int(self.cfg["evaluate"]["timeout_seconds"])
         try:
             if remote.get("enabled"):
                 with self._remote_slots, running_job(info, self.jobs):
+                    device_busy_started_at = time.time()
                     try:
                         completed = self._run_remote(job, commit, output, overrides, remote, execution)
                     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, OSError) as error:
@@ -597,6 +599,7 @@ class Workspace:
                     output.mkdir(parents=True, exist_ok=True)
                     argv = [*sandbox_prefix([output], 9), *argv]
                 with self._slots, running_job(info, self.jobs):
+                    device_busy_started_at = time.time()
                     from mars.activity import run_command, current
 
                     zh, en = {
@@ -637,6 +640,10 @@ class Workspace:
             overrides=overrides,
             elapsed_seconds=round(time.monotonic() - started, 6),
             executed_at=executed_at,
+            device_busy_started_at=device_busy_started_at,
+            device_busy_seconds=max(0, time.time() - device_busy_started_at)
+            if device_busy_started_at is not None
+            else None,
         )
         identity = self.evaluation_identity(job, commit, overrides)
         if "config_sha256" in identity:

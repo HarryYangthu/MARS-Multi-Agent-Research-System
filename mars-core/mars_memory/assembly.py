@@ -21,6 +21,7 @@ DEFAULT_QUOTAS = {
     'summary': 4000,
     'prediction': 1500,
 }
+STRATEGY_QUOTAS = {**DEFAULT_QUOTAS, 'analysis': 3000, 'proposal': 2000, 'critique': 800, 'review': 800, 'coding': 1500}
 
 
 def reference_label(references):
@@ -88,7 +89,7 @@ def assemble(
         raise ValueError('未知记忆环节')
     with snapshot(root) as (db, source):
         quotas = {
-            **DEFAULT_QUOTAS,
+            **(STRATEGY_QUOTAS if (settings or {}).get('strategy_c') else DEFAULT_QUOTAS),
             **source.spec().get('memory', {}).get('quotas', {}),
             **(settings or {}).get('quotas', {}),
         }

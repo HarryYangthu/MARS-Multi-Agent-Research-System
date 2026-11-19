@@ -48,6 +48,18 @@ class MemoryImport(BaseModel):
     reason: str = 'External import'
 
 
+class DiscussionTurn(BaseModel):
+    text: str = ''
+    id: str = ''
+    request_id: str = ''
+
+
+class MinutesConfirmation(BaseModel):
+    minutes: dict[str, Any]
+    sections: list[str]
+    actor: str = 'human'
+
+
 def routes(api: Callable) -> APIRouter:
     router = APIRouter()
 
@@ -108,6 +120,34 @@ def routes(api: Callable) -> APIRouter:
     ):
         filters = {key: value for key, value in locals().items() if key != 'api' and value is not None}
         return api().memory_query(**filters)
+
+    @router.post('/api/memory/evidence')
+    def evidence_table(proposal: dict[str, Any]):
+        return api().evidence_table(proposal)
+
+    @router.post('/api/discussions')
+    def discussion(body: DiscussionTurn):
+        return api().discussion(**body.model_dump())
+
+    @router.get('/api/discussions/{id}')
+    def read_discussion(id: str):
+        return api().discussion(id=id)
+
+    @router.post('/api/discussions/{id}/minutes')
+    def draft_minutes(id: str):
+        return api().draft_minutes(id)
+
+    @router.post('/api/discussions/{id}/confirm')
+    def confirm_minutes(id: str, body: MinutesConfirmation):
+        return api().confirm_minutes(id, **body.model_dump())
+
+    @router.get('/api/memory/pair')
+    def evidence_pair(left: str, right: str):
+        return api().evidence_pair(left, right)
+
+    @router.get('/api/memory/literature')
+    def literature(query: str, mechanism: str = ''):
+        return api().literature(query, mechanism=mechanism)
 
     @router.post('/api/memory/import')
     def import_memory(body: MemoryImport):

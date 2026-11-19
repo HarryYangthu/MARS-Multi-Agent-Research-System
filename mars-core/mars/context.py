@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 import re
 import uuid
 import hashlib
@@ -30,6 +32,8 @@ KINDS = (
     "project_material",
     "literature",
     "current_evidence",
+    "negative_index",
+    "evidence_table",
 )
 LABELS = {"pending_insight": "待复核经验（旧条件下得到）", "insight": "有效经验"}
 
@@ -90,9 +94,14 @@ class Entry:
     failed: bool = False
     required: bool = False
     references: tuple = ()
+    priority: str = ""
+
+    @property
+    def tier(self):
+        return self.priority or ("must" if self.required or self.kind in FIXED else "should")
 
     def forms(self):
-        if self.kind == "skill" and self.required:
+        if self.tier == "must":
             return (("full", self.full),)
         return (
             ("full", self.full),
@@ -111,17 +120,19 @@ class ContextBudgetExceeded(ValueError):
 def assemble(
     entries: list[Entry], budget: int, *, query: str = "", family: str = "", reserve: int = 0, measure=tokens
 ) -> dict:
-    """Reserve all fixed entries first; rank optional entries, then downgrade full → card → index."""
+    """Required facts are indivisible; preferred material precedes optional material."""
     if budget < 1 or reserve < 0 or reserve > budget:
         raise ContextBudgetExceeded(
             "当前指令或输出格式超过模型上下文预算，请缩短指令或必带 Skill，或体检并配置更大上下文的模型"
         )
-    if len({e.id for e in entries}) != len(entries) or any(e.kind not in KINDS for e in entries):
+    if len({e.id for e in entries}) != len(entries) or any(
+        e.kind not in KINDS or e.tier not in {"must", "should", "may"} for e in entries
+    ):
         raise ValueError("上下文条目类型或 ID 无效")
     kb = KnowledgeBase([], [{"source": e.id, "title": e.id, "text": e.full} for e in entries])
     scores = {x["source"]: x["score"] for x in kb.search(query, k=len(entries))}
     fixed = sorted(
-        (e for e in entries if e.required or e.kind in FIXED),
+        (e for e in entries if e.tier == "must"),
         key=lambda e: (
             FIXED.index(e.kind) if e.kind in FIXED else len(FIXED),
             e.recency if e.kind == "user_note" else 0,
@@ -131,6 +142,7 @@ def assemble(
     optional = sorted(
         (e for e in entries if e not in fixed),
         key=lambda e: (
+            1 if e.tier == "may" else 0,
             0 if e.kind == "failed_attempt" and e.family == family and family else 1,
             -scores.get(e.id, 0) * e.strength * e.recency,
             e.id,
@@ -139,13 +151,17 @@ def assemble(
     minimum = sum(measure(e.render(e.forms()[-1][1])) for e in fixed)
     if reserve + minimum > budget:
         raise ContextBudgetExceeded("固定上下文超过模型预算；请缩短约定、批注或必带 Skill")
-    used, selected, dropped, text = reserve, [], [], []
+    used, selected, dropped, text, downgraded = reserve, [], [], [], []
     for e in [*fixed, *optional]:
         is_fixed = e in fixed
         if is_fixed:
             minimum -= measure(e.render(e.forms()[-1][1]))
         available = budget - used - minimum
         for precision, value in e.forms():
+            if not value.strip():
+                continue
+            if precision != "full" and e.tier == "should":
+                value = "此段已降为摘要 / Reduced to summary\n" + value
             rendered = e.render(value)
             cost = measure(rendered)
             if cost <= available:
@@ -156,15 +172,18 @@ def assemble(
                         "precision": precision,
                         "tokens": cost,
                         "source": e.source,
+                        "priority": e.tier,
                         "score": scores.get(e.id, 0) * e.strength * e.recency,
                         'references': list(e.references),
                     }
                 )
                 text.append(rendered)
                 used += cost
+                if precision != "full":
+                    downgraded.append({"id": e.id, "from": "full", "to": precision, "reason": "budget"})
                 break
         else:
-            dropped.append({"id": e.id, "kind": e.kind, "reason": "budget", "source": e.source})
+            dropped.append({"id": e.id, "kind": e.kind, "priority": e.tier, "reason": "budget", "source": e.source})
     return {
         "text": "".join(text),
         "budget": budget,
@@ -173,6 +192,7 @@ def assemble(
         "accounting": "utf8_byte_upper_bound",
         "entries": selected,
         "dropped": dropped,
+        "downgraded": downgraded,
     }
 
 
@@ -203,6 +223,41 @@ def collect(
     from mars_memory.integration import prompt_material
 
     memory_index, memory_records = prompt_material(project_root)
+    from mars_memory.service import snapshot
+
+    current_epoch, negatives = '', []
+    try:
+        with snapshot(project_root) as (db, _):
+            from mars_memory.database import get_meta
+
+            current_epoch = get_meta(db, 'epoch', '')
+            negatives = [
+                {
+                    "reference": row["object_id"],
+                    "condition": json.loads(row["payload"]).get("condition_fingerprint", ""),
+                }
+                for row in db.execute(
+                    "SELECT e.object_id,r.payload FROM entity_heads e JOIN records r ON r.id=e.record_id "
+                    "WHERE e.kind='refutation' AND e.status='refuted' ORDER BY e.object_id"
+                )
+                if json.loads(row['payload']).get('evidence_level') == 3
+            ]
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        logging.getLogger(__name__).warning('记忆否定索引暂不可用：%s', error)
+        entries.append(
+            Entry(
+                'memory:negative-status',
+                'negative_index',
+                '记忆否定索引不可用；已有原始记录保留，新增提案须先恢复索引。',
+                required=True,
+            )
+        )
+    if negatives:
+        entries.append(
+            Entry(
+                'memory:negatives', 'negative_index', dump(negatives), source='runs/memory/memory.sqlite', required=True
+            )
+        )
     memory_cards = {key: item["card"] for key, item in memory_records.items() if item["active"]}
     parents = {p.removeprefix("cand/") for p in ([parent] if isinstance(parent, str) and parent else parent or [])}
     if not fixed_only:
@@ -354,7 +409,11 @@ def collect(
     for insight in store.rows("insights", limit=10000):
         if insight["disabled"] or insight["status"] == "refuted" or (family and insight["scope"] not in ("*", family)):
             continue
-        kind = "pending_insight" if insight["status"] == "pending_review" else "insight"
+        kind = (
+            "pending_insight"
+            if insight["status"] == "pending_review" or current_epoch and insight['conditions'] != current_epoch
+            else "insight"
+        )
         entries.append(
             Entry(
                 "insight:" + insight["id"],
@@ -378,6 +437,7 @@ def collect(
                     card=c['text'][:600],
                     index=c["title"] or c["id"],
                     source=c["source"],
+                    priority="may",
                 )
             )
         from mars.api import review_contract
@@ -386,6 +446,9 @@ def collect(
             sorted((run.run_dir / 'step1').glob('r*/cards.json'))
             if review_contract(contract, project_root=project_root)['external_research']
             else []
+        )
+        latest_cards = max(
+            paths, key=lambda path: int(path.parent.name[1:]) if path.parent.name[1:].isdigit() else -1, default=None
         )
         for path in paths:
             for card in json.loads(path.read_text(encoding="utf-8")):
@@ -398,6 +461,12 @@ def collect(
                             card=card.get("mechanism", ""),
                             index=f"{card['id']} {card.get('title', '')}",
                             source=str(path.relative_to(project_root)),
+                            references=tuple(
+                                [
+                                    *([card['id']] if path == latest_cards else []),
+                                    *([card['literature_ref']] if card.get('literature_ref') else []),
+                                ]
+                            ),
                         )
                     )
     return entries
@@ -434,6 +503,9 @@ def _sections(messages, directory, root):
                     index=heading.strip(),
                     source=str(path.relative_to(root)),
                     strength=3,
+                    required=any(
+                        word in heading for word in ('约定', '硬约束', '原方案', '本轮质询', '取证结果', '批注')
+                    ),
                 )
             )
             parts[index + 1] = f'见上下文条目 {identity}。\n'
@@ -464,13 +536,20 @@ def prepare_call(
         rows = Store(root).rows("candidates", family=family, limit=10000)
         parent = rows[-1]["id"] if rows else "mars/base"
     coding = (requested_role or role) == "coder"
-    entries = (
-        []
-        if coding or tag.startswith('director.')
-        else collect(
+    from mars.skills import coding_entries
+
+    if coding:
+        entries = (
+            list(request['skill_entries'])
+            if 'skill_entries' in request
+            else coding_entries(root, run.contract.get('skills', []) if run else [])
+        )
+    elif tag.startswith('director.'):
+        entries = []
+    else:
+        entries = collect(
             root, run=run, family=family, parent=parent, fixed_only=request.get("fixed_only", False), query=query
         )
-    )
     for index, entry in enumerate(entries):
         if entry.kind == 'frontier':
             current = json.loads(entry.full)[:3]
@@ -480,13 +559,16 @@ def prepare_call(
     if not tag.startswith('director.') and not request.get('fixed_only'):
         from mars_memory.assembly import stage_for
         from mars_memory.integration import stage_material
+        from mars.strategy import policy
 
         stage = stage_for(tag, requested_role or role)
         memory = stage_material(
             root,
             stage,
             **{
-                'settings': run.contract.get('memory', {}) if run else {},
+                'settings': {'strategy_c': policy(run)['evidence_tables'], **run.contract.get('memory', {})}
+                if run
+                else {},
                 'parent': parent,
                 'task_id': run.run_dir.name if run else '',
                 **request.get('memory_options', {}),
@@ -506,10 +588,14 @@ def prepare_call(
                     memory['index'],
                     card=memory['index'],
                     index=memory['index'],
-                    required=True,
+                    priority='should',
                 )
             )
         proposal_panels = [entry for entry in request.get('entries', []) if entry.id.startswith('memory:review:')]
+        if stage in {'critique', 'prediction'} and any(
+            entry.kind == 'evidence_table' for entry in request.get('entries', [])
+        ):
+            memory['text'] = ''
         if proposal_panels:
             memory['proposal_references'] = {entry.id: list(entry.references) for entry in proposal_panels}
         if memory['text'] and not proposal_panels:
@@ -519,9 +605,9 @@ def prepare_call(
                     'current_evidence',
                     memory['text'],
                     card=memory['text'],
-                    index=memory['text'],
+                    index=memory.get('index') or '记忆目录',
                     source='runs/memory/memory.sqlite',
-                    required=True,
+                    priority='should',
                     references=tuple(memory['references']),
                 )
             )
@@ -540,7 +626,7 @@ def prepare_call(
         + call_tokens(dump(params))
         + 32
     )
-    minimum = sum(message_tokens(e.render(e.forms()[-1][1])) for e in entries if e.required or e.kind in FIXED)
+    minimum = sum(message_tokens(e.render(e.full)) for e in entries if e.tier == 'must')
     if run is not None and not coding and reserve + minimum > budget:
         messages, panels = _sections(messages, directory, root)
         entries.extend(panels)
@@ -559,7 +645,25 @@ def prepare_call(
         if images:
             messages.insert(0, {'role': 'user', 'content': images})
             reserve += 4096 * len(images) + 16
-    result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
+    try:
+        result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
+    except ContextBudgetExceeded as error:
+        path = directory / 'context' / (uuid.uuid4().hex + '.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            dump(
+                {
+                    'tag': tag,
+                    'role': role,
+                    'error': str(error),
+                    'budget': budget,
+                    'reserved_tokens': reserve,
+                    'required_tokens': minimum,
+                    'entries': [{'id': e.id, 'priority': e.tier, 'source': e.source} for e in entries],
+                }
+            )
+        )
+        raise
     result['accounting'] = 'local_token_estimate_with_utf8_floor'
     # Keep JSON schema last (and native tool protocol messages in their original order).
     packed = list(messages)
@@ -626,7 +730,11 @@ def structured(
         if tool_output:
             request['diagnostic_names'] = [item['name'] for item in menu]
             messages = [*messages, {'role': 'user', 'content': diagnostics.instruction(menu)}]
-        if draft and run.contract.get("context", {}).get("draft_then_expand", llm.profile(role)["tier"] == "weak"):
+        if (
+            draft
+            and ('propos' in tag or tag == 'proposal')
+            and run.contract.get("context", {}).get("draft_then_expand", llm.profile(role)["tier"] == "weak")
+        ):
             llm._local.context_request = {**request, "fixed_only": True}
             from mars.recovery import optional
 

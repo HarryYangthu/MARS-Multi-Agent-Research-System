@@ -92,6 +92,9 @@ class Evolver:
         self.archive = Archive(run)
         self.policy = policy(run)
         self.training_protocol = protocol(run)
+        from mars.pipeline import preparation_slots
+
+        preparation_slots(run)
 
     def _evaluation(self, workdir, dataset, steps, seed, **kwargs):
         selected = getattr(self, 'policy', {})
@@ -237,6 +240,9 @@ class Evolver:
     ) -> dict[str, Any]:
         self.run.check_integrity('stage:step2.implement')
         runtime = runtime or self.run.path(f"step2/{route['id']}/{tag}/codingagent")
+        from mars.skills import coding_entries
+
+        skill_entries = coding_entries(self.kernel.scope.root, self.run.contract.get('skills', []), runtime)
         cfg = self.kernel.cfg
         python, quote = cfg["python"], subprocess.list2cmdline if os.name == "nt" else shlex.join
         from mars.project import fill
@@ -259,6 +265,8 @@ class Evolver:
 
         task_ref, _ = transfer(self.run, 'coding_task', task)
         prompt += '\n' + json.dumps(task_ref, ensure_ascii=False)
+        if skill_entries:
+            prompt += '\n# 指定技能\n' + '\n'.join(entry.full for entry in skill_entries)
         if self.run.llm.profile("strong")["tier"] == "weak":
             prompt += "\n当前使用弱档模型。只执行给定改动、诊断和评测，不得自主发起寻优任务。"
         data_roots = [
@@ -287,6 +295,7 @@ class Evolver:
                 gateway.context_request = {
                     'parent': route.get('parent', ''),
                     'memory_options': memory_options(route.get('proposal', {})),
+                    'skill_entries': skill_entries,
                 }
                 try:
                     while turn <= int(self.budget['repair_turns']):
@@ -1116,6 +1125,25 @@ class Evolver:
         from mars_memory.workflow import transfer, options as memory_options
 
         proposal_ref, proposal_entry = transfer(self.run, "proposal", p)
+        inspiration_entries = []
+        if self.policy['evidence_tables']:
+            from mars_memory.evidence import inspiration
+            from mars.context import Entry
+
+            material = inspiration(
+                self.kernel.scope.root, route=route, task=self.run.run_dir.name, iteration=route['iteration'] + 1
+            )
+            path = f"step2/{route['id']}/i{route['iteration'] + 1}/inspiration.json"
+            self.run.save(path, material)
+            inspiration_entries.append(
+                Entry(
+                    'inspiration:' + route['id'],
+                    'current_evidence',
+                    json.dumps(material, ensure_ascii=False),
+                    card=json.dumps(material, ensure_ascii=False),
+                    source=path,
+                )
+            )
         prompt = (
             "根据上下文中的父版本记录卡、家族历史和当前方案提出一项改动。不得改评测、数据、硬约束或追加预算。\n"
             + '仅修改配置时，config_change.requires_code=false，并用 assignments 的 file/key/value 表达全部改动；还需代码或无法确定时 requires_code=true。\n'
@@ -1151,7 +1179,7 @@ class Evolver:
             [{"role": "user", "content": prompt}],
             ChangeOptions if block_mode else NextChange,
             tag="step2.change",
-            entries=[proposal_entry],
+            entries=[proposal_entry, *inspiration_entries],
             memory_options=memory_options(p),
             family=route["id"],
             parent=route.get("parent", ""),
@@ -1162,6 +1190,14 @@ class Evolver:
         return {**(choose(self.run, route, change) if block_mode else change.model_dump()), "kind": "evolve"}
 
     def prepare(self, route, tag, name):
+        from mars.pipeline import preparation_slots
+        from mars.jobs import control
+
+        directory = self.run.path(f"step2/{route['id']}/{tag}/prepare.lock").parent
+        with control(directory), preparation_slots(self.run):
+            return self._prepare(route, tag, name)
+
+    def _prepare(self, route, tag, name):
         """Persist repairs before training. Rejected preparations never advance the route iteration."""
         from mars import pretrain
 
@@ -1170,7 +1206,7 @@ class Evolver:
         if self.run.has(ready):
             saved = self.run.load(ready)
             workdir = Path(saved['workdir'])
-            if git(workdir, 'rev-parse', 'HEAD') != saved['commit']:
+            if git(workdir, 'rev-parse', 'HEAD') != saved['commit'] or git(workdir, 'status', '--porcelain'):
                 raise ValueError('候选提交与训练前检查点不一致')
             return saved
         if route.get('pretested') and not route['history']:
@@ -1334,7 +1370,7 @@ class Evolver:
             journal['pending_repair'] = {'change': task, 'failed': failed, 'checks': report}
             self.run.save(journal_path, journal)
 
-    def step(self, route: dict[str, Any], *, defer_verify: bool = False) -> dict[str, Any]:
+    def step(self, route: dict[str, Any], *, defer_verify: bool = False, on_prepared=None) -> dict[str, Any]:
         self.run.check_integrity('stage:step2.step')
         if route["status"] != "active":
             return route
@@ -1370,6 +1406,8 @@ class Evolver:
                 route['status'] = 'refuted'
                 return route
             self._archive_candidate(name, route["parent"], commit, task.get("summary", ""), route["id"])
+            if on_prepared is not None and implementation.get('ok'):
+                on_prepared(route, prepared)
             if implementation.get('method') == 'config_direct':
                 self.archive.store.record_candidate(
                     name,
@@ -1457,6 +1495,7 @@ class Evolver:
                 evidence["verify"] = self._verify(workdir, label, evidence.get("checks"))
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if evidence.get("verify", {}).get("passed") and "confirm" not in evidence:
+                record.setdefault('qualified_at', time.time())
                 evidence["confirm"] = self._confirm(workdir, route, record)
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             from mars.holdout import evaluate as final_holdout
@@ -1516,7 +1555,10 @@ class Evolver:
             and not evidence.get('holdout', {}).get('complete')
         )
         record['finalized'] = not holdout_pending
+        if evidence.get('verify', {}).get('passed'):
+            record.setdefault('qualified_at', time.time())
         if not holdout_pending and evidence.get('holdout', {}).get('passed'):
+            record.setdefault('holdout_qualified_at', time.time())
             evidence.pop('stop_reason', None)
         self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
         self.archive_record(route, record)
@@ -1525,6 +1567,10 @@ class Evolver:
         from mars.predictions import settle
 
         save_blocks(self.run)
+        if self.policy['literature_memory']:
+            from mars_memory.library import settle as settle_literature
+
+            settle_literature(self.run, route['proposal'].get('id', route['id']), record.get('outcome_code', 0))
         if route['status'] != 'active':
             settle(self.run, route, record)
         if not was_disabled and route["status"] == "refuted":
@@ -1671,6 +1717,19 @@ class Evolver:
             key: record['evidence'][key] for key in ('diagnostics', 'auto_diagnostics') if key in record['evidence']
         }
         diagnostic_entries = []
+        if self.policy['evidence_tables']:
+            from mars_memory.evidence import inspiration
+            from mars.context import Entry
+
+            material = inspiration(
+                self.kernel.scope.root, route=route, task=self.run.run_dir.name, iteration=record['iteration']
+            )
+            path = f"step2/{route['id']}/i{record['iteration']}/decision_inspiration.json"
+            self.run.save(path, material)
+            text = json.dumps(material, ensure_ascii=False)
+            diagnostic_entries.append(
+                Entry('decision-inspiration:' + route['id'], 'current_evidence', text, card=text, source=path)
+            )
         if diagnostic_values:
             from mars.readings import check_facts
 
@@ -1700,7 +1759,9 @@ class Evolver:
         weak = "strong" in self.run.llm.roles and self.run.llm.profile("strong")["tier"] == "weak"
         for refinement in range(3):
             if weak:
-                decision = self._weak_decision(messages, route, record, remaining=remaining > 0)
+                decision = self._weak_decision(
+                    messages, route, record, remaining=remaining > 0, entries=diagnostic_entries
+                )
             else:
                 decision = structured(
                     self.run,
@@ -1886,6 +1947,7 @@ class Evolver:
         record: dict[str, Any],
         *,
         remaining: bool | None = None,
+        entries=(),
     ) -> dict[str, Any]:
         remaining = self._remaining(record["iteration"]) > 0 if remaining is None else remaining
         options = {"refuted": "机制被实测否定", "stop": "结束本路线"}
@@ -1918,6 +1980,7 @@ class Evolver:
             iteration=record["iteration"],
             family=route.get("id", ""),
             parent=route.get("parent", ""),
+            entries=entries,
         )
         change = None
         if remaining and (
@@ -1941,6 +2004,7 @@ class Evolver:
                 parent=route.get("parent", ""),
                 draft=True,
                 query=selection.reason,
+                entries=entries,
             )
         return Decision(
             verdict=selection.option,
@@ -2110,6 +2174,10 @@ class Evolver:
             self.run.save(schedule_path, schedule)
 
         # A family may occupy several slots. Distinct rounds within that family stay sequential.
+        from mars.pipeline import Pipeline
+
+        pipeline = Pipeline(self, number) if self.policy['pipeline'] else None
+
         def advance(family):
             for slot in [s for s in schedule if s["family"] == family["id"]]:
                 if read(self.run.run_dir).get("families", {}).get(family["id"], False):
@@ -2123,7 +2191,11 @@ class Evolver:
                     merge=slot["merge"],
                 )
                 try:
-                    self.step(family, defer_verify=True)
+                    if pipeline:
+                        pipeline.consume(family)
+                    self.step(family, defer_verify=True, **({'on_prepared': pipeline.launch} if pipeline else {}))
+                    if pipeline:
+                        pipeline.completed(family)
                 except ResearchStopped:
                     return
                 except (RuntimeError, ValueError, OSError) as error:
@@ -2148,8 +2220,12 @@ class Evolver:
 
         from contextvars import copy_context
 
-        with ThreadPoolExecutor(max_workers=len(active)) as pool:
-            futures = [pool.submit(copy_context().run, advance, family) for family in active]
-            for future in futures:
-                future.result()
+        try:
+            with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                futures = [pool.submit(copy_context().run, advance, family) for family in active]
+                for future in futures:
+                    future.result()
+        finally:
+            if pipeline:
+                pipeline.close()
         return routes

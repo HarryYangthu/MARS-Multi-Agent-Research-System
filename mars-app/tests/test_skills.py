@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import time
 
@@ -37,7 +36,7 @@ def test_skill_http_listing_toggle_persistence_and_project_scope(tmp_path, monke
     assert client.get('/api/skills', headers={'x-mars-project': projects[1]['id']}).json()[0]['enabled']
     assert client.put('/api/skills', headers=header, json={'name': 'missing', 'enabled': True}).status_code == 400
     assert client.put('/api/skills', headers=header, json={'name': 'process', 'enabled': 'yes'}).status_code == 422
-    assert core.load(CORE_ROOT).API_VERSION == 14
+    assert core.load(CORE_ROOT).API_VERSION == 15
 
 
 def test_project_settings_keep_tool_and_mcp_declarations(tmp_path):

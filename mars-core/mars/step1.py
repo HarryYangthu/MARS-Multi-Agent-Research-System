@@ -40,6 +40,7 @@ from mars.control import StageBudgetExhausted
 from mars.llm import ModelStopped, ModelUnavailable, StructuredOutputError
 from mars.recovery import attempt, degraded, optional, transient
 from mars.proposal_audit import tracking, record as audit_proposal
+from mars.strategy import policy
 
 CRITERIA = ("innovation", "evidence", "constraints_feasible", "mechanism_clarity", "history_distinct")
 
@@ -52,6 +53,31 @@ def _cached(run, path, call):
     if not run.has(path):
         run.save(path, call())
     return run.load(path)
+
+
+def evidence_table(run, round_, proposal, *, quota=1500, required=False):
+    from mars.strategy import policy
+    from mars_memory.evidence import table, entry
+
+    if not policy(run)['evidence_tables']:
+        return []
+    cards_path = f'{_dir(round_)}/cards.json'
+    cards = run.load(cards_path) if run.has(cards_path) else []
+    cited = {item['id'] for item in proposal.get('evidence', [])}
+    material = {
+        **proposal,
+        'evidence': [
+            *proposal.get('evidence', []),
+            *(
+                {'id': card['literature_ref']}
+                for card in cards
+                if card.get('id') in cited and card.get('literature_ref')
+            ),
+        ],
+    }
+    value = table(run.kernel.scope.root, material, quota=quota)
+    run.save(f'{_dir(round_)}/evidence/{proposal["id"]}.json', value)
+    return [entry(value, 'evidence:' + proposal['id'], required=required)] if value['text'] else []
 
 
 def baseline_facts(run: Run) -> dict[str, Any]:
@@ -83,11 +109,11 @@ def _common_context(run: Run) -> dict[str, Any]:
 
     block_rows = save_blocks(run)
     return {
-        "contract": "",
-        "baseline_code": "",
+        "contract": "见上下文条目 contract。",
+        "baseline_code": "见上下文中的项目关键文件条目。",
         "domain": cfg["prompts"].get("domain") or "（项目未提供领域说明，请依据基线代码、背景资料与研究约定理解问题）",
         "metrics": run.kernel.metrics,
-        "lessons": json.dumps({'block_ledger': block_rows}, ensure_ascii=False) if block_rows else '',
+        "lessons": json.dumps({'block_ledger': block_rows}, ensure_ascii=False) if block_rows else '见上下文记忆条目。',
         "baseline_facts": baseline_readings(run, baseline_facts(run)),
         "goal": goal(run),
         "config_scope": {
@@ -207,12 +233,34 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         return []
     if run.has(target):
         return run.load(target)
+    from mars_memory import library
+
+    reused, questions = {}, []
+    if policy(run)['literature_memory']:
+        for question in analysis.research_questions:
+            hits = library.lookup(run.kernel.scope.root, question.question)
+            for hit in hits:
+                reused[hit['object_id']] = {
+                    **hit['card'],
+                    'literature_ref': hit['object_id'],
+                    'url': hit['url'],
+                    'question_id': question.id,
+                    'reused': True,
+                }
+            if len(hits) < 2:
+                questions.append(question)
+        if not questions:
+            cards = [{**card, 'id': f'E{index:02d}'} for index, card in enumerate(reused.values())]
+            run.save(target, cards)
+            run.save(f'{_dir(round_)}/research_log.json', [{'reused': len(cards), 'external_queries': 0}])
+            return cards
+    else:
+        questions = analysis.research_questions
     from mars import tools
 
     registry = tools.Registry(run.kernel.scope.root, contract=run.contract, run_dir=run.run_dir)
     cache_dir = (run.kernel.workspace / 'cache/literature').relative_to(run.kernel.scope.root).as_posix()
     library_log: list[dict[str, Any]] = []
-    questions = analysis.research_questions
     paper_queries = [q for rq in questions for q in rq.paper_queries]
     web_queries = [q for rq in questions for q in rq.web_queries]
     if run.has(f"{_dir(round_)}/sources.json"):
@@ -229,6 +277,9 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
             '外部检索不可用，改用项目资料与本地知识库',
         )
         sources, library_log = result['sources'], result['log']
+        if policy(run)['literature_memory']:
+            known = {item['key'] for item in library.all_cards(run.kernel.scope.root)}
+            sources = [source for source in sources if not source.get('url') or library.key(source['url']) not in known]
         run.save(f"{_dir(round_)}/sources.json", sources)
         run.save(f"{_dir(round_)}/search_log.json", library_log)
         engines = sorted({e["engine"] for e in library_log if e.get("hits")})
@@ -394,6 +445,19 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
                 chosen,
             )
         )
+    if policy(run)['literature_memory']:
+        for card in cards:
+            source = by_id.get(card.get('source_id'))
+            if source and source.get('url'):
+                stored = library.remember(
+                    run.kernel.scope.root,
+                    source,
+                    card,
+                    question_text.get(card.get('question_id'), ''),
+                    irrelevant=card.get('relevance') == 'irrelevant',
+                )
+                card['literature_ref'] = stored['object_id']
+        cards = [*reused.values(), *cards]
     for index, card in enumerate(cards):
         card["id"] = f"E{index:02d}"
     run.save(f"{_dir(round_)}/research_log.json", library_log)
@@ -623,7 +687,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 [{"role": "user", "content": prompt}],
                 Critique,
                 tag=f"step1.critique.{role}",
-                entries=[proposal_entry],
+                entries=[proposal_entry, *evidence_table(run, round_, proposal, quota=800)],
                 memory_options=memory_options(proposal),
                 subject=proposal['title'],
             ),
@@ -838,6 +902,12 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
             check = proposal_check(run, item['proposal'])
         except Exception as error:
             run.event('step1', '记忆预检暂不可用，保留原评审流程', error=str(error))
+            if policy(run)['evidence_tables']:
+                item['memory_check'] = {
+                    'allowed': False,
+                    'reason': str(error),
+                    'matches': [{'blocking': True, 'reason': '记忆索引不可用'}],
+                }
             continue
         pid = item['proposal']['id']
         correction_path = f'{_dir(round_)}/memory-revision-{pid}.json'
@@ -887,7 +957,24 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
 
         item['program_gate'] = program_check(run, round_, item)
         item['precheck'].extend(item['program_gate'].get('errors', []))
+        if policy(run)['evidence_tables']:
+            evidence_table(run, round_, item['proposal'])
+            item['evidence_table'] = run.load(f'{_dir(round_)}/evidence/{item["proposal"]["id"]}.json')
     run.save(f"{_dir(round_)}/judged_proposals.json", revised)
+    if policy(run)['literature_memory']:
+        from mars_memory.library import use
+
+        cards = run.load(f'{_dir(round_)}/cards.json')
+        for item in revised:
+            cited = {row['id'] for row in item['proposal'].get('evidence', [])}
+            for card in cards:
+                if card.get('id') in cited and card.get('literature_ref'):
+                    use(
+                        run.kernel.scope.root,
+                        card['literature_ref'],
+                        research=run.run_dir.name,
+                        proposal=item['proposal']['id'],
+                    )
     from mars.predictions import forecast
 
     forecast(run, round_, revised)
@@ -938,7 +1025,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
             ),
             index=p['id'] + " " + p['one_sentence'][:120],
             source=f"{_dir(round_)}/judged_proposals.json",
-            required=True,
+            priority='should',
         )
         for p, d in zip(proposals, debates)
     ]
@@ -946,7 +1033,10 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
 
     for proposal in proposals:
         memory = stage_material(
-            run.kernel.scope.root, 'review', settings=run.contract.get('memory', {}), **memory_options(proposal)
+            run.kernel.scope.root,
+            'review',
+            settings={'strategy_c': policy(run)['evidence_tables'], **run.contract.get('memory', {})},
+            **memory_options(proposal),
         )
         if memory['text']:
             panels.append(
@@ -957,10 +1047,11 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                     card=memory['text'],
                     index=memory['text'],
                     source='runs/memory/memory.sqlite',
-                    required=True,
+                    priority='should',
                     references=tuple(memory['references']),
                 )
             )
+        panels.extend(evidence_table(run, round_, proposal, quota=800))
     for role in ("judge",) if "judge" in run.llm.roles else ("strong", "fast"):
         # Older runs saved successful calls before per-reviewer checkpoints existed. Reuse only an exact input match.
         if role not in judgements:
@@ -1014,6 +1105,8 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
 
 def rank(run, round_, revised, judgements):
     """Deterministic closeout also works with a partially saved reviewer panel."""
+    from mars.strategy import policy
+
     prior = (
         {row['id']: row for row in run.load(f'{_dir(round_)}/ranking.json')}
         if not judgements and run.has(f'{_dir(round_)}/ranking.json')
@@ -1045,8 +1138,7 @@ def rank(run, round_, revised, judgements):
                 "score": sum(values) / len(values),
                 "judge_scores": values,
                 'reviewer_scores': reviewers[pid] or prior.get(pid, {}).get('reviewer_scores', []),
-                'review_disagreement': max(values) - min(values)
-                > float(getattr(run, 'contract', {}).get('strategy', {}).get('review_disagreement_threshold', 2.0)),
+                'review_disagreement': max(values) - min(values) > float(policy(run)['review_disagreement_threshold']),
                 "precheck": item["precheck"],
                 'ranking_status': 'reviewed' if scores.get(pid) else 'default_order',
                 'revision_status': item.get('revision_status', 'unchanged'),
@@ -1231,6 +1323,17 @@ def handoff(
             }
         )
     run.save(f"{_dir(round_)}/handoff.json", packages)
+    if approved_ids is not None:
+        from mars_memory.decisions import record
+
+        record(
+            run.kernel.scope.root,
+            f'selection:{run.run_dir.name}:{round_}',
+            'selection',
+            ', '.join(chosen),
+            references=[package['proposal_ref']['reference'] for package in packages],
+            impact={'selected': chosen, 'research': run.run_dir.name},
+        )
     if approved_ids is not None:
         run.event(
             'step1',

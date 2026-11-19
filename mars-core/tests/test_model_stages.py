@@ -85,10 +85,10 @@ def test_weak_continue_expands_one_change_in_two_small_schema_parts(configured_r
         [{"role": "user", "content": "choose next action"}], {"refuted_streak": 0}, {"iteration": 1, "evidence": {}}
     )
     assert decision["verdict"] == "continue" and decision["next_change"]["implementation_spec"]
-    assert len(peer.requests) == 4
-    assert '"title": "Outline"' in peer.requests[1]["messages"][-1]["content"]
+    assert len(peer.requests) == 3
+    assert all('"title": "Outline"' not in request["messages"][-1]["content"] for request in peer.requests)
     schemas = [
-        json.loads(request['messages'][-1]['content'].split('JSON Schema：\n')[1]) for request in peer.requests[2:]
+        json.loads(request['messages'][-1]['content'].split('JSON Schema：\n')[1]) for request in peer.requests[1:]
     ]
     assert [schema['title'] for schema in schemas] == ['NextChangePart1', 'NextChangePart2']
     assert [len(schema['properties']) for schema in schemas] == [6, 6]
@@ -193,7 +193,7 @@ def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatc
         view = api.model_profiles(path, save_tiers=True)
         assert view["same_vendor"] is True and view["profiles"]["strong"]["tier"] == "strong"
         assert (tmp_path / ".mars/model_profiles.json").is_file()
-        assert api.API_VERSION == 14 and peer.requests == []
+        assert api.API_VERSION == 15 and peer.requests == []
 
 
 @pytest.mark.parametrize("elapsed,waiting,remaining", [(35, 30, 5), (15, 0, -5), (60, 60, 10), (0, 0, 10)])

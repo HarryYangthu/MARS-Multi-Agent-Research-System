@@ -17,7 +17,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 14  # Reviewable inheritance, private holdout and evidence-level proposal gates.
+API_VERSION = 15  # Evidence tables, derived efficiency and confirmed memory assets.
 
 
 def compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict:
@@ -219,9 +219,11 @@ def insights(*, project_root: str | Path | None = None) -> builtins.list[dict[st
     scope = _scope(project_root)
     # Saved-only old projects remain readable without an executable binding.
     _, context = inspect(scope.root)
-    if context is not None:
-        refresh_conditions(context)
-    return Store(scope.root).rows("insights", limit=10000)
+    current = refresh_conditions(context) if context is not None else ''
+    return [
+        {**row, **({'status': 'pending_review'} if current and row['conditions'] != current else {})}
+        for row in Store(scope.root).rows("insights", limit=10000)
+    ]
 
 
 def edit_insight(id: str, changes: dict, *, project_root: str | Path | None = None) -> dict[str, Any]:
@@ -529,7 +531,7 @@ def legacy_hpo(path: str, spec: dict[str, Any], *, project_root: str | Path | No
 
 def _task_for_run(kind: str, run_id: str, params: dict[str, Any], project_root: str | Path | None) -> str:
     job_id = submit(kind, {**params, "run_id": run_id}, project_root=project_root)
-    (_run_path(run_id, project_root) / "job_id").write_text(job_id, encoding="utf-8")
+    jobs.atomic_text(_run_path(run_id, project_root) / "job_id", job_id)
     return job_id
 
 
@@ -770,6 +772,12 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         result["pending_approval"] = json.loads((latest / "ranking.json").read_text(encoding="utf-8"))
     result["project_root"] = str(_scope(project_root).root)
     result['block_ledger'] = read(run, 'block_ledger.json').get('rows', [])
+    result['efficiency'] = (
+        run_efficiency(run_id, project_root=project_root) if (run / 'contract.yaml').is_file() else None
+    )
+    result['pipeline'] = [
+        json.loads(path.read_text(encoding='utf-8')) for path in (run / 'step2/pipeline').glob('*/i*.json')
+    ]
     result['proposal_exceptions'] = (read(latest, 'proposal_exceptions.json') or []) if latest else []
     snapshot = run / "execution.json"
     result["binding_id"] = (
@@ -851,6 +859,16 @@ def research_note(run_id: str, text: str, family: str = "", *, project_root: str
         _route_path(run_id, family, project_root)
     with edit(path) as data:
         data.setdefault("notes", []).append({"text": text.strip(), "family": family, "created": time.time()})
+        identity = len(data['notes'])
+    from mars_memory.decisions import record
+
+    record(
+        _scope(project_root).root,
+        f'annotation:{run_id}:{identity}',
+        'annotation',
+        text.strip(),
+        impact={'research': run_id, 'family': family},
+    )
 
 
 def pause_family(run_id: str, family: str, paused: bool = True, *, project_root: str | Path | None = None) -> None:
@@ -1630,6 +1648,54 @@ def memory_query(*, project_root=None, **options) -> dict:
     from mars_memory.service import query
 
     return query(_scope(project_root).root, **options)
+
+
+def run_efficiency(run_id: str, *, project_root=None) -> dict:
+    from mars.efficiency import derive
+
+    _research_path(run_id, project_root)
+    return derive(_scope(project_root).root, run_id)
+
+
+def evidence_table(proposal: dict, *, project_root=None) -> dict:
+    from mars_memory.evidence import table
+
+    return table(_scope(project_root).root, proposal)
+
+
+def evidence_pair(left: str, right: str, *, project_root=None) -> dict:
+    from mars_memory.evidence import pair
+
+    return pair(
+        memory_read('record', id=left, project_root=project_root),
+        memory_read('record', id=right, project_root=project_root),
+    )
+
+
+def literature(query: str, *, mechanism='', project_root=None) -> dict:
+    from mars_memory.library import lookup
+
+    items = lookup(_scope(project_root).root, query, mechanism)
+    return {'items': items, 'total': len(items), 'model_calls': 0}
+
+
+def discussion(text: str = '', *, id='', request_id='', project_root=None) -> dict:
+    from mars.discussions import turn, read, create
+
+    root = _scope(project_root).root
+    return turn(root, text, id=id, request_id=request_id) if text else read(root, id) if id else create(root)
+
+
+def draft_minutes(id: str, *, project_root=None) -> dict:
+    from mars.discussions import draft
+
+    return draft(_scope(project_root).root, id)
+
+
+def confirm_minutes(id: str, minutes: dict, sections: builtins.list[str], *, actor='human', project_root=None) -> dict:
+    from mars.discussions import confirm
+
+    return confirm(_scope(project_root).root, id, minutes, sections, actor=actor)
 
 
 def memory_read(layer='index', *, project_root=None, **options):

@@ -224,8 +224,9 @@ def test_worker_entry_restart_and_threaded_tool_calls_have_zero_external_transpo
     spec['external_research'] = restriction != 'contract'
     spec['budget']['research_sources'] = 0 if restriction == 'zero' else 6
     spec['budget']['max_rounds'] = 8
-    # This entry-point test stubs proposal contents and implementation. Measured pretests have separate transport cases.
-    spec['strategy'] = {'pretest': False}
+    # This entry-point fixture substitutes only first-generation proposal artifacts.
+    # Measured pretests and second-generation transport policy have separate regressions.
+    spec['strategy'] = {'pretest': False, 'second_generation': False}
     task = task_file(toy, **spec)
     if restriction == 'project':
         with pytest.raises(ValueError, match='external_research.*project.yaml'):

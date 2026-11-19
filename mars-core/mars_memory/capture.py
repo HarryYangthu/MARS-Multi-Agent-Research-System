@@ -77,6 +77,12 @@ def conditions(workspace, job, epoch):
         name: {'sha256': config_checksum(item['config']), 'data_sha256': binding.get('data_hashes', {}).get(name)}
         for name, item in cfg['datasets'].items()
     }
+    decisions = []
+    if contract and contract.is_file():
+        decisions.extend(spec.get('execution', {}).get('decision_ids', []))
+        decision_path = scoped(workspace.scope.root, f'runs/{run_id}/contract_decision.json')
+        if decision_path.is_file():
+            decisions.extend(json.loads(decision_path.read_text(encoding='utf-8')).get('decision_ids', []))
     return {
         'epoch': epoch,
         'expected_members': {'datasets': planned_datasets, 'seeds': sorted(set(expected_seeds))},
@@ -89,6 +95,7 @@ def conditions(workspace, job, epoch):
             'precision': cfg.get('precision'),
             'evaluation_window': cfg.get('evaluation_window'),
             'threshold_version': digest(thresholds),
+            **({'decision_ids': sorted(set(decisions))} if decisions else {}),
             'evaluation_command': cfg['evaluate']['command'],
             'pack_sha256': binding.get('pack_hash'),
             'environment': workspace.environment,

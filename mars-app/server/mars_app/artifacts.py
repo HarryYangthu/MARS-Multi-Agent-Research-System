@@ -283,6 +283,11 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
                 'review_disagreement': entry.get('review_disagreement', False),
                 'original': item.get('original'),
                 'forecast': (_json(round_dir / 'predictions.json', {}) or {}).get(pid),
+                'evidence_table': item.get('evidence_table')
+                or _json(round_dir / 'evidence' / (str(pid) + '.json'), {}),
+                'generation': item.get('generation'),
+                'operation': item.get('operation'),
+                'parent_proposals': item.get('parent_proposals', []),
                 'settlement': (_json(round_dir / 'settlements.json', {}) or {}).get(pid),
                 "precheck": entry.get("precheck", []),
                 "duplicate_of": entry.get("duplicate_of"),
@@ -685,6 +690,8 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
                 "closest",
                 "review_correlation",
                 "contract_review",
+                "efficiency",
+                "pipeline",
             )
         },
         "contract": spec,

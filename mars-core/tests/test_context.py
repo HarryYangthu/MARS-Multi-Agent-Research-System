@@ -10,7 +10,6 @@ from pydantic import BaseModel
 from mars import api
 from mars.context import Entry, Outline, assemble, collect, prepare_call, structured, tokens
 from mars.knowledge import KnowledgeBase
-from mars.llm import LLM
 from mars.run import Run
 from mars.store import Store
 from model_upstream import Upstream
@@ -63,11 +62,19 @@ def test_two_hundred_candidates_fit_budget_keep_fixed_sections_and_are_determini
 
 def test_fixed_reservations_downgrade_in_order_and_never_silently_lose_fixed_items():
     e = Entry("a", "project_material", "x" * 500, card="card" * 20, index="index", source="file")
-    assert assemble([e], tokens(e.render(e.card)))["entries"][0]["precision"] == "card"
-    assert assemble([e], tokens(e.render(e.index)))["entries"][0]["precision"] == "index"
+    assert (
+        assemble([e], tokens(e.render("此段已降为摘要 / Reduced to summary\n" + e.card)))["entries"][0]["precision"]
+        == "card"
+    )
+    assert (
+        assemble([e], tokens(e.render("此段已降为摘要 / Reduced to summary\n" + e.index)))["entries"][0]["precision"]
+        == "index"
+    )
     assert assemble([e], 1)["dropped"][0]["id"] == "a"
     fixed = Entry("fixed", "contract", "x" * 500, index="short")
-    assert assemble([fixed, e], 80)["entries"][0]["id"] == "fixed"
+    with pytest.raises(ValueError, match="固定"):
+        assemble([fixed, e], 80)
+    assert assemble([fixed, e], 800)["entries"][0]["precision"] == "full"
     with pytest.raises(ValueError, match="固定"):
         assemble([fixed], 1)
     with pytest.raises(ValueError):
@@ -109,7 +116,9 @@ def test_candidate_without_record_card_uses_summary_and_pending_insights_are_sep
         ("disabled", "valid", 1, "*"),
         ("other", "valid", 0, "Other"),
     ]:
-        store.record_insight(id, body=id + " insight", evidence=[eid], status=status, disabled=disabled, scope=scope)
+        store.record_insight(
+            id, body=id + " insight", evidence=[eid], status=status, disabled=disabled, scope=scope, conditions="old"
+        )
     result = assemble(collect(tmp_path, family="F", parent="c"), 8000)
     assert "fallback summary" in result["text"] and "旧条件下得到" in result["text"]
     assert "[有效经验 insight:valid]" in result["text"]

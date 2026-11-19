@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -99,10 +98,14 @@ def process_alive(pid: int) -> bool:
 
 
 def atomic_json(path: Path, value: Any) -> None:
+    atomic_text(path, json.dumps(value, ensure_ascii=False, indent=1))
+
+
+def atomic_text(path: Path, value: str) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with temp.open("w", encoding="utf-8") as handle:
-            json.dump(value, handle, ensure_ascii=False, indent=1)
+            handle.write(value)
             handle.flush()
             os.fsync(handle.fileno())
         temp.replace(path)

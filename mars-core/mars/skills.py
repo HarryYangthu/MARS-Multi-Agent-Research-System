@@ -97,3 +97,41 @@ def context_items(
     task_text: str, required: list[str] | None = None, *, project_root: str | Path | None = None
 ) -> list[dict[str, Any]]:
     return Skills(project_root).context_items(task_text, required)
+
+
+def coding_entries(root, required, runtime=None):
+    """Publish skills inside the existing runtime root, without adding any permission roots."""
+    from mars.context import Entry
+    from mars.project import digest
+
+    scope = Scope(root)
+    entries = []
+    for item in Skills(root).context_items('', required):
+        if not item['required']:
+            continue
+        path = Path(item['source'])
+        if runtime is not None:
+            files = {}
+            for source in sorted(path.parent.rglob('*')):
+                if source.is_file():
+                    checked = scope.path(source.relative_to(scope.root).as_posix())
+                    files[source.relative_to(path.parent).as_posix()] = checked.read_bytes()
+            destination = Path(runtime) / 'skills' / digest({key: digest(data.hex()) for key, data in files.items()})
+            for name, data in files.items():
+                target = destination / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() and target.read_bytes() != data:
+                    raise ValueError('技能快照内容已改变')
+                if not target.exists():
+                    target.write_bytes(data)
+            path = destination / 'SKILL.md'
+        entries.append(
+            Entry(
+                item['id'],
+                'skill',
+                '读取指定技能 / Read required skill: ' + str(path),
+                source=str(path),
+                required=True,
+            )
+        )
+    return entries

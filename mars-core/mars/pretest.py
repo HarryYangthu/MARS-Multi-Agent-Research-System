@@ -96,7 +96,8 @@ def one(evolver, round_, item):
     saved = run.load(path) if run.has(path) else None
     if saved and saved.get('status') != 'budget':
         return saved
-    route = evolver.new_route({'id': pid if round_ == 0 else f'pretest-r{round_}-{pid}', 'proposal': proposal})
+    token = str(round_).replace('/', '-')
+    route = evolver.new_route({'id': pid if round_ == 0 else f'pretest-r{token}-{pid}', 'proposal': proposal})
     route['parent'] = 'mars/base'
     name = f'{run.run_dir.name}-{route["id"]}-i1'
     result = {'id': pid, 'status': 'failed', 'passed': False}
@@ -149,6 +150,7 @@ def one(evolver, round_, item):
                 else 'failed'
             )
             record = {
+                'pretest': True,
                 'iteration': 1,
                 'branch': 'cand/' + workdir.name,
                 'commit': prepared['commit'],

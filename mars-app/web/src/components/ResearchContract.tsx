@@ -1,3 +1,4 @@
+import { Discussion } from './Discussion';
 import { normalizeContract, reviewContract } from '../payload';
 import { DatasetPicker } from './Datasets';
 import { useEffect, useRef, useState } from 'react';
@@ -60,8 +61,10 @@ export function ResearchForm() {
   const t = useT();
   const { current } = useProjects();
   const key = `mars.director.draft.${current?.id}`;
-  const [saved] = useState(() => readLocal<{ text: string; contract: ResearchContract | null; name: string }>(key, { text: '', contract: null, name: '' }));
+  const [saved] = useState(() => readLocal<{ text: string; contract: ResearchContract | null; name: string; discussionId?: string }>(key, { text: '', contract: null, name: '' }));
   const [text, setText] = useState(saved.text);
+  const [discussing, setDiscussing] = useState(Boolean(saved.discussionId));
+  const [discussionId, setDiscussionId] = useState(saved.discussionId ?? saved.contract?.discussion_id ?? '');
   const [available, setAvailable] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   useEffect(() => { let active = true; api.declaration().then((value) => { if (active) { setAvailable(value.datasets); setSelected(value.default_datasets ?? value.datasets); } }, () => {}); return () => { active = false; }; }, []);
@@ -72,14 +75,14 @@ export function ResearchForm() {
   const alive = useRef(true);
   const execution = useExecutionEnvironment();
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { writeLocal(key, { text, contract, name }); }, [key, text, contract, name]);
+  useEffect(() => { writeLocal(key, { text, contract, name, discussionId }); }, [key, text, contract, name, discussionId]);
   const ask = async () => {
     setBusy(true); setError('');
     try {
       const result = await api.ask(text, { page: 'new-research', datasets: selected });
       if (!alive.current) return;
       if (result.action !== 'research') throw new Error(String(result.args.text ?? t('需要研究约定草稿')));
-      setContract(result.args.inheritance ? result.args : withDatasetSelection(result.args, selected));
+      setContract({ ...(result.args.inheritance ? result.args : withDatasetSelection(result.args, selected)), ...(discussionId ? { discussion_id: discussionId } : {}) });
       if (!name) setName(`research-${Date.now()}`);
     } catch (e) { if (alive.current) setError((e as Error).message); }
     finally { if (alive.current) setBusy(false); }
@@ -98,6 +101,11 @@ export function ResearchForm() {
     {error && <ErrorNote error={error} />}
     {busy && <OperationProgress title={text} stage={contract ? '正在提交…' : '理解指令'} />}
     <label>{t('研究目标')}<textarea rows={5} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
+    <div className="actions"><button type="button" disabled={busy} onClick={() => setDiscussing(true)}>{t('先讨论再开始')}</button><button type="button" disabled={busy} onClick={() => {
+      setDiscussing(false); setDiscussionId('');
+      setContract((value) => { if (!value) return value; const next = { ...value }; delete next.discussion_id; return next; });
+    }}>{t('直接开始')}</button></div>
+    {discussing && <Discussion id={discussionId} onUpdated={(value) => setDiscussionId(value.id)} onConfirmed={(value) => { setDiscussionId(value.id); setDiscussing(false); if (contract) setContract({ ...contract, discussion_id: value.id }); }} />}
     <DatasetPicker factor={null} names={available} value={selected} onChange={setSelected} />
     <button type="button" disabled={busy || !text.trim() || !selected.length} onClick={ask}>{t(busy ? '正在生成…' : '生成约定草稿')}</button>
     {contract && <>

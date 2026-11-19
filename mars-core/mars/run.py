@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ def render(name: str, **values: Any) -> str:
     for key, value in values.items():
         rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=1, default=str)
         text = text.replace("{{" + key + "}}", rendered)
-    return text
+    return re.sub(r'(?m)^#{1,6} [^\n]+\n\s*(?:\[\]|\{\}|null)?\s*(?=^#{1,6} |\Z)', '', text)
 
 
 @dataclass
@@ -97,6 +98,9 @@ class Run:
             if task_path is None:
                 raise ValueError(f"项目运行 {run_dir.name} 不存在")
             prepare_run(run_dir, task_path, scope.root, environment)
+            from mars.jobs import atomic_json
+
+            atomic_json(run_dir / 'timing.json', {'started_at': time.time()})
         snapshot = run_dir / "execution.json"
         if not snapshot.is_file():
             raise ValueError("项目运行缺少 execution.json，无法安全恢复原始绑定")

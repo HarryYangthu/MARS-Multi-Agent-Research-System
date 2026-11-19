@@ -12,7 +12,7 @@ from .database import append, connect, initialize, load_record
 from .model import conclusion, digest
 from .source import open_source, scoped
 
-KINDS = {'hypothesis', 'refutation', 'direction', 'insight', 'prediction', 'settlement'}
+KINDS = {'hypothesis', 'refutation', 'direction', 'insight', 'prediction', 'settlement', 'literature', 'decision'}
 SOURCES = {'proposal', 'manual', 'external', 'discussion'}
 STATES = {'pending', 'supported', 'refuted', 'inconclusive'}
 
@@ -58,6 +58,14 @@ def validate(value):
             value.setdefault(key, 'unknown')
             if not isinstance(value[key], str):
                 raise ValueError('候选方向的收益、成本与风险须为文字')
+    if kind == 'literature':
+        from .library import validate
+
+        validate(value)
+    if kind == 'decision':
+        from .decisions import validate
+
+        validate(value)
     return value
 
 
@@ -102,10 +110,28 @@ def put(root, kind, payload, *, id='', actor, reason):
             value = {
                 **payload,
                 'kind': kind,
-                'object_id': 'M' + uuid.uuid4().hex,
+                'object_id': ('L' + digest(payload['key'])[:32])
+                if kind == 'literature'
+                else ('D' + digest(payload['identity'])[:32])
+                if kind == 'decision' and payload.get('identity')
+                else 'M' + uuid.uuid4().hex,
                 'created': time.time(),
                 'revision': {'kind': 'create', 'actor': actor, 'reason': reason},
             }
+            previous = db.execute(
+                'SELECT record_id FROM entity_heads WHERE object_id=?', (value['object_id'],)
+            ).fetchone()
+            if previous:
+                old = load_record(db, previous[0])
+                comparable = {
+                    key: item
+                    for key, item in old.items()
+                    if key not in ('id', 'superseded_by', 'revision', 'created', 'schema_version', 'derivation_version')
+                }
+                if all(comparable.get(key) == item for key, item in payload.items()):
+                    return old
+                value['created'] = old['created']
+                value['revision'] = {'kind': 'refresh', 'previous': old['id'], 'actor': actor, 'reason': reason}
         validate(value)
         references = []
         for reference in value['experiment_ids']:
@@ -140,7 +166,12 @@ def query(db, *, kind='', source='', status='', component='', experiment_id='', 
     from .service import page
 
     page(limit, offset)
-    terms, args = ["e.kind IN ('hypothesis','refutation','direction','insight','prediction','settlement')"], []
+    terms, args = (
+        [
+            "e.kind IN ('hypothesis','refutation','direction','insight','prediction','settlement','literature','decision')"
+        ],
+        [],
+    )
     for key, value in [('kind', kind), ('source', source), ('status', status)]:
         if value:
             terms.append('e.' + key + '=?')

@@ -697,5 +697,40 @@ def _invoke(
         lock.close()
 
 
+@command(app, 'efficiency')
+def efficiency(ctx: typer.Context, run_id: str):
+    _emit(ctx, api.run_efficiency(run_id, project_root=ctx.obj['project_root']))
+
+
+@command(memory, 'objects')
+def memory_objects(ctx: typer.Context, kind: str = '', text: str = '', limit: int = 24, offset: int = 0):
+    _emit(
+        ctx, api.memory_objects(project_root=ctx.obj['project_root'], kind=kind, text=text, limit=limit, offset=offset)
+    )
+
+
+@command(memory, 'evidence')
+def proposal_evidence(ctx: typer.Context, path: Path):
+    value = yaml.safe_load(_given(ctx, path).read_text(encoding='utf-8'))
+    _emit(ctx, api.evidence_table(value, project_root=ctx.obj['project_root']))
+
+
+@command(memory, 'literature')
+def literature(ctx: typer.Context, query: str):
+    _emit(ctx, api.literature(query, project_root=ctx.obj['project_root']))
+
+
+@command(app, 'discuss')
+def discuss(ctx: typer.Context, text: str = '', id: str = '', draft: bool = False):
+    root = ctx.obj['project_root']
+    _emit(ctx, api.draft_minutes(id, project_root=root) if draft else api.discussion(text, id=id, project_root=root))
+
+
+@command(app, 'confirm-minutes')
+def confirm_minutes(ctx: typer.Context, id: str, path: Path, sections: str, actor: str = 'human'):
+    value = yaml.safe_load(_given(ctx, path).read_text(encoding='utf-8'))
+    _emit(ctx, api.confirm_minutes(id, value, sections.split(','), actor=actor, project_root=ctx.obj['project_root']))
+
+
 if __name__ == '__main__':
     app()

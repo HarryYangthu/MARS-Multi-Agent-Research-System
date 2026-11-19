@@ -69,6 +69,20 @@ def memory_once(run, kind, identity, data):
 def history(run, proposal):
     from mars_memory.service import query as experiments
 
+    if policy(run)['evidence_tables']:
+        from mars_memory.evidence import table
+        from mars_memory.database import load_record
+
+        material = table(run.kernel.scope.root, proposal)
+        revisions = {
+            source['revision'] for row in material['rows'] if row['kind'] == 'success_rate' for source in row['sources']
+        }
+        with snapshot(run.kernel.scope.root) as (db, _):
+            levels = [load_record(db, id)['completion']['outcome_code'] for id in revisions]
+        return {
+            key: (sum(level >= threshold for level in levels) + 1) / (len(levels) + 2)
+            for key, threshold in zip(PROBABILITIES, (2, 3, 4))
+        }
     records = []
     for component in proposal.get('components', []):
         records.extend(experiments(run.kernel.scope.root, component=component, limit=100)['items'])
@@ -111,6 +125,7 @@ def forecast(run, round_, revised):
         identity = f'prediction:{run.run_dir.name}:r{round_}:{pid}'
         try:
             from mars_memory.workflow import options
+            from mars.step1 import evidence_table
 
             role = 'strong' if 'strong' in run.llm.roles else 'fast'
             seconds = policy(run)['prediction_seconds']
@@ -143,7 +158,8 @@ def forecast(run, round_, revised):
                             card=json.dumps(proposal, ensure_ascii=False),
                             index=pid,
                             required=True,
-                        )
+                        ),
+                        *evidence_table(run, round_, proposal, required=True),
                     ],
                 ).model_dump()
             visible = set(run.kernel.cfg['datasets'])
