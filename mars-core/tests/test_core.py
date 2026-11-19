@@ -29,7 +29,7 @@ def test_tokenize_mixes_ascii_and_cjk_bigrams() -> None:
 
 def test_knowledge_search_ranks_matching_section(tmp_path: Path) -> None:
     doc = tmp_path / "doc.md"
-    doc.write_text("# 推理速度\n不能沿时间递归，推理不能比 FIR 慢。\n\n# 数据\n两套数据分别训练。\n")
+    doc.write_text("# 推理速度\n不能沿时间递归，推理不能比基线慢。\n\n# 数据\n两套数据分别训练。\n")
     kb = KnowledgeBase([(doc, "domain")])
     hits = kb.search("推理 递归 速度", k=1)
     assert hits and hits[0]["title"] == "推理速度"
@@ -142,8 +142,8 @@ def test_refine_mode_routing_and_implement_status(tmp_path: Path, monkeypatch) -
     assert state["phase"] == "implementing" and state["kind"] == "implement" and state["implementation"] is None
     (run / "implement/result.json").write_text('{"ok": true, "candidate_dir": "/x"}')
     assert api.status("impl")["phase"] == "finished" and api.implementation("impl")["candidate_dir"] == "/x"
-    staged = api._text_file("new", "spec", "build a smaller FIR")
-    assert staged.read_text() == "build a smaller FIR"
+    staged = api._text_file("new", "spec", "build a smaller model")
+    assert staged.read_text() == "build a smaller model"
     secret = tmp_path / "secret.txt"
     secret.write_text("do not read")
     assert api._text_file("new", "spec", str(secret)).read_text() == str(secret)  # a str is never opened

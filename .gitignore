@@ -15,6 +15,7 @@ node_modules/
 htmlcov/
 REPORT_*.md
 bench/results/
+local/
 *.log
 *.tmp
 *.swp

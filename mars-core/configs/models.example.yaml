@@ -1,8 +1,8 @@
 # 复制为本机 models.yaml，并通过 MARS_MODELS_CONFIG 指定路径。
-# strong 填 GLM 系列当前最新型号的模型 ID，也可换成任何兼容 OpenAI 接口的模型。
+# 填写兼容 OpenAI 接口的服务地址和模型 ID。
 # 所有地址、模型 ID 与环境文件路径均为待填写占位符。
 env_files:
-  - <local-models.env>
+  - models.env
 providers:
   external:
     api_base: https://<openai-compatible-endpoint>/v1
@@ -10,7 +10,7 @@ providers:
 roles:
   strong:
     provider: external
-    model: <GLM-latest-model-id>
+    model: <strong-model-id>
     max_tokens: 48000
     timeout: 1800
     idle_timeout: 240

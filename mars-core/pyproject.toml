@@ -1,6 +1,6 @@
 [project]
 name = "mars-core"
-version = "0.1.0"
+version = "1.0.0"
 description = "MARS minimal core: Step1 proposal generation + Step2 analysis-driven evolution"
 requires-python = ">=3.11"
 dependencies = [

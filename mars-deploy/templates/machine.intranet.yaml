@@ -7,7 +7,7 @@ python: D:/envs/project/python.exe
 # 代码经 git 推送到服务器上的裸仓库，在服务器上执行项目的评测命令，结果经 ssh + tar 取回。只用专用密钥登录。
 # remote:
 #   name: intranet-gpu        # 参与评测缓存键：GPU 与 CPU 的数值不同，换服务器时请改名
-#   host: gpu01.example.corp
+#   host: gpu01.example.invalid
 #   port: 22
 #   user: <你的账号>
 #   key: C:/Users/<你>/.ssh/mars_gpu_ed25519    # 专用私钥的绝对路径；私钥不要放进任何仓库

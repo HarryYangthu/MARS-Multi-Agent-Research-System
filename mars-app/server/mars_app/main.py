@@ -53,7 +53,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="MARS App", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="MARS App", version="1.0.0", lifespan=lifespan)
 project_store = projects.ProjectStore(settings.data_dir, settings.core_root)
 
 

@@ -108,7 +108,7 @@ def test_http_sdk_transport_uses_environment_header(toy, monkeypatch):
 
 
 @pytest.mark.parametrize('spec', [{'command': ['python'], 'url': 'https://example.org/mcp'},
-    {'url': 'https://user:password@example.org/mcp'}, {'command': ['python'], 'api_key': 'literal'},
+    {'url': 'https://' + 'user:password@' + 'example.org/mcp'}, {'command': ['python'], 'api_key': 'literal'},
     {'command': ['python'], 'env': {'KEY': '${literal}'}}, {'command': ['python'], 'timeout_seconds': 0}])
 def test_invalid_server_declarations_reject_embedded_secrets(spec):
     with pytest.raises(ValueError):

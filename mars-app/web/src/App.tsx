@@ -113,9 +113,9 @@ function Workspace() {
   }, [loadRuns]);
 
   if (!current) return <main className="page stack">
-    <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a></nav>
+    <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a><a href="#/models">{t('模型连接')}</a></nav>
     {error && <ErrorNote error={error} />}
-    <ErrorBoundary resetKey={route.page}>{route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}</ErrorBoundary>
+    <ErrorBoundary resetKey={route.page}>{route.page === 'models' ? <Models /> : route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}</ErrorBoundary>
   </main>;
 
   return (

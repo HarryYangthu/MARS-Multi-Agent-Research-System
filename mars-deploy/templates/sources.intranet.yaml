@@ -10,7 +10,7 @@ engines:
   library:                            # 内部文献检索系统的 JSON 检索接口。拿到接口说明后填写并改成 enabled: true
     enabled: false
     kind: json
-    url: "https://LIBRARY.example.corp/api/search?q={query}&rows={limit}"
+    url: "https://library.example.invalid/api/search?q={query}&rows={limit}"
     items: data.records               # 结果列表在返回 JSON 里的路径，用点号分隔
     fields: {title: title, abstract: abstract, year: year, url: doi_url, pdf_url: pdf_link}
 fulltext:                             # 按 DOI 前缀取订阅全文（机构 IP 认证）

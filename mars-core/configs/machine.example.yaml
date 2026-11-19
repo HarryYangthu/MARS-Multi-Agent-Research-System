@@ -3,10 +3,10 @@ python: /usr/bin/python3
 # 远程 GPU（可选）：项目 remote.name 与这里的 name 一致时启用；只用专用密钥登录。
 remote:
   name: gpu1
-  host: gpu.example.com
+  host: gpu.example.invalid
   port: 22
-  user: mars
-  key: ~/.ssh/mars_gpu
-  root: /home/mars/mars-runs
+  user: <ssh-user>
+  key: <ssh-key-path>
+  root: /srv/mars
   device: "cuda:0"
   max_parallel: 2

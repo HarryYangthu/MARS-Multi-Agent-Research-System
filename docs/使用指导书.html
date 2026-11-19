@@ -1,0 +1,341 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>MARS 使用指导书</title><style>
+    @page { size:A4; margin:16mm; }
+    body { max-width:960px; margin:44px auto; color:#26344a; font:15px/1.8 "Arial Unicode MS","PingFang SC","Microsoft YaHei",sans-serif; }
+    h1 { font-size:32px; margin-bottom:28px; } h2 { margin-top:38px; border-top:2px solid #dde5f2; padding-top:16px; }
+    h3 { margin-top:24px; } a { color:#2859b8; text-decoration:none; }
+    pre { background:#f2f5fa; padding:14px; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.6; }
+    code { font-family:"SFMono-Regular",Consolas,"Arial Unicode MS",monospace; }
+    img { width:100%; height:auto; } table { width:100%; border-collapse:collapse; font-size:13px; }
+    th,td { text-align:left; border-bottom:1px solid #dce3ee; padding:8px; vertical-align:top; } th { background:#eef3fb; }
+    h2,h3 { break-after:avoid; } tr,img { break-inside:avoid; }
+    @media print { body { margin:0; font-size:10pt; } h1 { font-size:22pt; } h2 { font-size:15pt; } h3 { font-size:12pt; } pre { font-size:8pt; } table { font-size:9pt; } }
+    </style><body><h1>MARS 使用指导书</h1>
+<p>从自带的一维拟合项目开始，先测基线，再确认一份研究约定。命令在源码根目录执行；本次真实输出来自本机协议替身，评测使用示例数据。</p>
+<p><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjIwNCIgdmlld0JveD0iMCAwIDEyMDAgMjA0Ij48ZGVmcz48bWFya2VyIGlkPSJhcnJvdyIgbWFya2VyV2lkdGg9IjgiIG1hcmtlckhlaWdodD0iOCIgcmVmWD0iNyIgcmVmWT0iNCIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCAwIEw4IDQgTDAgOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjODg5NmFkIi8+PC9tYXJrZXI+PC9kZWZzPjxyZWN0IHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjIwNCIgcng9IjIwIiBmaWxsPSIjZjRmN2ZjIi8+PGcgZm9udC1mYW1pbHk9IkFyaWFsIFVuaWNvZGUgTVMsIFBpbmdGYW5nIFNDLCBzYW5zLXNlcmlmIj48cmVjdCB4PSIyOC4wIiB5PSIzOCIgd2lkdGg9IjI2MC41IiBoZWlnaHQ9IjEyOCIgcng9IjE2IiBmaWxsPSJ3aGl0ZSIgc3Ryb2tlPSIjMjg1OWI4IiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxNTguMjUiIHk9Ijg4IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjMjg1OWI4IiBmb250LXNpemU9IjI2IiBmb250LXdlaWdodD0iNzAwIj7oo4Xlpb08L3RleHQ+PHRleHQgeD0iMTU4LjI1IiB5PSIxMjYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM1ODYxNzQiIGZvbnQtc2l6ZT0iMTciPuaooeWei+i/nuaOpeS4jua1i+ivlTwvdGV4dD48cGF0aCBkPSJNIDI5Ni41IDEwMiBoIDE4IiBzdHJva2U9IiM4ODk2YWQiIHN0cm9rZS13aWR0aD0iMiIgbWFya2VyLWVuZD0idXJsKCNhcnJvdykiLz48cmVjdCB4PSIzMjIuNSIgeT0iMzgiIHdpZHRoPSIyNjAuNSIgaGVpZ2h0PSIxMjgiIHJ4PSIxNiIgZmlsbD0id2hpdGUiIHN0cm9rZT0iIzUzNjFiNiIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNDUyLjc1IiB5PSI4OCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzUzNjFiNiIgZm9udC1zaXplPSIyNiIgZm9udC13ZWlnaHQ9IjcwMCI+5o6l6aG555uuPC90ZXh0Pjx0ZXh0IHg9IjQ1Mi43NSIgeT0iMTI2IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjNTg2MTc0IiBmb250LXNpemU9IjE3Ij7ku6PnoIHjgIHmlbDmja7kuI7pooTmo4A8L3RleHQ+PHBhdGggZD0iTSA1OTEuMCAxMDIgaCAxOCIgc3Ryb2tlPSIjODg5NmFkIiBzdHJva2Utd2lkdGg9IjIiIG1hcmtlci1lbmQ9InVybCgjYXJyb3cpIi8+PHJlY3QgeD0iNjE3LjAiIHk9IjM4IiB3aWR0aD0iMjYwLjUiIGhlaWdodD0iMTI4IiByeD0iMTYiIGZpbGw9IndoaXRlIiBzdHJva2U9IiM3MjcxYzYiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9Ijc0Ny4yNSIgeT0iODgiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3MjcxYzYiIGZvbnQtc2l6ZT0iMjYiIGZvbnQtd2VpZ2h0PSI3MDAiPui3keS4gOasoTwvdGV4dD48dGV4dCB4PSI3NDcuMjUiIHk9IjEyNiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzU4NjE3NCIgZm9udC1zaXplPSIxNyI+56Gu6K6k56CU56m257qm5a6aPC90ZXh0PjxwYXRoIGQ9Ik0gODg1LjUgMTAyIGggMTgiIHN0cm9rZT0iIzg4OTZhZCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI2Fycm93KSIvPjxyZWN0IHg9IjkxMS41IiB5PSIzOCIgd2lkdGg9IjI2MC41IiBoZWlnaHQ9IjEyOCIgcng9IjE2IiBmaWxsPSJ3aGl0ZSIgc3Ryb2tlPSIjMjY4NTdhIiBzdHJva2Utd2lkdGg9IjIiLz48dGV4dCB4PSIxMDQxLjc1IiB5PSI4OCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzI2ODU3YSIgZm9udC1zaXplPSIyNiIgZm9udC13ZWlnaHQ9IjcwMCI+55yL57uT5p6cPC90ZXh0Pjx0ZXh0IHg9IjEwNDEuNzUiIHk9IjEyNiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzU4NjE3NCIgZm9udC1zaXplPSIxNyI+5a6e6aqM44CB5Zu+6KGo5LiO5oql5ZGKPC90ZXh0PjwvZz48L3N2Zz4=" alt="从安装到结果" /></p>
+<p><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjIwNCIgdmlld0JveD0iMCAwIDEyMDAgMjA0Ij48ZGVmcz48bWFya2VyIGlkPSJhcnJvdyIgbWFya2VyV2lkdGg9IjgiIG1hcmtlckhlaWdodD0iOCIgcmVmWD0iNyIgcmVmWT0iNCIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCAwIEw4IDQgTDAgOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjODg5NmFkIi8+PC9tYXJrZXI+PC9kZWZzPjxyZWN0IHdpZHRoPSIxMjAwIiBoZWlnaHQ9IjIwNCIgcng9IjIwIiBmaWxsPSIjZjRmN2ZjIi8+PGcgZm9udC1mYW1pbHk9IkFyaWFsIFVuaWNvZGUgTVMsIFBpbmdGYW5nIFNDLCBzYW5zLXNlcmlmIj48cmVjdCB4PSIyOC4wIiB5PSIzOCIgd2lkdGg9IjE2Mi4zMzMzMzMzMzMzMzMzNCIgaGVpZ2h0PSIxMjgiIHJ4PSIxNiIgZmlsbD0id2hpdGUiIHN0cm9rZT0iIzI4NTliOCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTA5LjE2NjY2NjY2NjY2NjY3IiB5PSI4OCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzI4NTliOCIgZm9udC1zaXplPSIyNiIgZm9udC13ZWlnaHQ9IjcwMCI+57qm5a6aPC90ZXh0Pjx0ZXh0IHg9IjEwOS4xNjY2NjY2NjY2NjY2NyIgeT0iMTI2IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjNTg2MTc0IiBmb250LXNpemU9IjE3Ij7nm67moIfkuI7pooTnrpc8L3RleHQ+PHBhdGggZD0iTSAxOTguMzMzMzMzMzMzMzMzMzQgMTAyIGggMTgiIHN0cm9rZT0iIzg4OTZhZCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI2Fycm93KSIvPjxyZWN0IHg9IjIyNC4zMzMzMzMzMzMzMzMzNCIgeT0iMzgiIHdpZHRoPSIxNjIuMzMzMzMzMzMzMzMzMzQiIGhlaWdodD0iMTI4IiByeD0iMTYiIGZpbGw9IndoaXRlIiBzdHJva2U9IiM1MzYxYjYiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjMwNS41IiB5PSI4OCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzUzNjFiNiIgZm9udC1zaXplPSIyNiIgZm9udC13ZWlnaHQ9IjcwMCI+5YiG5p6QIC8g5o+Q5qGIPC90ZXh0Pjx0ZXh0IHg9IjMwNS41IiB5PSIxMjYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM1ODYxNzQiIGZvbnQtc2l6ZT0iMTciPuivgeaNruS4juaWueahiDwvdGV4dD48cGF0aCBkPSJNIDM5NC42NjY2NjY2NjY2NjY3IDEwMiBoIDE4IiBzdHJva2U9IiM4ODk2YWQiIHN0cm9rZS13aWR0aD0iMiIgbWFya2VyLWVuZD0idXJsKCNhcnJvdykiLz48cmVjdCB4PSI0MjAuNjY2NjY2NjY2NjY2NyIgeT0iMzgiIHdpZHRoPSIxNjIuMzMzMzMzMzMzMzMzMzQiIGhlaWdodD0iMTI4IiByeD0iMTYiIGZpbGw9IndoaXRlIiBzdHJva2U9IiM3MjcxYzYiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjUwMS44MzMzMzMzMzMzMzMzNyIgeT0iODgiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3MjcxYzYiIGZvbnQtc2l6ZT0iMjYiIGZvbnQtd2VpZ2h0PSI3MDAiPuWunueOsDwvdGV4dD48dGV4dCB4PSI1MDEuODMzMzMzMzMzMzMzMzciIHk9IjEyNiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzU4NjE3NCIgZm9udC1zaXplPSIxNyI+5YCZ6YCJ54mI5pysPC90ZXh0PjxwYXRoIGQ9Ik0gNTkxLjAgMTAyIGggMTgiIHN0cm9rZT0iIzg4OTZhZCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI2Fycm93KSIvPjxyZWN0IHg9IjYxNy4wIiB5PSIzOCIgd2lkdGg9IjE2Mi4zMzMzMzMzMzMzMzMzNCIgaGVpZ2h0PSIxMjgiIHJ4PSIxNiIgZmlsbD0id2hpdGUiIHN0cm9rZT0iIzI2ODU3YSIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNjk4LjE2NjY2NjY2NjY2NjYiIHk9Ijg4IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjMjY4NTdhIiBmb250LXNpemU9IjI2IiBmb250LXdlaWdodD0iNzAwIj7or4TmtYs8L3RleHQ+PHRleHQgeD0iNjk4LjE2NjY2NjY2NjY2NjYiIHk9IjEyNiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzU4NjE3NCIgZm9udC1zaXplPSIxNyI+6aG555uu5ZG95LukPC90ZXh0PjxwYXRoIGQ9Ik0gNzg3LjMzMzMzMzMzMzMzMzQgMTAyIGggMTgiIHN0cm9rZT0iIzg4OTZhZCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI2Fycm93KSIvPjxyZWN0IHg9IjgxMy4zMzMzMzMzMzMzMzM0IiB5PSIzOCIgd2lkdGg9IjE2Mi4zMzMzMzMzMzMzMzMzNCIgaGVpZ2h0PSIxMjgiIHJ4PSIxNiIgZmlsbD0id2hpdGUiIHN0cm9rZT0iI2E0NmEzOCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iODk0LjUiIHk9Ijg4IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjYTQ2YTM4IiBmb250LXNpemU9IjI2IiBmb250LXdlaWdodD0iNzAwIj7mr5TovoM8L3RleHQ+PHRleHQgeD0iODk0LjUiIHk9IjEyNiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzU4NjE3NCIgZm9udC1zaXplPSIxNyI+6Zeo5qeb5LiO5YmN5rK/PC90ZXh0PjxwYXRoIGQ9Ik0gOTgzLjY2NjY2NjY2NjY2NjcgMTAyIGggMTgiIHN0cm9rZT0iIzg4OTZhZCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI2Fycm93KSIvPjxyZWN0IHg9IjEwMDkuNjY2NjY2NjY2NjY2NyIgeT0iMzgiIHdpZHRoPSIxNjIuMzMzMzMzMzMzMzMzMzQiIGhlaWdodD0iMTI4IiByeD0iMTYiIGZpbGw9IndoaXRlIiBzdHJva2U9IiM1YzdjOTEiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjEwOTAuODMzMzMzMzMzMzMzNSIgeT0iODgiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM1YzdjOTEiIGZvbnQtc2l6ZT0iMjYiIGZvbnQtd2VpZ2h0PSI3MDAiPuiusOW/hjwvdGV4dD48dGV4dCB4PSIxMDkwLjgzMzMzMzMzMzMzMzUiIHk9IjEyNiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzU4NjE3NCIgZm9udC1zaXplPSIxNyI+57uT6K665LiO5p2l5rqQPC90ZXh0PjwvZz48L3N2Zz4=" alt="一次研究内部发生什么" /></p>
+<h2>一、装好</h2>
+<h3>安装并打开工作台</h3>
+<p>准备 Python 3.11+ 与 Git，以下使用 Python 3.12：</p>
+<pre><code class="language-sh">python3.12 -m venv .venv
+.venv/bin/python -m pip install -e ./mars-core -e ./mars-app
+mkdir -p local
+cp mars-core/configs/models.example.yaml local/models.yaml
+export MARS_MODELS_CONFIG=&quot;$PWD/local/models.yaml&quot;
+.venv/bin/python -m uvicorn mars_app.main:app --app-dir mars-app/server --host 127.0.0.1 --port 8775
+</code></pre>
+<p>打开 <a href="http://127.0.0.1:8775">http://127.0.0.1:8775</a>。Windows、Linux 离线包的安装与启动见<a href="../mars-deploy/docs/install.md">离线安装</a>。</p>
+<p>本次健康检查的输出节选：</p>
+<pre><code class="language-json">{&quot;core_found&quot;:true,&quot;api_version&quot;:16,&quot;version&quot;:&quot;1.0.0&quot;,&quot;error&quot;:null}
+</code></pre>
+<h3>配置模型并测试连接</h3>
+<p>首次进入点「模型连接」，已有项目后从「设置 → 模型连接」进入。为 strong、fast、coding 填写服务地址、模型 ID 和 Key，点「保存配置」，再点「测试全部连接」。三个角色均显示「已连通」后继续；「完整体检」用于测量调用能力。</p>
+<p>服务地址填写 OpenAI 兼容接口的 /v1 根地址。配置保存在 MARS_MODELS_CONFIG 指向的文件，Key 来自环境变量或同目录 models.env。命令行使用同一配置：</p>
+<pre><code class="language-sh">.venv/bin/mars models check --yes --json
+</code></pre>
+<p>本次输出节选：</p>
+<pre><code class="language-json">{&quot;coder&quot;:{&quot;ok&quot;:true,&quot;transport&quot;:&quot;nonstream&quot;},&quot;fast&quot;:{&quot;ok&quot;:true,&quot;transport&quot;:&quot;nonstream&quot;},&quot;strong&quot;:{&quot;ok&quot;:true,&quot;transport&quot;:&quot;nonstream&quot;}}
+</code></pre>
+<h3>没有模型时使用本机协议示例</h3>
+<p>在一个单独窗口启动仓库的测试上游，保持该窗口运行：</p>
+<pre><code class="language-sh">.venv/bin/python docs/使用指导书/loopback_upstream.py --output local/demo
+</code></pre>
+<p>在启动工作台的窗口设置以下变量，再启动上一节的 uvicorn 命令：</p>
+<pre><code class="language-sh">export MARS_MODELS_CONFIG=&quot;$PWD/local/demo/models.yaml&quot;
+export MARS_SOURCES_CONFIG=&quot;$PWD/local/demo/sources.yaml&quot;
+export MARS_LOOPBACK_TEST_KEY=local-test-token
+export MARS_HOME=&quot;$PWD/local/home&quot;
+export MARS_APP_DATA=&quot;$PWD/local/app-data&quot;
+export MARS_CODINGAGENT_COMMAND=&quot;[\&quot;$PWD/.venv/bin/python\&quot;, \&quot;$PWD/mars-core/tests/research_coder_peer.py\&quot;]&quot;
+</code></pre>
+<p>这条路径使用固定的模型与文献回复，以及测试编码协议；示例评测仍由项目命令实际执行。它用于熟悉操作和核对接口，不代表模型的研究能力。本次上游启动输出为：</p>
+<pre><code class="language-json">{&quot;model&quot;:&quot;http://127.0.0.1:63314/v1&quot;,&quot;literature&quot;:&quot;http://127.0.0.1:63315&quot;,&quot;kind&quot;:&quot;scripted-test-peer&quot;}
+</code></pre>
+<h2>二、接项目</h2>
+<h3>先打开自带示例</h3>
+<p>在另一个窗口执行，目标 local/toy 应尚不存在：</p>
+<pre><code class="language-sh">mkdir -p local
+cp -R mars-core/examples/toy local/toy
+export MARS_PROJECT=&quot;$PWD/local/toy&quot;
+.venv/bin/mars --project &quot;$MARS_PROJECT&quot; project prepare --json
+.venv/bin/mars --project &quot;$MARS_PROJECT&quot; project inspect --json
+</code></pre>
+<p>工作台点「打开已有文件夹」，填入 MARS_PROJECT 的路径。示例已有评测脚本、两份数据、指标和背景资料；prepare 为无 Git 历史的来源代码建立项目内初始版本。输出节选：</p>
+<pre><code class="language-json">{&quot;ready&quot;:{&quot;local&quot;:true,&quot;remote&quot;:false},&quot;binding&quot;:{&quot;metrics&quot;:{&quot;primary&quot;:&quot;val_mse&quot;},&quot;checks&quot;:[&quot;build&quot;]}}
+</code></pre>
+<h3>接自己的项目</h3>
+<p>点「新建项目」，依次完成六步：</p>
+<table>
+<thead>
+<tr>
+  <th>步骤</th>
+  <th>填写内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>项目文件夹</td>
+  <td>项目名称、保存位置、项目目标</td>
+</tr>
+<tr>
+  <td>模型连接</td>
+  <td>核对角色、模型和 Key 状态</td>
+</tr>
+<tr>
+  <td>代码与资料</td>
+  <td>复制或引用代码仓、固定版本、可改文件、背景资料</td>
+</tr>
+<tr>
+  <td>执行环境</td>
+  <td>本机 CPU，或本机设置中已配置的远程 GPU</td>
+</tr>
+<tr>
+  <td>研究数据</td>
+  <td>本机文件或文件夹；远程执行时也可选择服务器上的数据</td>
+</tr>
+<tr>
+  <td>预检并创建</td>
+  <td>运行预检，处理错误后创建项目</td>
+</tr>
+</tbody>
+</table>
+<p>可改文件按代码仓相对路径填写，例如 model.py 或 src/*.py；未列出的文件不会成为候选修改范围。创建后在概览的就绪清单补齐评测、指标和背景说明，也可点「智能接入」生成草稿，核对后确认。</p>
+<p>项目声明在 .mars/project.yaml。指标至少包括主指标和方向；示例使用 val_mse（越低越好）与 params。数据默认引用原位置，任务可只选其中一部分；资料页支持标签、通配导入和批量选择。</p>
+<p>远程 GPU 先通过 MARS_MACHINE_CONFIG 指定本机机器配置，字段见<a href="../mars-core/configs/machine.example.yaml">本机配置模板</a>。在「执行环境」选择服务器并「测试连接」，再在「研究数据」选择服务器文件。仅在服务器上的数据声明为：</p>
+<pre><code class="language-yaml">remote: {enabled: true, name: gpu1, device: &quot;cuda:0&quot;, parallel: 2}
+datasets:
+  - {name: sample, location: remote, data: /data/study/sample.csv}
+</code></pre>
+<p>data 使用服务器绝对路径，MARS 在远端核对指纹，数据留在原位置。远端连接、本机私钥或文件不可读时，预检会给出数据集和路径；本机执行不能使用服务器条目。本次验证只使用本机数据。</p>
+<h3>评测脚本的最小协议</h3>
+<p>评测在候选代码目录运行。命令最后一行输出 JSON，包含 ok 和全部声明指标；失败输出 ok: false 与 error。下面可直接配合示例 model.py 使用：前 80% 数据拟合、后 20% 评测。</p>
+<pre><code class="language-python"># evaluate.py
+import argparse
+import csv
+import json
+import numpy as np
+from model import features
+
+parser = argparse.ArgumentParser()
+parser.add_argument(&quot;--data&quot;, required=True)
+parser.add_argument(&quot;--output&quot;, required=True)
+args = parser.parse_args()
+with open(args.data, encoding=&quot;utf-8&quot;) as stream:
+    rows = list(csv.DictReader(stream))
+x = np.array([features(float(row[&quot;x&quot;])) for row in rows])
+y = np.array([float(row[&quot;y&quot;]) for row in rows])
+split = int(len(rows) * 0.8)
+weights = np.linalg.lstsq(x[:split], y[:split], rcond=None)[0]
+error = float(np.mean((x[split:] @ weights - y[split:]) ** 2))
+print(json.dumps({&quot;ok&quot;: True, &quot;metrics&quot;: {&quot;val_mse&quot;: error, &quot;params&quot;: len(weights)}}))
+</code></pre>
+<p>对应声明：</p>
+<pre><code class="language-yaml">evaluate:
+  command: &quot;{python} {pack}/evaluate.py --data {data} --output {output}&quot;
+metrics:
+  primary: val_mse
+  fields:
+    val_mse: {label: 验证误差, better: lower}
+    params: {label: 参数个数, better: lower}
+</code></pre>
+<p>完整示例还接收 steps、seed、overrides 和 data_dir，并写入曲线与 manifest；协议见<a href="../mars-core/docs/%E9%A1%B9%E7%9B%AE%E6%8E%A5%E5%8F%A3.md">项目接口</a>。</p>
+<h3>处理预检与就绪清单</h3>
+<table>
+<thead>
+<tr>
+  <th>项目</th>
+  <th>处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>项目文件夹</td>
+  <td>选择可写位置，来源代码与项目保存位置分开</td>
+</tr>
+<tr>
+  <td>研究代码固定版本</td>
+  <td>核对路径与引用；无历史的代码先运行 project prepare</td>
+</tr>
+<tr>
+  <td>数据、数据集配置、背景资料</td>
+  <td>修正路径；配置路径相对代码仓，数据路径相对项目</td>
+</tr>
+<tr>
+  <td>评测脚本</td>
+  <td>实现 .mars/pack/evaluate.py，最后一行输出指标 JSON</td>
+</tr>
+<tr>
+  <td>代码仓与可改文件</td>
+  <td>填写至少一个存在的相对文件或匹配规则</td>
+</tr>
+<tr>
+  <td>指标与研究目标、领域说明</td>
+  <td>填主指标、方向、研究目标和项目背景</td>
+</tr>
+<tr>
+  <td>模型</td>
+  <td>保存配置，对各角色做连接测试</td>
+</tr>
+<tr>
+  <td>基线评测</td>
+  <td>按下一节执行；这是就绪清单中的可选项</td>
+</tr>
+</tbody>
+</table>
+<p>本次项目就绪接口返回 ready: true，八项检查均为 true。向导的「模型与远程连接」仍会显示汇总警告；实际模型状态以模型连接页和项目就绪清单为准。</p>
+<h2>三、跑一次</h2>
+<h3>测基线</h3>
+<p>沿用 MARS_PROJECT，执行：</p>
+<pre><code class="language-sh">.venv/bin/python - &lt;&lt;'PYTHON'
+import json
+import os
+from mars import api
+project = os.environ[&quot;MARS_PROJECT&quot;]
+baseline = api.baseline_dir(project_root=project)
+for dataset in (&quot;clean&quot;, &quot;noisy&quot;):
+    result = api.evaluate(baseline, dataset, 40, 1, baseline=True,
+                          details=True, project_root=project)
+    print(json.dumps({key: result[key] for key in
+                      (&quot;dataset&quot;, &quot;metrics&quot;, &quot;experiment_id&quot;)}, ensure_ascii=False))
+PYTHON
+</code></pre>
+<p>本次实测输出：</p>
+<pre><code class="language-text">clean  val_mse=0.042078481424520045  params=2
+noisy  val_mse=0.04335938908798444   params=2
+</code></pre>
+<h3>确认研究约定</h3>
+<p>工作台进入「研究 → 自主研究」，输入目标，点「生成约定草稿」，核对目标、硬约束、数据、预算和审批方式，填写运行 id 后点「确认开始」。</p>
+<p>也可将以下约定保存为项目 tasks/guide.yaml。它与本机协议示例配套，调研仅访问该示例生成的本机 sources.yaml：</p>
+<pre><code class="language-yaml">title: 示例：比较拟合特征
+objective: 在特征个数不超过 4 的前提下降低验证误差
+constraints: [只修改 model.py]
+external_research: true
+approval_mode: key_nodes
+human_approval: true
+targets:
+  datasets: [clean]
+  gates:
+    - {metric: val_mse, max: 0.001, acceptable: 0.1}
+  checks:
+    - {check: build, field: params, max: 4, stop: true}
+budget:
+  proposers: 2
+  routes: 1
+  research_sources: 1
+  debate_rounds: 1
+  repair_turns: 0
+  step1_minutes: 5
+  codingagent_minutes: 1
+  max_rounds: 1
+  evaluations: 8
+  hours: 0.1
+  prequick: null
+  screen: {steps: 100, seeds: [1], margin_floor: 0.0001}
+  verify: {steps: 100, seed: 1}
+execution: {environment: local}
+</code></pre>
+<p>max 是期望上限，acceptable 是可接受上限；build.params 是必须通过的硬约束。evaluations 与 hours 任一耗尽均结束本次研究，等待模型和审批时间单独累计。</p>
+<pre><code class="language-sh">.venv/bin/mars --project &quot;$MARS_PROJECT&quot; research start tasks/guide.yaml --run-id guide-study --yes --json
+.venv/bin/mars --project &quot;$MARS_PROJECT&quot; research status guide-study --json
+.venv/bin/mars --project &quot;$MARS_PROJECT&quot; research approve guide-study --yes --json
+</code></pre>
+<p>第一条提交任务，第三条确认约定。后续停在方案确认点时，核对方案后使用 research approve guide-study --ids P00 --yes。工作台的审批卡执行同一操作。</p>
+<p>本次任务完成分析、调研、提案与评审，进入候选小测时得到：</p>
+<pre><code class="language-text">编码代理已退出（退出码 71）：sandbox-exec: sandbox_apply: Operation not permitted
+</code></pre>
+<p>因此本次没有候选评测通过；结论为未达到，不能据此判断方案效果。系统沙箱可用的机器会继续执行候选实现、筛选、复验和比较。</p>
+<h3>中断、续跑与停止</h3>
+<p>先查看任务 id：</p>
+<pre><code class="language-sh">.venv/bin/mars --project &quot;$MARS_PROJECT&quot; jobs list --json
+.venv/bin/mars --project &quot;$MARS_PROJECT&quot; jobs resume JOB_ID --yes --json
+.venv/bin/mars --project &quot;$MARS_PROJECT&quot; research stop guide-study --json
+</code></pre>
+<p>将 JOB_ID 换为列表返回的 id。浏览器或网页服务关闭后 worker 继续运行；worker 中断后修复原因，再恢复同一任务，已落盘的步骤与评测不重复执行。</p>
+<h2>四、看结果</h2>
+<table>
+<thead>
+<tr>
+  <th>页面</th>
+  <th>查看内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>概览</td>
+  <td>就绪状态、目标进度、折中前沿、活动任务与待处理事项</td>
+</tr>
+<tr>
+  <td>研究</td>
+  <td>研究约定、活动流、分析与提案、候选谱系、审批和用量</td>
+</tr>
+<tr>
+  <td>实验</td>
+  <td>数据集、种子、预算、指标、状态与产物；按条件比较</td>
+</tr>
+<tr>
+  <td>图表与报告</td>
+  <td>原始曲线、对比图、结构图和报告导出</td>
+</tr>
+<tr>
+  <td>资料</td>
+  <td>实验记忆、项目资料、数据集和 Skill</td>
+</tr>
+<tr>
+  <td>设置</td>
+  <td>项目声明、模型连接、自检和恢复选项</td>
+</tr>
+</tbody>
+</table>
+<p>一次结论的追溯路径是“报告或记忆中的实验引用 → 实验行 → 条件、候选版本和产物 → 原始评测数据”。只比较同一条件下的数字；外部导入结果保留来源标记。</p>
+<table>
+<thead>
+<tr>
+  <th>文件</th>
+  <th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>runs/mars.db</td>
+  <td>统一实验库与引用</td>
+</tr>
+<tr>
+  <td>runs/evaluations/实验ID/</td>
+  <td>单次评测的结果、原始数据和图片</td>
+</tr>
+<tr>
+  <td>runs/guide-study/contract.yaml</td>
+  <td>本次研究约定快照</td>
+</tr>
+<tr>
+  <td>runs/guide-study/events.jsonl</td>
+  <td>研究活动与错误</td>
+</tr>
+<tr>
+  <td>runs/guide-study/step1/r0/</td>
+  <td>分析、来源、提案、小测与排序</td>
+</tr>
+<tr>
+  <td>runs/guide-study/step2/</td>
+  <td>候选实现、检查、评测和比较记录</td>
+</tr>
+<tr>
+  <td>runs/jobs/任务ID/job.json、log.txt</td>
+  <td>后台任务状态与日志</td>
+</tr>
+</tbody>
+</table>
+<p>本次 clean 基线实验 id 为 0c6ea206a706c40c2589c2ef531fe00c。其原始数据清单为：</p>
+<pre><code class="language-json">{&quot;series&quot;:[{&quot;name&quot;:&quot;training&quot;,&quot;file&quot;:&quot;training.csv&quot;,&quot;x&quot;:&quot;step&quot;,&quot;y&quot;:&quot;loss&quot;,&quot;kind&quot;:&quot;curve&quot;,&quot;unit&quot;:{&quot;x&quot;:&quot;step&quot;,&quot;y&quot;:&quot;&quot;},&quot;label&quot;:&quot;Training&quot;}]}
+</code></pre>
+<p>在「图表与报告」选择该实验的 training 序列即可查看曲线；生成报告时保留实验引用，便于返回这一份数据。</p>
+<h2>五、常见问题</h2>
+<ul>
+<li>安装报 Multiple top-level packages discovered → 使用本版完整源码，重新执行安装命令；1.0 已补齐应用打包配置。</li>
+<li>首次打开找不到模型设置 → 点顶部「模型连接」；1.0 已修复无项目时的入口。</li>
+<li>模型页显示只读、配置不可编辑 → 启动服务前设置 MARS_MODELS_CONFIG，指向本机可写的 YAML 文件。</li>
+<li>研究显示等你确认 → 查看 pending_node；先确认约定，后续按审批方式确认方案或结论。</li>
+<li>编码阶段报 sandbox_apply: Operation not permitted → 在允许系统沙箱的宿主继续；本次受限宿主无法执行候选小测。</li>
+<li>Windows 严格分析或网络隔离检查不通过 → 按<a href="../mars-deploy/docs/windows.md">Windows 适配</a>配置目标环境；当前普通用户包装器不提供强制网络隔离。</li>
+<li>Chromium 启动即退出 → 本次宿主无法生成界面截图；截图与打印脚本位于 docs/使用指导书，重跑方法和缺项见<a href="%E5%8F%91%E5%B8%83/%E4%BB%8E%E9%9B%B6%E5%AE%89%E8%A3%85%E9%AA%8C%E8%AF%81%E8%AE%B0%E5%BD%95.md">验证记录</a>。</li>
+</ul>
+</body></html>

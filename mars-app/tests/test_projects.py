@@ -227,12 +227,12 @@ def test_skeleton_evaluate_reports_what_to_do(tmp_path: Path) -> None:
 
 
 def test_existing_project_can_bring_its_code_in(tmp_path: Path) -> None:
-    repo = _source_repo(tmp_path / "pimc")
+    repo = _source_repo(tmp_path / "sample-code")
     store = ProjectStore(tmp_path / "app", tmp_path / "core")
     project = store.create(str(tmp_path / "proj"), {"name": "p", "copy_repo": False, "repo": {"path": str(repo), "ref": "main", "editable_files": ["model.py"]},
                                                     "datasets": [{"name": "a", "data": str(repo / "model.py"), "config": str(repo / "configs/a.yaml")}]})
     moved = store.code_in(project["id"])
-    assert moved["config"]["repo"]["path"] == "code/pimc" and (Path(moved["path"]) / "code/pimc/model.py").is_file()
+    assert moved["config"]["repo"]["path"] == "code/sample-code" and (Path(moved["path"]) / "code/sample-code/model.py").is_file()
     assert moved["config"]["datasets"][0] == {"name": "a", "data": str(repo / "model.py"), "config": "configs/a.yaml"}  # data stays put
     with pytest.raises(ValueError):
         store.code_in(project["id"])  # already inside

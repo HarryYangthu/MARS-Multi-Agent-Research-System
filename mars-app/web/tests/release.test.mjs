@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import test from 'node:test';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const require = createRequire(import.meta.url);
+
+test('a fresh installation can open model settings before creating its first project', () => {
+  const source = readFileSync('src/App.tsx', 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+  } }).outputText;
+  const passthrough = ({ children }) => children;
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports,
+    require(name) {
+      if (!name.startsWith('.')) return require(name);
+      if (name === './prefs') return { useT: () => (key) => key, useSplit: () => ({ width: 248 }) };
+      if (name === './projects') return { useProjects: () => ({ current: null, projects: [], loading: false }) };
+      if (name.endsWith('/Models')) return { Models: () => React.createElement('div', null, 'MODEL_SETTINGS') };
+      return new Proxy({}, { get: () => passthrough });
+    },
+    window: { location: { hash: '#/models' } },
+  });
+  const html = renderToStaticMarkup(React.createElement(exports.App));
+  assert.match(html, /MODEL_SETTINGS/);
+  assert.match(html, /href="#\/models"/);
+  assert.match(html, /href="#\/projects\/new"/);
+});
