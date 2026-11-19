@@ -70,6 +70,8 @@ class Run:
         self.protection.check(stage)
         binding = self.kernel.context.binding
         for name in datasets or []:
+            if binding['config']['datasets'][name].get('location') == 'remote':
+                continue
             path = Path(binding['config']['datasets'][name]['data'])
             if binding['data_hashes'].get(name) is None or not path.exists():
                 raise ValueError(f'数据集 {name} 缺失或内容与启动快照不一致：{path}')

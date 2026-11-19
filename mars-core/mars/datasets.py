@@ -77,6 +77,19 @@ def catalog(root, spec=None):
     rows = []
     for original in spec.get('datasets', []):
         row = effective(spec, original)
+        if row.get('location') == 'remote':
+            rows.append(
+                {
+                    **row,
+                    'path': row['data'],
+                    'size': row.get('remote_size'),
+                    'modified': None,
+                    'missing': False,
+                    'evaluable': bool((spec.get('remote') or {}).get('enabled')),
+                    'baseline': row['name'] in measured,
+                }
+            )
+            continue
         path = resolve_path(row['data'], Path(root))
         try:
             info = path.stat()
@@ -93,8 +106,24 @@ def discover(root, spec, **values):
     validate_rules(spec)
     if not isinstance(values.get('tags', []), list) or not all(isinstance(t, str) for t in values.get('tags', [])):
         raise ValueError('标签必须是文字列表')
-    paths = [resolve_path(value, Path(root)) for value in values.get('paths', [])]
+    remote_only = values.get('location') == 'remote'
+    remote_entries = {}
+    if remote_only:
+        from mars.remote import absolute_path, directory
+        from pathlib import PurePosixPath
+
+        remote = spec.get('remote') or {}
+        if not remote.get('enabled'):
+            raise ValueError('服务器数据集需要启用 remote.enabled')
+        paths = [PurePosixPath(absolute_path(value)) for value in values.get('paths', [])]
+        for parent in dict.fromkeys(path.parent for path in paths):
+            listing = directory(remote.get('name'), str(parent), 500)
+            remote_entries.update({str(parent / row['name']): row for row in listing['entries']})
+    else:
+        paths = [resolve_path(value, Path(root)) for value in values.get('paths', [])]
     if values.get('folder'):
+        if remote_only:
+            raise ValueError('服务器数据集请使用服务器目录中的所选路径')
         pattern = values.get('pattern') or '*'
         if Path(pattern).is_absolute() or '..' in Path(pattern).parts:
             raise ValueError('通配规则必须位于所选文件夹内')
@@ -108,7 +137,9 @@ def discover(root, spec, **values):
         )
     taken, rows = {row['name'] for row in spec.get('datasets', [])}, []
     for path in dict.fromkeys(paths):
-        if not path.is_file():
+        if remote_only and str(path) not in remote_entries:
+            raise ValueError('服务器目录中未找到数据：' + str(path))
+        if not remote_only and not path.is_file():
             raise ValueError('数据文件不存在：' + str(path))
         name = re.sub(r'[^A-Za-z0-9_.-]', '-', path.stem).strip('-')[:32] or 'dataset'
         base, count = name, 1
@@ -117,6 +148,8 @@ def discover(root, spec, **values):
             name = f'{base}-{count}'
         taken.add(name)
         row = {'name': name, 'label': path.stem, 'data': str(path)}
+        if remote_only:
+            row.update(location='remote', remote_size=remote_entries[str(path)]['size'])
         if values.get('config') is not None:
             row['config'] = values['config']
         row = effective(spec, row)
@@ -159,6 +192,8 @@ def manage(root, action='list', **values):
         previous = {r['name']: r for r in spec.get('datasets', [])}
         if action == 'import':
             mode = values.get('mode', 'link')
+            if values.get('location') == 'remote' and mode != 'link':
+                raise ValueError('服务器数据集只支持链接')
             if mode not in ('link', 'copy', 'move'):
                 raise ValueError('导入方式必须是 link/copy/move')
             found = discover(root, spec, **values)
@@ -212,7 +247,17 @@ def manage(root, action='list', **values):
                 if not re.fullmatch(r'[A-Za-z0-9_.-]{1,40}', name) or name in seen:
                     raise ValueError('数据集名称只能用字母、数字、._-，且不重复')
                 seen.add(name)
-                if not row.get('data') or not resolve_path(row['data'], scope.root).exists() and name not in previous:
+                if row.get('location') == 'remote':
+                    from mars.remote import absolute_path, profile
+
+                    absolute_path(row.get('data'))
+                    remote = spec.get('remote') or {}
+                    if not remote.get('enabled'):
+                        raise ValueError(f'服务器数据集 {name} 需要启用 remote.enabled')
+                    profile(remote.get('name'))
+                elif row.get('location', 'local') != 'local':
+                    raise ValueError(f'数据集 {name} 的 location 必须是 local 或 remote')
+                elif not row.get('data') or not resolve_path(row['data'], scope.root).exists() and name not in previous:
                     raise ValueError('数据不存在：' + str(row.get('data', '')))
                 if not isinstance(row.get('tags', []), list) or not all(
                     isinstance(t, str) for t in row.get('tags', [])

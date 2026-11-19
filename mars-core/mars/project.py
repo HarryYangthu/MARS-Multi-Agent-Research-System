@@ -302,6 +302,9 @@ class ExecutionContext:
         cfg = copy.deepcopy(self.binding["config"])
         cfg.setdefault('editable_configs', {})
         remote = cfg["remote"]
+        remote_only = [name for name, row in cfg['datasets'].items() if row.get('location') == 'remote']
+        if remote_only and self.environment != 'remote':
+            raise ValueError('服务器数据集只能在远程执行环境评测：' + '、'.join(remote_only))
         if self.environment == "remote":
             profile = _profile(remote.get("name"))
             if not self.binding.get("remote_profile_id") or _profile_id(profile) != self.binding["remote_profile_id"]:
@@ -333,6 +336,8 @@ class ExecutionContext:
         if git_read(Path(repo["source"]), "rev-parse", "--verify", repo["commit"] + "^{commit}") != repo["commit"]:
             raise ValueError("运行绑定的源代码 commit 已不可用")
         for name, item in cfg["datasets"].items():
+            if item.get('location') == 'remote':
+                continue
             path = Path(item["data"])
             if datasets is not None and name not in datasets:
                 continue
@@ -526,13 +531,28 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
                 "datasets[].name 只能用字母、数字、._-，且不重复",
             )
             row = effective(spec, row)
-            data = resolve_path(row["data"], scope.root)
-            check(f"datasets[{i}].data", 'pass' if data.exists() else 'warn', f"数据路径：{data}", [])
-            data_hashes[name] = fingerprint(data) if data.exists() and not metadata_only else None
+            require(
+                f'datasets[{i}].location',
+                row.get('location', 'local') in ('local', 'remote'),
+                f'数据集 {name} 的 location 必须是 local 或 remote',
+            )
+            if row.get('location') == 'remote':
+                from mars.remote import absolute_path
+
+                try:
+                    data = absolute_path(row['data'])
+                except ValueError as error:
+                    require(f'datasets[{i}].data', False, f'服务器数据集 {name}：{error}')
+                data_hashes[name] = None
+            else:
+                data = resolve_path(row["data"], scope.root)
+                check(f"datasets[{i}].data", 'pass' if data.exists() else 'warn', f"数据路径：{data}", [])
+                data_hashes[name] = fingerprint(data) if data.exists() and not metadata_only else None
             datasets[name] = {
                 "data": str(data),
                 "config": str(row.get("config") or ""),
                 **{k: row[k] for k in ('label', 'tags') if k in row},
+                **({'location': 'remote'} if row.get('location') == 'remote' else {}),
             }
             if row.get("version") is not None:
                 datasets[name]["version"] = row["version"]
@@ -631,6 +651,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             if isinstance(data_path, str) and data_path
             else {}
         )
+        remote_data.update({name: item['data'] for name, item in datasets.items() if item.get('location') == 'remote'})
         key_ok = (
             bool(profile_id)
             and resolve_path(profile["key"], ROOT).is_file()
@@ -655,6 +676,25 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             ["remote"],
         )
         remote_option.update(name=remote.get("name"), device=device, configured=configured)
+        for i, (name, item) in enumerate(datasets.items()):
+            if item.get('location') != 'remote':
+                continue
+            require(
+                f'datasets[{i}].remote',
+                remote.get('enabled') and configured,
+                f'服务器数据集 {name}（{item["data"]}）需要启用 remote.enabled，且本机同名远程配置、密钥和数据映射完整',
+            )
+            if metadata_only:
+                check(f'datasets[{i}].data', 'not_checked', f'服务器数据集 {name}：{item["data"]}（未连接）')
+            else:
+                from mars.remote import fingerprint_data
+
+                try:
+                    data_hashes[name] = fingerprint_data(profile, item['data'])
+                except ValueError as error:
+                    require(f'datasets[{i}].data', False, f'服务器数据集 {name}（{item["data"]}）：{error}')
+                check(f'datasets[{i}].data', 'pass', f'服务器数据集 {name}：{item["data"]} SHA-256 {data_hashes[name]}')
+            check(f'datasets[{i}].environment', 'fail', f'服务器数据集 {name} 只能在远程执行环境评测', ['local'])
 
         cfg = {
             "repo": {
@@ -727,7 +767,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             check("configuration", "fail", str(error))
     common_errors = [c for c in checks if c["status"] == "fail" and "local" in c["required_for"]]
     options = [{"id": "local", "label": "本地", "configured": not common_errors and ctx is not None}, remote_option]
-    if common_errors:
+    if any(c['status'] == 'fail' and 'remote' in c['required_for'] for c in checks):
         remote_option["configured"] = False
     report = {
         "project_root": str(scope.root),

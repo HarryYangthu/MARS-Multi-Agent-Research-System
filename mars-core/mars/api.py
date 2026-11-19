@@ -17,7 +17,26 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 15  # Evidence tables, derived efficiency and confirmed memory assets.
+API_VERSION = 16  # Evidence tables, efficiency, memory assets; read-only remote data and remote-only datasets.
+
+
+def remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict:
+    """Read server data with a named machine profile, including before a project is created.
+
+    ``action``: ``list`` a directory, ``fingerprint`` a path, ``probe`` the server (GPUs, interpreter, workspace), or
+    ``servers`` to list machine-local server names; all are read-only.
+    """
+    from mars.remote import directory, fingerprint_data, probe, profile, servers
+
+    if action == 'servers':
+        return {'servers': servers()}
+    if action == 'probe':
+        return probe(name)
+    if action == 'list':
+        return directory(name, path, limit)
+    if action == 'fingerprint':
+        return {'path': path, 'sha256': fingerprint_data(profile(name), path)}
+    raise ValueError('未知服务器数据读取操作')
 
 
 def compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict:
@@ -272,12 +291,16 @@ def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = 
     return {"profiles": {role: llm.profile(role) for role in llm.roles}, "same_vendor": same_vendor}
 
 
-def check_models(role: str, config_path: str | Path | None = None, *, skip_thinking: bool = False) -> dict[str, Any]:
-    """Run the full six-probe matrix and capability measurements for one configured role."""
+def check_models(
+    role: str, config_path: str | Path | None = None, *, skip_thinking: bool = False, ping: bool = False
+) -> dict[str, Any]:
+    """Full capability check for one role, or with ``ping=True`` one minimal request that only proves reachability."""
     from mars.llm import LLM
-    from mars.modelcheck import probe_role
+    from mars.modelcheck import ping_role, probe_role
 
     llm = LLM(config_path=Path(config_path) if config_path else None)
+    if ping:
+        return {name: ping_role(llm, name) for name in llm.roles} if role == 'all' else ping_role(llm, role)
     if role == 'all':
         return {name: probe_role(llm, name, skip_thinking) for name in llm.roles}
     return probe_role(llm, role, skip_thinking)

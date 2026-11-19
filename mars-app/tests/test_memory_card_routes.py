@@ -47,4 +47,4 @@ def test_http_cards_keep_configuration_progress_protocol_and_language_fields(wor
     detail = client.get('/api/memory/record', params={'id': item['object_id']}, headers=headers[0]).json()
     assert detail['card'] == item['card'] and detail['card_en'] == item['card_en']
     assert client.get('/api/memory/experiments', headers=headers[1]).json()['total'] == 0
-    assert api.API_VERSION == 15
+    assert api.API_VERSION == 16

@@ -50,7 +50,7 @@ test('loading shared model connections keeps all keys set, stays clean, and chec
     fallbacks: {}, profiles: {}, retry_window_minutes: 30 };
   const calls = [], saves = [];
   const api = { health: async () => ({}), models: async () => view,
-    modelsCheck: async (role) => { calls.push(role); return { id: role }; },
+    modelsCheck: async (role, skip, full) => { calls.push(full ? `${role}:full` : role); return { id: role }; },
     modelsCheckStatus: async (id) => ({ status: 'done', report: { profile: {} }, id }),
     modelsSave: async (body) => { saves.push(body); return { ...view, ...body }; },
   };
@@ -70,8 +70,11 @@ test('loading shared model connections keeps all keys set, stays clean, and chec
   await buttons().find((node) => node.props.children === '测试 {role} 连接').props.onClick();
   assert.deepEqual(calls, ['strong']);
   tree = render();
-  await buttons().find((node) => node.props.children === '一键体检').props.onClick();
+  await buttons().find((node) => node.props.children === '测试全部连接').props.onClick();
   assert.deepEqual(calls, ['strong', 'strong', 'fast', 'coder']);
+  tree = render();
+  await buttons().find((node) => node.props.children === '开始完整体检').props.onClick();
+  assert.deepEqual(calls.at(-1), 'strong:full');
   assert.equal(models.toRoleForm(view.roles.fast).provider, 'shared');
   const input = walk(tree).find((node) => node.type === 'input' && node.props.value === 'strong');
   input.props.onChange({ target: { value: 'edited-strong' } });

@@ -4,6 +4,60 @@ import { setup, type Dataset, type DatasetPage } from '../projectSetup';
 import { useT } from '../prefs';
 import { ErrorNote, OperationProgress } from './ui';
 import { PathPicker } from './PathPicker';
+import { api } from '../api';
+import { useProjects } from '../projects';
+
+export interface RemoteEntry { name: string; size: number; is_dir: boolean }
+export function addRemoteDatasets(rows: Dataset[], directory: string, entries: RemoteEntry[]): Dataset[] {
+  const added = [...rows];
+  for (const entry of entries) {
+    const data = `${directory.replace(/\/+$/, '')}/${entry.name}`;
+    if (added.some((row) => row.location === 'remote' && row.data === data)) continue;
+    const dot = entry.name.lastIndexOf('.');
+    const stem = dot > 0 ? entry.name.slice(0, dot) : entry.name;
+    const base = stem.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'dataset';
+    let name = base;
+    for (let n = 2; added.some((row) => row.name === name); n++) name = `${base}-${n}`;
+    added.push({ name, data, location: 'remote', remote_size: entry.size, size: entry.size });
+  }
+  return added;
+}
+
+export function RemoteDatasetPicker({ remoteName, onAdd }: { remoteName: string; onAdd: (path: string, entries: RemoteEntry[]) => Promise<unknown> | void }) {
+  const t = useT();
+  const [path, setPath] = useState('');
+  const [listing, setListing] = useState<{ name: string; path: string; entries: RemoteEntry[]; truncated: boolean } | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { setListing(null); setSelected([]); setError(''); }, [remoteName]);
+  const listed = listing?.name === remoteName && listing.path === path ? listing : null;
+  const read = async () => {
+    setBusy(true); setError(''); setListing(null); setSelected([]);
+    try { setListing({ ...(await api.remoteDirectory(remoteName, path)), name: remoteName }); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const add = async () => {
+    if (!listed) return;
+    setBusy(true); setError('');
+    try { await onAdd(listed.path, listed.entries.filter((entry) => selected.includes(entry.name))); setSelected([]); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  return <div className="stack">
+    {error && <ErrorNote error={error} />}
+    {busy && <OperationProgress title={t('服务器目录')} stage="正在读取…" />}
+    <div className="path-bar"><label className="grow">{t('服务器目录')}<input value={path} onChange={(e) => { setPath(e.target.value); setSelected([]); }} /></label>
+      <button type="button" disabled={busy || !path.trim() || !remoteName.trim()} onClick={read}>{t('读取')}</button></div>
+    {listed && <>
+      <div className="table-wrap"><table><thead><tr><th>{t('选择')}</th><th>{t('名称')}</th><th>{t('大小')}</th><th>{t('类型')}</th></tr></thead>
+        <tbody>{listed.entries.map((entry) => <tr key={entry.name}><td><input type="checkbox" aria-label={entry.name} checked={selected.includes(entry.name)}
+          onChange={(e) => setSelected((old) => e.target.checked ? [...old, entry.name] : old.filter((name) => name !== entry.name))} /></td>
+          <td>{entry.name}</td><td>{entry.size} B</td><td>{t(entry.is_dir ? '文件夹' : '文件')}</td></tr>)}</tbody></table></div>
+      {listed.truncated && <span role="status">{t('已达条目上限')}</span>}
+      <span><button type="button" disabled={busy || !selected.length} onClick={add}>{t('添加所选')}</button></span>
+    </>}
+  </div>;
+}
 
 export function DatasetPicker({ names, value, onChange, factor = 1, metadata: supplied }: {
   names: string[]; value: string[]; onChange: (names: string[]) => void; factor?: number | null; metadata?: Dataset[];
@@ -60,7 +114,7 @@ function DatasetTable({ rows, selected, onSelect, onUpdate, onRemove, onAsk }: {
     <td><input aria-label={t('名称')} defaultValue={row.label || row.name} onBlur={(e) => { if (e.target.value !== (row.label || row.name)) onUpdate(row.name, { label: e.target.value }); }} /></td>
     <td><span className="dataset-address mono" title={row.origin ? `${row.origin} → ${row.path ?? row.data}` : row.path ?? row.data}>{row.path ?? row.data}</span></td><td className="num">{size(row.size)}</td>
     <td><input aria-label={t('标签')} defaultValue={(row.tags ?? []).join(', ')} onBlur={(e) => onUpdate(row.name, { tags: e.target.value.split(/[,，]/).map((v) => v.trim()).filter(Boolean) })} /></td>
-    <td className={row.missing ? 'tone-bad-text' : ''}>{t(row.missing ? '找不到' : row.evaluable === false ? '缺少配置' : '可用')}</td>
+    <td className={row.location !== 'remote' && row.missing ? 'tone-bad-text' : ''}>{t(row.location === 'remote' ? '服务器' : row.missing ? '找不到' : row.evaluable === false ? '缺少配置' : '可用')}</td>
     <td>{t(row.baseline ? '已测' : '未测')}</td><td><div className="actions">
       {onAsk && <button type="button" onClick={() => onAsk(row)}>{t('问主控')}</button>}
       <details><summary>{t('配置覆盖')}</summary><input aria-label={t('配置覆盖')} defaultValue={row.config ?? ''} onBlur={(e) => onUpdate(row.name, { config: e.target.value })} /></details>
@@ -80,6 +134,8 @@ export function DatasetEditor({ rows, onChange }: { rows: Dataset[]; onChange: (
 const EMPTY_PAGE: DatasetPage = { items: [], total: 0, filtered: 0, tags: [], offset: 0, limit: 50, default_datasets: [] };
 export function DatasetManager() {
   const t = useT();
+  const { current } = useProjects();
+  const remote = current?.config?.remote;
   const [data, setData] = useState(EMPTY_PAGE);
   const [selected, setSelected] = useState<string[]>([]);
   const [search, setSearch] = useState('');
@@ -117,6 +173,7 @@ export function DatasetManager() {
         <button type="button" className="primary" disabled={!folder} onClick={() => void importFiles()}>{t('导入数据')}</button>
       </div>
     </fieldset>
+    {remote?.enabled && <RemoteDatasetPicker remoteName={remote.name ?? ''} onAdd={(directory, entries) => act(() => setup.importDatasets({ location: 'remote', paths: entries.map((entry) => `${directory.replace(/\/+$/, '')}/${entry.name}`) }))} />}
     <div className="actions"><input type="search" aria-label={t('搜索数据集')} placeholder={t('搜索数据集')} value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
       <select aria-label={t('标签筛选')} value={filterTag} onChange={(e) => { setFilterTag(e.target.value); setPage(0); }}><option value="">{t('全部标签')}</option>{data.tags.map((v) => <option key={v}>{v}</option>)}</select>
       <span>{data.filtered} / {data.total} · {t('已选 {n} 份', { n: selected.length })}</span>

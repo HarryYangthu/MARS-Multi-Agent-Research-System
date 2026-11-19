@@ -59,6 +59,8 @@ def plan(root: Path, cfg: dict[str, Any], copy_repo: bool, copy_data: bool) -> l
             }
         )
     for row in cfg.get("datasets") or []:
+        if row.get('location') == 'remote':
+            continue
         data = _source(row.get("data", ""), root)
         if data and copy_data and data.exists() and _outside(data, root):
             size = _size(data)
@@ -147,6 +149,8 @@ def bring_in(root: Path, cfg: dict[str, Any], copy_repo: bool, copy_data: bool) 
                 row["config"] = config.resolve().relative_to(source).as_posix()
         cfg["repo"] = repo
     for row in cfg.get("datasets") or []:
+        if row.get('location') == 'remote':
+            continue
         data = _source(row.get("data", ""), root)
         if not (data and copy_data and data.exists() and _outside(data, root)):
             continue

@@ -169,6 +169,16 @@ def inspect_data(root, datasets):
     for row in rows:
         if row['name'] not in names:
             continue
+        if row.get('location') == 'remote':
+            output.append(
+                {
+                    **{k: row[k] for k in ('name', 'size', 'modified', 'missing')},
+                    'path': row['data'],
+                    'location': 'remote',
+                    'summary': {'reason': '服务器数据'},
+                }
+            )
+            continue
         path = resolve_path(row['data'], Path(root))
         value = {k: row[k] for k in ('name', 'size', 'modified', 'missing')}
         value['path'] = str(path)

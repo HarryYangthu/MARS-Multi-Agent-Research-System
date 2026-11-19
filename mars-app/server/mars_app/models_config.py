@@ -282,7 +282,7 @@ class CheckRunner:
     def available(self) -> bool:
         return (self.core_root / "mars/api.py").is_file()
 
-    def start(self, role: str, skip_thinking: bool) -> str:
+    def start(self, role: str, skip_thinking: bool, *, full: bool = False) -> str:
         if role not in (*ROLES, *OPTIONAL_ROLES):
             raise ValueError(f"未知角色 {role}")
         if not self.available():
@@ -297,6 +297,7 @@ class CheckRunner:
                 "status": "running",
                 "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "skip_thinking": skip_thinking,
+                "full": full,
                 "report": None,
                 "error": None,
                 "config": str(config_path() or ""),
@@ -309,7 +310,7 @@ class CheckRunner:
         out = self.out_dir / cid
         try:
             report = core.load(self.core_root).check_models(
-                check["role"], check["config"] or None, skip_thinking=check["skip_thinking"]
+                check["role"], check["config"] or None, skip_thinking=check["skip_thinking"], ping=not check["full"]
             )
             out.mkdir(parents=True, exist_ok=True)
             (out / "models.json").write_text(

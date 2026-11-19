@@ -1,14 +1,18 @@
 # 项目 API 签名
 
-API_VERSION = 15。新增依据、效率、文献与已确认纪要接口，见 [策略 C](strategy-c.md)。应用经 mars.api 调用。策略 B 的约定继承、冲突错误、提案例外、署名评分、分块账本、私有留出与记忆等级见 [策略 B](strategy-b.md)。`memory_check(change_signature, condition_fingerprint, *, condition_difference='', change=None, project_root=None)` 增加可选结构化改动。旧项目与检查点无需迁移，内核和应用须配套升级。
+API_VERSION = 16。服务器数据读取与仅在服务器上的数据集见 [项目接口](项目接口.md)。新增依据、效率、文献与已确认纪要接口，见 [策略 C](strategy-c.md)。应用经 mars.api 调用。策略 B 的约定继承、冲突错误、提案例外、署名评分、分块账本、私有留出与记忆等级见 [策略 B](strategy-b.md)。`memory_check(change_signature, condition_fingerprint, *, condition_difference='', change=None, project_root=None)` 增加可选结构化改动。旧项目与检查点无需迁移，内核和应用须配套升级。
 
-task_type、configuration 项目声明、resource 输出与 resume 命令占位符的完整写法见 [配置搜索与分级评测](strategy-a.md)。新运行冻结 strategy.version=1，旧运行缺字段时保留原协议。公开函数签名与 API_VERSION 维持 13，set_budget/adjust_budget 增加可选 training_steps 项，ranking/人选产物增加 pretest、selected_by_default、manual_override，实验记录增加取消原因、实际训练步数和种子证据字段。
+14 新增只读服务器数据接口。数据集可声明 `location: remote`，`data` 为服务器绝对 POSIX 路径；同字段 `data_hashes` 保存远端指纹，本机打开和保护不依赖本机镜像。`metadata_only` 不连接，远程评测前重新核对。本机数据和旧快照保持原行为。目录接口不递归，最多 500 条；SSH 凭据只从本机配置读取。HTTP `POST /api/projects/remote-directory` 请求 `{name, path, limit?}`，返回 `{path, entries: [{name, size, is_dir}], truncated}`。应用支持版本同步为 14。
 
 配置直写只增加内部提案、任务卡及实现产物字段，旧项目与检查点无需迁移。卡片派生版本现为 7，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。以下第 A 期的 API 13 说明保留为历史记录，以本页首段 API 15 为准。
+task_type、configuration 项目声明、resource 输出与 resume 命令占位符的完整写法见 [配置搜索与分级评测](strategy-a.md)。新运行冻结 strategy.version=1，旧运行缺字段时保留原协议。13 版已有的 set_budget/adjust_budget 可选 training_steps 项保持兼容，ranking/人选产物增加 pretest、selected_by_default、manual_override，实验记录增加取消原因、实际训练步数和种子证据字段。
 
-运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 增加可选 valid、invalidated、invalidation，公开签名与 API_VERSION 继续为 13。
+配置直写只增加内部提案、任务卡及实现产物字段，原有公开函数签名不变。旧项目与检查点无需迁移。卡片派生版本现为 5，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。
+
+运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 保留可选 valid、invalidated、invalidation，原有公开签名不变。
 
 ```python
+remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict
 compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'
 confirm_command(job_id: 'str', *, contract=None, name=None, environment=None, project_root=None) -> 'dict'
@@ -28,7 +32,7 @@ edit_insight(id: 'str', changes: 'dict', *, project_root: 'str | Path | None' = 
 insight_evidence(id: 'str', *, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'
 call_context(id: 'str', *, project_root: 'str | Path | None' = None) -> 'dict[str, Any]'
 model_profiles(config_path: 'str | Path | None' = None, *, save_tiers: 'bool' = False) -> 'dict[str, Any]'
-check_models(role: 'str', config_path: 'str | Path | None' = None, *, skip_thinking: 'bool' = False) -> 'dict[str, Any]'
+check_models(role: 'str', config_path: 'str | Path | None' = None, *, skip_thinking: 'bool' = False, ping: 'bool' = False) -> 'dict[str, Any]'
 inspect_project(project_root: 'str | Path') -> 'dict[str, Any]'
 prepare_project(project_root: 'str | Path') -> 'dict'
 doctor(*, project_root=None, refresh=True) -> 'dict | None'

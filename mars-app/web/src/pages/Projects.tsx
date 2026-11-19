@@ -1,13 +1,17 @@
-import { DatasetEditor } from '../components/Datasets';
+import { DatasetEditor, RemoteDatasetPicker, addRemoteDatasets } from '../components/Datasets';
 import { useEffect, useState } from 'react';
-import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig } from '../api';
+import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig, type RemoteProbe } from '../api';
 import { PathPicker } from '../components/PathPicker';
 import { ErrorNote, OperationProgress } from '../components/ui';
 import { readLocal, useProjects, writeLocal, projectIdentity } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 
-const STEPS = ['项目文件夹', '模型连接', '代码与资料', '研究数据', '执行环境', '预检并创建'];
+const STEPS = ['项目文件夹', '模型连接', '代码与资料', '执行环境', '研究数据', '预检并创建'];
+export function restoreProjectStep(draft: { step: number; step_order?: number } | null): number {
+  const step = draft?.step ?? 0;
+  return Math.max(0, Math.min(5, draft?.step_order === 2 ? step : step === 3 ? 4 : step === 4 ? 3 : step));
+}
 const EMPTY: ProjectConfig = { name: '', objective: '', repo: { path: '', ref: 'HEAD', commit: '', editable_files: [] },
   datasets: [], context_sources: [], remote: { enabled: false, name: '', device: 'cuda:0', parallel: 2, data_path: '' }, model_mode: 'shared' };
 
@@ -52,24 +56,44 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const confirm = useConfirm();
   const { current, defaultParent, reload } = useProjects();
   const draftKey = editing ? `mars.project.settings.${current?.id}` : 'mars.project.draft';
-  const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number } | null>(draftKey, null));
+  const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number; step_order?: number } | null>(draftKey, null));
   const [config, setConfig] = useState<ProjectConfig>(() => editing && current ? { ...EMPTY, ...current.config, name: current.name } : draft?.config ?? EMPTY);
   const [path, setPath] = useState(() => editing ? current?.path ?? '' : draft?.path ?? `${defaultParent}/`);
-  const [step, setStep] = useState(draft?.step ?? 0);
+  const [step, setStep] = useState(() => restoreProjectStep(draft));
   const [checks, setChecks] = useState<PreflightCheck[] | null>(null);
   const [checkedFor, setCheckedFor] = useState('');
   const [models, setModels] = useState<ModelsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [picker, setPicker] = useState<{ files: boolean; initial?: string; choose: (p: string) => void } | null>(null);
+  const [picker, setPicker] = useState<{ files: boolean; initial?: string; choose: (p: string) => void; many?: (paths: string[]) => void } | null>(null);
   useEffect(() => { api.models().then(setModels, () => undefined); }, []);
-  useEffect(() => { writeLocal(draftKey, { config, path, step }); setChecks(null); }, [config, path]);
-  useEffect(() => { writeLocal(draftKey, { config, path, step }); }, [step]);
+  useEffect(() => { writeLocal(draftKey, { config, path, step, step_order: 2 }); setChecks(null); }, [config, path]);
+  useEffect(() => { writeLocal(draftKey, { config, path, step, step_order: 2 }); }, [step]);
   const patch = (values: Partial<ProjectConfig>) => setConfig((c) => ({ ...c, ...values }));
   const repo = config.repo ?? EMPTY.repo!;
   const remote = config.remote ?? EMPTY.remote!;
   const datasets = config.datasets ?? [];
   const choosePath = (choose: (p: string) => void, files = false, initial?: string) => setPicker({ choose, files, initial });
+  const [servers, setServers] = useState<{ name: string }[]>([]);
+  const [probe, setProbe] = useState<RemoteProbe | { error: string } | null>(null);
+  const [probing, setProbing] = useState(false);
+  useEffect(() => { api.remoteServers?.().then((value) => setServers(value?.servers ?? []), () => undefined); }, []);
+  const checkServer = async () => {
+    setProbing(true); setProbe(null);
+    try { setProbe(await api.remoteCheck(remote.name ?? '')); } catch (e) { setProbe({ error: (e as Error).message }); }
+    finally { setProbing(false); }
+  };
+  const addDatasets = (paths: string[]) => {
+    const rows = [...datasets];
+    for (const data of paths) {
+      if (rows.some((row) => row.data === data)) continue;
+      const base = data.replace(/[\\/]+$/, '').split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '') || 'data';
+      let name = base;
+      for (let n = 2; rows.some((row) => row.name === name); n++) name = `${base}-${n}`;
+      rows.push({ name, data });
+    }
+    patch({ datasets: rows });
+  };
   const preflight = async () => {
     setBusy(true); setError('');
     const fingerprint = JSON.stringify([path, config]);
@@ -142,18 +166,25 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           <div className="actions"><button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }), true)}>{t('添加文件')}</button>
             <button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }))}>{t('添加文件夹')}</button></div>
         </>}
-        {step === 3 && <>
+        {step === 4 && <>
           {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}
             copy="复制数据" link="引用数据" />}
+          <div className="actions"><button type="button" onClick={() => setPicker({ files: true, choose: (p) => addDatasets([p]), many: addDatasets })}>{t('选择多个文件')}</button>
+            <button type="button" onClick={() => choosePath((p) => addDatasets([p]))}>{t('选择文件夹')}</button></div>
+          {remote.enabled && <RemoteDatasetPicker remoteName={remote.name ?? ''} onAdd={(directory, entries) => patch({ datasets: addRemoteDatasets(datasets, directory, entries) })} />}
           <DatasetEditor rows={datasets} onChange={(rows) => patch({ datasets: rows })} />
           {editing && <a href="#/files?tab=datasets">{t('数据集管理')} · {datasets.length} →</a>}
           <label>{t('原始数据上限 (GB)')}<input type="number" min={0} step="any" value={config.storage?.raw_data_limit_gb ?? ''}
             onChange={(e) => patch({ storage: e.target.value === '' ? null : { raw_data_limit_gb: Number(e.target.value) } })} /></label>
         </>}
-        {step === 4 && <>
+        {step === 3 && <>
           <label className="inline"><input type="checkbox" checked={!!remote.enabled} onChange={(e) => patch({ remote: { ...remote, enabled: e.target.checked } })} />{t('使用远程 GPU（SSH）')}</label>
           {remote.enabled ? <>
-            <label>{t('本机设置中的服务器名称')}<input value={remote.name ?? ''} onChange={(e) => patch({ remote: { ...remote, name: e.target.value } })} /></label>
+            <label>{t('本机设置中的服务器名称')}<div className="path-bar">{servers.length
+              ? <select value={remote.name ?? ''} onChange={(e) => { setProbe(null); patch({ remote: { ...remote, name: e.target.value } }); }}><option value="">—</option>{servers.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}</select>
+              : <input value={remote.name ?? ''} onChange={(e) => { setProbe(null); patch({ remote: { ...remote, name: e.target.value } }); }} />}
+              <button type="button" disabled={!remote.name || probing} onClick={checkServer}>{probing ? t('正在连接…') : t('测试连接')}</button></div></label>
+            {probe && <RemoteProbeResult probe={probe} />}
             <div className="form-row"><label>{t('设备')}<input value={remote.device ?? ''} onChange={(e) => patch({ remote: { ...remote, device: e.target.value } })} /></label>
               <label>{t('同时运行的训练数')}<input type="number" min={1} value={remote.parallel ?? 2} onChange={(e) => patch({ remote: { ...remote, parallel: Number(e.target.value) } })} /></label></div>
             <label>{t('服务器上的数据位置')}<input value={remote.data_path ?? ''} onChange={(e) => patch({ remote: { ...remote, data_path: e.target.value } })} /></label>
@@ -161,7 +192,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         </>}
         {step === 5 && <>
           <span><button type="button" disabled={busy} onClick={preflight}>{busy ? t('正在检查…') : t('运行预检')}</button></span>
-          {checks && <ul className="check-list">{checks.map((c) => <li key={c.key} className={`check-${c.status}`}><span>{c.status === 'pass' ? '✓' : c.status === 'warn' ? '△' : '✕'}</span><div><strong>{t(c.title)}</strong>{c.status === 'error' && <p>{c.detail}</p>}</div></li>)}</ul>}
+          {checks && <ul className="check-list">{checks.map((c) => <li key={c.key} className={`check-${c.status}`}><span>{c.status === 'pass' ? '✓' : c.status === 'warn' ? '△' : '✕'}</span><div><strong>{t(c.title)}</strong>{c.status !== 'pass' && c.detail && <p>{c.detail}</p>}</div></li>)}</ul>}
           <button type="button" className="primary" disabled={busy || !config.name.trim() || !path.trim() || (!editing && (!checks || checkedFor !== JSON.stringify([path, config]) || checks.some((c) => c.status === 'error')))} onClick={save}>
             {busy ? t('正在保存…') : t(editing ? '保存项目设置' : '创建项目')}
           </button>
@@ -170,7 +201,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           {step < STEPS.length - 1 && <button type="button" className="primary" onClick={() => setStep((s) => s + 1)}>{t(step === 4 ? '去预检' : '下一步')}</button>}</div>
       </div>
     </div>
-    {picker && <PathPicker initial={picker.initial} files={picker.files} onClose={() => setPicker(null)} onPick={picker.choose} />}
+    {picker && <PathPicker initial={picker.initial} files={picker.files} multiple={!!picker.many} onPickMany={picker.many} onClose={() => setPicker(null)} onPick={picker.choose} />}
   </section>;
 }
 
@@ -179,5 +210,24 @@ function Placement({ value, onChange, copy, link, t }: { value: boolean; onChang
   return <div className="placement">
     <label className="inline"><input type="radio" checked={value} onChange={() => onChange(true)} />{t(copy)}</label>
     <label className="inline"><input type="radio" checked={!value} onChange={() => onChange(false)} />{t(link)}</label>
+  </div>;
+}
+
+function RemoteProbeResult({ probe }: { probe: RemoteProbe | { error: string } }) {
+  const t = useT();
+  if ('error' in probe) return <div className="check-report"><p className="tone-bad-text">{t('未连通')}</p><ErrorNote error={probe.error} /></div>;
+  const gb = (bytes?: number | null) => bytes == null ? '—' : `${(bytes / 1024 ** 3).toFixed(0)} GB`;
+  return <div className="check-report">
+    <p className="tone-good-text">{t('已连通')} · {probe.seconds} s</p>
+    <table><tbody>
+      {probe.gpus.map((gpu) => <tr key={String(gpu.index)}><th>GPU {gpu.index}</th><td>{gpu.name}</td>
+        <td>{gpu.memory_used_mb == null ? '—' : `${(gpu.memory_used_mb / 1024).toFixed(1)} / ${((gpu.memory_total_mb ?? 0) / 1024).toFixed(0)} GB`}</td>
+        <td>{gpu.utilization == null ? '—' : `${gpu.utilization}%`}</td></tr>)}
+      {!probe.gpus.length && <tr><th>GPU</th><td colSpan={3} className="tone-bad-text">{probe.gpu_error || '—'}</td></tr>}
+      <tr><th>{t('GPU 进程')}</th><td colSpan={3}>{probe.gpu_processes ?? '—'}</td></tr>
+      <tr><th>Python</th><td colSpan={3}>{probe.python}</td></tr>
+      <tr><th>PyTorch</th><td colSpan={3} className={probe.torch && probe.cuda ? '' : 'tone-bad-text'}>{probe.torch ? `${probe.torch} · CUDA ${probe.cuda ? '✓' : '✕'}` : probe.torch_error || '—'}</td></tr>
+      <tr><th>{t('工作目录')}</th><td colSpan={3} className={probe.root_exists ? 'mono' : 'mono tone-bad-text'}>{probe.root} · {t(probe.root_exists ? '可用' : '不存在')} · {t('剩余')} {gb(probe.disk_free)}</td></tr>
+    </tbody></table>
   </div>;
 }

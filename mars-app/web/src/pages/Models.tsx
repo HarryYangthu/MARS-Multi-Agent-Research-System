@@ -58,9 +58,13 @@ function Probe({ label, result }: { label: string; result?: ProbeResult }) {
 
 function CheckReport({ check }: { check: ModelCheck }) {
   const t = useT();
-  if (check.status === 'running') return <p className="muted small">{t('正在检查模型连接与调用能力…')}</p>;
+  if (check.status === 'running') return <p className="muted small">{t(check.full ? '正在检查模型连接与调用能力…' : '正在测试连接…')}</p>;
   if (check.status === 'failed' || !check.report) return <ErrorNote error={check.error ?? t('没有产出报告')} />;
   const report = check.report;
+  if (report.mode === 'ping') return <div className="check-report">
+    <p className={report.ok ? 'tone-good-text' : 'tone-bad-text'}>{t(report.ok ? '已连通' : '未连通')}{report.ok && report.transport ? ` · ${t(report.transport === 'stream' ? '流式' : '非流式')} · ${formatDuration(report.seconds ?? 0, t)}` : ''}</p>
+    {report.error && <ErrorNote error={report.error} />}
+  </div>;
   const profile = report.profile;
   return <div className="check-report">
     <p className={check.passed ? 'tone-good-text' : 'tone-bad-text'}>{t(check.passed ? '角色调用验证通过' : '未通过')}</p>
@@ -152,15 +156,15 @@ export function Models() {
     finally { setBusy(false); }
   };
 
-  const check = async (role: string) => {
+  const check = async (role: string, full = false) => {
     if (dirty) { setError(t('请先保存当前的地址、模型和 Key，再测试连接。')); return; }
     setError('');
     try {
-      const { id } = await api.modelsCheck(role, Boolean(skipThinking[role]));
+      const { id } = await api.modelsCheck(role, Boolean(skipThinking[role]), full);
       let result = await api.modelsCheckStatus(id);
       setChecks((c) => ({ ...c, [role]: result }));
       while (result.status === 'running') {
-        await new Promise<void>((resolve) => { polls.current[role] = window.setTimeout(resolve, 3000); });
+        await new Promise<void>((resolve) => { polls.current[role] = window.setTimeout(resolve, full ? 3000 : 500); });
         result = await api.modelsCheckStatus(id);
         setChecks((c) => ({ ...c, [role]: result }));
       }
@@ -177,7 +181,7 @@ export function Models() {
           setBusy(true);
           try { for (const role of Object.keys(roles)) await check(role); }
           finally { setBusy(false); }
-        }}>{t('一键体检')}</button>
+        }}>{t('测试全部连接')}</button>
         {!roles.judge && <button onClick={addJudge}>{t('添加评审模型')}</button>}
         <button className="primary" disabled={busy || !dirty} onClick={save}>{t(busy ? '正在保存…' : '保存配置')}</button>
       </div>}
@@ -194,7 +198,7 @@ export function Models() {
       const tier = form.tier === 'auto' ? profile?.automatic_tier : form.tier;
       return <div key={name} className="card">
         <div className="run-card-head"><h2>{name === 'coder' ? 'coding' : name}</h2>
-          <span>{tier ? t(tier === 'strong' ? '强档' : '弱档') : t('请先体检')}</span>
+          <span>{tier ? t(tier === 'strong' ? '强档' : '弱档') : t('档位未测')}</span>
           {name === 'judge' && !readOnly && <button onClick={() => {
             setRoles((rs) => Object.fromEntries(Object.entries(rs).filter(([role]) => role !== 'judge')));
             setFallbacks((fs) => Object.fromEntries(Object.entries(fs).filter(([from, to]) => from !== 'judge' && to !== 'judge')));
@@ -224,8 +228,10 @@ export function Models() {
             <option value="">{t('不设置')}</option><option value="true">true</option><option value="false">false</option></select></label>)}
           <label>reasoning_effort<input value={form.reasoning_effort} disabled={readOnly} onChange={(e) => updateRole(name, { reasoning_effort: e.target.value })} /></label>
         </div><label>extra_body<textarea className="mono" rows={3} value={form.extra_body} disabled={readOnly} onChange={(e) => updateRole(name, { extra_body: e.target.value })} /></label></details></div>
-        <div className="approval-foot"><label className="inline"><input type="checkbox" checked={!skipThinking[name]} onChange={(e) => setSkipThinking((s) => ({ ...s, [name]: !e.target.checked }))} />{t('思考开关探测')}</label>
-          <button disabled={!view.check_available || checks[name]?.status === 'running'} onClick={() => check(name)}>{checks[name]?.status === 'running' ? t('检查中…') : t('测试 {role} 连接', { role: name })}</button></div>
+        <div className="approval-foot">
+          <button className="primary" disabled={!view.check_available || checks[name]?.status === 'running'} onClick={() => check(name)}>{checks[name]?.status === 'running' ? t('检查中…') : t('测试 {role} 连接', { role: name })}</button>
+          <details><summary>{t('完整体检')}</summary><label className="inline"><input type="checkbox" checked={!skipThinking[name]} onChange={(e) => setSkipThinking((s) => ({ ...s, [name]: !e.target.checked }))} />{t('思考开关探测')}</label>
+            <button disabled={!view.check_available || checks[name]?.status === 'running'} onClick={() => check(name, true)}>{t('开始完整体检')}</button></details></div>
         {checks[name] && <CheckReport check={checks[name]} />}
       </div>;
     })}

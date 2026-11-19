@@ -254,8 +254,25 @@ class ProjectStore:
         result["datasets"] = [
             {
                 k: row[k]
-                for k in ("name", "label", "tags", "config", "data", "version", "origin", "import_mode")
-                if row.get(k) or k == 'config' and row.get(k) == '' or k == 'tags' and row.get(k) == []
+                for k in (
+                    "name",
+                    "label",
+                    "tags",
+                    "config",
+                    "data",
+                    "version",
+                    "origin",
+                    "import_mode",
+                    "location",
+                    "remote_size",
+                )
+                if row.get(k)
+                or k == 'config'
+                and row.get(k) == ''
+                or k == 'tags'
+                and row.get(k) == []
+                or k == 'remote_size'
+                and row.get(k) == 0
             }
             for row in result.get("datasets", [])
         ]
@@ -477,6 +494,23 @@ class ProjectStore:
             check("repo", "研究代码固定版本", "warn", "尚未绑定研究代码，可先保存项目")
         for i, row in enumerate(config.get("datasets") or []):
             for field, title in (("config", "数据集配置"), ("data", "数据")):
+                if field == 'data' and row.get('location') == 'remote':
+                    try:
+                        remote = config.get('remote') or {}
+                        if not remote.get('enabled'):
+                            raise ValueError('服务器数据集需要启用 remote.enabled')
+                        measured = core.load(self.core_root).remote_data(
+                            remote.get('name'), row.get('data'), action='fingerprint'
+                        )
+                        check(f'dataset-{i}-data', f'{row.get("name", "")} 服务器', 'pass', measured['sha256'])
+                    except (ValueError, OSError, RuntimeError) as error:
+                        check(
+                            f'dataset-{i}-data',
+                            f'{row.get("name", "")} 服务器',
+                            'error',
+                            f'{row.get("name")}（{row.get("data")}）：{error}',
+                        )
+                    continue
                 value = row.get(field, "")
                 if not value:
                     if field == "data":
@@ -517,7 +551,7 @@ class ProjectStore:
             "models",
             "模型与远程连接",
             "warn",
-            "此次只做本地文件预检；连接测试请在模型连接页中手动执行，不会自动调用模型或训练。",
+            "未测试模型连接",
         )
         return checks
 

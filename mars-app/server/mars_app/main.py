@@ -60,6 +60,8 @@ project_store = projects.ProjectStore(settings.data_dir, settings.core_root)
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 DEV_PORTS = {"5180"}  # the Vite dev server proxies /api here
 READ_POSTS = {
+    '/api/projects/remote-directory',
+    '/api/projects/remote-check',
     '/api/figures/prepare',
     '/api/figures/axes',
     '/api/figures/preset',
@@ -1072,6 +1074,7 @@ class KeyRequest(BaseModel):
 class CheckRequest(BaseModel):
     role: str
     skip_thinking: bool = False
+    full: bool = False
 
 
 def _editable_models() -> tuple[Path, dict[str, Any]]:
@@ -1125,7 +1128,7 @@ def models_key(body: KeyRequest) -> dict[str, Any]:
 @app.post("/api/models/check")
 def models_check(body: CheckRequest) -> dict[str, Any]:
     try:
-        return {"id": model_checks.start(body.role, body.skip_thinking)}
+        return {"id": model_checks.start(body.role, body.skip_thinking, full=body.full)}
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     except RuntimeError as error:

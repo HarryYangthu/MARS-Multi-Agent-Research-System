@@ -272,6 +272,7 @@ class Evolver:
         data_roots = [
             Path(spec["data"]) if Path(spec["data"]).is_dir() else Path(spec["data"]).parent
             for spec in cfg["datasets"].values()
+            if spec.get('location') != 'remote'
         ]
         policy = PermissionPolicy(
             [workdir, runtime, self.kernel.pack, Path(python).parents[1], *data_roots],

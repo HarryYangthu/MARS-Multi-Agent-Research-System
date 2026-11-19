@@ -1,4 +1,5 @@
 """Model settings and facade checks with a real loopback HTTP service."""
+
 from __future__ import annotations
 
 import json
@@ -11,9 +12,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def config():
-    return {"providers": {"local": {"api_base": "http://model.example/v1", "api_key_env": "LOCAL_TEST_KEY"}},
-            "roles": {name: {"provider": "local", "model": "test-model", "max_tokens": 1024, "timeout": 10,
-                              "stream": "auto"} for name in (*mc.ROLES, "judge")}, "retry_window_minutes": 30}
+    return {
+        "providers": {"local": {"api_base": "http://model.example/v1", "api_key_env": "LOCAL_TEST_KEY"}},
+        "roles": {
+            name: {"provider": "local", "model": "test-model", "max_tokens": 1024, "timeout": 10, "stream": "auto"}
+            for name in (*mc.ROLES, "judge")
+        },
+        "retry_window_minutes": 30,
+    }
 
 
 def test_auto_optional_judge_context_and_manual_tier_round_trip(tmp_path: Path):
@@ -49,13 +55,14 @@ def test_new_settings_reject_invalid_values_without_changing_file(tmp_path: Path
 def test_check_runner_calls_facade_and_exposes_persisted_profile(tmp_path: Path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "mars-core/tests"))
     from model_upstream import Upstream
+
     monkeypatch.setenv("MARS_LOOPBACK_TEST_KEY", "local-test-token")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     with Upstream([False]) as peer:
         path = peer.config(tmp_path / "models.yaml", judge=True)
         monkeypatch.setenv("MARS_MODELS_CONFIG", str(path))
         runner = mc.CheckRunner(ROOT / "mars-core", ROOT / "mars-deploy", tmp_path / "checks")
-        cid = runner.start("judge", skip_thinking=True)
+        cid = runner.start("judge", skip_thinking=True, full=True)
         deadline = time.monotonic() + 10
         while runner.get(cid)["status"] == "running" and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -69,10 +76,32 @@ def test_check_runner_calls_facade_and_exposes_persisted_profile(tmp_path: Path,
         assert runner.latest()["judge"]["id"] == cid
 
 
+def test_check_runner_defaults_to_a_single_connectivity_request(tmp_path: Path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "mars-core/tests"))
+    from model_upstream import Upstream
+
+    monkeypatch.setenv("MARS_LOOPBACK_TEST_KEY", "local-test-token")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    with Upstream([False]) as peer:
+        path = peer.config(tmp_path / "models.yaml")
+        monkeypatch.setenv("MARS_MODELS_CONFIG", str(path))
+        runner = mc.CheckRunner(ROOT / "mars-core", ROOT / "mars-deploy", tmp_path / "checks")
+        cid = runner.start("strong", skip_thinking=False)
+        deadline = time.monotonic() + 10
+        while runner.get(cid)["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        checked = runner.get(cid)
+        assert checked["status"] == "done" and checked["passed"] is True
+        assert checked["report"]["mode"] == "ping" and checked["report"]["transport"] == "nonstream"
+        assert len(peer.requests) == 1
+        assert mc.view(ROOT / "mars-core")["profiles"]["strong"]["automatic_tier"] is None
+
+
 def test_models_http_routes_save_manual_tier_and_return_profiles(tmp_path: Path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "mars-core/tests"))
     from model_upstream import Upstream
     from fastapi.testclient import TestClient
+
     monkeypatch.setenv("MARS_LOOPBACK_TEST_KEY", "local-test-token")
     monkeypatch.setenv("MARS_APP_DATA", str(tmp_path / "app-data"))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -80,6 +109,7 @@ def test_models_http_routes_save_manual_tier_and_return_profiles(tmp_path: Path,
         path = peer.config(tmp_path / "models.yaml", judge=True)
         monkeypatch.setenv("MARS_MODELS_CONFIG", str(path))
         from mars_app import main
+
         with TestClient(main.app, base_url="http://localhost") as client:
             view = client.get("/api/models").json()
             assert view["retry_window_minutes"] == 0 and view["same_vendor"] is False

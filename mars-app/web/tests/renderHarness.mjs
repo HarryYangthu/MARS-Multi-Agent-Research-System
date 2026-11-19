@@ -8,7 +8,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { renderToStaticMarkup } from 'react-dom/server';
 const require = createRequire(import.meta.url);
-export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], datasets = [], clipboard = { writeText: async () => {} }, confirm = async () => true } = {}) {
+export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], datasets = [], localValues = {}, clipboard = { writeText: async () => {} }, confirm = async () => true } = {}) {
   const cache = new Map(), states = [], deps = [], effects = [], cleanups = [], listeners = new Map();
   let cursor = 0, rendering = false;
   const initial = (v) => typeof v === 'function' ? v() : v;
@@ -38,7 +38,7 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
       if (name === 'react') return hooks;
       if (/\/prefs$/.test(name)) return { useT: () => t, usePrefs: () => ({ lang, theme: 'light', setLang() {}, setTheme() {} }) };
       if (transport && /\/(api|workbench|commandClient)$/.test(name)) return load(resolve('src', name.split('/').at(-1) + '.ts'));
-      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, datasets, defaultParent: '', reload: async () => {}, select() {} }), readLocal: (_key, fallback) => fallback, writeLocal() {}, markSeen() {}, visitKey: () => '', projectIdentity: (p) => load(resolve('src/projects.tsx')).projectIdentity(p) };
+      if (/\/projects$/.test(name)) return { useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, datasets, defaultParent: '', reload: async () => {}, select() {} }), readLocal: (key, fallback) => localValues[key] ?? fallback, writeLocal(key, value) { localValues[key] = value; }, markSeen() {}, visitKey: () => '', projectIdentity: (p) => load(resolve('src/projects.tsx')).projectIdentity(p) };
       if (/\/api$/.test(name)) return { api: { jobs: async () => ({ tasks: [] }), ...api }, projectUrl: (s) => s, request: api.request ?? (async (path) => {
         if (path === '/api/dashboard') {
           const tasks = (await api.jobs?.())?.tasks ?? [];
