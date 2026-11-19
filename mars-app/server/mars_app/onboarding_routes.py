@@ -15,6 +15,10 @@ def routes(api):
     def readiness():
         return api().project_readiness()
 
+    @router.put('/project/domain')
+    def domain(body: dict):
+        return api().save_domain(body.get('text', ''))
+
     @router.post('/project/onboard')
     def onboard(body: dict):
         return {'id': api().onboard(body.get('operation', 'draft'))}

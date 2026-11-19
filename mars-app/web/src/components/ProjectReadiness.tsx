@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, setApiProject } from '../api';
 import { workbench } from '../workbench';
 import {
   setup,
@@ -11,6 +11,8 @@ import { useT } from '../prefs';
 import { ErrorNote } from './ui';
 import { ActivityStream } from './ActivityStream';
 import { DatasetEditor } from './Datasets';
+import { PathPicker } from './PathPicker';
+import { useProjects } from '../projects';
 
 export function SetupConfirmation({
   card,
@@ -360,7 +362,9 @@ export function ProjectReadiness({
           {!item.ok && (
             <>
               <span className="small muted">{t(item.reason)}</span>
-              {item.action ? (
+              {item.key === 'code' || item.key === 'domain' || item.key === 'sync' ? (
+                <ReadinessEditor kind={item.key} state={state} onSaved={load} />
+              ) : item.action ? (
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -379,4 +383,53 @@ export function ProjectReadiness({
       {job && <OnboardingTask id={job} onDone={load} />}
     </section>
   );
+}
+
+export function ReadinessEditor({ kind, state, onSaved }: { kind: string; state: Readiness; onSaved: () => void }) {
+  const t = useT();
+  const { current, defaultParent, reload } = useProjects();
+  const editable = state.editable;
+  const folder = (current?.path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+  const [value, setValue] = useState(() =>
+    kind === 'code' ? (editable?.editable_files ?? []).join('\n') : kind === 'domain' ? editable?.domain ?? '' : `${defaultParent}/${folder}`);
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const save = async () => {
+    setBusy(true); setError('');
+    try {
+      if (kind === 'code') {
+        if (!current) return;
+        const files = value.split('\n').map((line) => line.trim()).filter(Boolean);
+        await api.saveProject(current.id, { ...current.config, repo: { ...(current.config?.repo ?? {}), editable_files: files } } as never);
+        await reload(current.id);
+      } else if (kind === 'domain') {
+        await setup.saveDomain(value);
+      } else if (current) {
+        const moved = await api.moveProject(current.id, value.trim());
+        setApiProject(moved.id);
+        await reload(moved.id);
+      }
+      onSaved();
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const repo = editable?.repo ?? '';
+  const addPicked = (paths: string[]) => {
+    const relative = paths.map((path) => path.startsWith(`${repo}/`) ? path.slice(repo.length + 1) : path);
+    setValue((old) => [...new Set([...old.split('\n').map((line) => line.trim()).filter(Boolean), ...relative])].join('\n'));
+  };
+  return <div className="readiness-editor stack">
+    {kind === 'domain'
+      ? <textarea rows={6} value={value} onChange={(e) => setValue(e.target.value)} />
+      : kind === 'code'
+        ? <textarea rows={3} className="mono" value={value} placeholder="src/model.py" onChange={(e) => setValue(e.target.value)} />
+        : <input className="mono" value={value} onChange={(e) => setValue(e.target.value)} />}
+    {error && <ErrorNote error={error} />}
+    <div className="actions">
+      {kind === 'code' && repo && <button type="button" disabled={busy} onClick={() => setPicking(true)}>{t('选择文件')}</button>}
+      <button type="button" className="primary" disabled={busy || !value.trim() || (kind === 'sync' && value.trim() === current?.path)} onClick={save}>
+        {busy ? t('正在保存…') : t(kind === 'sync' ? '移动项目' : '保存')}</button>
+    </div>
+    {picking && <PathPicker initial={repo} files multiple onPickMany={addPicked} onPick={(path) => addPicked([path])} onClose={() => setPicking(false)} />}
+  </div>;
 }
