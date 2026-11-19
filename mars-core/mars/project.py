@@ -1004,6 +1004,7 @@ def prepare_run(
 
 CONTRACT_FIELDS = frozenset(
     (
+        'id',
         'title',
         'objective',
         'constraints',
@@ -1050,5 +1051,7 @@ def research_settings(contract: dict, project: dict) -> dict:
         and contract.get('external_research', True)
         and sources > 0,
         'project_external_research': project.get('external_research', True),
+        'requested_external_research': contract.get('external_research') is True
+        or (contract.get('external_research', True) is not False and sources > 0),
         'unrecognized_fields': sorted(str(key) for key in contract if key not in CONTRACT_FIELDS),
     }

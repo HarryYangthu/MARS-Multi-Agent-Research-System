@@ -20,7 +20,7 @@ export interface ResearchContract {
   external_research?: boolean;
   memory?: { quotas?: Record<string, number> };
 }
-export interface ContractReview { external_research: boolean; project_external_research: boolean; unrecognized_fields: string[] }
+export interface ContractReview { external_research: boolean; project_external_research: boolean; requested_external_research?: boolean; unrecognized_fields: string[] }
 export interface Insight { id: string; body: string; scope: string; evidence: string[]; status: 'valid' | 'pending_review' | 'refuted'; disabled: boolean | number; user_edited: boolean | number; conditions: string; source: string }
 export interface ContextCall { id: string; context_manifest: string; details: { tag?: string; family?: string; iteration?: number }; created: number }
 export type DirectorResult = { action: 'research'; args: ResearchContract } | { action: 'task' | 'figure' | 'answer' | 'onboard'; args: Record<string, unknown> };

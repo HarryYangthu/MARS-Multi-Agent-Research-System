@@ -121,7 +121,7 @@ export function ResearchAccess({ review }: { review: ContractReview }) {
   const t = useT();
   return <div className="stack small">
     <span>{t(review.external_research ? '外部调研：开启' : '外部调研：关闭')}</span>
-    {!review.project_external_research && <span className="note-warn">{t('项目已禁止外部调研，约定开启无效')}</span>}
+    {!review.project_external_research && review.requested_external_research !== false && <span className="note-warn">{t('项目已禁止外部调研，约定开启无效')}</span>}
     {review.unrecognized_fields.map((field) => <span className="note-warn" key={field}>{field} · {t('未识别、不会生效')}</span>)}
   </div>;
 }

@@ -33,6 +33,7 @@ def test_contract_preview_lists_unknown_fields_and_effective_project_restriction
     assert body['review'] == {
         'external_research': False,
         'project_external_research': False,
+        'requested_external_research': True,
         'unrecognized_fields': ['imaginary_budget', 'offline_mode'],
         'hard_conflicts': body['errors'],
     }

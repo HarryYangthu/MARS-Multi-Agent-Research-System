@@ -90,7 +90,8 @@ def test_project_default_unknown_fields_and_pending_contract_are_visible(toy):
         assert payload['review'] == {
             'external_research': False,
             'project_external_research': False,
-            'unrecognized_fields': ['id', 'misspelled_switch', 'offline'],
+            'requested_external_research': False,
+            'unrecognized_fields': ['misspelled_switch', 'offline'],
         }
         assert payload['contract']['external_research'] is False
     finally:
