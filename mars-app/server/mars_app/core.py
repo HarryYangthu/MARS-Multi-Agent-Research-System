@@ -13,7 +13,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-SUPPORTED_API_VERSIONS = {13}
+SUPPORTED_API_VERSIONS = {14}
 
 
 class CoreUnavailable(RuntimeError):

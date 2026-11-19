@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from mars_app import library, projects
+from mars_app import core, library, projects
 from mars_app.presentation import artifact
 from mars_app.artifacts import RUN_ID
 from mars_app.launcher import validate_contract
@@ -35,6 +35,12 @@ class ContractBody(BaseModel):
 class FolderBody(BaseModel):
     parent: str = Field(min_length=1)
     name: str = Field(min_length=1, max_length=255)
+
+
+class RemoteDirectoryBody(BaseModel):
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    limit: int = Field(default=200, ge=1, le=500)
 
 
 class DraftBody(BaseModel):
@@ -72,6 +78,10 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     @router.post("/projects/preflight")
     def preflight(body: ProjectBody):
         return {"checks": store.preflight(body.path, body.config)}
+
+    @router.post('/projects/remote-directory')
+    def remote_directory(body: RemoteDirectoryBody):
+        return core.load(store.core_root).remote_data(body.name, body.path, limit=body.limit)
 
     @router.post("/projects")
     def create(body: ProjectBody):

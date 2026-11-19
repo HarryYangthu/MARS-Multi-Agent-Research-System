@@ -300,7 +300,7 @@ export interface ProjectConfig {
   dataset_defaults?: { config?: string; tags?: string[] };
   dataset_rules?: { match: string; config?: string; tags?: string[] }[];
   default_datasets?: string[];
-  datasets?: { name: string; config?: string; data: string; label?: string; tags?: string[] }[];
+  datasets?: import('./projectSetup').Dataset[];
   context_sources?: string[];
   storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
@@ -743,6 +743,7 @@ export const api = {
   moveProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/location`, { path, config: {} }),
   relocateProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/relocate`, { path }),
   projectPreflight: (path: string, config: ProjectConfig) => post<{ checks: PreflightCheck[] }>('/api/projects/preflight', { path, config }),
+  remoteDirectory: (name: string, path: string) => post<{ path: string; entries: { name: string; size: number; is_dir: boolean }[]; truncated: boolean }>('/api/projects/remote-directory', { name, path }),
   makeFolder: (parent: string, name: string) => post<{ path: string }>('/api/filesystem/folder', { parent, name }),
   folders: (path = '', files = false) => request<FolderEntries>(`/api/filesystem?path=${encodeURIComponent(path)}&files=${files}`),
   overview: () => request<ProjectOverview>('/api/project/overview'),

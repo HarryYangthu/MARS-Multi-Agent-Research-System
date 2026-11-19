@@ -80,6 +80,15 @@ def conditions(context) -> str:
     cfg = context.binding['config']
     data = []
     for name, item in sorted(cfg['datasets'].items()):
+        if item.get('location') == 'remote':
+            data.append(
+                [
+                    name,
+                    item['data'],
+                    {'sha256': context.binding['data_hashes'].get(name), 'version': item.get('version')},
+                ]
+            )
+            continue
         path = Path(item['data'])
         files = sorted(p for p in path.rglob('*') if p.is_file()) if path.is_dir() else [path]
         signature = (

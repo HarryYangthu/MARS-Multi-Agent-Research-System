@@ -215,7 +215,12 @@ def readiness(root):
         'datasets',
         '数据集',
         'Datasets',
-        any(resolve_path(row.get('data', ''), scope.root).exists() for row in rows),
+        any(
+            bool(ctx and inspection['ready']['remote'])
+            if row.get('location') == 'remote'
+            else resolve_path(row.get('data', ''), scope.root).exists()
+            for row in rows
+        ),
         '登记至少一份存在的数据',
         '#/files?tab=datasets',
     )
@@ -472,8 +477,18 @@ def confirm(root, job_id, card):
             raise ValueError('请填写评测脚本')
         rows = spec.get('datasets', declaration(root).get('datasets', []))
         # Validate all paths before writing any part of the confirmed pack.
-        if not rows or any(not row.get('data') or not resolve_path(row['data'], Path(root)).exists() for row in rows):
+        if not rows:
             raise ValueError('请填写存在的数据集路径')
+        for row in rows:
+            if row.get('location') == 'remote':
+                from mars.remote import fingerprint_data, profile
+
+                remote = declaration(root).get('remote') or {}
+                if not remote.get('enabled'):
+                    raise ValueError(f'服务器数据集 {row.get("name")} 需要启用 remote.enabled')
+                fingerprint_data(profile(remote.get('name')), row.get('data'))
+            elif not row.get('data') or not resolve_path(row['data'], Path(root)).exists():
+                raise ValueError('请填写存在的数据集路径')
         source = resolve_path(declaration(root).get('repo', {}).get('path', ''), Path(root))
         editable = spec.get('repo', {}).get('editable_files', [])
         if not editable or any(

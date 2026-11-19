@@ -1,14 +1,17 @@
 # 项目 API 签名
 
-API_VERSION = 13。应用经 mars.api 调用。字段约定与迁移规则见 [项目接口](项目接口.md) 和 [评测迁移](evaluation-migration.md)。
+API_VERSION = 14。应用经 mars.api 调用。字段约定与迁移规则见 [项目接口](项目接口.md) 和 [评测迁移](evaluation-migration.md)。
 
-task_type、configuration 项目声明、resource 输出与 resume 命令占位符的完整写法见 [配置搜索与分级评测](strategy-a.md)。新运行冻结 strategy.version=1，旧运行缺字段时保留原协议。公开函数签名与 API_VERSION 维持 13，set_budget/adjust_budget 增加可选 training_steps 项，ranking/人选产物增加 pretest、selected_by_default、manual_override，实验记录增加取消原因、实际训练步数和种子证据字段。
+14 新增只读服务器数据接口。数据集可声明 `location: remote`，`data` 为服务器绝对 POSIX 路径；同字段 `data_hashes` 保存远端指纹，本机打开和保护不依赖本机镜像。`metadata_only` 不连接，远程评测前重新核对。本机数据和旧快照保持原行为。目录接口不递归，最多 500 条；SSH 凭据只从本机配置读取。HTTP `POST /api/projects/remote-directory` 请求 `{name, path, limit?}`，返回 `{path, entries: [{name, size, is_dir}], truncated}`。应用支持版本同步为 14。
 
-配置直写只增加内部提案、任务卡及实现产物字段，公开函数签名不变，API 仍为 13。旧项目与检查点无需迁移。卡片派生版本现为 5，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。
+task_type、configuration 项目声明、resource 输出与 resume 命令占位符的完整写法见 [配置搜索与分级评测](strategy-a.md)。新运行冻结 strategy.version=1，旧运行缺字段时保留原协议。13 版已有的 set_budget/adjust_budget 可选 training_steps 项保持兼容，ranking/人选产物增加 pretest、selected_by_default、manual_override，实验记录增加取消原因、实际训练步数和种子证据字段。
 
-运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 增加可选 valid、invalidated、invalidation，公开签名与 API_VERSION 继续为 13。
+配置直写只增加内部提案、任务卡及实现产物字段，原有公开函数签名不变。旧项目与检查点无需迁移。卡片派生版本现为 5，更新规则见 [记忆接口](memory.md) 与 [配置直写与恢复](config-only.md)。
+
+运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 保留可选 valid、invalidated、invalidation，原有公开签名不变。
 
 ```python
+remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict
 compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'
 confirm_command(job_id: 'str', *, contract=None, name=None, environment=None, project_root=None) -> 'dict'

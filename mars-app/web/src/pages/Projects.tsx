@@ -1,4 +1,4 @@
-import { DatasetEditor } from '../components/Datasets';
+import { DatasetEditor, RemoteDatasetPicker, addRemoteDatasets } from '../components/Datasets';
 import { useEffect, useState } from 'react';
 import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig } from '../api';
 import { PathPicker } from '../components/PathPicker';
@@ -7,7 +7,11 @@ import { readLocal, useProjects, writeLocal, projectIdentity } from '../projects
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 
-const STEPS = ['项目文件夹', '模型连接', '代码与资料', '研究数据', '执行环境', '预检并创建'];
+const STEPS = ['项目文件夹', '模型连接', '代码与资料', '执行环境', '研究数据', '预检并创建'];
+export function restoreProjectStep(draft: { step: number; step_order?: number } | null): number {
+  const step = draft?.step ?? 0;
+  return Math.max(0, Math.min(5, draft?.step_order === 2 ? step : step === 3 ? 4 : step === 4 ? 3 : step));
+}
 const EMPTY: ProjectConfig = { name: '', objective: '', repo: { path: '', ref: 'HEAD', commit: '', editable_files: [] },
   datasets: [], context_sources: [], remote: { enabled: false, name: '', device: 'cuda:0', parallel: 2, data_path: '' }, model_mode: 'shared' };
 
@@ -52,10 +56,10 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const confirm = useConfirm();
   const { current, defaultParent, reload } = useProjects();
   const draftKey = editing ? `mars.project.settings.${current?.id}` : 'mars.project.draft';
-  const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number } | null>(draftKey, null));
+  const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number; step_order?: number } | null>(draftKey, null));
   const [config, setConfig] = useState<ProjectConfig>(() => editing && current ? { ...EMPTY, ...current.config, name: current.name } : draft?.config ?? EMPTY);
   const [path, setPath] = useState(() => editing ? current?.path ?? '' : draft?.path ?? `${defaultParent}/`);
-  const [step, setStep] = useState(draft?.step ?? 0);
+  const [step, setStep] = useState(() => restoreProjectStep(draft));
   const [checks, setChecks] = useState<PreflightCheck[] | null>(null);
   const [checkedFor, setCheckedFor] = useState('');
   const [models, setModels] = useState<ModelsView | null>(null);
@@ -63,8 +67,8 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const [error, setError] = useState('');
   const [picker, setPicker] = useState<{ files: boolean; initial?: string; choose: (p: string) => void; many?: (paths: string[]) => void } | null>(null);
   useEffect(() => { api.models().then(setModels, () => undefined); }, []);
-  useEffect(() => { writeLocal(draftKey, { config, path, step }); setChecks(null); }, [config, path]);
-  useEffect(() => { writeLocal(draftKey, { config, path, step }); }, [step]);
+  useEffect(() => { writeLocal(draftKey, { config, path, step, step_order: 2 }); setChecks(null); }, [config, path]);
+  useEffect(() => { writeLocal(draftKey, { config, path, step, step_order: 2 }); }, [step]);
   const patch = (values: Partial<ProjectConfig>) => setConfig((c) => ({ ...c, ...values }));
   const repo = config.repo ?? EMPTY.repo!;
   const remote = config.remote ?? EMPTY.remote!;
@@ -153,17 +157,18 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           <div className="actions"><button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }), true)}>{t('添加文件')}</button>
             <button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }))}>{t('添加文件夹')}</button></div>
         </>}
-        {step === 3 && <>
+        {step === 4 && <>
           {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}
             copy="复制数据" link="引用数据" />}
           <div className="actions"><button type="button" onClick={() => setPicker({ files: true, choose: (p) => addDatasets([p]), many: addDatasets })}>{t('选择多个文件')}</button>
             <button type="button" onClick={() => choosePath((p) => addDatasets([p]))}>{t('选择文件夹')}</button></div>
+          {remote.enabled && <RemoteDatasetPicker remoteName={remote.name ?? ''} onAdd={(directory, entries) => patch({ datasets: addRemoteDatasets(datasets, directory, entries) })} />}
           <DatasetEditor rows={datasets} onChange={(rows) => patch({ datasets: rows })} />
           {editing && <a href="#/files?tab=datasets">{t('数据集管理')} · {datasets.length} →</a>}
           <label>{t('原始数据上限 (GB)')}<input type="number" min={0} step="any" value={config.storage?.raw_data_limit_gb ?? ''}
             onChange={(e) => patch({ storage: e.target.value === '' ? null : { raw_data_limit_gb: Number(e.target.value) } })} /></label>
         </>}
-        {step === 4 && <>
+        {step === 3 && <>
           <label className="inline"><input type="checkbox" checked={!!remote.enabled} onChange={(e) => patch({ remote: { ...remote, enabled: e.target.checked } })} />{t('使用远程 GPU（SSH）')}</label>
           {remote.enabled ? <>
             <label>{t('本机设置中的服务器名称')}<input value={remote.name ?? ''} onChange={(e) => patch({ remote: { ...remote, name: e.target.value } })} /></label>
@@ -174,7 +179,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         </>}
         {step === 5 && <>
           <span><button type="button" disabled={busy} onClick={preflight}>{busy ? t('正在检查…') : t('运行预检')}</button></span>
-          {checks && <ul className="check-list">{checks.map((c) => <li key={c.key} className={`check-${c.status}`}><span>{c.status === 'pass' ? '✓' : c.status === 'warn' ? '△' : '✕'}</span><div><strong>{t(c.title)}</strong>{c.status === 'error' && <p>{c.detail}</p>}</div></li>)}</ul>}
+          {checks && <ul className="check-list">{checks.map((c) => <li key={c.key} className={`check-${c.status}`}><span>{c.status === 'pass' ? '✓' : c.status === 'warn' ? '△' : '✕'}</span><div><strong>{t(c.title)}</strong>{c.status !== 'pass' && c.detail && <p>{c.detail}</p>}</div></li>)}</ul>}
           <button type="button" className="primary" disabled={busy || !config.name.trim() || !path.trim() || (!editing && (!checks || checkedFor !== JSON.stringify([path, config]) || checks.some((c) => c.status === 'error')))} onClick={save}>
             {busy ? t('正在保存…') : t(editing ? '保存项目设置' : '创建项目')}
           </button>

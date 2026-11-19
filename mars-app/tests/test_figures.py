@@ -77,7 +77,7 @@ def test_chart_lifecycle_actual_image_exports_and_correlations(archive):
     assert len([r for r in response.json() if r['exact']]) == 3
     assert client.get('/api/figures/missing').status_code == 404
     assert client.post('/api/figures/prepare', json={'spec': {'type': 'unsupported', 'series': []}}).status_code == 400
-    assert api.API_VERSION == 13
+    assert api.API_VERSION == 14
 
 
 @pytest.mark.parametrize('fmt', ['csv', 'xlsx'])

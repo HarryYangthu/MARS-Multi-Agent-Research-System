@@ -54,6 +54,8 @@ def capture(context, previous=None, *, legacy_full=None):
             legacy_full = _legacy_full(context)
         paths = set(_tree(pack)) if legacy_full else _pack_paths(context)
     for name, item in cfg['datasets'].items():
+        if item.get('location') == 'remote':
+            continue
         path = Path(item['data'])
         if binding['data_hashes'].get(name) is not None:
             paths.update(_tree(path) if path.is_dir() else [path])

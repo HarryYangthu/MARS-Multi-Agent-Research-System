@@ -1,5 +1,6 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '服务器目录': 'Server directory', '服务器': 'Server', '读取': 'Read', '添加所选': 'Add selected', '已达条目上限': 'Entry limit reached', '文件夹': 'Folder', '文件': 'File',
   '小测': 'Pretest',
   '小测通过': 'Pretest passed',
   '小测未过': 'Pretest failed',

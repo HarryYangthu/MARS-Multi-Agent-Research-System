@@ -17,7 +17,18 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 13  # Versioned memory objects, scoped imports and per-stage context assembly.
+API_VERSION = 14  # Read-only remote data listing and fingerprints; remote-only dataset declarations.
+
+
+def remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict:
+    """Read server data with a named machine profile, including before a project is created."""
+    from mars.remote import directory, fingerprint_data, profile
+
+    if action == 'list':
+        return directory(name, path, limit)
+    if action == 'fingerprint':
+        return {'path': path, 'sha256': fingerprint_data(profile(name), path)}
+    raise ValueError('未知服务器数据读取操作')
 
 
 def compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict:

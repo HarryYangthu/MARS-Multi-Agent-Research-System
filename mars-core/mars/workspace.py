@@ -380,6 +380,7 @@ class Workspace:
     def evaluate(self, job: EvalJob) -> dict[str, Any]:
         if job.dataset not in self.cfg["datasets"]:
             raise ValueError(f"数据集 {job.dataset} 未在本项目声明；可选 {list(self.cfg['datasets'])}")
+        self._require_data_environment(job.dataset)
         if type(job.steps) is not int or job.steps < 0:
             raise ValueError("steps 必须是非负整数（0 表示完整预算）")
         self.validate([job.dataset])
@@ -446,34 +447,27 @@ class Workspace:
         )
 
     def verify_remote_data(self, dataset: str) -> None:
-        """Verify remote dataset fingerprints once per process before an evaluation."""
+        """Remote-only data is rechecked before every evaluation; its type is determined remotely."""
         remote = self.cfg["remote"]
         path = remote["data"][dataset]
-        if (remote["name"], path) in self._verified_remote:
+        remote_only = self.cfg['datasets'][dataset].get('location') == 'remote'
+        if not remote_only and (remote["name"], path) in self._verified_remote:
             return
-        local = Path(self.cfg["datasets"][dataset]["data"])
-        if local.is_dir():
-            from mars.project import fingerprint_program
+        from mars.remote import fingerprint_data
 
-            command = shlex.join(["python3", "-c", fingerprint_program(), path])
-        else:
-            command = "sha256sum -- " + shlex.quote(path)
         try:
-            measured = subprocess.run(
-                [*self._ssh(remote), "bash", "-lc", shlex.quote(command)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=120,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise ValueError(f"无法核验远程数据，未启动评测：{error}") from error
-        remote_hash = measured.stdout.split()[0] if measured.returncode == 0 and measured.stdout.strip() else None
-        if not remote_hash or not re.fullmatch(r"[a-f0-9]{64}", remote_hash):
-            raise ValueError("无法核验远程数据哈希，未启动评测；请检查连接和 remote.data_path")
+            remote_hash = fingerprint_data(remote, path, ssh=self._ssh(remote))
+        except ValueError as error:
+            raise ValueError(f'无法核验远程数据集 {dataset}（{path}），未启动评测：{error}') from error
         if remote_hash != self.context.binding["data_hashes"][dataset]:
-            raise ValueError("远程数据与项目绑定的本地数据 SHA-256 不一致")
+            raise ValueError(f'远程数据集 {dataset}（{path}）与项目绑定的 SHA-256 不一致')
         self._verified_remote.add((remote["name"], path))
+
+    def _require_data_environment(self, dataset):
+        if self.cfg['datasets'][dataset].get('location') == 'remote' and (
+            self.environment != 'remote' or not self.cfg['remote'].get('enabled')
+        ):
+            raise ValueError(f'服务器数据集 {dataset} 只能在可用的远程执行环境评测')
 
     def _cache_matches(self, result: dict[str, Any], output: Path, identity: str) -> bool:
         tail = output.relative_to(self.workspace).parts  # absolute run_dir changes when the folder moves
@@ -489,6 +483,9 @@ class Workspace:
     def _evaluate_locked(
         self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], cache_identity: str, execution=None
     ) -> dict[str, Any]:
+        self._require_data_environment(job.dataset)
+        if self.cfg['datasets'][job.dataset].get('location') == 'remote':
+            self.verify_remote_data(job.dataset)
         cached = output / "mars_result.json"
         if (
             execution
@@ -524,7 +521,7 @@ class Workspace:
         if legacy is not None:
             return {**legacy, "cache_identity": cache_identity, "project_root": str(self.scope.root)}
         remote = self.cfg["remote"]
-        if remote.get("enabled"):
+        if remote.get("enabled") and self.cfg['datasets'][job.dataset].get('location') != 'remote':
             self.verify_remote_data(job.dataset)
         output.parent.mkdir(parents=True, exist_ok=True)  # the command creates {output} itself
         overrides_file = output.parent / f"{output.name}.overrides.json"
@@ -729,22 +726,9 @@ class Workspace:
             return list(pool.map(self.evaluate, jobs))
 
     def _ssh(self, remote: dict[str, Any]) -> list[str]:
-        key_path = Path(remote["key"]).expanduser()
-        key = str((key_path if key_path.is_absolute() else ROOT / key_path).resolve())
-        return [
-            "ssh",
-            "-i",
-            key,
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ServerAliveInterval=30",
-            "-p",
-            str(remote["port"]),
-            f"{remote['user']}@{remote['host']}",
-        ]
+        from mars.remote import ssh_args
+
+        return ssh_args(remote)
 
     def _run_remote(
         self, job: EvalJob, commit: str, output: Path, overrides: dict[str, Any], remote: dict[str, Any], execution=None

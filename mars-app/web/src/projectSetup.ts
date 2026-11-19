@@ -1,7 +1,7 @@
 import { request, type Task } from './api';
 import type { Label } from './prefs';
 
-export interface Dataset { path?: string; origin?: string; import_mode?: string; name: string; data: string; config?: string; label?: string; tags?: string[]; size?: number | null; modified?: number | null; missing?: boolean; baseline?: boolean; evaluable?: boolean }
+export interface Dataset { location?: 'local' | 'remote'; remote_size?: number; path?: string; origin?: string; import_mode?: string; name: string; data: string; config?: string; label?: string; tags?: string[]; size?: number | null; modified?: number | null; missing?: boolean; baseline?: boolean; evaluable?: boolean }
 export interface DatasetPage { items: Dataset[]; total: number; filtered: number; offset: number; limit: number; tags: string[]; default_datasets: string[] }
 export interface Material { id: string; path: string; name: string; description: string; automatic: boolean; enabled: boolean; indexed: boolean; image: boolean; image_readable?: boolean; image_status?: string; text?: string; error?: string }
 export interface Readiness { ready: boolean; checks: { key: string; label: Label; ok: boolean; reason: string; href: string; action?: string; warning?: boolean }[]; problems: string[]; baseline: { dataset: string; metrics: Record<string, number> }[] }
