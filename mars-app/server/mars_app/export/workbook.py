@@ -227,4 +227,13 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
         chart.set_categories(Reference(sheet, min_col=1, min_row=2, max_row=depth + 1))
         chart.width, chart.height = 24, 12
         sheet.add_chart(chart, f"{get_column_letter(len(routes) + 3)}2")
+    from mars_app.export.context import exception_lines
+
+    exception_rows = [
+        [i, chunk // 30000 + 1, line[chunk : chunk + 30000]]
+        for i, line in enumerate(exception_lines(ctx), 1)
+        for chunk in range(0, len(line), 30000)
+    ]
+    if exception_rows:
+        _sheet(book, '提案状态', [['记录', '分段', '原文或状态'], *exception_rows])
     book.save(path)

@@ -42,6 +42,8 @@ def proposal_change(proposal):
     assigned = (proposal.get('config_change') or {}).get('assignments') or []
     assigned_keys = {row['key'] for row in assigned}
     return {
+        'change_type': proposal.get('change_type', ''),
+        'key_parameters': proposal.get('key_parameters') or {},
         'components': proposal.get('components', []),
         'paths': sorted({row['file'] for row in assigned}),
         'summary': proposal.get('one_sentence', ''),
@@ -70,7 +72,19 @@ def normalize_topics(proposal, run):
         new = labels(proposal.new_components)
         labels(proposal.components)
     except ValueError as error:
-        raise ComponentValidationError(str(error)) from error
+        from mars.proposal_audit import record
+
+        record('degraded', str(error), proposal.model_dump(), stage='components.normalize')
+        run.event(
+            'memory',
+            '不合规部件标签归入未归类',
+            original=proposal.components,
+            new_components=proposal.new_components,
+            reason=str(error),
+            status='unclassified',
+        )
+        proposal.components, proposal.new_components = ['未归类'], []
+        new = []
     names = {item['name'] for item in spec.get('memory', {}).get('components', [])}
     try:
         with snapshot(root) as (db, _):
@@ -98,7 +112,8 @@ def normalize_topics(proposal, run):
         )
     chosen = labels(proposal.components)
     if proposal.id in chosen:
-        raise ComponentValidationError('部件标签不能使用当前提案编号')
+        run.event('memory', '提案编号标签归入未归类', original=chosen, status='unclassified')
+        chosen = [name for name in chosen if name != proposal.id] or ['未归类']
     unknown = set(chosen) - names - set(new) - {'未归类'}
     missing = [name for name in new if name not in chosen]
     if unknown or missing:
@@ -188,4 +203,5 @@ def proposal_check(run, proposal):
         intent_signature(proposal_change(proposal)),
         fingerprint(protocol),
         condition_difference=proposal.get('condition_difference', ''),
+        change=proposal_change(proposal),
     )

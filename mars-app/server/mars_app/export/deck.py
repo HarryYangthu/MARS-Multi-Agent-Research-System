@@ -347,4 +347,8 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
         "· 导出只整理运行产物，不调用模型、不做新的判定。\n"
         f"· 运行目录：{ctx['run_dir']}",
     )
+    from mars_app.export.context import exception_lines
+
+    for line in exception_lines(ctx):
+        deck.text('提案状态', line)
     deck.save(path, f"MARS · {ctx['run_id']}")

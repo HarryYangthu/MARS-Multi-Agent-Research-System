@@ -1,5 +1,11 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '预测': 'Prediction', '无预测': 'No prediction', '起步概率': 'Startup probability', '过筛概率': 'Screening probability',
+  '达标概率': 'Target probability', '差值区间': 'Delta interval', '最危险的数据': 'At-risk datasets', '失败方式': 'Failure mode', '结算': 'Settlement',
+  '提案状态': 'Proposal status', '已丢弃': 'Discarded', '评审分歧': 'Reviewer disagreement',
+  '修订前版本': 'Original version', '约定差异': 'Contract changes', '分块账本': 'Block ledger',
+  '主块': 'Primary block', '成本账': 'Resource account', '剩余量': 'Remaining', '尝试': 'Attempts',
+  '胜出': 'Wins', '成功率': 'Success rate', '建议顺序': 'Suggested order',
   '小测': 'Pretest',
   '小测通过': 'Pretest passed',
   '小测未过': 'Pretest failed',

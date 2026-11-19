@@ -156,6 +156,7 @@ def test_folding_archival_filters_pagination_summary_and_refutation_guard(tmp_pa
     candidate(
         store,
         conclusion={'text': 'No improvement', 'category': 'refuted', 'scope': 'current', 'caveats': ['Limited budget']},
+        completion={'rejection': {'level': 3, 'scope': 'synthetic validated negative'}},
     )
     evaluation(store)
     one = api.memory_query(project_root=tmp_path)['items'][0]

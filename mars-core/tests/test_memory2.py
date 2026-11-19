@@ -287,6 +287,7 @@ def test_acceptance_3_scoped_refutations_gate_and_cross_condition_delta_refusal(
         'text': 'Rejected under this protocol',
         'scope': '50 steps, set-a',
     }
+    data['experiments'][1]['completion']['rejection'] = {'level': 3, 'scope': 'synthetic validated negative'}
     api.import_memory(data, project_root=project)
     item = api.memory_query(project_root=project, conclusion_category='refuted')['items'][0]
     record = api.memory_read('record', id=item['id'], project_root=project)
@@ -306,6 +307,7 @@ def test_acceptance_3_scoped_refutations_gate_and_cross_condition_delta_refusal(
             'content': 'Independent negative',
             'condition_fingerprint': 'protocol',
             'change_signature': 'standalone',
+            'evidence_level': 3,
             'conclusion': {'scope': 'set-a'},
         },
         actor='human',

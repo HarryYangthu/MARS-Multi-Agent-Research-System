@@ -160,6 +160,10 @@ def build(source, rows, candidate, *, empty_conditions=None):
         'requested_configuration': meta.get('configuration') or [],
         'commit': first.get('details', {}).get('commit') or candidate.get('commit_hash', ''),
         'components': [],
+        'change_type': meta.get('change_type') or captured_change.get('change_type', ''),
+        'primary_block': meta.get('primary_block'),
+        'blocks': meta.get('blocks') or [],
+        'key_parameters': meta.get('key_parameters') or captured_change.get('key_parameters') or {},
         'paths': captured_change.get('paths') or meta.get('paths') or [],
         'summary': candidate.get('summary', ''),
         'unknown_identity': first['candidate_id'] or first['id'],
@@ -340,6 +344,8 @@ def build(source, rows, candidate, *, empty_conditions=None):
             },
         },
         'completion': {
+            'implementation_ok': stop.get('implementation_ok'),
+            'replay_verified': stop.get('replay_verified') is True,
             'status': status,
             'states': dict(states),
             'outcome_code': stop.get('outcome_code'),
@@ -409,6 +415,10 @@ def build(source, rows, candidate, *, empty_conditions=None):
     from .model import intent_signature
 
     value['intent_signature'] = intent_signature(change)
+    from .signatures import signatures, rejection
+
+    value['semantic_signatures'] = signatures(change, source.spec().get('memory', {}))
+    value['rejection'] = rejection(value)
     value['numeric_nature'] = annotate_numbers(value)
     return value
 
@@ -546,6 +556,7 @@ def project(db, source, *, candidate_id=None, force=False):
         sync_refutations(db)
         refresh(db, dirty | set(affected), all_directions=True)
     put_meta(db, 'derivation_version', DERIVATION_VERSION)
+    put_meta(db, 'signature_settings', source.spec().get('memory', {}))
     put_meta(db, 'settings_digest', settings_digest)
     return {'evaluations': len(fresh), 'objects_updated': len(changed), 'derivation_version': DERIVATION_VERSION}
 

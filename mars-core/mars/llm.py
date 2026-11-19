@@ -156,7 +156,32 @@ def normalize_fields(schema, value):
             if isinstance(value.get(wrapper), dict):
                 value = value[wrapper]
                 break
-    return {names.get(key(name), aliases.get(key(name), name)): item for name, item in value.items()}
+    normalized = {names.get(key(name), aliases.get(key(name), name)): item for name, item in value.items()}
+    malformed = []
+    for name in ('components', 'new_components', 'blocks'):
+        if name not in schema.model_fields or name not in normalized:
+            continue
+        labels = normalized[name]
+        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+            from mars_memory.components import UNCLASSIFIED
+
+            malformed.append(name)
+            valid = [label for label in labels if isinstance(label, str)] if isinstance(labels, list) else []
+            normalized[name] = list(dict.fromkeys([*valid, UNCLASSIFIED])) if name != 'new_components' else valid
+    if (
+        'primary_block' in schema.model_fields
+        and 'primary_block' in normalized
+        and not isinstance(normalized['primary_block'], str)
+    ):
+        from mars_memory.components import UNCLASSIFIED
+
+        malformed.append('primary_block')
+        normalized['primary_block'] = UNCLASSIFIED
+    if malformed:
+        from mars.proposal_audit import record
+
+        record('degraded', '标签字段归入未归类：' + ', '.join(malformed), value, stage='labels.normalize')
+    return normalized
 
 
 def safe_error(error: object, spec: dict[str, Any]) -> str:
@@ -348,6 +373,8 @@ class LLM:
         self._local.recovery_deadline = min(previous, time.monotonic() + self.decision_recovery['total_seconds'])
         try:
             yield
+        except TimeoutError as error:
+            raise ModelUnavailable('决策恢复时间已用完，使用程序降级判断') from error
         finally:
             self._local.recovery_deadline = previous
             self._local.decision_active = False
@@ -654,15 +681,17 @@ class LLM:
         finally:
             self._waiting_state(False, roles[0], tag, resumed=recovered or not self.stop_event.is_set())
 
-    def _call_params(self, role: str, tag: str, params: dict) -> dict:
+    def _call_params(self, role: str, tag: str, params: dict, messages=()) -> dict:
         params = params.copy()
         if tag.startswith(("step1.", "onboarding.", "director.")):
             stage = tag.split(".")[1].split(":")[0]
-            limit = {"propose": 6144, "revise": 4096, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(
-                stage, 2048
-            )
+            limit = {"propose": 6144, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(stage, 2048)
+            if stage == 'revise':
+                # The structured caller sizes revisions from the actual proposal and model capability.
+                limit = self.revision_limit(role, messages)
             if self.profile(role)['tier'] == 'weak':
-                limit = min(limit, 3072)
+                if stage != 'revise':
+                    limit = min(limit, 3072)
             params['max_tokens'] = min(int(params.get('max_tokens') or limit), limit)
             if self.roles[role].get('reasoning_effort'):
                 params.setdefault('reasoning_effort', 'low')
@@ -674,6 +703,18 @@ class LLM:
             if body:
                 params.setdefault('extra_body', body)
         return params
+
+    def revision_limit(self, role, messages):
+        from mars.context import tokens
+
+        profile = self.profile(role)
+        capacity = max(1, profile['context_length'] - self.context_budget(role))
+        configured = self.roles[role].get('max_output_tokens') or profile.get('max_output_tokens')
+        if configured:
+            capacity = min(capacity, int(configured))
+        size = sum(tokens(str(message.get('content', ''))) for message in messages)
+        size += sum(tokens(entry.full) for entry in getattr(self._local, 'context_request', {}).get('entries', ()))
+        return min(capacity, max(int(self.roles[role].get('max_tokens', 4096)), 2048 + 2 * size))
 
     def chat(
         self,
@@ -699,7 +740,7 @@ class LLM:
                     raise ModelUnavailable('当前步骤的自动重试时间已用完')
                 from mars.context import prepare_call
 
-                current_params = self._call_params(current, tag, params)
+                current_params = self._call_params(current, tag, params, messages)
                 packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
                 self._local.context_manifest = manifest
                 from mars.activity import Action, current as activity_directory, label as activity_label, next_step
@@ -900,7 +941,11 @@ class LLM:
             + json.dumps(schema.model_json_schema(), ensure_ascii=False)
         )
         messages = [*messages, {"role": "user", "content": instruction}]
-        output_limit = int(self.roles[role].get('max_tokens', 4096))
+        output_limit = (
+            self.revision_limit(role, messages)
+            if tag.startswith('step1.revise')
+            else int(self.roles[role].get('max_tokens', 4096))
+        )
         for attempt in range(repairs + 1):
             content = ''
             received = False
@@ -909,14 +954,21 @@ class LLM:
                     content = self._structured_text(
                         role, messages, tag=tag if attempt == 0 else tag + ':repair', max_tokens=output_limit
                     )
+                    from mars.proposal_audit import capture
+
+                    capture(tag, content)
                     received = True
                     return schema.model_validate(normalize_fields(schema, extract_json(content)))
             except ModelReplyError as error:
+                content = (error.response.get('choices') or [{}])[0].get('message', {}).get('content', '')
                 failure = error
             except (ValueError, ValidationError) as error:
                 if not received:
                     raise
                 failure = error
+            from mars.proposal_audit import model_failure
+
+            model_failure(tag, failure, content)
             self._event(
                 "format_retry" if attempt < repairs else "format_unavailable",
                 role=role,

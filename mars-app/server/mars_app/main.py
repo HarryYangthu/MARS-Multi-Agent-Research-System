@@ -798,7 +798,7 @@ def proposal_round(run_id: str, round_name: str) -> dict[str, Any]:
     if not round_name.startswith("r") or not round_name[1:].isdigit():
         raise HTTPException(400, "提案轮次格式不正确")
     ranking = artifacts._json(run / "step1" / round_name / "ranking.json", []) or []
-    if not ranking:
+    if not ranking and not (run / 'step1' / round_name / 'proposal_exceptions.json').is_file():
         raise HTTPException(404, "这一轮还没有评审排序")
     return {"enabled": True, "pending": False, **artifacts.approval(run, round_name, ranking, artifacts.contract(run))}
 

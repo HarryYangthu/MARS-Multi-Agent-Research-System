@@ -399,6 +399,12 @@ def node_finish(state, config, run):
         approval(run, "conclusion", "conclusion", summary, auto=state.get("auto_approve", False))
     level = summary["result_level"]
     run.save("step2/routes_final.json", routes)
+    from mars.predictions import settle
+
+    for route in routes:
+        if route.get('history'):
+            best = max(route['history'], key=lambda record: record.get('outcome_code', 0))
+            settle(run, route, best)
     run.save("result.json", {**summary, "stop_reason": state.get("stop_reason", "user")})
     run.distill("run_end")
     write_report(run, routes, level)

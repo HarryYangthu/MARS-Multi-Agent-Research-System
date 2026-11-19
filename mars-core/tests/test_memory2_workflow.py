@@ -11,7 +11,7 @@ from test_model_stages import configured_run, analysis
 from test_coder import coding_run  # noqa: F401
 
 
-def test_review_bounces_repeated_negative_then_requires_explicit_ruling(configured_run, monkeypatch):
+def test_review_bounces_third_level_negative_and_model_cannot_waive_it(configured_run, monkeypatch):
     run, peer = configured_run
     run.contract['budget'].update(proposers=1, debate_rounds=1)
     proposals = step1.propose(run, 0, analysis(), [])
@@ -25,6 +25,7 @@ def test_review_bounces_repeated_negative_then_requires_explicit_ruling(configur
             'content': 'Synthetic negative',
             'condition_fingerprint': 'previous-protocol',
             'change_signature': sig,
+            'evidence_level': 3,
             'components': proposal['components'],
             'conclusion': {'scope': 'Previous synthetic protocol'},
         },
@@ -68,12 +69,12 @@ def test_review_bounces_repeated_negative_then_requires_explicit_ruling(configur
         ]
     }
     accepted = step1.rank(run, 1, revised, {'judge': judgement})
-    assert '记忆重复未解决，须显式裁决' not in accepted[0]['precheck']
+    assert '记忆重复未解决，须显式裁决' in accepted[0]['precheck']
     run.save('step1/r1/cards.json', [])
     run.save('step1/r1/memory-revision-' + proposal['id'] + '.json', proposal)
     resumed = step1.judge(run, 1, revised)
     assert resumed[0]['memory_rulings'] == accepted[0]['memory_rulings']
-    assert '记忆重复未解决，须显式裁决' not in resumed[0]['precheck']
+    assert '记忆重复未解决，须显式裁决' in resumed[0]['precheck']
 
 
 def test_stage_output_references_survive_new_handoff_and_legacy_resume(configured_run):

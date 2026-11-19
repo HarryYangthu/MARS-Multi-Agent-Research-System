@@ -11,7 +11,7 @@ from copy import deepcopy
 from decimal import Decimal
 
 SCHEMA_VERSION = 2
-DERIVATION_VERSION = 5
+DERIVATION_VERSION = 6
 CARD_LIMIT = 150
 GLOBAL_LIMIT = 1800
 DIRECTION_LIMIT = 1800

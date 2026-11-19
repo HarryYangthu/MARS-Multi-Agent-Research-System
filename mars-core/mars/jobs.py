@@ -263,6 +263,17 @@ def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None
     params = dict(params)
     if kind in ("research", "verify", "refine", "survey"):
         params.setdefault("run_id", f"{kind}-{job_id[4:]}")
+    if kind == 'research' and not (scope.run(params['run_id']) / 'contract.yaml').is_file() and params.get('task'):
+        import yaml
+        from mars.contract_policy import conflicts, verify_inheritance
+        from mars.materials import declaration
+        from mars.project import resolve_path
+
+        task = resolve_path(params['task'], scope.root)
+        if task.is_file():
+            contract = yaml.safe_load(task.read_text(encoding='utf-8'))
+            conflicts(contract, declaration(scope.root))
+            verify_inheritance(contract)
     path.mkdir(parents=True)
     atomic_json(
         path / "job.json",

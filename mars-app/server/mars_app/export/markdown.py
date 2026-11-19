@@ -36,4 +36,7 @@ def write(path, ctx):
 
     text = ctx.get('report_markdown') or '# ' + ctx['title'] + '\n\n' + '\n\n'.join(overview_lines(ctx))
     text += '\n\n## Sources\n\n' + '\n'.join('- ' + name for name in ctx['sources']) + '\n'
+    from mars_app.export.context import exception_lines
+
+    text += '\n\n## Proposal status\n\n' + '\n\n'.join(exception_lines(ctx))
     path.write_text(text, encoding='utf-8')

@@ -18,11 +18,11 @@ def declaration(value, editable_files, editable_keys, editable_configs=None):
         return None
     from mars.config_edit import declarations
 
-    if not isinstance(value, dict) or not isinstance(value.get('parameters'), list) or not value['parameters']:
-        raise ValueError('configuration.parameters 需要非空列表')
+    if not isinstance(value, dict) or not isinstance(value.get('parameters', []), list):
+        raise ValueError('configuration.parameters 需要列表')
     result = dict(value)
     parameters = []
-    for item in value['parameters']:
+    for item in value.get('parameters', []):
         if not isinstance(item, dict):
             raise ValueError('配置参数必须是映射')
         key, file = item.get('key'), item.get('file')
@@ -109,12 +109,11 @@ def combinations(spec):
 
 
 def build(run):
-    from mars.activity import run_command
-    from mars.workspace import command_result
-
     spec = run.kernel.cfg.get('configuration')
     if not spec:
         raise ValueError('配置组合型任务需要项目声明 configuration')
+    if not spec.get('parameters'):
+        raise ValueError('配置组合型任务需要非空 configuration.parameters')
     resource = spec['resource']
     identity = digest([run.kernel.context.binding['id'], spec])
     path = 'resource_map/map.json'
@@ -131,55 +130,8 @@ def build(run):
         run.budget.check()
         if index in rows:
             continue
-        folder = run.path(f'resource_map/points/{index}/input.json').parent
-        configuration, output = folder / 'input.json', folder / 'output.json'
-        run.save(str(configuration.relative_to(run.run_dir)), values)
-        argv = fill(
-            resource['command'],
-            run.kernel.values(run.kernel.base, overrides=configuration, output=output, config=configuration),
-        )
-        run.event('resource_map', '正在估算配置资源', index=index, configuration=values, command=argv)
-        try:
-            completed = run_command(
-                argv,
-                cwd=run.kernel.base,
-                timeout=resource['timeout_seconds'],
-                path=run.run_dir,
-                inputs={'configuration': values, 'command': argv},
-                name={'zh': '估算配置资源', 'en': 'Estimating configuration resources'},
-            )
-            run.save(str((folder / 'stdout.md').relative_to(run.run_dir)), completed.stdout)
-            run.save(str((folder / 'stderr.md').relative_to(run.run_dir)), completed.stderr)
-            raw = command_result(completed, '资源命令')
-            if completed.returncode == 0 and resource['source'] == 'file':
-                if output.is_symlink() or not output.resolve().is_relative_to(folder.resolve()):
-                    raise ValueError('资源输出文件越过组合产物目录')
-                raw = json.loads(output.read_text(encoding='utf-8'))
-            if not isinstance(raw, dict) or raw.get('ok') is not True:
-                raise ValueError(
-                    raw.get('error', '资源命令需要 ok=true') if isinstance(raw, dict) else '资源输出必须是对象'
-                )
-            measured = raw.get('resources')
-            if not isinstance(measured, dict) or any(not finite(measured.get(f)) for f in resource['fields']):
-                raise ValueError('资源输出缺少有限的 resources 字段')
-            feasible = all(
-                ('min' not in gate or measured[gate['field']] >= gate['min'])
-                and ('max' not in gate or measured[gate['field']] <= gate['max'])
-                for gate in resource['gates']
-            )
-            row = {'status': 'feasible' if feasible else 'infeasible', 'resources': measured, 'feasible': feasible}
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            row = {'status': 'error', 'feasible': False, 'error': f'{type(error).__name__}: {error}'}
-            for name, value in [
-                ('stdout', getattr(error, 'stdout', '') or ''),
-                ('stderr', getattr(error, 'stderr', '') or str(error)),
-            ]:
-                saved_path = str((folder / (name + '.md')).relative_to(run.run_dir))
-                if not run.has(saved_path):
-                    run.save(saved_path, value.decode(errors='replace') if isinstance(value, bytes) else value)
-        finally:
-            run.check_integrity('after_resource_command')
-        rows[index] = {'index': index, 'configuration': values, 'command': argv, **row}
+        row = estimate(run, resource, values, f'resource_map/points/{index}')
+        rows[index] = {'index': index, **row}
         saved.update(
             rows=[rows[i] for i in sorted(rows)],
             total_combinations=math.prod(len(p['values']) for p in spec['parameters']),
@@ -211,3 +163,57 @@ def feasible_assignment(run, task):
         if row['feasible'] and digest(row['configuration']) == digest(values):
             return row['index']
     raise ValueError('配置候选不属于已核验的资源可行域')
+
+
+def estimate(run, resource, values, folder):
+    from mars.activity import run_command
+    from mars.workspace import command_result
+
+    folder = run.path(folder + '/input.json').parent
+    configuration, output = folder / 'input.json', folder / 'output.json'
+    run.save(str(configuration.relative_to(run.run_dir)), values)
+    argv = fill(
+        resource['command'],
+        run.kernel.values(run.kernel.base, overrides=configuration, output=output, config=configuration),
+    )
+    try:
+        completed = run_command(
+            argv,
+            cwd=run.kernel.base,
+            timeout=resource['timeout_seconds'],
+            path=run.run_dir,
+            inputs={'configuration': values, 'command': argv},
+            name={'zh': '估算配置资源', 'en': 'Estimating configuration resources'},
+        )
+        run.save(str((folder / 'stdout.md').relative_to(run.run_dir)), completed.stdout)
+        run.save(str((folder / 'stderr.md').relative_to(run.run_dir)), completed.stderr)
+        raw = command_result(completed, '资源命令')
+        if completed.returncode == 0 and resource['source'] == 'file':
+            if output.is_symlink() or not output.resolve().is_relative_to(folder.resolve()):
+                raise ValueError('资源输出文件越过组合产物目录')
+            raw = json.loads(output.read_text(encoding='utf-8'))
+        if not isinstance(raw, dict) or raw.get('ok') is not True:
+            raise ValueError(
+                raw.get('error', '资源命令需要 ok=true') if isinstance(raw, dict) else '资源输出必须是对象'
+            )
+        measured = raw.get('resources')
+        if not isinstance(measured, dict) or any(not finite(measured.get(f)) for f in resource['fields']):
+            raise ValueError('资源输出缺少有限的 resources 字段')
+        feasible = all(
+            ('min' not in gate or measured[gate['field']] >= gate['min'])
+            and ('max' not in gate or measured[gate['field']] <= gate['max'])
+            for gate in resource['gates']
+        )
+        row = {'status': 'feasible' if feasible else 'infeasible', 'resources': measured, 'feasible': feasible}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        row = {'status': 'error', 'feasible': False, 'error': f'{type(error).__name__}: {error}'}
+        for name, value in [
+            ('stdout', getattr(error, 'stdout', '') or ''),
+            ('stderr', getattr(error, 'stderr', '') or str(error)),
+        ]:
+            saved_path = str((folder / (name + '.md')).relative_to(run.run_dir))
+            if not run.has(saved_path):
+                run.save(saved_path, value.decode(errors='replace') if isinstance(value, bytes) else value)
+    finally:
+        run.check_integrity('after_resource_command')
+    return {'configuration': values, 'command': argv, **row}

@@ -539,6 +539,25 @@ def test_direct_candidate_still_matches_existing_refuted_memory_gate(configured)
         reason='Synthetic review',
         project_root=run.kernel.scope.root,
     )
+    check = proposal_check(run, route['proposal'])
+    assert check['allowed'] and check['matches'][0]['match_level'] == 'same_change'
+    assert check['matches'][0]['evidence_level'] == 2
+    from mars_memory.workflow import proposal_change
+
+    api.write_memory_object(
+        'refutation',
+        {
+            'source': 'manual',
+            'content': 'Validated synthetic negative',
+            'conclusion': {'scope': 'Declared settings under this evaluation protocol'},
+            'condition_fingerprint': check['matches'][0]['condition_fingerprint'],
+            'change': proposal_change(route['proposal']),
+            'evidence_level': 3,
+        },
+        actor='test',
+        reason='Synthetic full-protocol evidence',
+        project_root=run.kernel.scope.root,
+    )
     assert not proposal_check(run, route['proposal'])['allowed']
 
 

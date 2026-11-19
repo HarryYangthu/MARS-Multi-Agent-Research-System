@@ -81,11 +81,12 @@ CONTRACT_SCHEMA = {
                     key: {'type': ['object', 'null']}
                     if key == 'prequick'
                     else {'type': 'object'}
-                    if key in ('screen', 'verify')
+                    if key in ('screen', 'verify', 'holdout')
                     else {'type': 'number'}
                     for key in [
                         *DEFAULT_BUDGET,
                         'prequick',
+                        'holdout',
                         'hours',
                         'evaluations',
                         'training_steps',
@@ -198,6 +199,9 @@ def experiment_summary(rows: list[dict], fields: dict) -> list[dict]:
 def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dict:
     """Use the existing gate convention: max_worse is the signed gap from the baseline (zero)."""
     spec = arguments(CONTRACT_SCHEMA, args)
+    inherited = copy.deepcopy(spec) if spec.get('inheritance') else None
+    if spec.get('inheritance'):
+        default_goals = False
     if not spec['objective'].strip():
         raise ValueError("研究目标不能为空")
     spec.setdefault("title", spec["objective"].splitlines()[0])
@@ -273,7 +277,10 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
         if k in DEFAULT_BUDGET and k not in ("screen", "verify")
     ):
         raise ValueError("预算必须是正数")
-    spec["budget"] = {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
+    spec["budget"] = budget if spec.get('inheritance') else {**copy.deepcopy(DEFAULT_BUDGET), **base, **budget}
+    from mars.contract_policy import conflicts
+
+    conflicts(spec, decl)
     research_settings(spec, decl)
     mode = spec.setdefault("approval_mode", "ai_takeover" if spec.get("human_approval") is False else "key_nodes")
     spec["human_approval"] = mode not in ("ai", "ai_takeover")
@@ -281,6 +288,9 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
 
     validate(spec)
     spec.pop("execution", None)  # a draft never carries an old immutable execution binding
+    if inherited is not None:
+        inherited.pop('execution', None)
+        return inherited
     return spec
 
 
@@ -389,6 +399,18 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     }
     rows = [{**row, 'candidate': candidate_names.get(row.get('candidate_id'))} for row in rows]
     decl = declaration(root)
+    from mars.contract_policy import ContractConflict, conflicts, rerun_source
+
+    try:
+        conflicts({}, decl, request=text)
+    except ContractConflict as error:
+        result = {'action': 'answer', 'args': {'text': str(error), 'experiments': []}}
+        _history(root, text, context, result)
+        return result
+    inherited_from = rerun_source(root, text, context)
+    if inherited_from:
+        context['inherit_contract'] = yaml.safe_load(inherited_from.read_text(encoding='utf-8'))
+        context['inherit_source'] = str(inherited_from)
     chosen = [row for row in rows if row['id'] in selected]
     context = {
         **context,
@@ -590,6 +612,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "所有算力操作都经过确认。\n"
         "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
         "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode,external_research)。"
+        "context.inherit_contract 存在时必须继承整份约定，只在 changes:{字段路径:新值} 写用户点名的修改，禁止重写其他字段。"
         "external_research 默认 true，false 或 research_sources=0 时禁止外部调研；项目禁止时约定不能放宽。"
         "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
         "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
@@ -853,6 +876,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                             }
                         )
                         continue
+                    if value.action == 'research' and inherited_from:
+                        from mars.contract_policy import inherit
+
+                        value.args = inherit(inherited_from, value.args, text)
                     result = (
                         {'action': 'onboard', 'args': {}}
                         if value.action == 'onboard'
@@ -943,6 +970,9 @@ def confirm(project_root, name: str, contract: dict) -> dict:
     if not RUN_ID.fullmatch(name):
         raise ValueError("无效的约定名称")
     spec = contract_draft(scope.root, contract, default_goals=False)
+    from mars.contract_policy import verify_inheritance
+
+    verify_inheritance(spec)
     path = scope.path(f"tasks/{name}.yaml")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as handle:

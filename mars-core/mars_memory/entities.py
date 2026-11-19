@@ -12,7 +12,7 @@ from .database import append, connect, initialize, load_record
 from .model import conclusion, digest
 from .source import open_source, scoped
 
-KINDS = {'hypothesis', 'refutation', 'direction', 'insight'}
+KINDS = {'hypothesis', 'refutation', 'direction', 'insight', 'prediction', 'settlement'}
 SOURCES = {'proposal', 'manual', 'external', 'discussion'}
 STATES = {'pending', 'supported', 'refuted', 'inconclusive'}
 
@@ -40,6 +40,8 @@ def validate(value):
         if value['status'] not in STATES or value['status_override'] not in STATES | {None}:
             raise ValueError('假设状态无效')
     if kind == 'refutation':
+        if type(value.get('evidence_level', 2)) is not int or value.get('evidence_level', 2) not in (1, 2, 3):
+            raise ValueError('否定证据等级须为 1、2、3')
         value['conclusion'] = conclusion(
             {**value.get('conclusion', {}), 'category': 'refuted', 'text': value['content']},
             condition_fingerprint=value.get('condition_fingerprint', ''),
@@ -122,14 +124,23 @@ def put(root, kind, payload, *, id='', actor, reason):
 
 def get(db, id):
     head = db.execute('SELECT record_id FROM entity_heads WHERE object_id=?', (id,)).fetchone()
-    return load_record(db, head[0] if head else id)
+    return present_entity(db, load_record(db, head[0] if head else id))
+
+
+def present_entity(db, value):
+    from .database import get_meta
+    from .signatures import signatures
+
+    if value.get('change'):
+        value['semantic_signatures'] = signatures(value['change'], get_meta(db, 'signature_settings', {}))
+    return value
 
 
 def query(db, *, kind='', source='', status='', component='', experiment_id='', text='', limit=24, offset=0):
     from .service import page
 
     page(limit, offset)
-    terms, args = ["e.kind IN ('hypothesis','refutation','direction','insight')"], []
+    terms, args = ["e.kind IN ('hypothesis','refutation','direction','insight','prediction','settlement')"], []
     for key, value in [('kind', kind), ('source', source), ('status', status)]:
         if value:
             terms.append('e.' + key + '=?')
@@ -147,7 +158,7 @@ def query(db, *, kind='', source='', status='', component='', experiment_id='', 
     table = 'entity_heads e JOIN records r ON r.id=e.record_id'
     total = db.execute(f'SELECT count(*) FROM {table} WHERE {where}', args).fetchone()[0]
     items = [
-        load_record(db, row[0])
+        present_entity(db, load_record(db, row[0]))
         for row in db.execute(
             f'SELECT e.record_id FROM {table} WHERE {where} ORDER BY e.created DESC,e.object_id LIMIT ? OFFSET ?',
             [*args, limit, offset],
@@ -243,6 +254,7 @@ def sync_refutations(db):
                 'condition_fingerprint': record['condition_fingerprint'],
                 'change_signature': record['change_signature'],
                 'change': record['change'],
+                'evidence_level': record.get('rejection', {}).get('level', 2),
                 'experiment_ids': [record['object_id']],
                 'experiment_revision': record['id'],
                 'components': record['change']['components'],

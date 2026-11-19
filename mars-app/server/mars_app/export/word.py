@@ -245,4 +245,8 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
     document.add_paragraph(
         "筛选为短预算（研究约定 budget.screen），主指标对比多种子基线中位数与噪声门槛；验收为单种子完整预算，跨种子稳定性需另行验证。"
     )
+    from mars_app.export.context import exception_lines
+
+    for line in exception_lines(ctx):
+        document.add_paragraph(line)
     document.save(str(path))

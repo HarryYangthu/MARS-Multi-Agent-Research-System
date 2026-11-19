@@ -17,7 +17,7 @@ from mars.osutil import alive, lock, unlock
 from mars.project import RUN_ID, ExecutionContext, Scope, digest, resolve, resolve_path
 
 ROOT = Path(__file__).resolve().parents[1]
-API_VERSION = 13  # Versioned memory objects, scoped imports and per-stage context assembly.
+API_VERSION = 14  # Reviewable inheritance, private holdout and evidence-level proposal gates.
 
 
 def compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict:
@@ -104,7 +104,16 @@ def review_contract(contract: dict, *, project_root=None) -> dict:
     from mars.materials import declaration
     from mars.project import research_settings
 
-    return research_settings(contract, declaration(_scope(project_root).root))
+    from mars.contract_policy import conflicts, ContractConflict
+
+    project = declaration(_scope(project_root).root)
+    result = research_settings(contract, project)
+    if not (contract.get('execution') or {}).get('binding_id'):
+        try:
+            conflicts(contract, project)
+        except ContractConflict as error:
+            result['hard_conflicts'] = str(error).splitlines()
+    return result
 
 
 def command(text: str, context: dict | None = None, *, background: bool = False, project_root=None) -> dict:
@@ -760,6 +769,8 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     if phase == "awaiting_approval" and latest and (latest / 'ranking.json').is_file():
         result["pending_approval"] = json.loads((latest / "ranking.json").read_text(encoding="utf-8"))
     result["project_root"] = str(_scope(project_root).root)
+    result['block_ledger'] = read(run, 'block_ledger.json').get('rows', [])
+    result['proposal_exceptions'] = (read(latest, 'proposal_exceptions.json') or []) if latest else []
     snapshot = run / "execution.json"
     result["binding_id"] = (
         json.loads(snapshot.read_text(encoding="utf-8"))["binding"]["id"] if snapshot.exists() else None
@@ -1004,6 +1015,7 @@ def route_summaries(run_id: str, *, project_root: str | Path | None = None) -> b
                     "stopped_at": evidence.get("stopped_at"),
                     "check_gates": evidence.get("check_gates"),
                     "prequick": evidence.get("prequick"),
+                    'holdout': {'passed': evidence['holdout'].get('passed') is True} if 'holdout' in evidence else None,
                     "screen": {
                         d: {
                             k: x.get(k)
@@ -1626,11 +1638,17 @@ def memory_read(layer='index', *, project_root=None, **options):
     return read(_scope(project_root).root, layer, **options)
 
 
-def memory_check(change_signature: str, condition_fingerprint: str, *, condition_difference='', project_root=None):
+def memory_check(
+    change_signature: str, condition_fingerprint: str, *, condition_difference='', change=None, project_root=None
+):
     from mars_memory.service import check_refuted
 
     return check_refuted(
-        _scope(project_root).root, change_signature, condition_fingerprint, condition_difference=condition_difference
+        _scope(project_root).root,
+        change_signature,
+        condition_fingerprint,
+        condition_difference=condition_difference,
+        change=change,
     )
 
 

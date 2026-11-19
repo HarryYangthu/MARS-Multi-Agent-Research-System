@@ -195,6 +195,12 @@ def test_problem_analysis_uses_model_gateway_without_external_query_schema(
             'MARS_MODELS_CONFIG', str(upstream.config(tmp_path / 'models.yaml', tier='strong', stream=False))
         )
         path = task_file(toy, **spec)
+        if restriction == 'project':
+            with pytest.raises(ValueError, match='external_research.*project.yaml'):
+                Run.open(toy / 'runs/analysis', path, project_root=toy)
+            assert not upstream.requests and not (toy / 'runs/analysis').exists()
+            spec['external_research'] = False
+            path = task_file(toy, **spec)
         run = Run.open(toy / 'runs/analysis', path, project_root=toy)
         analysis = step1.analyze(run, 0)
         assert upstream.requests
@@ -221,6 +227,12 @@ def test_worker_entry_restart_and_threaded_tool_calls_have_zero_external_transpo
     # This entry-point test stubs proposal contents and implementation. Measured pretests have separate transport cases.
     spec['strategy'] = {'pretest': False}
     task = task_file(toy, **spec)
+    if restriction == 'project':
+        with pytest.raises(ValueError, match='external_research.*project.yaml'):
+            Run.open(toy / 'runs/conflicting', task, project_root=toy)
+        assert not (toy / 'runs/conflicting').exists()
+        spec['external_research'] = False
+        task = task_file(toy, **spec)
     params = (
         {'task': str(task), 'run_id': 'worker-noext', 'proposal': 'Synthetic local design'}
         if kind == 'refine'

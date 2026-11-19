@@ -39,6 +39,7 @@ from mars.materials import declaration
 from mars.control import StageBudgetExhausted
 from mars.llm import ModelStopped, ModelUnavailable, StructuredOutputError
 from mars.recovery import attempt, degraded, optional, transient
+from mars.proposal_audit import tracking, record as audit_proposal
 
 CRITERIA = ("innovation", "evidence", "constraints_feasible", "mechanism_clarity", "history_distinct")
 
@@ -78,12 +79,15 @@ def _common_context(run: Run) -> dict[str, Any]:
 
     run.check_integrity('stage:step1.context')
     cfg = run.kernel.cfg
+    from mars.blocks import save as save_blocks
+
+    block_rows = save_blocks(run)
     return {
         "contract": "",
         "baseline_code": "",
         "domain": cfg["prompts"].get("domain") or "（项目未提供领域说明，请依据基线代码、背景资料与研究约定理解问题）",
         "metrics": run.kernel.metrics,
-        "lessons": "",
+        "lessons": json.dumps({'block_ledger': block_rows}, ensure_ascii=False) if block_rows else '',
         "baseline_facts": baseline_readings(run, baseline_facts(run)),
         "goal": goal(run),
         "config_scope": {
@@ -435,8 +439,14 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
 def normalize_overrides(proposal: Proposal, run: Run) -> Proposal:
     """Training overrides outside the project's editable_config_keys cannot be applied; they are dropped."""
     allowed = set(run.kernel.cfg["editable_config_keys"])
+    if set(proposal.training_overrides) - allowed:
+        audit_proposal(
+            'degraded', '去掉可编辑配置范围之外的 training_overrides', proposal.model_dump(), stage='step1.normalize'
+        )
     proposal.training_overrides = {k: v for k, v in proposal.training_overrides.items() if k in allowed}
-    return normalize_topics(proposal, run)
+    from mars.blocks import normalize
+
+    return normalize(run, normalize_topics(proposal, run))
 
 
 def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -475,6 +485,13 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
                 query=direction.name + " " + direction.hypothesis_seed,
             )
             proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
+            with tracking(run, round_, proposal.id, proposal.model_dump()):
+                if not any(e.id.startswith('E') for e in proposal.evidence):
+                    audit_proposal(
+                        'degraded',
+                        '未列出引用，待实测假设' if not proposal.evidence else '仅使用项目资料',
+                        stage='step1.propose',
+                    )
             try:
                 normalize_overrides(proposal, run)
                 break
@@ -510,6 +527,10 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         }
 
     def saved(item):
+        with tracking(run, round_, f'P{round_}{item[0]}'):
+            return save_tracked(item)
+
+    def save_tracked(item):
         try:
             return _cached(
                 run,
@@ -520,6 +541,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
             if not transient(error) and not isinstance(error, (StageBudgetExhausted, ValueError)):
                 raise
             degraded(run, f'step1.propose.{item[0]}', error, '此提案未完成，跳过此提案')
+            audit_proposal('skipped', error, stage='step1.propose')
             return None
 
     if weak:
@@ -621,6 +643,10 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         return {"role": role, **result.model_dump()}
 
     def revise(item: tuple[dict[str, Any], list[dict[str, Any]]]) -> dict[str, Any]:
+        with tracking(run, round_, item[0]['id'], item[0]):
+            return revise_tracked(item)
+
+    def revise_tracked(item):
         proposal, mine = item
 
         def checked(value):
@@ -662,13 +688,14 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             )
             revised = checked(revision.apply(proposal))
             rebuttals = [r.model_dump() for r in revision.rebuttals]
-            status = 'revised' if revision.edits else 'unchanged'
+            status = 'field_replacement' if revision.fields else 'revised' if revision.edits else 'unchanged'
         except (RuntimeError, ValueError, OSError) as error:
             if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
                 raise
             replacement = None
             if not isinstance(error, StageBudgetExhausted):
                 degraded(run, f'step1.patch.{proposal["id"]}', error, '局部补丁未采纳，尝试整字段替换')
+                audit_proposal('degraded', error, stage='step1.revise')
                 correction = (
                     '局部补丁无法应用，请只返回 fields（需修改字段的完整新值）与 rebuttals，不要输出 old。'
                     '未修改字段不要输出。具体错误：'
@@ -695,6 +722,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 )
             if replacement is None:
                 degraded(run, f'step1.revise.{proposal["id"]}', error, '此提案未修订，保留原方案继续评审')
+                audit_proposal('unrevised', error, stage='step1.revise')
                 return {
                     'proposal': proposal,
                     'rebuttals': [],
@@ -855,17 +883,18 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
     for item in revised:
         if not item.get('memory_check', {}).get('allowed', True):
             item['precheck'].append('记忆重复未解决，须显式裁决')
+        from mars.program_gate import check as program_check
+
+        item['program_gate'] = program_check(run, round_, item)
+        item['precheck'].extend(item['program_gate'].get('errors', []))
     run.save(f"{_dir(round_)}/judged_proposals.json", revised)
+    from mars.predictions import forecast
+
+    forecast(run, round_, revised)
     if run.has(target):
         if run.has(f'{_dir(round_)}/judgements.json'):
             return rank(run, round_, revised, run.load(f'{_dir(round_)}/judgements.json'))
-        ranking = run.load(target)
-        for row in ranking:
-            item = next(p for p in revised if p['proposal']['id'] == row['id'])
-            row['precheck'] = item['precheck']
-        ranking.sort(key=lambda row: (bool(row['precheck']), -row['score']))
-        run.save(target, ranking)
-        return ranking
+        return rank(run, round_, revised, {})
     proposals = [r["proposal"] for r in revised]
     debates = [
         {
@@ -991,10 +1020,18 @@ def rank(run, round_, revised, judgements):
         else {}
     )
     scores = {item['proposal']['id']: [] for item in revised}
-    for value in judgements.values():
+    reviewers = {item['proposal']['id']: [] for item in revised}
+    for role, value in judgements.items():
         for score in Judgement.model_validate(value).scores:
             if score.proposal_id in scores:
                 scores[score.proposal_id].append(sum(getattr(score, c) for c in CRITERIA) / len(CRITERIA))
+                reviewers[score.proposal_id].append(
+                    {
+                        'reviewer': role,
+                        'score': scores[score.proposal_id][-1],
+                        'raw': {'proposal_id': score.proposal_id, **{c: getattr(score, c) for c in CRITERIA}},
+                    }
+                )
     ranking = []
     for item in revised:
         pid = item["proposal"]["id"]
@@ -1004,8 +1041,12 @@ def rank(run, round_, revised, judgements):
             {
                 "id": pid,
                 "title": item["proposal"]["title"],
+                'one_sentence': item['proposal'].get('one_sentence', ''),
                 "score": sum(values) / len(values),
                 "judge_scores": values,
+                'reviewer_scores': reviewers[pid] or prior.get(pid, {}).get('reviewer_scores', []),
+                'review_disagreement': max(values) - min(values)
+                > float(getattr(run, 'contract', {}).get('strategy', {}).get('review_disagreement_threshold', 2.0)),
                 "precheck": item["precheck"],
                 'ranking_status': 'reviewed' if scores.get(pid) else 'default_order',
                 'revision_status': item.get('revision_status', 'unchanged'),
@@ -1028,7 +1069,7 @@ def rank(run, round_, revised, judgements):
                 {'verdict': score.get('memory_verdict', ''), 'reason': score.get('memory_rationale', '')}
                 for score in rulings
             ]
-            if accepted:
+            if accepted and not any(match.get('blocking') for match in item.get('memory_check', {}).get('matches', [])):
                 row['precheck'] = [problem for problem in row['precheck'] if problem != '记忆重复未解决，须显式裁决']
     from mars.strategy import policy, task_type
 
@@ -1122,6 +1163,18 @@ def default_selection(ranking, revised, routes):
         remaining = next((pid for pid in eligible if pid not in chosen), None)
         if remaining:
             chosen.append(remaining)
+    if len(chosen) > 1:
+        main = {proposals[pid].get('primary_block') for pid in chosen}
+        alternative = next(
+            (
+                pid
+                for pid in eligible
+                if pid not in chosen and proposals[pid].get('primary_block') not in (*main, None, '', '未归类')
+            ),
+            None,
+        )
+        if len(main) == 1 and alternative:
+            chosen[-1] = alternative
     return chosen[:routes]
 
 

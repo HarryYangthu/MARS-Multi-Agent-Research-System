@@ -191,6 +191,20 @@ def median_results(items, datasets, metrics):
     }
 
 
+def replay_proven(evolver, evidence):
+    explicit = evidence.get('replay')
+    if isinstance(explicit, dict) and explicit.get('passed') is True:
+        return True
+    expected = set(getattr(evolver, 'stage_datasets', {}).get('verify', []))
+    verified = evidence.get('verify', {})
+    return bool(expected) and all(
+        isinstance(verified.get(name), dict)
+        and verified[name].get('ok') is True
+        and verified[name].get('info', {}).get('replay_verified') is True
+        for name in expected
+    )
+
+
 def candidate_metadata(evolver, route, record):
     task, evidence, decision = record['task'], record['evidence'], record.get('decision') or {}
     budget = evolver.budget['screen']
@@ -217,6 +231,25 @@ def candidate_metadata(evolver, route, record):
         ],
         'components': task.get('components') or route.get('proposal', {}).get('components') or [],
         'component_labels_version': 2,
+        'block_costs': {
+            name: resources
+            for check in evidence.get('checks', {}).values()
+            if isinstance(check, dict) and check.get('ok') is True and isinstance(check.get('blocks'), dict)
+            for name, resources in check['blocks'].items()
+            if isinstance(resources, dict) and all(finite(value) for value in resources.values())
+        },
+        **{
+            key: task.get(key)
+            or (route.get('proposal', {}).get(key) if task.get('kind', 'initial') == 'initial' else None)
+            for key in (
+                'primary_block',
+                'blocks',
+                'change_type',
+                'key_parameters',
+                'block_guidance',
+                'block_contributions',
+            )
+        },
         'paths': task.get('paths') or [],
         'conclusion': decision.get('conclusion')
         or {
@@ -232,6 +265,8 @@ def candidate_metadata(evolver, route, record):
             'caveats': decision.get('alternative_explanations') or [],
         },
         'completion': {
+            'replay_verified': replay_proven(evolver, evidence),
+            'rejection': record.get('rejection'),
             'stopped_at': evidence.get('stopped_at', ''),
             'reason': evidence.get('stop_reason')
             or record['implementation'].get('error')

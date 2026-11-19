@@ -657,6 +657,7 @@ def test_diagnostic_enum_repairs_then_removes_only_invalid_request(run, monkeypa
 
 def test_decision_http_retry_window_is_bounded_and_does_not_wait_for_model(tmp_path, monkeypatch):
     import time
+    from types import SimpleNamespace
 
     class Answer(BaseModel):
         answer: str
@@ -668,11 +669,13 @@ def test_decision_http_retry_window_is_bounded_and_does_not_wait_for_model(tmp_p
         cfg['decision_recovery'] = {'retries': 20, 'total_seconds': 0.3, 'backoff_seconds': 0.02}
         path.write_text(yaml.safe_dump(cfg))
         llm = LLM(path, tmp_path / 'calls.jsonl', profiles_path=tmp_path / 'profiles.json')
+        elapsed = [0.0]
+        monkeypatch.setattr('mars.llm.time', SimpleNamespace(monotonic=lambda: elapsed[0], time=time.time))
+        monkeypatch.setattr(llm.stop_event, 'wait', lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds))
         peer.failures = 100
-        started = time.monotonic()
         with pytest.raises(RuntimeError):
             llm.structured('strong', [], Answer, tag='step2.decide')
-        assert time.monotonic() - started < 1.5
+        assert elapsed[0] == pytest.approx(0.3)
         log = (tmp_path / 'calls.jsonl').read_text()
         assert 'decision_retry' in log and 'waiting_model' not in log
 

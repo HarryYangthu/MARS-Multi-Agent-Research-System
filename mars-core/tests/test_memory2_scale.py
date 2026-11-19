@@ -60,6 +60,7 @@ def test_acceptance_2_stage_history_does_not_grow_with_experiment_count(tmp_path
                 'screening': 'step1.screen',
                 'validation': 'step2.verify',
                 'summary': 'step2.decide',
+                'prediction': 'step1.predict',
             }[stage]
             fake = SimpleNamespace(
                 project_root=tmp_path,
@@ -77,5 +78,12 @@ def test_acceptance_2_stage_history_does_not_grow_with_experiment_count(tmp_path
         measured.append({'experiments': end, 'assembly_chars': lengths, 'final_prompt_history_chars': prompt_lengths})
     (tmp_path / 'memory2-scale.json').write_text(json.dumps(measured, indent=2, sort_keys=True))
     print('MEMORY2_SCALE ' + json.dumps(measured, sort_keys=True))
-    assert measured[0]['assembly_chars'] == measured[1]['assembly_chars']
-    assert measured[0]['final_prompt_history_chars'] == measured[1]['final_prompt_history_chars']
+    # Keep the original nine-stage exact-size contract. Prediction is a new stage whose
+    # three nearest cards may be shorter than its quota, so verify its independent bound.
+    for field in ('assembly_chars', 'final_prompt_history_chars'):
+        assert {key: value for key, value in measured[0][field].items() if key != 'prediction'} == {
+            key: value for key, value in measured[1][field].items() if key != 'prediction'
+        }
+    for row in measured:
+        assert row['assembly_chars']['prediction'] <= DEFAULT_QUOTAS['prediction']
+        assert row['final_prompt_history_chars']['prediction'] <= DEFAULT_QUOTAS['prediction'] + 1000

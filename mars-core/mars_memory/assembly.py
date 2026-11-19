@@ -19,6 +19,7 @@ DEFAULT_QUOTAS = {
     'screening': 1000,
     'validation': 1000,
     'summary': 4000,
+    'prediction': 1500,
 }
 
 
@@ -27,6 +28,8 @@ def reference_label(references):
 
 
 def stage_for(tag, role=''):
+    if 'predict' in tag:
+        return 'prediction'
     if role == 'coder':
         return 'coding'
     if tag.startswith('director.'):
@@ -168,7 +171,7 @@ def assemble(
                     continue
                 c = value['conclusion']
                 add(
-                    f"否定 {c['text']}。范围 {c['scope']}。保留 {'、'.join(c['caveats'])}",
+                    f"{value.get('evidence_level', 2)}级否定 {c['text']}。范围 {c['scope']}。保留 {'、'.join(c['caveats'])}",
                     [value['object_id'], *value.get('experiment_ids', [])],
                     'refutation',
                     f"否定 {clip(c['text'], 40)}，{clip(c['scope'], 40)}",
@@ -194,7 +197,7 @@ def assemble(
                     )
             cards(nearest)
             direction_panels()
-        elif stage in {'critique', 'review'}:
+        elif stage in {'critique', 'review', 'prediction'}:
             # Three deterministic neighbours share one per-proposal quota.
             references_size = sum(len(reference_label([record['object_id']])) for record in nearest)
             width = max(0, (budget - references_size - max(0, len(nearest) - 1)) // max(1, len(nearest)))

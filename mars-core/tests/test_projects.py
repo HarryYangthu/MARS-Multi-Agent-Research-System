@@ -46,7 +46,7 @@ def test_public_scope_signatures() -> None:
         "active_jobs",
         "steps_per_epoch",
     )
-    assert api.API_VERSION == 13
+    assert api.API_VERSION == 14
     for name in names:
         parameter = inspect.signature(getattr(api, name)).parameters["project_root"]
         assert parameter.default is None and parameter.kind is inspect.Parameter.KEYWORD_ONLY

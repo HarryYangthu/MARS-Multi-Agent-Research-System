@@ -1,4 +1,5 @@
 import { normalizeRun, reviewContract } from '../payload';
+import { ProposalExceptions } from './ProposalExceptions';
 import { useDatasetName } from '../useDatasetName';
 import { formatDuration, formatPercent, formatMetric } from '../format';
 import { useState } from 'react';
@@ -56,6 +57,12 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
   return <section className="card stack">
     {error && <ErrorNote error={error} />}
     <ResearchAccess review={run.contract_review ?? reviewContract(run.contract)} />
+    {run.step1.map((round) => <ProposalExceptions key={round.round} items={round.proposal_exceptions} />)}
+    {!!run.block_ledger?.length && <details><summary>{t('分块账本')}</summary><table><thead><tr>
+      {['主块', '成本账', '剩余量', '尝试', '胜出', '成功率', '建议顺序'].map((label) => <th key={label}>{t(label)}</th>)}
+    </tr></thead><tbody>{run.block_ledger.map((row) => <tr key={row.name}><th>{row.name}</th>
+      <td>{JSON.stringify(row.cost_account)}</td><td>{row.remaining}</td><td>{row.attempts}</td><td>{row.wins}</td><td>{row.success_rate}</td><td>{row.priority}</td>
+    </tr>)}</tbody></table><pre>{JSON.stringify(run.block_ledger, null, 2)}</pre></details>}
     <div className="section-head">
       <strong>{run.result_level && run.state === 'finished' && !run.task_error ? t(levels[run.result_level]) : t('研究')}</strong>
       {current?.connected && run.state !== 'finished' && run.task_state !== 'completed' && <div className="actions">

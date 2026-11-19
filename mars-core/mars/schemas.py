@@ -191,6 +191,13 @@ class Proposal(ContentModel):
         default=None, description='optional complete configuration assignment plan'
     )
     implementation_claims: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    resource_spec: dict[str, Any] = Field(
+        default_factory=dict, description='Machine readable input for the project resource command'
+    )
+    primary_block: str = ''
+    blocks: list[str] = Field(default_factory=list)
+    change_type: str = ''
+    key_parameters: dict[str, Any] = Field(default_factory=dict)
     diagnostics: list[Diagnostic] = Field(
         default_factory=list,
         max_length=2,
@@ -250,6 +257,12 @@ class ProposalEdit(ContentModel):
         'components',
         'new_components',
         'condition_difference',
+        'resource_spec',
+        'implementation_claims',
+        'primary_block',
+        'blocks',
+        'change_type',
+        'key_parameters',
     ]
     old: Any = Field(description='Exact unique substring for text; the existing JSON value for arrays/objects')
     new: Any = Field(description='Replacement substring or JSON value; only the actual change')
@@ -308,14 +321,27 @@ def _candidates(value, old):
 class Revision(ContentModel):
     model_config = ConfigDict(extra='ignore')
     rebuttals: list[Rebuttal] = Field(default_factory=list)
-    edits: list[ProposalEdit] = Field(
-        description='Surgical replacements; unchanged fields and identifiers are never output'
+    fields: dict[str, Any] = Field(
+        default_factory=dict, description='Only changed fields with their complete new values'
     )
+    edits: list[ProposalEdit] = Field(
+        default_factory=list, description='Legacy surgical replacements; prefer fields without repeating old text'
+    )
+
+    @model_validator(mode='before')
+    @classmethod
+    def explicit_revision(cls, value):
+        if isinstance(value, dict) and not {'fields', 'edits'} & value.keys():
+            raise ValueError('修订必须明确输出 fields 或 edits，不接受整篇 proposal')
+        return value
 
     def apply(self, proposal: dict) -> Proposal:
         from mars.llm import extract_json
 
         result = copy.deepcopy(proposal)
+        if set(self.fields) - (set(Proposal.model_fields) - {'id', 'direction_id'}):
+            raise ValueError('修订包含未知字段或不可修改的标识')
+        result.update(self.fields)
         for edit in self.edits:
             value = result.get(edit.field)
             if isinstance(value, str):
@@ -411,6 +437,10 @@ class Judgement(BaseModel):
 
 
 class NextChange(ContentModel):
+    primary_block: str = ''
+    blocks: list[str] = Field(default_factory=list)
+    change_type: str = ''
+    key_parameters: dict[str, Any] = Field(default_factory=dict)
     summary: str
     modules: list[Module]
     implementation_spec: str
@@ -430,6 +460,11 @@ class NextChange(ContentModel):
 class Suggestion(ContentModel):
     kind: Literal["evaluation", "constraints", "budget"]
     text: str
+
+
+class ChangeOptions(BaseModel):
+    changes: list[NextChange] = Field(min_length=1, max_length=3)
+    block_override_reason: str = ''
 
 
 class ExperimentConclusion(ContentModel):

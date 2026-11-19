@@ -206,47 +206,56 @@ def read(root, layer='index', *, id='', direction='', limit=24, offset=0, value_
         }
 
 
-def check_refuted(root, change_signature, condition_fingerprint, *, condition_difference=''):
-    with snapshot(root) as (db, _):
-        matches = [
-            {
-                'experiment': row['record_id'],
-                'condition_fingerprint': row['fingerprint'],
-                'archived': bool(row['archived']),
-                'same_conditions': row['fingerprint'] == condition_fingerprint,
-            }
-            for row in db.execute(
-                "SELECT h.* FROM heads h JOIN records r ON r.id=h.record_id WHERE (h.signature=? OR json_extract(r.payload,'$.intent_signature')=?) AND h.category='refuted' ORDER BY h.created DESC,h.object_id",
-                (change_signature, change_signature),
-            )
+def check_refuted(root, change_signature, condition_fingerprint, *, condition_difference='', change=None):
+    from .signatures import signatures, matching, rejection
+
+    with snapshot(root) as (db, source):
+        settings = source.spec().get('memory', {})
+        target = signatures(change, settings) if change is not None else None
+        matches = []
+        records = [
+            load_record(db, row[0]) for row in db.execute("SELECT record_id FROM heads WHERE category='refuted'")
         ]
-        for row in db.execute(
-            "SELECT r.payload FROM entity_heads e JOIN records r ON r.id=e.record_id WHERE e.kind='refutation' AND e.status='refuted'"
-        ):
-            value = json.loads(row[0])
-            # Experiment-backed refutations are already represented by their current heads above.
+        records.extend(
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT r.payload FROM entity_heads e JOIN records r ON r.id=e.record_id WHERE e.kind='refutation' AND e.status='refuted'"
+            )
+        )
+        for value in records:
             if value.get('experiment_revision'):
                 continue
-            from .model import intent_signature
-
-            sig = value.get('change_signature') or (intent_signature(value['change']) if value.get('change') else '')
-            if sig != change_signature:
+            other = signatures(value.get('change', {}), settings)
+            exact = change_signature in {
+                value.get('change_signature'),
+                value.get('intent_signature'),
+                other['same_change'],
+            }
+            relation = matching(target, other) if target else 'same_change' if exact else ''
+            relation = 'same_change' if exact else relation
+            if not relation:
                 continue
+            evidence = rejection(value)
+            level = value.get('evidence_level', evidence['level'])
+            same = value.get('condition_fingerprint') == condition_fingerprint
+            blocked = level == 3 and relation == 'same_change' and (same or not condition_difference.strip())
             matches.append(
                 {
                     'experiment': value['id'],
-                    'condition_fingerprint': value['condition_fingerprint'],
-                    'archived': False,
-                    'same_conditions': value['condition_fingerprint'] == condition_fingerprint,
+                    'condition_fingerprint': value.get('condition_fingerprint', ''),
+                    'same_conditions': same,
+                    'match_level': relation,
+                    'evidence_level': level,
+                    'scope': evidence.get('scope'),
+                    'blocking': blocked,
                 }
             )
-    same = any(row['same_conditions'] for row in matches)
-    allowed = not matches or not same and bool(condition_difference.strip())
+    allowed = not any(row['blocking'] for row in matches)
     return {
         'allowed': allowed,
         'matches': matches,
         'condition_difference': condition_difference,
-        'reason': '' if allowed else '该改动已有否定结论；需要不同的条件指纹与条件差异说明',
+        'reason': '' if allowed else '相同改动已有三级否定；需要不同的条件指纹与条件差异说明',
     }
 
 
@@ -258,6 +267,10 @@ def present(db, record):
     record['condition_relation'] = condition_relation(record['conditions'], current)
     record['card'] = card(record)
     record['card_en'] = english_card(record)
+    from .signatures import signatures, rejection
+
+    record['semantic_signatures'] = signatures(record.get('change', {}), get_meta(db, 'signature_settings', {}))
+    record['rejection'] = rejection(record)
     return record
 
 

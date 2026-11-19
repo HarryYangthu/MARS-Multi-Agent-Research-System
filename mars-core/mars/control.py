@@ -333,6 +333,8 @@ class Budget:
         key = self.evaluation_key(job)
         saved = read(self.run.run_dir, "budget.json").get("evaluations", {}).get(key)
         if saved and (saved.get("result") or {}).get('ok'):
+            if (job.label or {}).get('stage') == 'holdout':
+                return saved['result']
             if not saved["result"].get("condition_fingerprint"):
                 from mars_memory.integration import enrich
 

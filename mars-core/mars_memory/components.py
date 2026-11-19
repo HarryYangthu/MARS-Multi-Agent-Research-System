@@ -36,6 +36,9 @@ def resolve(spec, declared=(), configuration=(), paths=()):
 def validate_settings(value):
     if not isinstance(value, dict):
         raise ValueError('memory 必须为映射')
+    from .signatures import validate
+
+    validate(value)
     components = value.get('components', [])
     if not isinstance(components, list):
         raise ValueError('memory.components 必须为列表')

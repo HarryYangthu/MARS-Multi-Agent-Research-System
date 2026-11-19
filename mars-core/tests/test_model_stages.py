@@ -40,11 +40,13 @@ def test_weak_proposals_are_sequential_one_at_a_time_until_count_is_met(configur
     proposals = step1.propose(run, 0, analysis(), [])
     assert len(proposals) == 4 and peer.peak == 1
     assert [p["proposal"]["id"] for p in proposals] == ["P00", "P01", "P02", "P03"]
-    assert len(peer.requests) == 12
+    # This peer keeps citing an unseen id: two bounded re-gives precede citation removal.
+    assert len(peer.requests) == 28
     schemas = [r["messages"][-1]["content"] for r in peer.requests]
     assert sum('"title": "Outline"' in s for s in schemas) == 4
-    assert sum('"title": "ProposalPart' in s for s in schemas) == 8
-    assert all('"title": "Outline"' in schemas[i] for i in (0, 3, 6, 9))
+    assert sum('"title": "ProposalPart' in s for s in schemas) == 24
+    assert all('"title": "Outline"' in schemas[i] for i in (0, 7, 14, 21))
+    assert all(not item['proposal']['evidence'] for item in proposals)
 
 
 def test_weak_decision_selects_program_option_and_reason(configured_run):
@@ -89,11 +91,12 @@ def test_weak_continue_expands_one_change_in_two_small_schema_parts(configured_r
         json.loads(request['messages'][-1]['content'].split('JSON Schema：\n')[1]) for request in peer.requests[2:]
     ]
     assert [schema['title'] for schema in schemas] == ['NextChangePart1', 'NextChangePart2']
-    assert [len(schema['properties']) for schema in schemas] == [4, 4]
+    assert [len(schema['properties']) for schema in schemas] == [6, 6]
     assert set(schemas[0]['properties']).isdisjoint(schemas[1]['properties'])
     assert set(schemas[0]['properties']) | set(schemas[1]['properties']) == set(NextChange.model_fields)
     assert 'config_change' in decision['next_change']
     assert 'implementation_claims' in decision['next_change']
+    assert {'primary_block', 'blocks', 'change_type', 'key_parameters'} <= set(decision['next_change'])
 
 
 @pytest.mark.parametrize("tier", ["strong", "weak"])
@@ -161,12 +164,18 @@ def test_judge_role_handles_review_and_ranking_with_legacy_combination_preserved
     run.save("step1/r0/cards.json", [])
     peer.requests.clear()
     assert len(step1.judge(run, 0, revised)) == 1
-    assert {r["model"] for r in peer.requests} == {"local-judge"}
+    reviews = [r for r in peer.requests if '"title": "Judgement"' in r['messages'][-1]['content']]
+    predictions = [r for r in peer.requests if '"title": "PredictionPart' in r['messages'][-1]['content']]
+    assert {r['model'] for r in reviews} == {'local-judge'} and len(reviews) == 1
+    assert {r['model'] for r in predictions} == {'local-strong'} and len(predictions) == 2
+    assert len(peer.requests) == len(reviews) + len(predictions)
     del run.llm.roles["judge"]
     peer.requests.clear()
     run.save("step1/r1/cards.json", [])
     assert len(step1.judge(run, 1, revised)) == 1
     assert {r["model"] for r in peer.requests} == {"local-strong", "local-fast"}
+    reviews = [r for r in peer.requests if '"title": "Judgement"' in r['messages'][-1]['content']]
+    assert {r['model'] for r in reviews} == {'local-strong', 'local-fast'} and len(reviews) == 2
 
 
 def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatch):
@@ -184,7 +193,7 @@ def test_model_profile_facade_and_same_vendor_warning(tmp_path: Path, monkeypatc
         view = api.model_profiles(path, save_tiers=True)
         assert view["same_vendor"] is True and view["profiles"]["strong"]["tier"] == "strong"
         assert (tmp_path / ".mars/model_profiles.json").is_file()
-        assert api.API_VERSION == 13 and peer.requests == []
+        assert api.API_VERSION == 14 and peer.requests == []
 
 
 @pytest.mark.parametrize("elapsed,waiting,remaining", [(35, 30, 5), (15, 0, -5), (60, 60, 10), (0, 0, 10)])

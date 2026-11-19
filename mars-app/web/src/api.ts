@@ -7,6 +7,7 @@ export interface GoalProgress {
   source?: { run_id: string; title: string; started: string | null };
 }
 export interface ResearchContract {
+  inheritance?: { source: string; source_hash: string; baseline?: Record<string, unknown>; changes: { field: string; before: unknown; after: unknown }[] };
   task_type?: 'structural' | 'configuration';
   strategy?: Record<string, unknown>;
   title: string; objective: string; constraints: string[];
@@ -184,6 +185,8 @@ export interface Route {
 }
 
 export interface RankingItem {
+  review_disagreement?: boolean;
+  judge_scores?: number[];
   id: string;
   title: string;
   score: number | string | null; // judges' mean, or a label such as "用户方案" for a refine proposal
@@ -203,6 +206,7 @@ export interface Pretest {
 }
 
 export interface Step1Round {
+  proposal_exceptions?: ProposalException[];
   round: string;
   stages: { key: string; label: string; done: boolean; status?: string }[];
   directions: { id: string; name: string; hypothesis: string }[];
@@ -213,6 +217,7 @@ export interface Step1Round {
 
 export interface ResearchBudget { limits: Record<string, number>; used: Record<string, number | null>; exhausted: string[]; warning?: string[] }
 export interface RunDetail extends Omit<RunSummary, 'routes'> {
+  block_ledger?: { name: string; cost_account: unknown; remaining: number; attempts: number; wins: number; success_rate: number; priority: number }[];
   contract_review?: ContractReview;
   budget_status?: ResearchBudget;
   pending_node?: { id: string; kind: string; payload: Record<string, unknown> } | null;
@@ -252,6 +257,11 @@ export interface Followup {
 }
 
 export interface ApprovalCandidate {
+  forecast?: { status: string; reason?: string; prediction?: { start_probability: number; screen_probability: number; target_probability: number; delta_quantiles: number[]; dangerous_datasets: string[]; failure_mode: string } };
+  settlement?: Record<string, unknown>;
+  review_disagreement?: boolean;
+  reviewer_scores?: { reviewer: string; score: number; raw: unknown }[];
+  original?: unknown;
   id: string;
   title: string;
   score: number | string | null;
@@ -277,12 +287,17 @@ export interface ApprovalCandidate {
 }
 
 export interface Approval {
+  proposal_exceptions?: ProposalException[];
   enabled: boolean;
   pending: boolean;
   round?: string;
   routes_budget?: number;
   candidates?: ApprovalCandidate[];
   default_selection?: string[];
+}
+
+export interface ProposalException {
+  id: string; proposal_id: string; status: string; reason: string; occurred_at: number; original: unknown;
 }
 
 export interface Template {

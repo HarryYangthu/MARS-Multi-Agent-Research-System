@@ -23,7 +23,23 @@ export function withDatasetSelection(contract: ResearchContract, datasets: strin
     }
     budget[stage] = next;
   }
-  return { ...contract, targets: { ...contract.targets, datasets }, budget };
+  return withInheritanceDiff({ ...contract, targets: { ...contract.targets, datasets }, budget });
+}
+
+export function withInheritanceDiff(contract: ResearchContract): ResearchContract {
+  if (!contract.inheritance?.baseline) return contract;
+  const changes: { field: string; before: unknown; after: unknown }[] = [];
+  const compare = (before: unknown, after: unknown, path: string) => {
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    if (before && after && typeof before === 'object' && typeof after === 'object' && !Array.isArray(before) && !Array.isArray(after)) {
+      for (const key of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+        if (!path && ['inheritance', 'execution'].includes(key)) continue;
+        compare((before as Record<string, unknown>)[key], (after as Record<string, unknown>)[key], path ? `${path}.${key}` : key);
+      }
+    } else changes.push({ field: path, before: before ?? null, after: after ?? null });
+  };
+  compare(contract.inheritance.baseline, contract, '');
+  return { ...contract, inheritance: { ...contract.inheritance, changes } };
 }
 
 export function researchBudgetValue(budget: Record<string, unknown> | undefined, key: string): number {
@@ -63,7 +79,7 @@ export function ResearchForm() {
       const result = await api.ask(text, { page: 'new-research', datasets: selected });
       if (!alive.current) return;
       if (result.action !== 'research') throw new Error(String(result.args.text ?? t('需要研究约定草稿')));
-      setContract(withDatasetSelection(result.args, selected));
+      setContract(result.args.inheritance ? result.args : withDatasetSelection(result.args, selected));
       if (!name) setName(`research-${Date.now()}`);
     } catch (e) { if (alive.current) setError((e as Error).message); }
     finally { if (alive.current) setBusy(false); }
@@ -108,7 +124,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
   const [defaultDatasets, setDefaultDatasets] = useState<string[]>([]);
   const [projectExternalResearch, setProjectExternalResearch] = useState(true);
   useEffect(() => { api.declaration().then((value) => { setDatasets(value.datasets); setDefaultDatasets(value.default_datasets ?? value.datasets); setProjectExternalResearch(value.external_research !== false); }, () => {}); }, []);
-  const patch = (value: Partial<ResearchContract>) => onChange({ ...contract, ...value });
+  const patch = (value: Partial<ResearchContract>) => onChange(withInheritanceDiff({ ...contract, ...value }));
   contract = normalizeContract(contract);
   const review = reviewContract(contract, projectExternalResearch);
   const gates = contract.targets.gates;
@@ -117,6 +133,10 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
   const updateCheck = (i: number, value: Record<string, unknown>) => patch({ targets: { ...contract.targets, checks: checks.map((g, n) => n === i ? { ...g, ...value } : g) } });
   return <fieldset disabled={disabled} className="form">
     <legend>{t('研究约定草稿')}</legend>
+    {contract.inheritance && <details open><summary>{t('约定差异')}</summary>
+      <span>{contract.inheritance.source}</span><table><tbody>{contract.inheritance.changes.map((change) =>
+        <tr key={change.field}><th>{change.field}</th><td>{JSON.stringify(change.before)}</td><td>{JSON.stringify(change.after)}</td></tr>
+      )}</tbody></table></details>}
     <ResearchAccess review={review} />
     <details><summary>{t('记忆配额')}</summary><div className="target-grid">{[['analysis', '分析', 2000], ['proposal', '提案', 1000], ['critique', '质询', 300], ['review', '评审', 300], ['coding', '写代码', 500], ['screening', '筛选', 1000], ['validation', '验证', 1000], ['summary', '总结', 4000]].map(([stage, label, fallback]) => <label key={stage}>{t(String(label))}<input type="number" min={0} max={100000} value={contract.memory?.quotas?.[stage] ?? Number(fallback)} onChange={(e) => patch({ memory: { quotas: { ...contract.memory?.quotas, [stage]: Number(e.target.value) } } })} /></label>)}</div></details>
     <label>{t('外部调研')}<select value={review.external_research ? 'true' : 'false'} disabled={!projectExternalResearch || contract.budget.research_sources === 0} onChange={(e) => patch({ external_research: e.target.value === 'true' })}>

@@ -75,6 +75,12 @@ class Evolver:
             stage: select(rows, (self.budget.get(stage) or {}).get('datasets', self.datasets))
             for stage in ('screen', 'verify')
         }
+        from mars.holdout import datasets as holdout_datasets
+
+        private = set(holdout_datasets(run))
+        self.stage_datasets = {
+            stage: [name for name in names if name not in private] for stage, names in self.stage_datasets.items()
+        }
         self.datasets = list(dict.fromkeys([*self.stage_datasets['screen'], *self.stage_datasets['verify']]))
         if not self.datasets:
             raise ValueError('先导入数据并选择任务数据集')
@@ -1061,6 +1067,9 @@ class Evolver:
         }
 
     def _task(self, route: dict) -> dict:
+        from mars.blocks import declarations, guidance, choose
+        from mars.schemas import ChangeOptions
+
         if route.get("merge"):
             pair = route["merge"]
             return {
@@ -1092,6 +1101,7 @@ class Evolver:
                 "config_change": p.get("config_change"),
                 "diagnostics": p.get("diagnostics", []),
                 'implementation_claims': p.get('implementation_claims', {}),
+                **{key: p.get(key) for key in ('primary_block', 'blocks', 'change_type', 'key_parameters')},
                 "kind": "initial",
             }
         last = route["history"][-1] if route["history"] else {}
@@ -1100,6 +1110,7 @@ class Evolver:
             not fresh_notes
             and last.get("branch") == "cand/" + route.get("selected_parent", {}).get("id", "")
             and last.get("decision", {}).get("next_change")
+            and not declarations(self.run)
         ):
             return {**last["decision"]["next_change"], "kind": "evolve"}
         from mars_memory.workflow import transfer, options as memory_options
@@ -1121,11 +1132,24 @@ class Evolver:
         )
         if last.get('evidence'):
             prompt += '\n# 父版本读数要求（完整字段）\n' + json.dumps(self._readings(last), ensure_ascii=False)
+        block_mode = bool(declarations(self.run))
+        if block_mode:
+            prompt += (
+                '\n给出最多三个候选改动；各带主块、预期观测、可区分的解释。首选偏离建议时填写 block_override_reason。\n'
+                + json.dumps(guidance(self.run, route), ensure_ascii=False)
+            )
+        from mars.materials import declaration
+
+        signature_settings = declaration(self.kernel.scope.root).get('memory', {})
+        if signature_settings.get('change_types'):
+            prompt += '\n改动类型与关键参数档位：' + json.dumps(
+                {key: signature_settings.get(key, {}) for key in ('change_types', 'parameter_bins')}, ensure_ascii=False
+            )
         change = structured(
             self.run,
             "strong",
             [{"role": "user", "content": prompt}],
-            NextChange,
+            ChangeOptions if block_mode else NextChange,
             tag="step2.change",
             entries=[proposal_entry],
             memory_options=memory_options(p),
@@ -1135,7 +1159,7 @@ class Evolver:
             query=p.get("mechanism_hypothesis", ""),
             draft=True,
         )
-        return {**change.model_dump(), "kind": "evolve"}
+        return {**(choose(self.run, route, change) if block_mode else change.model_dump()), "kind": "evolve"}
 
     def prepare(self, route, tag, name):
         """Persist repairs before training. Rejected preparations never advance the route iteration."""
@@ -1157,6 +1181,9 @@ class Evolver:
             return saved
         task_path = prefix + '/task.json'
         task = self.run.load(task_path) if self.run.has(task_path) else self._task(route)
+        from mars.blocks import normalize as normalize_blocks
+
+        task = normalize_blocks(self.run, task)
         if task.get('diagnostics'):
             from mars.diagnostics import validate_task
 
@@ -1193,6 +1220,10 @@ class Evolver:
                 self.run.save(task_path, task)
                 journal.pop('pending_repair')
                 self.run.save(journal_path, journal)
+            task = normalize_blocks(self.run, task)
+            guide = task.get('block_guidance') or {}
+            if guide.get('scope_conflict') and task.get('primary_block') in (*guide.get('order', []), '未归类'):
+                guide['scope_conflict'] = False
             index = len(journal['attempts'])
             trial_route = {**route, 'id': route['id'] + (f'-repair{index}' if index else '')}
             attempt_prefix = f"step2/{trial_route['id']}/{tag}"
@@ -1200,6 +1231,13 @@ class Evolver:
             novelty = (
                 pretrain.description(self.run, route, task) if self.policy['pretrain_checks'] else {'passed': True}
             )
+            if (task.get('block_guidance') or {}).get('scope_conflict'):
+                novelty = {'passed': False, 'reason': '候选未覆盖证据限定范围，需重给范围内改动或明确偏离理由'}
+            from mars.materials import declaration
+
+            types = declaration(self.kernel.scope.root).get('memory', {}).get('change_types', [])
+            if self.policy['program_gate'] and types and task.get('change_type') not in types:
+                novelty = {'passed': False, 'reason': 'change_type 不在项目声明的枚举中'}
             if not novelty['passed']:
                 report = {'description': novelty}
                 prepared = None
@@ -1254,10 +1292,15 @@ class Evolver:
                         else:
                             report['code'] = {'passed': True, 'status': 'novel'}
                         report['initialization'] = pretrain.initialization(self.run, checks)
+                from mars.blocks import scope_check
+
+                report['block_scope'] = scope_check(
+                    self.run, task, git(workdir, 'diff', '--name-only', route['parent'], commit).splitlines()
+                )
                 failed = next(
                     (
                         key
-                        for key in ('consistency', 'initialization')
+                        for key in ('block_scope', 'consistency', 'initialization')
                         if not report.get(key, {'passed': True})['passed']
                     ),
                     None,
@@ -1416,6 +1459,13 @@ class Evolver:
             if evidence.get("verify", {}).get("passed") and "confirm" not in evidence:
                 evidence["confirm"] = self._confirm(workdir, route, record)
                 self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
+            from mars.holdout import evaluate as final_holdout
+
+            if 'holdout' not in evidence:
+                held = final_holdout(self, route, record)
+                if held is not None:
+                    evidence['holdout'] = held
+                    self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
             if "decision" not in record:
                 self.ledger.check()
                 try:
@@ -1458,10 +1508,25 @@ class Evolver:
             lambda: {},
             '图片归档未完成，保留实测结果继续',
         )
-        record["finalized"] = True
+        from mars.holdout import datasets as private_datasets
+
+        holdout_pending = bool(
+            private_datasets(self.run)
+            and evidence.get('confirm', {}).get('passed')
+            and not evidence.get('holdout', {}).get('complete')
+        )
+        record['finalized'] = not holdout_pending
+        if not holdout_pending and evidence.get('holdout', {}).get('passed'):
+            evidence.pop('stop_reason', None)
         self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
         self.archive_record(route, record)
         self._update_route(route, record)
+        from mars.blocks import save as save_blocks
+        from mars.predictions import settle
+
+        save_blocks(self.run)
+        if route['status'] != 'active':
+            settle(self.run, route, record)
         if not was_disabled and route["status"] == "refuted":
             self.run.distill("family_disabled", family=route["id"])
         from mars import api
@@ -1506,6 +1571,14 @@ class Evolver:
             measured = {d: e["verify"][d] for d in self.datasets if d in e["verify"]}
         confirmed = data.get("assessment") if stage == "confirm" else None
         assessment = confirmed or assess(self.targets, self.metrics, measured, e.get("checks", {}), baseline)
+        from mars.holdout import datasets as private_datasets
+
+        if (
+            private_datasets(self.run)
+            and e.get('confirm', {}).get('passed')
+            and e.get('holdout', {}).get('passed') is not True
+        ):
+            assessment = {**assessment, 'feasible': False, 'level': 'not_reached'}
         if not e.get("screen") or not record["implementation"]["ok"]:
             assessment = {**assessment, "feasible": False, "vector": []}
         if assessment.get("level") == "expected" and not e.get("confirm", {}).get("passed"):
@@ -1551,6 +1624,18 @@ class Evolver:
                 "decision": record.get("decision", {}).get("verdict"),
                 "stopped_at": e.get("stopped_at"),
                 "primary_improvement": statistics.mean(improvements) if improvements else None,
+                'comparison_noise': max(
+                    [
+                        self.policy['noise_floor'],
+                        *[
+                            value
+                            for item in baseline.values()
+                            if isinstance(item, dict)
+                            for value in [item.get('metric_margins', {}).get(self.primary, 0)]
+                            if numeric(value)
+                        ],
+                    ]
+                ),
                 "parent_commit": record["base_commit"],
                 "record": f"step2/{route['id']}/i{record['iteration']}/record.json",
                 "implementation_method": record['implementation'].get('method', 'codingagent'),
@@ -1871,6 +1956,17 @@ class Evolver:
         ).model_dump()
 
     def _update_route(self, route: dict[str, Any], record: dict[str, Any]) -> None:
+        from mars.holdout import datasets as private_datasets
+
+        if (
+            private_datasets(self.run)
+            and record['evidence'].get('confirm', {}).get('passed')
+            and record['evidence'].get('holdout', {}).get('passed') is not True
+        ):
+            route['status'] = (
+                'budget_exhausted' if record['evidence'].get('stop_reason', '').startswith('budget:') else 'stopped'
+            )
+            return
         if task_type(self.run) == 'configuration':
             route['status'] = 'refuted'
         if record["evidence"].get("confirm", {}).get("passed"):

@@ -272,3 +272,10 @@ def overview_lines(ctx: dict[str, Any]) -> list[str]:
     for alert in ctx["alerts"]:
         lines.append(f"提醒：{alert['title']}。")
     return lines
+
+
+def exception_lines(ctx):
+    for round_ in ctx.get('rounds', []):
+        for item in round_.get('proposal_exceptions', []):
+            yield f"{round_['round']} {item['proposal_id']} · {item['status']} · {item['occurred_at']} · {item['reason']}"
+            yield json.dumps(item.get('original'), ensure_ascii=False)

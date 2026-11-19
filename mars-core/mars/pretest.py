@@ -84,6 +84,9 @@ def remember_failure(evolver, route, prepared, result, record_path):
         card='小测未过',
         details={'pretest': True, 'rejection': record['rejection'], 'memory': meta},
     )
+    from mars.predictions import settle
+
+    settle(evolver.run, route, record)
 
 
 def one(evolver, round_, item):

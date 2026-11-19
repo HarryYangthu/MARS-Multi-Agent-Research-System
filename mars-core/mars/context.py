@@ -375,7 +375,7 @@ def collect(
                     c["id"],
                     "project_material",
                     c["text"],
-                    card=c["title"],
+                    card=c['text'][:600],
                     index=c["title"] or c["id"],
                     source=c["source"],
                 )
@@ -644,14 +644,40 @@ def structured(
             )
             llm._local.context_request = {**request, "query": outline.plan}
             messages = [*messages, {"role": "user", "content": "展开草稿：\n" + outline.plan}]
-        for correction in range(diagnostics.REPAIRS + 1):
+        from mars.strategy import policy
+        from mars.program_gate import seen
+        from mars.proposal_audit import record as audit_proposal
+
+        reference_repairs = policy(run)['reference_repairs'] if policy(run)['program_gate'] else 0
+        for correction in range(max(diagnostics.REPAIRS, reference_repairs) + 1):
             answer = llm.structured(role, messages, schema, tag=tag)
             value = answer.model_dump()
+            citation_value = value.get('fields', value)
+            references = citation_value.get('evidence', []) if isinstance(citation_value, dict) else []
+            manifest = getattr(llm._local, 'context_manifest', '')
+            visible = seen(run, manifest) if references and policy(run)['program_gate'] else None
+            unseen = [item['id'] for item in references if visible is not None and item['id'] not in visible]
+            if unseen:
+                audit_proposal('degraded', '引用未以卡片或全文进入本次调用：' + ', '.join(unseen), value, stage=tag)
+                if correction < reference_repairs:
+                    messages = [
+                        *messages,
+                        {'role': 'assistant', 'content': answer.model_dump_json()},
+                        {
+                            'role': 'user',
+                            'content': '以下引用未见过卡片或全文，请去掉引用或改用已见过的编号，重新给出输出：'
+                            + ', '.join(unseen),
+                        },
+                    ]
+                    continue
+                citation_value['evidence'] = [item for item in references if item['id'] not in unseen]
+                run.event('step1', '去掉未见过的引用，保留提案', references=unseen, tag=tag)
+                answer = schema.model_validate(value)
             names = request.get('diagnostic_names', [])
             bad = diagnostics.invalid(value, names) if tool_output else []
             if not bad:
                 return answer
-            if correction == diagnostics.REPAIRS:
+            if correction >= diagnostics.REPAIRS:
                 return schema.model_validate(diagnostics.record_removal(run, value, names, tag))
             run.event('diagnostics', '诊断工具越界，正在重给', tag=tag, attempt=correction + 1, requests=bad)
             messages = [

@@ -436,6 +436,7 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
     """Persist complete stdout/stderr and publish a throttled tail while a process runs."""
     match = re.search(r'-([A-Za-z]+\d+)-i(\d+)$', str(cwd))
     stage = inputs.get('stage') or ('checks' if name.get('zh', '').startswith('检查 ') else 'command')
+    private = stage == 'holdout'
     with (
         action(
             path,
@@ -483,9 +484,9 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
                     raise subprocess.TimeoutExpired(argv, timeout)
                 if jobs.cancelled.is_set():
                     raise jobs.Stopped()
-                if time.monotonic() - item.last_emit >= 2:
+                if not private and time.monotonic() - item.last_emit >= 2:
                     item.record['output'] = ''.join(output + errors)
-                for line in reversed(output[-20:]):
+                for line in reversed(output[-20:] if not private else []):
                     try:
                         curve = json.loads(line).get('curve')
                         if isinstance(curve, list):
@@ -512,7 +513,9 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
                 failure.output, failure.stderr = ''.join(output), ''.join(errors)
         result = subprocess.CompletedProcess(argv, child.returncode, ''.join(output), ''.join(errors))
         item.finish(
-            {'stdout': result.stdout, 'stderr': result.stderr, 'returncode': result.returncode},
-            error=result.stderr[-1500:] if result.returncode else None,
+            {'private': True, 'passed': result.returncode == 0}
+            if private
+            else {'stdout': result.stdout, 'stderr': result.stderr, 'returncode': result.returncode},
+            error=('留出评测未过' if private else result.stderr[-1500:]) if result.returncode else None,
         )
         return result

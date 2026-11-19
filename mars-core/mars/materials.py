@@ -22,6 +22,8 @@ EXTENSIONS = TEXT | IMAGES
 
 
 def extract(path: Path) -> str:
+    if '.private' in path.resolve().parts:
+        raise ValueError('私有留出读数不进入上下文')
     stat = path.stat()
     return _extract(str(path), stat.st_mtime_ns, stat.st_size)
 
@@ -127,6 +129,8 @@ def listing(root, spec=None):
     result = []
     for path, automatic in found.items():
         file = Path(path)
+        if '.private' in file.resolve().parts:
+            continue
         key = str(file.relative_to(root)) if file.is_relative_to(root) else path
         image = file.suffix.lower() in IMAGES
         state = settings.get('extractions', {}).get(key, {})

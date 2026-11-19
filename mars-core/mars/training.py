@@ -24,6 +24,8 @@ def validate_declaration(evaluate):
 
 
 def enabled(workspace, job):
+    if (job.label or {}).get('stage') == 'holdout':
+        return False
     return bool(job.resume_training and workspace.cfg['evaluate'].get('resume', {}).get('supported'))
 
 

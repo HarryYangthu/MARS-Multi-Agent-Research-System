@@ -243,6 +243,8 @@ class Scope:
 
     def path(self, name: str) -> Path:
         path = self.root / name
+        if '.private' in path.resolve().parts:
+            raise ValueError('私有留出读数不通过查询接口提供')
         if not path.resolve().is_relative_to(self.root):
             raise ValueError(f"项目路径链接到项目以外：{path}")
         return path
@@ -431,6 +433,12 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         from mars_memory.components import validate_settings
 
         validate_settings(spec.get('memory', {}))
+        from mars.blocks import validate as validate_blocks
+
+        validate_blocks(spec.get('blocks', []))
+        from mars.contract_policy import validate_limits
+
+        validate_limits(spec)
         version = spec.get("schema_version")
         require(
             "schema_version",
@@ -843,6 +851,10 @@ def prepare_run(
     if not isinstance(contract, dict):
         raise ValueError("研究约定必须是 YAML 映射")
     project = yaml.safe_load(scope.path('.mars/project.yaml').read_text(encoding='utf-8'))
+    from mars.contract_policy import conflicts, verify_inheritance
+
+    conflicts(contract, project)
+    verify_inheritance(contract)
     research_settings(contract, project)
     from mars.strategy import freeze
 
@@ -856,8 +868,8 @@ def prepare_run(
         raise ValueError("研究约定的 execution.environment 与本次选择不一致")
     context = resolve(scope.root, environment or saved)
     cfg = context.binding["config"]
-    if contract['task_type'] == 'configuration' and not cfg.get('configuration'):
-        raise ValueError('配置组合型任务需要项目声明 configuration')
+    if contract['task_type'] == 'configuration' and not (cfg.get('configuration') or {}).get('parameters'):
+        raise ValueError('配置组合型任务需要项目声明非空 configuration.parameters')
     if not Path(context.binding["models_config"]).is_file():
         raise ValueError("缺少本机共享模型配置：" + context.binding["models_config"])
     pq = (contract.get("budget") or {}).get("prequick") or {}
@@ -872,6 +884,23 @@ def prepare_run(
     targets = contract.setdefault('targets', {})
     targets.setdefault('datasets', cfg.get('default_datasets', list(cfg['datasets'])))
     dataset_specs = [{'name': name, **row} for name, row in cfg['datasets'].items()]
+    if contract.get('strategy', {}).get('holdout'):
+        holdout_spec = contract.get('budget', {}).get('holdout') or {}
+        private = (
+            select(dataset_specs, holdout_spec['datasets'])
+            if 'datasets' in holdout_spec
+            else [row['name'] for row in dataset_specs if 'holdout' in row.get('tags', [])]
+        )
+        if private:
+            contract.setdefault('budget', {})['holdout'] = {**holdout_spec, 'datasets': private}
+            targets['datasets'] = [name for name in select(dataset_specs, targets['datasets']) if name not in private]
+            for stage in ('screen', 'verify', 'prequick'):
+                settings = contract['budget'].get(stage) or {}
+                selected_stage = select(
+                    dataset_specs, settings.get('datasets', [settings['dataset']] if settings.get('dataset') else [])
+                )
+                if set(selected_stage) & set(private):
+                    raise ValueError(f'budget.{stage} 不得包含留出数据')
     for value in [
         targets,
         *((contract.get('budget') or {}).get(stage) or {} for stage in ('screen', 'verify', 'prequick')),
@@ -950,6 +979,9 @@ CONTRACT_FIELDS = frozenset(
         'external_research',
         'task_type',
         'strategy',
+        'inheritance',
+        'editable_files',
+        'max_parallel',
     )
 )
 

@@ -168,6 +168,7 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
         if isinstance(spec, dict):
             try:
                 review = api().review_contract(spec)
+                errors.extend(review.get('hard_conflicts', []))
             except ValueError as error:
                 errors.append(str(error))
         return {

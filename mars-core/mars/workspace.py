@@ -380,6 +380,10 @@ class Workspace:
     def evaluate(self, job: EvalJob) -> dict[str, Any]:
         if job.dataset not in self.cfg["datasets"]:
             raise ValueError(f"数据集 {job.dataset} 未在本项目声明；可选 {list(self.cfg['datasets'])}")
+        from mars.holdout import reserved
+
+        if reserved(self, job):
+            raise ValueError('留出数据只允许在最终 holdout 阶段评测')
         if type(job.steps) is not int or job.steps < 0:
             raise ValueError("steps 必须是非负整数（0 表示完整预算）")
         self.validate([job.dataset])
@@ -394,7 +398,9 @@ class Workspace:
         identity = self.evaluation_identity(job, commit, overrides)
         key = digest(identity)
         output = (
-            self.evals / f"{'baseline' if job.baseline else 'cand'}-{key}" / f"d{job.dataset}-n{job.steps}-s{job.seed}"
+            (self.workspace / '.private/holdout' if (job.label or {}).get('stage') == 'holdout' else self.evals)
+            / f"{'baseline' if job.baseline else 'cand'}-{key}"
+            / f"d{job.dataset}-n{job.steps}-s{job.seed}"
         )
         if not output.resolve().is_relative_to(self.workspace.resolve()):
             raise ValueError("评测输出路径链接到绑定工作区以外")
@@ -407,6 +413,10 @@ class Workspace:
             osutil.lock(handle, blocking=True)  # also serializes the same job across processes
             with trajectory(self, job, commit, overrides) as execution:
                 result = self._evaluate_locked(job, commit, output, overrides, key, execution)
+            if (job.label or {}).get('stage') == 'holdout':
+                from mars.holdout import public_result
+
+                return public_result(self, job, result)
             from mars.data import preserve
 
             return preserve(self, job, result)
@@ -520,7 +530,7 @@ class Workspace:
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
         elif output.exists():  # left by an interrupted or failed attempt: the command starts from an empty place
             output.rename(output.with_name(output.name + ".stale-" + str(time.time_ns())))
-        legacy = self._legacy_cached(job, commit, overrides)
+        legacy = self._legacy_cached(job, commit, overrides) if (job.label or {}).get('stage') != 'holdout' else None
         if legacy is not None:
             return {**legacy, "cache_identity": cache_identity, "project_root": str(self.scope.root)}
         remote = self.cfg["remote"]

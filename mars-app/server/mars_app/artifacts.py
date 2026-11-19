@@ -238,17 +238,21 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
                 "ranking": [
                     {
                         "id": r.get("id"),
-                        "title": r.get("title"),
+                        "title": proposals.get(r.get('id'), {}).get('title') or r.get("title"),
                         "score": r.get("score"),
                         "precheck": r.get("precheck", []),
                         "duplicate_of": r.get("duplicate_of"),
                         "one_sentence": proposals.get(r.get("id"), {}).get("one_sentence", ""),
                         "handed_off": r.get("id") in handoff,
                         'pretest': r.get('pretest'),
+                        'judge_scores': r.get('judge_scores', []),
+                        'reviewer_scores': r.get('reviewer_scores', []),
+                        'review_disagreement': r.get('review_disagreement', False),
                     }
                     for r in ranking
                 ],
                 "handoff": handoff,
+                'proposal_exceptions': _json(directory / 'proposal_exceptions.json', []) or [],
             }
         )
     return rounds
@@ -272,9 +276,14 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
         candidates.append(
             {
                 "id": pid,
-                "title": entry.get("title") or proposal.get("title", ""),
+                "title": proposal.get('title') or entry.get("title", ""),
                 "score": entry.get("score"),
                 "judge_scores": entry.get("judge_scores", []),
+                'reviewer_scores': entry.get('reviewer_scores', []),
+                'review_disagreement': entry.get('review_disagreement', False),
+                'original': item.get('original'),
+                'forecast': (_json(round_dir / 'predictions.json', {}) or {}).get(pid),
+                'settlement': (_json(round_dir / 'settlements.json', {}) or {}).get(pid),
                 "precheck": entry.get("precheck", []),
                 "duplicate_of": entry.get("duplicate_of"),
                 'pretest': entry.get('pretest'),
@@ -314,6 +323,7 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
         "round": round_dir.name,
         "routes_budget": routes_budget,
         "candidates": candidates,
+        'proposal_exceptions': _json(round_dir / 'proposal_exceptions.json', []) or [],
         "default_selection": eligible[:routes_budget],
     }
 
@@ -678,6 +688,7 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
             )
         },
         "contract": spec,
+        'block_ledger': (_json(run_dir / 'block_ledger.json', {}) or {}).get('rows', []),
         "metrics": metrics_of(run_dir),
         "step1": step1_rounds(
             run_dir,

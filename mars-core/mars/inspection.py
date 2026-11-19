@@ -216,7 +216,7 @@ def final_proposals(run):
     """Later saved versions override draft titles, including proposals never handed off."""
     result = {}
     for directory in sorted((run / 'step1').glob('r*'), key=lambda p: int(p.name[1:]) if p.name[1:].isdigit() else -1):
-        for name in ('proposals.json', 'debate.json', 'judged_proposals.json', 'ranking.json', 'handoff.json'):
+        for name in ('proposals.json', 'ranking.json', 'debate.json', 'judged_proposals.json', 'handoff.json'):
             for item in load(directory / name) if (directory / name).is_file() else []:
                 proposal = item.get('proposal', item)
                 if proposal.get('id') and proposal.get('title'):

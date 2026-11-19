@@ -47,6 +47,16 @@ class Run:
 
         self.protection = ProtectedFiles(self)
         self.kernel.integrity_check = self.check_integrity
+        if self.contract.get('editable_files'):
+            self.kernel.cfg['editable_files'] = self.contract['editable_files']
+        if self.contract.get('max_parallel'):
+            import threading
+
+            self.kernel.cfg['evaluate']['max_parallel'] = self.contract['max_parallel']
+            self.kernel._slots = threading.Semaphore(self.contract['max_parallel'])
+            self.kernel._remote_slots = threading.Semaphore(
+                min(self.contract['max_parallel'], self.kernel.cfg['remote'].get('max_parallel', 1))
+            )
         self.kernel.ensure_base()
         self.refresh_kb()
         from mars.control import Budget
