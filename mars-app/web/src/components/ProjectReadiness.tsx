@@ -288,6 +288,7 @@ export function ProjectReadiness({
   const [job, setJob] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
   const load = () =>
     setup.readiness().then(
       (value) => {
@@ -354,32 +355,37 @@ export function ProjectReadiness({
         </button>
       </div>
       {error && <ErrorNote error={error} />}
-      {state?.checks?.map((item) => (
-        <div className="readiness-item" key={item.key}>
-          <span>
-            {item.ok ? '✓' : '○'} {t(item.label)}
-          </span>
-          {!item.ok && (
-            <>
-              <span className="small muted">{t(item.reason)}</span>
-              {item.key === 'code' || item.key === 'domain' || item.key === 'sync' ? (
-                <ReadinessEditor kind={item.key} state={state} onSaved={load} />
-              ) : item.action ? (
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    start(item.action === 'baseline' ? 'baseline' : 'draft')
-                  }
-                >
-                  {t(item.action === 'baseline' ? '跑一次基线评测' : '补齐')}
-                </button>
-              ) : (
-                <a href={item.href}>{t(item.key === 'datasets' ? '先导入数据' : '打开')}</a>
-              )}
-            </>
-          )}
-        </div>
-      ))}
+      {state?.checks?.map((item) => {
+        const editable = item.key === 'code' || item.key === 'domain' || item.key === 'sync';
+        const opened = editable && open === item.key;
+        return (
+          <div className={`readiness-item${editable ? ' editable' : ''}`} key={item.key}>
+            {editable ? (
+              <button type="button" className="readiness-toggle" aria-expanded={opened} onClick={() => setOpen(opened ? null : item.key)}>
+                {item.ok ? '✓' : '○'} {t(item.label)} <span aria-hidden="true">{opened ? '▾' : '▸'}</span>
+              </button>
+            ) : (
+              <span>
+                {item.ok ? '✓' : '○'} {t(item.label)}
+              </span>
+            )}
+            {!item.ok && <span className="small muted">{t(item.reason)}</span>}
+            {!item.ok && !editable && (item.action ? (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  start(item.action === 'baseline' ? 'baseline' : 'draft')
+                }
+              >
+                {t(item.action === 'baseline' ? '跑一次基线评测' : '补齐')}
+              </button>
+            ) : (
+              <a href={item.href}>{t(item.key === 'datasets' ? '先导入数据' : '打开')}</a>
+            ))}
+            {opened && <ReadinessEditor kind={item.key} state={state} onSaved={() => { setOpen(null); load(); }} />}
+          </div>
+        );
+      })}
       {job && <OnboardingTask id={job} onDone={load} />}
     </section>
   );

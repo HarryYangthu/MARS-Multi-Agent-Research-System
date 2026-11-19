@@ -684,6 +684,8 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .command-examples { padding: 8px 16px; flex-wrap: wrap; }
 @media (max-width: 850px) { .readiness-item { grid-template-columns: 1fr auto; } .readiness-item .muted { grid-column: 1 / -1; } }
 .readiness-item .readiness-editor { grid-column: 1 / -1; }
+.readiness-toggle { justify-self: start; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.readiness-toggle:hover { color: var(--accent, inherit); }
 .readiness-editor textarea, .readiness-editor input { width: 100%; box-sizing: border-box; }
 .readiness, .setup-confirmation { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .setup-confirmation textarea, .setup-confirmation input, .setup-confirmation select { max-width: 100%; box-sizing: border-box; }
