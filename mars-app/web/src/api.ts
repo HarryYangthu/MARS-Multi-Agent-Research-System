@@ -537,6 +537,12 @@ export interface ProbeResult {
   round_trip?: ProbeResult;
 }
 
+export interface RemoteProbe {
+  name: string; device: string; max_parallel: number; seconds: number; python: string; root: string; root_exists: boolean; disk_free?: number;
+  gpus: { index: number | null; name: string; memory_used_mb: number | null; memory_total_mb: number | null; utilization: number | null }[];
+  gpu_processes?: number; gpu_error?: string; torch: string | null; cuda?: boolean; torch_error?: string;
+}
+
 export interface ModelCheck {
   id: string;
   role: string;
@@ -743,6 +749,8 @@ export const api = {
   moveProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/location`, { path, config: {} }),
   relocateProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/relocate`, { path }),
   projectPreflight: (path: string, config: ProjectConfig) => post<{ checks: PreflightCheck[] }>('/api/projects/preflight', { path, config }),
+  remoteServers: () => request<{ servers: { name: string; device: string; max_parallel: number }[] }>('/api/projects/remote-servers'),
+  remoteCheck: (name: string) => post<RemoteProbe>('/api/projects/remote-check', { name }),
   remoteDirectory: (name: string, path: string) => post<{ path: string; entries: { name: string; size: number; is_dir: boolean }[]; truncated: boolean }>('/api/projects/remote-directory', { name, path }),
   makeFolder: (parent: string, name: string) => post<{ path: string }>('/api/filesystem/folder', { parent, name }),
   folders: (path = '', files = false) => request<FolderEntries>(`/api/filesystem?path=${encodeURIComponent(path)}&files=${files}`),

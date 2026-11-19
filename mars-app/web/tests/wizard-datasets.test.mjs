@@ -34,3 +34,23 @@ test('preflight warnings show their detail', async () => {
   assert.ok(view.html().includes('skeleton-detail'));
   assert.ok(!view.html().includes('pass-detail'));
 });
+
+test('the execution step lists configured servers and shows a connection probe', async () => {
+  const checked = [];
+  const h = harness({ projects: [], api: { models: async () => null,
+    remoteServers: async () => ({ servers: [{ name: 'gpu-a', device: 'cuda:0', max_parallel: 2 }] }),
+    remoteCheck: async (name) => { checked.push(name); return { name, device: 'cuda:0', max_parallel: 2, seconds: 1.2, python: '3.10.0', root: '/w', root_exists: true, disk_free: 4 * 1024 ** 3,
+      gpus: [{ index: 0, name: 'Accelerator X', memory_used_mb: 2048, memory_total_mb: 24576, utilization: 37 }], gpu_processes: 3, torch: '2.2.2', cuda: true }; } } });
+  const view = await h.mount(h.load('pages/Projects.tsx').NewProject);
+  nodes(view.tree).find((n) => n.type === 'button' && [n.props.children].flat(Infinity).includes('执行环境')).props.onClick();
+  await view.update();
+  nodes(view.tree).find((n) => n.type === 'input' && n.props.type === 'checkbox').props.onChange({ target: { checked: true } });
+  await view.update();
+  nodes(view.tree).find((n) => n.type === 'select').props.onChange({ target: { value: 'gpu-a' } });
+  await view.update();
+  await nodes(view.tree).find((n) => n.type === 'button' && n.props.children === '测试连接').props.onClick();
+  await view.update();
+  const html = view.html();
+  assert.deepEqual(checked, ['gpu-a']);
+  for (const text of ['已连通', 'Accelerator X', '37%', '2.2.2', '/w']) assert.ok(html.includes(text), text);
+});

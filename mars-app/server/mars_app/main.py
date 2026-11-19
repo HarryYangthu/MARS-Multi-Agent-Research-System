@@ -61,6 +61,7 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 DEV_PORTS = {"5180"}  # the Vite dev server proxies /api here
 READ_POSTS = {
     '/api/projects/remote-directory',
+    '/api/projects/remote-check',
     '/api/figures/prepare',
     '/api/figures/axes',
     '/api/figures/preset',

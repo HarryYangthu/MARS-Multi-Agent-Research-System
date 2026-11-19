@@ -1,6 +1,6 @@
 import { DatasetEditor, RemoteDatasetPicker, addRemoteDatasets } from '../components/Datasets';
 import { useEffect, useState } from 'react';
-import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig } from '../api';
+import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig, type RemoteProbe } from '../api';
 import { PathPicker } from '../components/PathPicker';
 import { ErrorNote, OperationProgress } from '../components/ui';
 import { readLocal, useProjects, writeLocal, projectIdentity } from '../projects';
@@ -74,6 +74,15 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const remote = config.remote ?? EMPTY.remote!;
   const datasets = config.datasets ?? [];
   const choosePath = (choose: (p: string) => void, files = false, initial?: string) => setPicker({ choose, files, initial });
+  const [servers, setServers] = useState<{ name: string }[]>([]);
+  const [probe, setProbe] = useState<RemoteProbe | { error: string } | null>(null);
+  const [probing, setProbing] = useState(false);
+  useEffect(() => { api.remoteServers?.().then((value) => setServers(value?.servers ?? []), () => undefined); }, []);
+  const checkServer = async () => {
+    setProbing(true); setProbe(null);
+    try { setProbe(await api.remoteCheck(remote.name ?? '')); } catch (e) { setProbe({ error: (e as Error).message }); }
+    finally { setProbing(false); }
+  };
   const addDatasets = (paths: string[]) => {
     const rows = [...datasets];
     for (const data of paths) {
@@ -171,7 +180,11 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         {step === 3 && <>
           <label className="inline"><input type="checkbox" checked={!!remote.enabled} onChange={(e) => patch({ remote: { ...remote, enabled: e.target.checked } })} />{t('使用远程 GPU（SSH）')}</label>
           {remote.enabled ? <>
-            <label>{t('本机设置中的服务器名称')}<input value={remote.name ?? ''} onChange={(e) => patch({ remote: { ...remote, name: e.target.value } })} /></label>
+            <label>{t('本机设置中的服务器名称')}<div className="path-bar">{servers.length
+              ? <select value={remote.name ?? ''} onChange={(e) => { setProbe(null); patch({ remote: { ...remote, name: e.target.value } }); }}><option value="">—</option>{servers.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}</select>
+              : <input value={remote.name ?? ''} onChange={(e) => { setProbe(null); patch({ remote: { ...remote, name: e.target.value } }); }} />}
+              <button type="button" disabled={!remote.name || probing} onClick={checkServer}>{probing ? t('正在连接…') : t('测试连接')}</button></div></label>
+            {probe && <RemoteProbeResult probe={probe} />}
             <div className="form-row"><label>{t('设备')}<input value={remote.device ?? ''} onChange={(e) => patch({ remote: { ...remote, device: e.target.value } })} /></label>
               <label>{t('同时运行的训练数')}<input type="number" min={1} value={remote.parallel ?? 2} onChange={(e) => patch({ remote: { ...remote, parallel: Number(e.target.value) } })} /></label></div>
             <label>{t('服务器上的数据位置')}<input value={remote.data_path ?? ''} onChange={(e) => patch({ remote: { ...remote, data_path: e.target.value } })} /></label>
@@ -197,5 +210,24 @@ function Placement({ value, onChange, copy, link, t }: { value: boolean; onChang
   return <div className="placement">
     <label className="inline"><input type="radio" checked={value} onChange={() => onChange(true)} />{t(copy)}</label>
     <label className="inline"><input type="radio" checked={!value} onChange={() => onChange(false)} />{t(link)}</label>
+  </div>;
+}
+
+function RemoteProbeResult({ probe }: { probe: RemoteProbe | { error: string } }) {
+  const t = useT();
+  if ('error' in probe) return <div className="check-report"><p className="tone-bad-text">{t('未连通')}</p><ErrorNote error={probe.error} /></div>;
+  const gb = (bytes?: number | null) => bytes == null ? '—' : `${(bytes / 1024 ** 3).toFixed(0)} GB`;
+  return <div className="check-report">
+    <p className="tone-good-text">{t('已连通')} · {probe.seconds} s</p>
+    <table><tbody>
+      {probe.gpus.map((gpu) => <tr key={String(gpu.index)}><th>GPU {gpu.index}</th><td>{gpu.name}</td>
+        <td>{gpu.memory_used_mb == null ? '—' : `${(gpu.memory_used_mb / 1024).toFixed(1)} / ${((gpu.memory_total_mb ?? 0) / 1024).toFixed(0)} GB`}</td>
+        <td>{gpu.utilization == null ? '—' : `${gpu.utilization}%`}</td></tr>)}
+      {!probe.gpus.length && <tr><th>GPU</th><td colSpan={3} className="tone-bad-text">{probe.gpu_error || '—'}</td></tr>}
+      <tr><th>{t('GPU 进程')}</th><td colSpan={3}>{probe.gpu_processes ?? '—'}</td></tr>
+      <tr><th>Python</th><td colSpan={3}>{probe.python}</td></tr>
+      <tr><th>PyTorch</th><td colSpan={3} className={probe.torch && probe.cuda ? '' : 'tone-bad-text'}>{probe.torch ? `${probe.torch} · CUDA ${probe.cuda ? '✓' : '✕'}` : probe.torch_error || '—'}</td></tr>
+      <tr><th>{t('工作目录')}</th><td colSpan={3} className={probe.root_exists ? 'mono' : 'mono tone-bad-text'}>{probe.root} · {t(probe.root_exists ? '可用' : '不存在')} · {t('剩余')} {gb(probe.disk_free)}</td></tr>
+    </tbody></table>
   </div>;
 }

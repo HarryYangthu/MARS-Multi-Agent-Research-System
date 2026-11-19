@@ -21,9 +21,17 @@ API_VERSION = 14  # Read-only remote data listing and fingerprints; remote-only 
 
 
 def remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict:
-    """Read server data with a named machine profile, including before a project is created."""
-    from mars.remote import directory, fingerprint_data, profile
+    """Read server data with a named machine profile, including before a project is created.
 
+    ``action``: ``list`` a directory, ``fingerprint`` a path, ``probe`` the server (GPUs, interpreter, workspace), or
+    ``servers`` to list machine-local server names; all are read-only.
+    """
+    from mars.remote import directory, fingerprint_data, probe, profile, servers
+
+    if action == 'servers':
+        return {'servers': servers()}
+    if action == 'probe':
+        return probe(name)
     if action == 'list':
         return directory(name, path, limit)
     if action == 'fingerprint':

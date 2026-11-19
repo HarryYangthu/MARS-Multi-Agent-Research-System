@@ -313,3 +313,17 @@ def test_onboarding_confirmation_accepts_remote_only_paths(remote_project, monke
     onboarding.confirm(root, job_id, card)
     assert launches == [job_id] and calls
     assert yaml.safe_load((root / '.mars/project.yaml').read_text())['datasets'][0]['location'] == 'remote'
+
+
+def test_probe_and_server_list_are_read_only_and_report_the_workspace(remote_project, monkeypatch):
+    toy, server, calls, manifest, machine = remote_project
+    assert api.remote_data('', '', action='servers') == {
+        'servers': [{'name': 'offline', 'device': 'cpu', 'max_parallel': 1}]
+    }
+    probe = api.remote_data('offline', '', action='probe')
+    assert probe['name'] == 'offline' and probe['root'].endswith('/scratch') and probe['root_exists'] is False
+    assert probe['python'] and isinstance(probe['gpus'], list) and 'seconds' in probe
+    assert ('gpu_error' in probe) is (not probe['gpus'])
+    assert len(calls) == 1 and 'fixture.key' not in json.dumps(probe)
+    with pytest.raises(ValueError, match='本机远程配置不完整'):
+        api.remote_data('unknown', '', action='probe')

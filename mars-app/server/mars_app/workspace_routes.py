@@ -37,6 +37,10 @@ class FolderBody(BaseModel):
     name: str = Field(min_length=1, max_length=255)
 
 
+class RemoteCheckBody(BaseModel):
+    name: str = Field(min_length=1)
+
+
 class RemoteDirectoryBody(BaseModel):
     name: str = Field(min_length=1)
     path: str = Field(min_length=1)
@@ -82,6 +86,14 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     @router.post('/projects/remote-directory')
     def remote_directory(body: RemoteDirectoryBody):
         return core.load(store.core_root).remote_data(body.name, body.path, limit=body.limit)
+
+    @router.get('/projects/remote-servers')
+    def remote_servers():
+        return core.load(store.core_root).remote_data('', '', action='servers')
+
+    @router.post('/projects/remote-check')
+    def remote_check(body: RemoteCheckBody):
+        return core.load(store.core_root).remote_data(body.name, '', action='probe')
 
     @router.post("/projects")
     def create(body: ProjectBody):
