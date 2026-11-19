@@ -173,8 +173,8 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
   const currentRun = route.page === 'run' ? route.id : null;
   const nav: [string, string, boolean][] = [
     ['#/', '概览', route.page === 'list'],
-    ['#/experiments', '实验', ['experiments', 'verify', 'verify-view', 'hpo', 'hpo-view', 'batch-new', 'job'].includes(route.page)],
     ['#/research', '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
+    ['#/experiments', '实验', ['experiments', 'verify', 'verify-view', 'hpo', 'hpo-view', 'batch-new', 'job'].includes(route.page)],
     ['#/files', '资料', route.page === 'files'],
     ['#/figures', '图表与报告', ['figures', 'reports'].includes(route.page)],
     ['#/settings', '设置', ['settings', 'models', 'project-settings', 'compute'].includes(route.page)],
