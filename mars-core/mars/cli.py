@@ -453,7 +453,9 @@ def jobs_stop(ctx: typer.Context, job_id: str):
 
 
 @command(models_app, 'check')
-def models_check(ctx: typer.Context, role: str = 'all', config: Path = None):
+def models_check(
+    ctx: typer.Context, role: str = 'all', config: Path = None, full: bool = typer.Option(False, '--full')
+):
     _confirm(
         ctx,
         {
@@ -465,7 +467,7 @@ def models_check(ctx: typer.Context, role: str = 'all', config: Path = None):
             'consumes_compute': True,
         },
     )
-    _emit(ctx, api.check_models(role, config))
+    _emit(ctx, api.check_models(role, config, ping=not full))
 
 
 @command(app, 'import')

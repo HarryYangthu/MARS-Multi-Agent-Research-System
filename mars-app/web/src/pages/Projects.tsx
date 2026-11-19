@@ -61,7 +61,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const [models, setModels] = useState<ModelsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [picker, setPicker] = useState<{ files: boolean; initial?: string; choose: (p: string) => void } | null>(null);
+  const [picker, setPicker] = useState<{ files: boolean; initial?: string; choose: (p: string) => void; many?: (paths: string[]) => void } | null>(null);
   useEffect(() => { api.models().then(setModels, () => undefined); }, []);
   useEffect(() => { writeLocal(draftKey, { config, path, step }); setChecks(null); }, [config, path]);
   useEffect(() => { writeLocal(draftKey, { config, path, step }); }, [step]);
@@ -70,6 +70,17 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const remote = config.remote ?? EMPTY.remote!;
   const datasets = config.datasets ?? [];
   const choosePath = (choose: (p: string) => void, files = false, initial?: string) => setPicker({ choose, files, initial });
+  const addDatasets = (paths: string[]) => {
+    const rows = [...datasets];
+    for (const data of paths) {
+      if (rows.some((row) => row.data === data)) continue;
+      const base = data.replace(/[\\/]+$/, '').split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '') || 'data';
+      let name = base;
+      for (let n = 2; rows.some((row) => row.name === name); n++) name = `${base}-${n}`;
+      rows.push({ name, data });
+    }
+    patch({ datasets: rows });
+  };
   const preflight = async () => {
     setBusy(true); setError('');
     const fingerprint = JSON.stringify([path, config]);
@@ -145,6 +156,8 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         {step === 3 && <>
           {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}
             copy="复制数据" link="引用数据" />}
+          <div className="actions"><button type="button" onClick={() => setPicker({ files: true, choose: (p) => addDatasets([p]), many: addDatasets })}>{t('选择多个文件')}</button>
+            <button type="button" onClick={() => choosePath((p) => addDatasets([p]))}>{t('选择文件夹')}</button></div>
           <DatasetEditor rows={datasets} onChange={(rows) => patch({ datasets: rows })} />
           {editing && <a href="#/files?tab=datasets">{t('数据集管理')} · {datasets.length} →</a>}
           <label>{t('原始数据上限 (GB)')}<input type="number" min={0} step="any" value={config.storage?.raw_data_limit_gb ?? ''}
@@ -170,7 +183,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           {step < STEPS.length - 1 && <button type="button" className="primary" onClick={() => setStep((s) => s + 1)}>{t(step === 4 ? '去预检' : '下一步')}</button>}</div>
       </div>
     </div>
-    {picker && <PathPicker initial={picker.initial} files={picker.files} onClose={() => setPicker(null)} onPick={picker.choose} />}
+    {picker && <PathPicker initial={picker.initial} files={picker.files} multiple={!!picker.many} onPickMany={picker.many} onClose={() => setPicker(null)} onPick={picker.choose} />}
   </section>;
 }
 

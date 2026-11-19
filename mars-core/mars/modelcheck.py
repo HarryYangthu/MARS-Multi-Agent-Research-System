@@ -304,6 +304,42 @@ def probe_context(spec: dict, streaming: bool) -> tuple[int, list[dict]]:
     return supported, rows
 
 
+def ping_role(llm: LLM, role: str, timeout_seconds: float = 30) -> dict:
+    """One minimal request per transport until one answers; leaves full-check capability fields untouched."""
+    spec = {**llm.deployment(role)}
+    spec["timeout"] = min(float(spec.get("timeout") or timeout_seconds), timeout_seconds)
+    spec["max_tokens"] = 64
+    order = [spec["stream"]] if isinstance(spec.get("stream"), bool) else [False, True]
+    attempts = []
+    for streaming in order:
+        attempts.append(call(spec, stream=streaming))
+        if attempts[-1]["ok"]:
+            break
+    reached = next((attempt for attempt in attempts if attempt["ok"]), None)
+    result = {
+        "mode": "ping",
+        "model": spec["model"],
+        "api_base": spec["api_base"],
+        "ok": reached is not None,
+        "ready": reached is not None,
+        "transport": reached["transport"] if reached else None,
+        "seconds": round(sum(attempt["seconds"] for attempt in attempts), 3),
+        "attempts": [
+            {key: attempt.get(key) for key in ("transport", "ok", "seconds", "status_code", "error")}
+            for attempt in attempts
+        ],
+    }
+    if reached is None:
+        result["error"] = " | ".join(
+            f"{attempt['transport']}: {attempt.get('error', 'failed')}" for attempt in attempts
+        )
+    ping = {key: result[key] for key in ("ok", "transport", "seconds")} | {"at": time.time()}
+    if result.get("error"):
+        ping["error"] = result["error"]
+    result["profile"] = llm.profiles.update(llm.roles[role], redact({"ping": ping}, spec["api_key"]))
+    return redact(result, spec["api_key"])
+
+
 def probe_role(
     llm: LLM, role: str, skip_thinking: bool = False, preference: str = "auto", max_tokens: int = 4096
 ) -> dict:

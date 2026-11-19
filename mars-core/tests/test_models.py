@@ -388,3 +388,34 @@ def test_file_credentials_rotate_without_polluting_the_app_environment(tmp_path:
         monkeypatch.setenv("MARS_ROTATING_TEST_KEY", "environment-priority")
         assert llm.text("strong", [{"role": "user", "content": "pong"}]) == "pong"
         assert peer.authorizations == ["Bearer rotation-initial", "Bearer rotation-updated", "Bearer environment-priority"]
+
+
+@pytest.mark.parametrize(
+    "modes,transport,count", [((True, False), "nonstream", 1), ((True,), "stream", 2), ((), None, 2)]
+)
+def test_ping_sends_minimal_requests_and_keeps_full_check_fields(tmp_path: Path, modes, transport, count):
+    from mars.modelcheck import ping_role
+
+    with Upstream(modes) as peer:
+        llm = peer.llm(tmp_path / "models.yaml")
+        key = json.dumps([llm.roles["strong"]["provider"], llm.roles["strong"]["model"]])
+        llm.profiles.path.write_text(
+            json.dumps({key: {"checked_at": 1, "json_successes": 5, "context_length": 200000}})
+        )
+        result = ping_role(llm, "strong")
+        assert result["ok"] is (transport is not None) and result["transport"] == transport
+        assert len(peer.requests) == count and all(request.get("max_tokens") == 64 for request in peer.requests)
+        stored = json.loads(llm.profiles.path.read_text())[key]
+        assert stored["json_successes"] == 5 and stored["checked_at"] == 1 and stored["context_length"] == 200000
+        assert stored["ping"]["ok"] is (transport is not None) and ("error" in stored["ping"]) is (transport is None)
+        assert "local-test-token" not in json.dumps(result)
+
+
+def test_ping_does_not_mark_an_unchecked_model_as_checked(tmp_path: Path):
+    from mars.modelcheck import ping_role
+
+    with Upstream() as peer:
+        llm = peer.llm(tmp_path / "models.yaml")
+        assert ping_role(llm, "strong")["ok"]
+        profile = llm.profile("strong")
+        assert not profile["checked"] and profile["automatic_tier"] is None and "transport" not in profile

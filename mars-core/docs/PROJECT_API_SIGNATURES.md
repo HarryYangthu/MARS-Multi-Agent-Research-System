@@ -28,7 +28,7 @@ edit_insight(id: 'str', changes: 'dict', *, project_root: 'str | Path | None' = 
 insight_evidence(id: 'str', *, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'
 call_context(id: 'str', *, project_root: 'str | Path | None' = None) -> 'dict[str, Any]'
 model_profiles(config_path: 'str | Path | None' = None, *, save_tiers: 'bool' = False) -> 'dict[str, Any]'
-check_models(role: 'str', config_path: 'str | Path | None' = None, *, skip_thinking: 'bool' = False) -> 'dict[str, Any]'
+check_models(role: 'str', config_path: 'str | Path | None' = None, *, skip_thinking: 'bool' = False, ping: 'bool' = False) -> 'dict[str, Any]'
 inspect_project(project_root: 'str | Path') -> 'dict[str, Any]'
 prepare_project(project_root: 'str | Path') -> 'dict'
 doctor(*, project_root=None, refresh=True) -> 'dict | None'

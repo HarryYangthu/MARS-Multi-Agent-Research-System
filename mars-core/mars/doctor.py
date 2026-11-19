@@ -107,11 +107,11 @@ def diagnose(project_root=None) -> dict:
                     llm.roles[role]['timeout'] = min(30, float(llm.roles[role].get('timeout', 30)))
                     profile = llm.profile(role)
                     if not profile.get('checked') or profile.get('available') is False:
-                        from mars.modelcheck import probe_role
+                        from mars.modelcheck import ping_role
 
-                        result = probe_role(llm, role, skip_thinking=True)
-                        if not result['ready']:
-                            raise RuntimeError(result.get('error') or '模型能力体检未通过')
+                        result = ping_role(llm, role)
+                        if not result['ok']:
+                            raise RuntimeError(result.get('error') or '模型连接未通过')
                     else:
                         llm._adaptive(
                             role,

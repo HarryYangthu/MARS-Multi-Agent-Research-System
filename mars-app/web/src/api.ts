@@ -544,6 +544,7 @@ export interface ModelCheck {
   started: string;
   finished?: string;
   skip_thinking: boolean;
+  full?: boolean;
   passed?: boolean;
   error: string | null;
   config: string;
@@ -551,6 +552,10 @@ export interface ModelCheck {
     error?: string;
     model?: string;
     api_base?: string;
+    mode?: 'ping';
+    ok?: boolean;
+    transport?: 'stream' | 'nonstream' | null;
+    seconds?: number;
     report_version?: number;
     ready?: boolean;
     capability_transport?: 'stream' | 'nonstream' | null;
@@ -697,7 +702,7 @@ export const api = {
     put<ModelsView>('/api/models', body),
   modelsKey: (name: string, value: string) =>
     put<{ env_file: string; warning: string | null; keys: ModelsView['keys'] }>('/api/models/keys', { name, value }),
-  modelsCheck: (role: string, skip_thinking: boolean) => post<{ id: string }>('/api/models/check', { role, skip_thinking }),
+  modelsCheck: (role: string, skip_thinking: boolean, full = false) => post<{ id: string }>('/api/models/check', { role, skip_thinking, full }),
   modelsCheckStatus: (id: string) => request<ModelCheck>(`/api/models/check/${encodeURIComponent(id)}`),
   diff: (id: string, route: string, k: number) =>
     request<IterationDiff>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/iterations/${k}/diff`),

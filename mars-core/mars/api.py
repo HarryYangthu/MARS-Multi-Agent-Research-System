@@ -261,12 +261,16 @@ def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = 
     return {"profiles": {role: llm.profile(role) for role in llm.roles}, "same_vendor": same_vendor}
 
 
-def check_models(role: str, config_path: str | Path | None = None, *, skip_thinking: bool = False) -> dict[str, Any]:
-    """Run the full six-probe matrix and capability measurements for one configured role."""
+def check_models(
+    role: str, config_path: str | Path | None = None, *, skip_thinking: bool = False, ping: bool = False
+) -> dict[str, Any]:
+    """Full capability check for one role, or with ``ping=True`` one minimal request that only proves reachability."""
     from mars.llm import LLM
-    from mars.modelcheck import probe_role
+    from mars.modelcheck import ping_role, probe_role
 
     llm = LLM(config_path=Path(config_path) if config_path else None)
+    if ping:
+        return {name: ping_role(llm, name) for name in llm.roles} if role == 'all' else ping_role(llm, role)
     if role == 'all':
         return {name: probe_role(llm, name, skip_thinking) for name in llm.roles}
     return probe_role(llm, role, skip_thinking)
