@@ -419,3 +419,13 @@ def test_ping_does_not_mark_an_unchecked_model_as_checked(tmp_path: Path):
         assert ping_role(llm, "strong")["ok"]
         profile = llm.profile("strong")
         assert not profile["checked"] and profile["automatic_tier"] is None and "transport" not in profile
+
+
+def test_ping_counts_a_reply_cut_by_the_token_limit_as_connected(tmp_path: Path):
+    from mars.modelcheck import ping_role
+
+    with Upstream() as peer:
+        peer.finish_override = "length"
+        llm = peer.llm(tmp_path / "models.yaml")
+        result = ping_role(llm, "strong")
+        assert result["ok"] and result["transport"] == "nonstream" and len(peer.requests) == 1

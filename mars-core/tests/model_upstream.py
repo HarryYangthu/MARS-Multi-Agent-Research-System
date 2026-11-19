@@ -50,6 +50,7 @@ class Upstream(AbstractContextManager):
         self.failed_models: set[str] = set()
         self.malformed = 0
         self.truncated = 0
+        self.finish_override = None
         self.delay_once = 0.0
         self.delay = 0.0
         self.context_limit = 200000
@@ -142,7 +143,7 @@ class Upstream(AbstractContextManager):
                 schema = json.loads(message["content"].split(marker, 1)[1])
                 break
         message = {"role": "assistant", "content": "pong", "reasoning_content": "loopback reasoning"}
-        finish = "stop"
+        finish = self.finish_override or "stop"
         if schema:
             answer = schema_value(schema)
             if 'edits' in answer and '# 你的原方案' in prompt:

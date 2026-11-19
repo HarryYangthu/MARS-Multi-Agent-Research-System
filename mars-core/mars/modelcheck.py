@@ -312,7 +312,7 @@ def ping_role(llm: LLM, role: str, timeout_seconds: float = 30) -> dict:
     order = [spec["stream"]] if isinstance(spec.get("stream"), bool) else [False, True]
     attempts = []
     for streaming in order:
-        attempts.append(call(spec, stream=streaming))
+        attempts.append(call(spec, stream=streaming, allow_incomplete=True))
         if attempts[-1]["ok"]:
             break
     reached = next((attempt for attempt in attempts if attempt["ok"]), None)
