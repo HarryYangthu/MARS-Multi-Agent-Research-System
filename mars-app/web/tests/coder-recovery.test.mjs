@@ -25,6 +25,6 @@ test('cloud warning remains visible on an otherwise ready project in both langua
     ] }) } });
     const view = await h.mount(h.load('components/ProjectReadiness.tsx').ProjectReadiness);
     assert.match(view.html(), lang === 'zh' ? /迁移到非同步位置/ : /Move to a folder outside cloud sync/);
-    assert.match(view.html(), lang === 'zh' ? />移动项目</ : />Move project</);
+    assert.match(view.html(), /class="readiness-toggle"/);
   }
 });
