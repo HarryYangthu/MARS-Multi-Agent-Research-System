@@ -66,7 +66,7 @@ export function Refine() {
       const review = selected.review;
       const message = [t('启动方案完善 {id}？', { id: runId }),
         t(review?.external_research === false ? '外部调研：关闭' : '外部调研：开启'),
-        ...(review?.project_external_research === false ? [t('项目已禁止外部调研，约定开启无效')] : []),
+        ...(review?.project_external_research === false && review?.requested_external_research !== false ? [t('项目已禁止外部调研，约定开启无效')] : []),
         ...(review?.unrecognized_fields ?? []).map((field) => `${field} · ${t('未识别、不会生效')}`)].join('\n');
       if (!(await confirm(message))) return;
       const result = await api.refine(runId, selected.yaml, proposal, humanApproval);

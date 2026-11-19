@@ -86,3 +86,15 @@ test('refine validates the contract and shows access warnings before the user co
     assert.ok(question.includes(`offline_mode · ${h.t('未识别、不会生效')}`));
   }
 });
+
+test('a project restriction is only flagged when the contract itself asks for external research', async () => {
+  const h = harness();
+  const { reviewContract } = h.load('payload.ts');
+  assert.deepEqual(Array.from(reviewContract({ ...contract, id: 'task-id' }).unrecognized_fields), []);
+  assert.equal(reviewContract({ ...contract, external_research: false }, false).requested_external_research, false);
+  const { ResearchAccess } = h.load('components/ResearchContract.tsx');
+  const quiet = await h.mount(ResearchAccess, { review: { external_research: false, project_external_research: false, requested_external_research: false, unrecognized_fields: [] } });
+  assert.ok(!visibleText(quiet.html()).includes(h.t('项目已禁止外部调研，约定开启无效')));
+  const flagged = await h.mount(ResearchAccess, { review: { external_research: false, project_external_research: false, requested_external_research: true, unrecognized_fields: [] } });
+  assert.ok(visibleText(flagged.html()).includes(h.t('项目已禁止外部调研，约定开启无效')));
+});
