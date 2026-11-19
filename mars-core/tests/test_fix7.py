@@ -690,3 +690,38 @@ def test_onboarding_receives_registered_materials_outside_the_repository(toy, mo
     monkeypatch.setattr(jobs, 'step', lambda name, execute: execute())
     onboarding.draft(toy)
     assert any('EXTERNAL_CONTEXT_TOKEN' in entry.full for entry in received)
+
+
+def test_readiness_exposes_editable_values_and_domain_can_be_saved_in_place(toy, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path / 'synthetic-home'))
+    spec = materials.declaration(toy)
+    spec.pop('prompts', None)
+    materials.write(toy, spec)
+    before = api.project_readiness(project_root=toy)
+    assert before['editable']['editable_files'] == list(spec['repo']['editable_files'])
+    assert before['editable']['domain'] == ''
+    assert not next(row for row in before['checks'] if row['key'] == 'domain')['ok']
+    with pytest.raises(ValueError, match='不能为空'):
+        api.save_domain('  ', project_root=toy)
+    saved = api.save_domain('Synthetic background.', project_root=toy)
+    assert Path(saved['path']).read_text(encoding='utf-8') == 'Synthetic background.\n'
+    assert materials.declaration(toy)['prompts']['domain'] == '.mars/pack/prompts/domain.md'
+    after = api.project_readiness(project_root=toy)
+    assert after['editable']['domain'] == 'Synthetic background.\n'
+    assert next(row for row in after['checks'] if row['key'] == 'domain')['ok']
+
+
+def test_model_readiness_accepts_a_successful_connection_test(toy, tmp_path, monkeypatch):
+    from mars.llm import LLM
+
+    monkeypatch.setattr(LLM, 'preflight', lambda self, *args, **kwargs: None)
+    profiles = {
+        'strong': {'ping': {'ok': True}},
+        'fast': {'checked': True},
+        'coder': {'ping': {'ok': False}},
+    }
+    monkeypatch.setattr(LLM, 'profile', lambda self, role: profiles[role])
+    models = lambda: next(row for row in api.project_readiness(project_root=toy)['checks'] if row['key'] == 'models')
+    assert not models()['ok'] and 'coder' in models()['reason']
+    profiles['coder'] = {'ping': {'ok': True}}
+    assert models()['ok']

@@ -12,6 +12,7 @@ task_type、configuration 项目声明、resource 输出与 resume 命令占位�
 
 ```python
 remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict
+save_domain(text: str, *, project_root=None) -> dict
 compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict
 command(text: 'str', context: 'dict | None' = None, *, project_root=None) -> 'dict'
 confirm_command(job_id: 'str', *, contract=None, name=None, environment=None, project_root=None) -> 'dict'

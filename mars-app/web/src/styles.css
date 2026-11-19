@@ -683,6 +683,11 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .code-input { font-family: 'IBM Plex Mono', monospace; tab-size: 4; }
 .command-examples { padding: 8px 16px; flex-wrap: wrap; }
 @media (max-width: 850px) { .readiness-item { grid-template-columns: 1fr auto; } .readiness-item .muted { grid-column: 1 / -1; } }
+.readiness-item .readiness-editor { grid-column: 1 / -1; }
+.readiness-editor textarea, .readiness-editor input { width: 100%; box-sizing: border-box; }
+.readiness, .setup-confirmation { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.setup-confirmation textarea, .setup-confirmation input, .setup-confirmation select { max-width: 100%; box-sizing: border-box; }
+.setup-confirmation .tag { white-space: normal; }
 
 .region-error { min-width: 0; margin: 12px; align-self: stretch; }
 .region-error > button { align-self: flex-start; }

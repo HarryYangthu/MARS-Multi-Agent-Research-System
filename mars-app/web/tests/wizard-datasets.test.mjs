@@ -54,3 +54,27 @@ test('the execution step lists configured servers and shows a connection probe',
   assert.deepEqual(checked, ['gpu-a']);
   for (const text of ['已连通', 'Accelerator X', '37%', '2.2.2', '/w']) assert.ok(html.includes(text), text);
 });
+
+test('the readiness card edits editable files, domain text and location in place', async () => {
+  const saved = [], domains = [], moved = [], refreshed = [];
+  const project = { id: 'p1', name: 'Demo', path: '/synced/Demo', config: { name: 'Demo', repo: { path: 'code', ref: 'HEAD' } } };
+  const state = { ready: false, baseline: [], problems: [], checks: [], editable: { repo: '/repo', editable_files: [], domain: '' } };
+  const run = async (kind, element, value) => {
+    const h = harness({ projects: [project], current: project, api: {
+      request: async (path, init) => { domains.push([path, JSON.parse(init.body).text]); return { path: 'd.md' }; },
+      saveProject: async (id, config) => { saved.push([id, config]); return project; },
+      moveProject: async (id, path) => { moved.push([id, path]); return { ...project, id: 'p2', path }; } } });
+    const view = await h.mount(h.load('components/ProjectReadiness.tsx').ReadinessEditor, { kind, state, onSaved: () => refreshed.push(kind) });
+    nodes(view.tree).find((n) => n.type === element).props.onChange({ target: { value } });
+    await view.update();
+    await nodes(view.tree).find((n) => n.type === 'button' && n.props.className === 'primary').props.onClick();
+    await view.update();
+  };
+  await run('code', 'textarea', 'src/model.py\n\nsrc/head.py');
+  await run('domain', 'textarea', 'Background text');
+  await run('sync', 'input', '/local/Demo');
+  assert.equal(JSON.stringify(saved[0][1].repo.editable_files), JSON.stringify(['src/model.py', 'src/head.py']));
+  assert.deepEqual(domains, [['/api/project/domain', 'Background text']]);
+  assert.deepEqual(moved, [['p1', '/local/Demo']]);
+  assert.deepEqual(refreshed, ['code', 'domain', 'sync']);
+});

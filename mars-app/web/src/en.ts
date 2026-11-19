@@ -43,6 +43,7 @@ export const EN: Record<string, string> = {
   "快模型": "Fast model",
   "编码模型": "Coding model",
   "评审模型": "Review model",
+  '移动项目': 'Move project',
   '测试连接': 'Test connection',
   '正在连接…': 'Connecting…',
   'GPU 进程': 'GPU processes',

@@ -10,6 +10,8 @@ import re
 from fnmatch import fnmatch
 from pathlib import Path
 
+import yaml
+
 from mars import jobs
 from mars.materials import declaration, documents, write
 from mars.project import ExecutionContext, Scope, digest, inspect, resolve_path
@@ -182,7 +184,11 @@ def readiness(root):
         llm = LLM()
         llm.preflight()
         unavailable = [role for role in ('strong', 'fast', 'coder') if llm.profile(role).get('available') is False]
-        unchecked = [role for role in ('strong', 'fast', 'coder') if not llm.profile(role).get('checked')]
+        unchecked = [
+            role
+            for role in ('strong', 'fast', 'coder')
+            if not llm.profile(role).get('checked') and not (llm.profile(role).get('ping') or {}).get('ok')
+        ]
         model_ok = not unavailable and not unchecked
         model_reason = '模型体检通过' if model_ok else '请完成模型体检：' + ', '.join(unavailable or unchecked)
     except (ValueError, RuntimeError, OSError, KeyError) as error:
@@ -272,12 +278,43 @@ def readiness(root):
         'ready': all(c['ok'] or c.get('warning') or c.get('optional') for c in checks),
         'checks': checks,
         'baseline': baseline,
+        'editable': {
+            'repo': str(source),
+            'editable_files': list(patterns),
+            'domain': '' if '写给研究模型看的问题背景' in domain else domain,
+        },
         'problems': [
             c['label']['zh'] + '：' + c['reason']
             for c in checks
             if not c['ok'] and not c.get('warning') and not c.get('optional')
         ],
     }
+
+
+def domain_file(root):
+    spec = declaration(root)
+    return resolve_path((spec.get('prompts') or {}).get('domain') or '.mars/pack/prompts/domain.md', Scope(root).root)
+
+
+def save_domain(root, text):
+    """Write the domain background the research prompts read; the caller refuses while a run is live."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('领域说明不能为空')
+    path = domain_file(root)
+    if not path.resolve().is_relative_to(Scope(root).root.resolve()):
+        raise ValueError('领域说明必须在项目目录内')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(text.strip() + '\n', encoding='utf-8')
+    tmp.replace(path)
+    spec_path = Scope(root).path('.mars/project.yaml')
+    spec = yaml.safe_load(spec_path.read_text(encoding='utf-8')) or {}
+    if not (spec.get('prompts') or {}).get('domain'):
+        spec.setdefault('prompts', {})['domain'] = path.relative_to(Scope(root).root).as_posix()
+        temporary = spec_path.with_suffix('.tmp')
+        temporary.write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), encoding='utf-8')
+        temporary.replace(spec_path)
+    return {'path': str(path)}
 
 
 def start(root, operation='draft'):

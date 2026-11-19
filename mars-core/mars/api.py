@@ -51,6 +51,20 @@ def project_readiness(*, project_root=None) -> dict:
     return readiness(_scope(project_root).root)
 
 
+def save_domain(text: str, *, project_root=None) -> dict:
+    """Write the project's domain background; refused while any research run of the project is live."""
+    from mars.onboarding import save_domain
+
+    running = [
+        row['run_id']
+        for row in list_runs(project_root=project_root)
+        if status(row['run_id'], project_root=project_root).get('running')
+    ]
+    if running:
+        raise ValueError('这些运行还在进行，先停止再修改领域说明：' + '、'.join(running))
+    return save_domain(_scope(project_root).root, text)
+
+
 def onboard(operation='draft', *, project_root=None) -> str:
     from mars.onboarding import start
 
