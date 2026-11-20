@@ -896,6 +896,10 @@ def prepare_run(
     conflicts(contract, project)
     verify_inheritance(contract)
     research_settings(contract, project)
+    if not contract.get('inheritance'):
+        from mars.director import DEFAULT_BUDGET
+
+        contract['budget'] = {**copy.deepcopy(DEFAULT_BUDGET), **(contract.get('budget') or {})}
     from mars.strategy import freeze
 
     freeze(contract)

@@ -42,7 +42,8 @@ def embedded_html(markdown: Path) -> str:
     h1 { font-size:32px; margin-bottom:28px; } h2 { margin-top:38px; border-top:2px solid #dde5f2; padding-top:16px; }
     h3 { margin-top:24px; } a { color:#2859b8; text-decoration:none; }
     pre { background:#f2f5fa; padding:14px; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.6; }
-    code { font-family:"SFMono-Regular",Consolas,"Arial Unicode MS",monospace; }
+    code, pre { font-family:Menlo,"SFMono-Regular",Consolas,"PingFang SC",monospace; }
+    img { max-width:100%; border:1px solid #e3e8ef; border-radius:6px; }
     img { width:100%; height:auto; } table { width:100%; border-collapse:collapse; font-size:13px; }
     th,td { text-align:left; border-bottom:1px solid #dce3ee; padding:8px; vertical-align:top; } th { background:#eef3fb; }
     h2,h3 { break-after:avoid; } tr,img { break-inside:avoid; }

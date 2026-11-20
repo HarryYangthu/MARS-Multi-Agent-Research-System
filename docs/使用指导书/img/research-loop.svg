@@ -1,1 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="204" viewBox="0 0 1200 204"><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#8896ad"/></marker></defs><rect width="1200" height="204" rx="20" fill="#f4f7fc"/><g font-family="Arial Unicode MS, PingFang SC, sans-serif"><rect x="28.0" y="38" width="162.33333333333334" height="128" rx="16" fill="white" stroke="#2859b8" stroke-width="2"/><text x="109.16666666666667" y="88" text-anchor="middle" fill="#2859b8" font-size="26" font-weight="700">约定</text><text x="109.16666666666667" y="126" text-anchor="middle" fill="#586174" font-size="17">目标与预算</text><path d="M 198.33333333333334 102 h 18" stroke="#8896ad" stroke-width="2" marker-end="url(#arrow)"/><rect x="224.33333333333334" y="38" width="162.33333333333334" height="128" rx="16" fill="white" stroke="#5361b6" stroke-width="2"/><text x="305.5" y="88" text-anchor="middle" fill="#5361b6" font-size="26" font-weight="700">分析 / 提案</text><text x="305.5" y="126" text-anchor="middle" fill="#586174" font-size="17">证据与方案</text><path d="M 394.6666666666667 102 h 18" stroke="#8896ad" stroke-width="2" marker-end="url(#arrow)"/><rect x="420.6666666666667" y="38" width="162.33333333333334" height="128" rx="16" fill="white" stroke="#7271c6" stroke-width="2"/><text x="501.83333333333337" y="88" text-anchor="middle" fill="#7271c6" font-size="26" font-weight="700">实现</text><text x="501.83333333333337" y="126" text-anchor="middle" fill="#586174" font-size="17">候选版本</text><path d="M 591.0 102 h 18" stroke="#8896ad" stroke-width="2" marker-end="url(#arrow)"/><rect x="617.0" y="38" width="162.33333333333334" height="128" rx="16" fill="white" stroke="#26857a" stroke-width="2"/><text x="698.1666666666666" y="88" text-anchor="middle" fill="#26857a" font-size="26" font-weight="700">评测</text><text x="698.1666666666666" y="126" text-anchor="middle" fill="#586174" font-size="17">项目命令</text><path d="M 787.3333333333334 102 h 18" stroke="#8896ad" stroke-width="2" marker-end="url(#arrow)"/><rect x="813.3333333333334" y="38" width="162.33333333333334" height="128" rx="16" fill="white" stroke="#a46a38" stroke-width="2"/><text x="894.5" y="88" text-anchor="middle" fill="#a46a38" font-size="26" font-weight="700">比较</text><text x="894.5" y="126" text-anchor="middle" fill="#586174" font-size="17">门槛与前沿</text><path d="M 983.6666666666667 102 h 18" stroke="#8896ad" stroke-width="2" marker-end="url(#arrow)"/><rect x="1009.6666666666667" y="38" width="162.33333333333334" height="128" rx="16" fill="white" stroke="#5c7c91" stroke-width="2"/><text x="1090.8333333333335" y="88" text-anchor="middle" fill="#5c7c91" font-size="26" font-weight="700">记忆</text><text x="1090.8333333333335" y="126" text-anchor="middle" fill="#586174" font-size="17">结论与来源</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" font-family="PingFang SC, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#0f766e"/></marker>
+  </defs>
+  <rect width="1200" height="430" fill="#ffffff"/>
+  <text x="40" y="44" font-size="20" font-weight="600" fill="#0f172a">一次研究的流程</text>
+  <text x="40" y="70" font-size="14" fill="#64748b">◆ 关键节点审批：需要你确认后才继续（可改为逐步审批或 AI 接管）</text>
+
+  <g font-size="15" text-anchor="middle">
+    <!-- Step 1 row -->
+    <text x="40" y="112" font-size="13" text-anchor="start" fill="#2563eb" font-weight="600">Step 1　形成方案</text>
+    <rect x="40" y="124" width="150" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="115" y="155" font-weight="600" fill="#1e3a8a">研究约定 ◆</text><text x="115" y="178" font-size="12.5" fill="#475569">目标·硬约束·预算</text>
+    <rect x="225" y="124" width="150" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="300" y="155" font-weight="600" fill="#1e3a8a">分析</text><text x="300" y="178" font-size="12.5" fill="#475569">基线·历史·资料</text>
+    <rect x="410" y="124" width="150" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="485" y="155" font-weight="600" fill="#1e3a8a">外部调研</text><text x="485" y="178" font-size="12.5" fill="#475569">可在约定中关闭</text>
+    <rect x="595" y="124" width="150" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="670" y="155" font-weight="600" fill="#1e3a8a">多路提案</text><text x="670" y="178" font-size="12.5" fill="#475569">每路一个方案</text>
+    <rect x="780" y="124" width="150" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="855" y="155" font-weight="600" fill="#1e3a8a">质询与评审</text><text x="855" y="178" font-size="12.5" fill="#475569">修订·打分·排序</text>
+    <rect x="965" y="124" width="190" height="72" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+    <text x="1060" y="155" font-weight="600" fill="#9a3412">方案确认 ◆</text><text x="1060" y="178" font-size="12.5" fill="#475569">选择进入实现的方案</text>
+
+    <!-- Step 2 row -->
+    <text x="40" y="262" font-size="13" text-anchor="start" fill="#7c3aed" font-weight="600">Step 2　实现与实测</text>
+    <rect x="965" y="274" width="190" height="72" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="1060" y="305" font-weight="600" fill="#4c1d95">编码代理实现</text><text x="1060" y="328" font-size="12.5" fill="#475569">只改可改文件·沙箱内</text>
+    <rect x="780" y="274" width="150" height="72" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="855" y="305" font-weight="600" fill="#4c1d95">检查与小测</text><text x="855" y="328" font-size="12.5" fill="#475569">硬约束·短训练筛选</text>
+    <rect x="595" y="274" width="150" height="72" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="670" y="305" font-weight="600" fill="#4c1d95">完整评测</text><text x="670" y="328" font-size="12.5" fill="#475569">项目评测命令</text>
+    <rect x="410" y="274" width="150" height="72" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="485" y="305" font-weight="600" fill="#4c1d95">与基线比较</text><text x="485" y="328" font-size="12.5" fill="#475569">期望·可接受·未达到</text>
+    <rect x="225" y="274" width="150" height="72" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+    <text x="300" y="305" font-weight="600" fill="#9a3412">结论确认 ◆</text><text x="300" y="328" font-size="12.5" fill="#475569">确认·延长·停止</text>
+    <rect x="40" y="274" width="150" height="72" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="115" y="305" font-weight="600" fill="#134e4a">实验记忆</text><text x="115" y="328" font-size="12.5" fill="#475569">读数·结论·否定</text>
+  </g>
+
+  <g stroke="#64748b" stroke-width="1.6" fill="none" marker-end="url(#a)">
+    <path d="M190 160H222"/><path d="M375 160H407"/><path d="M560 160H592"/><path d="M745 160H777"/><path d="M930 160H962"/>
+    <path d="M1060 196V271"/>
+    <path d="M965 310H933"/><path d="M780 310H748"/><path d="M595 310H563"/><path d="M410 310H378"/><path d="M225 310H193"/>
+  </g>
+  <path d="M855 346V376H485V349" stroke="#64748b" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#a)"/>
+  <text x="670" y="396" font-size="12.5" text-anchor="middle" fill="#64748b">小测不过的候选不进完整评测，结果照样记录</text>
+  <path d="M178 274V230H300V199" stroke="#0f766e" stroke-width="1.6" fill="none" marker-end="url(#g)"/>
+  <text x="300" y="222" font-size="12.5" text-anchor="start" fill="#0f766e" dx="10">下一轮分析与提案读取记忆</text>
+</svg>
