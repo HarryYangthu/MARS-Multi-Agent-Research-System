@@ -901,6 +901,9 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         try:
             check = proposal_check(run, item['proposal'])
         except Exception as error:
+            from mars.model_errors import raise_configuration
+
+            raise_configuration(error)
             run.event('step1', '记忆预检暂不可用，保留原评审流程', error=str(error))
             if policy(run)['evidence_tables']:
                 item['memory_check'] = {

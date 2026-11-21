@@ -10,7 +10,7 @@ from typing import Any, Iterable
 
 import httpx
 
-from mars.model_errors import account_failure
+from mars.model_errors import account_failure, always_thinking_rejection
 
 
 class UpstreamHTTPError(RuntimeError):
@@ -34,7 +34,7 @@ def stream_error(chunk):
             if account_failure(body=fields)
             or any(s in kind for s in ('rate_limit', 'ratelimit', 'too many requests', 'quota'))
             else 400
-            if 'context' in kind or 'invalid' in kind
+            if 'context' in kind or 'invalid' in kind or always_thinking_rejection(body=fields)
             else 401
             if 'auth' in kind
             else 502

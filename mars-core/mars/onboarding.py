@@ -178,11 +178,13 @@ def readiness(root):
     baseline = list(by_dataset.values())
     measured = {item['dataset'] for item in baseline}
     model_ok, model_reason = False, '请配置并体检模型'
+    model_profile_warnings = []
     try:
         from mars.llm import LLM
 
         llm = LLM()
         llm.preflight()
+        model_profile_warnings = llm.preflight_warnings
         unavailable = [role for role in ('strong', 'fast', 'coder') if llm.profile(role).get('available') is False]
         unchecked = [
             role
@@ -278,6 +280,7 @@ def readiness(root):
         'ready': all(c['ok'] or c.get('warning') or c.get('optional') for c in checks),
         'checks': checks,
         'baseline': baseline,
+        'model_profile_warnings': model_profile_warnings,
         'editable': {
             'repo': str(source),
             'editable_files': list(patterns),

@@ -77,8 +77,11 @@ def test_gateway_preserves_stream_error_http_status_reason_and_activity(tmp_path
             assert 'synthetic upstream cause' in gateway.errors[-1]['message']
             assert 'fixture-key' not in (tmp_path / 'gateway/errors.jsonl').read_text()
         events = [json.loads(line) for line in run.path('events.jsonl').read_text().splitlines()]
-        failure = next(row for row in events if row['message'] == 'coding_model_error')
-        assert failure['error'] == gateway.errors[-1]
+        failures = [row for row in events if row['message'] == 'model_configuration_error']
+        assert len(failures) == 1
+        failure = failures[0]
+        assert 'synthetic upstream cause' in failure['error']
+        assert not any(row['message'] == 'coding_model_error' for row in events)
         assert 'fixture-key' not in json.dumps(failure)
         activity = [json.loads(p.read_text()) for p in (tmp_path / 'runs/director/activity').glob('*.json')]
         assert any('synthetic upstream cause' in (item.get('error') or '') for item in activity)
@@ -176,7 +179,7 @@ def test_no_work_failures_wait_and_recover_without_consuming_route(coding_run, m
     assert [w for w in waits if w] == [2, 4, 300, 300]
 
 
-def test_context_failure_restarts_with_worktree_and_progress(coding_run, monkeypatch):
+def test_context_failure_stops_then_checkpoint_resume_keeps_worktree_and_progress(coding_run, monkeypatch):
     run, _ = coding_run
     monkeypatch.setattr(run.llm, '_sleep', lambda s: None)
 
@@ -194,11 +197,20 @@ def test_context_failure_restarts_with_worktree_and_progress(coding_run, monkeyp
         )
 
     seen, closed = agent_sequence(monkeypatch, [failed, success])
-    result = Evolver(run).implement_once('quadratic feature')
+    with pytest.raises(ModelConfigurationError, match='context_length_exceeded'):
+        Evolver(run).implement_once('quadratic feature')
+    assert len(seen) == len(closed) == 1
+    assert 'partial implementation' in (seen[0][0] / 'model.py').read_text()
+    assert not run.has('implement/result.json')
+    resumed = Run.open(run.run_dir, project_root=run.kernel.scope.root)
+    result = Evolver(resumed).implement_once('quadratic feature')
     assert result['ok'] and len(closed) == 2 and seen[0][0] == seen[1][0]
     assert 'partial implementation' in seen[1][2]
     assert 'prepared feature routine' in seen[1][1] and '继续已有工作区' in seen[1][1]
     assert result['turns'][0]['worked'] and '413' in result['turns'][0]['error']
+    from mars import api
+
+    assert not api.status(run.run_dir.name, project_root=run.kernel.scope.root).get('task_error')
 
 
 def test_fast_transport_failure_after_read_still_waits_instead_of_spending_route(coding_run, monkeypatch):
@@ -238,7 +250,7 @@ def test_exhausted_worked_sessions_count_one_failure_and_later_resume_keeps_chan
             {},
             '',
             610,
-            'HTTP 413 context_length_exceeded',
+            'HTTP 503 temporary coding outage',
             ['Edit'],
         )
 
@@ -254,7 +266,7 @@ def test_exhausted_worked_sessions_count_one_failure_and_later_resume_keeps_chan
     )
     routes = evolver.round([route], 1)
     assert len(seen) == 3 and len(routes[0]['failures']) == 1
-    assert '413' in run.load('step2/A/failure-r1.json')['reason']
+    assert '503' in run.load('step2/A/failure-r1.json')['reason']
     seen, _ = agent_sequence(monkeypatch, [success])
     # The same candidate/iteration remains unfinished, so resume reads its scratch work and summary.
     routes[0].update(parent='invalid-new-selection', selected_parent={'id': 'foreign'})

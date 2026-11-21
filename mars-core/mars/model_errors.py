@@ -1,4 +1,4 @@
-"""Shared account-failure classification for model transports and optional search services."""
+"""Shared deterministic configuration/account and transient transport classification."""
 
 from __future__ import annotations
 
@@ -36,6 +36,76 @@ QUOTA_TEXT = re.compile(
 RATE_TEXT = re.compile(
     r'rate[\s_-]*limit|too many requests|per (?:second|minute)|\b[tr]pm\b|频率|速率|并发|每秒|每分钟', re.I
 )
+
+# 1210 is a general parameter code: require thinking-specific text as well.
+ALWAYS_THINKING_CODES = {'1210'}
+ALWAYS_THINKING_TEXT = re.compile(
+    r'始终思考|(?:不支持|不能|无法|不允许)(?:关闭|禁用)思考|'
+    r'(?:thinking|reasoning)[\s\S]{0,32}(?:always[\s_-]*(?:on|enabled)|cannot be disabled|must be enabled)|'
+    r'(?:cannot|can not|not support|unsupported|not allowed)[\s\S]{0,24}'
+    r'(?:disabl\w*|turn\w* off)[\s\S]{0,24}(?:thinking|reasoning)',
+    re.I,
+)
+TRANSIENT_HTTP = {408, 409, 425, 429}
+
+
+def error_text(error=None, body=None) -> str:
+    if body is None:
+        body = getattr(error, 'body', None)
+        if body is None:
+            body = getattr(getattr(error, 'response', None), 'text', None)
+    text = json.dumps(body, ensure_ascii=False, default=str) if isinstance(body, (dict, list)) else str(body or '')
+    # Decode escaped JSON even when a transport prefixed its message with HTTP status.
+    start = text.find('{')
+    if start >= 0:
+        try:
+            text = text[:start] + json.dumps(json.loads(text[start:]), ensure_ascii=False)
+        except ValueError:
+            pass
+    return text + ('\n' + str(error) if error is not None else '')
+
+
+def http_status(error=None, status=None, body=None) -> int | None:
+    response = getattr(error, 'response', None)
+    status = status or getattr(error, 'status_code', None) or getattr(response, 'status_code', None)
+    if str(status).isdigit() and 400 <= int(status) <= 599:
+        return int(status)
+    match = re.search(r'\bHTTP\s+(4\d\d|5\d\d)\b', error_text(error, body), re.I)
+    if not match:
+        match = re.search(r'''["']status(?:_code)?["']\s*:\s*(4\d\d|5\d\d)\b''', error_text(error, body))
+    return int(match[1]) if match else None
+
+
+def always_thinking_rejection(error=None, *, status=None, body=None) -> bool:
+    text = error_text(error, body)
+    codes = set(re.findall(r'''["'](?:code|error_code)["']\s*:\s*["']?([\w.]+)''', text, re.I))
+    return bool(
+        (http_status(error, status, body) in (400, 422) or codes & ALWAYS_THINKING_CODES)
+        and ALWAYS_THINKING_TEXT.search(text)
+    )
+
+
+def configuration_failure(error=None, *, status=None, body=None) -> bool:
+    """Request rejection needs user action; special compatibility repairs run before this guard."""
+    code = http_status(error, status, body)
+    return (
+        isinstance(error, ModelConfigurationError)
+        or bool(re.search(r'\b(?:ContextBudgetExceeded|ModelConfigurationError)\b', error_text(error, body)))
+        or account_failure(error, status=status, body=body)
+        or code is not None
+        and 400 <= code < 500
+        and code not in TRANSIENT_HTTP
+    )
+
+
+def raise_configuration(error) -> None:
+    """Optional stages and agent-result adapters must never swallow deterministic failures."""
+    if not configuration_failure(error):
+        return
+    if isinstance(error, ModelConfigurationError):
+        raise error
+    cls = ModelAccountError if account_failure(error) else ModelConfigurationError
+    raise cls(str(error)) from error
 
 
 def account_failure(error=None, *, status=None, body=None) -> bool:

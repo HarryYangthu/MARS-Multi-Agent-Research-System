@@ -7,12 +7,18 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from mars.osutil import lock, unlock
 
 
 def profile_key(spec: dict[str, Any]) -> str:
     return json.dumps([spec["provider"], spec["model"]], ensure_ascii=False)
+
+
+def normalize_api_base(value: str) -> str:
+    parts = urlsplit(value.strip())
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip('/'), parts.query, ''))
 
 
 def effective_profile(spec: dict[str, Any], observed: dict[str, Any]) -> dict[str, Any]:
@@ -64,8 +70,13 @@ def vendor(spec: dict[str, Any], provider: dict[str, Any]) -> str:
 
 
 class ModelProfiles:
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, providers: dict | None = None) -> None:
         self.path = path or Path(os.environ.get("MARS_HOME", Path.home() / ".mars")) / "model_profiles.json"
+        self.providers = providers or {}
+
+    def api_base(self, spec: dict) -> str:
+        value = spec.get('api_base') or self.providers.get(spec['provider'], {}).get('api_base')
+        return normalize_api_base(value) if value else ''
 
     def read(self) -> dict[str, Any]:
         if not self.path.is_file():
@@ -76,7 +87,42 @@ class ModelProfiles:
         return data
 
     def get(self, spec: dict[str, Any]) -> dict[str, Any]:
-        return effective_profile(spec, self.read().get(profile_key(spec), {}))
+        data, endpoint = self.read(), self.api_base(spec)
+        key = profile_key(spec)
+        observed = data.get(key, {})
+        if endpoint and observed.get('api_base') and normalize_api_base(observed['api_base']) != endpoint:
+            observed = {}
+        checked = bool(observed.get('checked_at') or 'json_successes' in observed)
+        if not checked and endpoint:
+            candidates = []
+            for source, profile in data.items():
+                if source == key:
+                    continue
+                try:
+                    provider, model = json.loads(source)
+                except (ValueError, TypeError):
+                    continue
+                if (
+                    model == spec['model']
+                    and profile.get('api_base')
+                    and normalize_api_base(profile['api_base']) == endpoint
+                    and (not observed or profile.get('checked_at') or 'json_successes' in profile)
+                ):
+                    candidates.append((source, provider, profile))
+            if candidates:
+                source, provider, profile = max(candidates, key=lambda row: row[2].get('checked_at', 0))
+                observed = {
+                    **profile,
+                    'reused_from': {
+                        'profile_key': source,
+                        'provider': provider,
+                        'model': spec['model'],
+                        'api_base': endpoint,
+                        'checked_at': profile.get('checked_at'),
+                    },
+                }
+                return self.update(spec, observed)
+        return effective_profile(spec, observed)
 
     def update(self, spec: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +135,11 @@ class ModelProfiles:
                 if observations.get('context_source') == 'config':
                     observations.pop('context_length', None)
                     observations.pop('context_source')
-                data[key] = {**data.get(key, {}), **observations}
+                endpoint = self.api_base(spec)
+                previous = data.get(key, {})
+                if endpoint and previous.get('api_base') and normalize_api_base(previous['api_base']) != endpoint:
+                    previous = {}
+                data[key] = {**previous, **observations, **({'api_base': endpoint} if endpoint else {})}
                 with tempfile.NamedTemporaryFile(
                     mode="w", encoding="utf-8", dir=self.path.parent, prefix="model-profiles-", delete=False
                 ) as temporary:

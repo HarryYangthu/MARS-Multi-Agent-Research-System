@@ -529,7 +529,7 @@ def test_weak_split_retries_only_failed_part(run, monkeypatch):
 
 
 @pytest.mark.parametrize('passes', [True, False])
-def test_context_overflow_falls_back_to_gate_only_judgment_without_retrying(run, monkeypatch, passes):
+def test_context_overflow_stops_judgment_and_preserves_measured_evidence_without_retrying(run, monkeypatch, passes):
     evolver = Evolver(run)
     route = evolver.new_route({'id': 'P00', 'proposal': proposal().model_dump()})
     record = {
@@ -559,13 +559,14 @@ def test_context_overflow_falls_back_to_gate_only_judgment_without_retrying(run,
     monkeypatch.setattr(run.llm, 'structured', unavailable)
     monkeypatch.setattr(evolver, 'archive_record', lambda *a: None)
     monkeypatch.setattr(evolver, '_keep_plots', lambda *a: {})
-    evolver.finish_candidate(route, record)
-    assert len(calls) == 1 and record['decision']['programmatic'] and record['decision']['passed'] is passes
-    assert record['decision']['verdict'] == ('promote' if passes else 'stop')
-    assert record['finalized'] and '程序降级判断' in record['decision']['rationale']
-    assert 'ContextBudgetExceeded' in record['decision']['fallback_reason']
+    with pytest.raises(ContextBudgetExceeded):
+        evolver.finish_candidate(route, record)
+    assert len(calls) == 1 and 'decision' not in record and not record.get('finalized')
+    assert record['evidence']['screen'] and record['evidence']['checks']
     assert not transient(ContextBudgetExceeded('Context too large'))
-    assert any(e['message'] == '程序降级判断' for e in events(run))
+    assert not any(
+        e['message'] == '程序降级判断' for e in api.events(run.run_dir.name, project_root=run.kernel.scope.root)
+    )
 
 
 def test_conservative_judgment_retains_failed_confirmation_over_passing_verification(run):
@@ -575,7 +576,7 @@ def test_conservative_judgment_retains_failed_confirmation_over_passing_verifica
         for dataset in evolver.datasets
     }
     record = {'implementation': {'ok': True}, 'evidence': {'verify': verified, 'checks': {'build': {'params': 2}}}}
-    error = ContextBudgetExceeded('Synthetic context overflow')
+    error = TimeoutError('Synthetic model timeout')
     assert evolver._conservative_decision(record, error)['passed'] is True
     record['evidence']['confirm'] = {'passed': False, 'results': [{'ok': False}]}
     assert evolver._conservative_decision(record, error)['passed'] is False

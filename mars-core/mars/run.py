@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from mars.model_errors import raise_configuration
+
 import json
 import re
 import sqlite3
@@ -14,7 +16,7 @@ import yaml
 from pydantic import BaseModel
 
 from mars.knowledge import KnowledgeBase
-from mars.llm import LLM, ModelAccountError
+from mars.llm import LLM
 from mars.project import ExecutionContext, Scope, digest, prepare_run, rebase
 from mars.workspace import Workspace
 
@@ -85,6 +87,14 @@ class Run:
         self.check_integrity('before_model')
         self.budget.check()
 
+    def begin_model_attempt(self):
+        """Clear durable failure notices only when a new execution attempt actually starts."""
+        if hasattr(self.llm, 'raise_if_account_error'):
+            self.llm.raise_if_account_error()
+        for name in ('model_account_error.json', 'model_configuration_error.json'):
+            if self.has(name) and self.load(name):
+                self.save(name, {})
+
     @classmethod
     def open(
         cls,
@@ -149,7 +159,8 @@ class Run:
         except (RuntimeError, ValueError, KeyError, OSError, sqlite3.Error) as error:
             from mars.integrity import RunInvalidated
 
-            if isinstance(error, (RunInvalidated, ModelAccountError)):
+            raise_configuration(error)
+            if isinstance(error, RunInvalidated):
                 raise
             self.event("insights", "经验提炼未完成，已跳过", trigger=trigger, error=str(error), status='skipped')
             return {"error": str(error)}
@@ -209,6 +220,12 @@ class Run:
     def event(self, stage: str, message: str, **data: Any) -> None:
         if stage == 'llm' and message == 'model_account_error':
             self.save('model_account_error.json', {'state': 'interrupted', **data})
+        if stage == 'llm' and message == 'model_configuration_error':
+            self.save('model_configuration_error.json', {'state': 'interrupted', **data})
+        if stage == 'llm' and message == 'model_profile_unchecked':
+            warnings = self.load('model_profile_warnings.json') if self.has('model_profile_warnings.json') else {}
+            warnings[data['role']] = data
+            self.save('model_profile_warnings.json', warnings)
         record = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "stage": stage, "message": message, **data}
         with self.path("events.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")

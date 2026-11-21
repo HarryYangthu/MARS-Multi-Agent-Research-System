@@ -8,8 +8,23 @@ import json
 import time
 from pathlib import Path
 
-from mars.llm import LLM, raw_completion, redact, safe_error, strip_thinking
-from mars.model_errors import ModelAccountError, account_failure
+from mars.llm import (
+    LLM,
+    protocol_failure,
+    raw_completion,
+    redact,
+    safe_error,
+    strip_thinking,
+    without_disabled_thinking,
+)
+from mars.model_errors import (
+    ModelAccountError,
+    ModelConfigurationError,
+    account_failure,
+    always_thinking_rejection,
+    configuration_failure,
+)
+from mars.nostream import UpstreamHTTPError
 
 PONG = [{"role": "user", "content": "Reply with the single word: pong"}]
 TOOL = {
@@ -252,12 +267,16 @@ def probe_json(spec: dict, streaming: bool) -> dict:
     return {**result, "native_json_mode": native}
 
 
-def probe_transports(spec: dict) -> dict:
-    spec = {**spec, "max_tokens": min(int(spec.get("max_tokens", 4096)), 4096)}
+def probe_transports(spec: dict, *, fail_configuration=False) -> dict:
+    spec = {**without_disabled_thinking(spec), "max_tokens": min(int(spec.get("max_tokens", 4096)), 4096)}
 
     def checked(result):
         if account_failure(status=result.get('status_code'), body=result.get('error')):
             raise ModelAccountError(result['error'])
+        if fail_configuration and configuration_failure(status=result.get('status_code'), body=result.get('error')):
+            error = UpstreamHTTPError(result.get('status_code') or 400, result['error'])
+            if not protocol_failure(error):
+                raise ModelConfigurationError(result['error'])
         return result
 
     results = {}
@@ -354,7 +373,7 @@ def ping_role(llm: LLM, role: str, timeout_seconds: float = 30) -> dict:
 def probe_role(
     llm: LLM, role: str, skip_thinking: bool = False, preference: str = "auto", max_tokens: int = 4096
 ) -> dict:
-    spec = {**llm.deployment(role)}
+    spec = without_disabled_thinking(llm.deployment(role))
     spec["max_tokens"] = min(int(spec.get("max_tokens", max_tokens)), max_tokens)
     probes = probe_transports(spec)
     transport = select_transport(probes, preference)
@@ -389,6 +408,31 @@ def probe_role(
                 for name, body in THINKING.items()
             }
             result["thinking_switches"] = thinking_effects(result["thinking"])
+            disabled = {
+                name: value
+                for name, value in result['thinking'].items()
+                if name in ('zhipu_disabled', 'template_enable_false')
+            }
+            rejected = next(
+                (
+                    value
+                    for value in disabled.values()
+                    if always_thinking_rejection(status=value.get('status_code'), body=value.get('error'))
+                ),
+                None,
+            )
+            configured = llm.roles[role].get('extra_body', {})
+            preferred = (
+                'template_enable_false'
+                if 'enable_thinking' in configured.get('chat_template_kwargs', {})
+                else 'zhipu_disabled'
+            )
+            probe = rejected or disabled[preferred]
+            policy = 'always' if rejected else 'switchable' if probe['ok'] else 'unknown'
+            result['thinking_policy'] = policy
+            profile.update(thinking_policy=policy, thinking_policy_source='probe', thinking_disable_probe=probe)
+            if policy != 'unknown':
+                llm.remember_thinking_policy(role, policy, source='probe')
         if spec.get("context_length"):
             context, context_probes = int(spec["context_length"]), []
         else:

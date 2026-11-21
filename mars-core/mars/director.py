@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, create_model
 
 from mars import jobs
 from mars.jobs import KINDS
-from mars.llm import LLM, ModelAccountError, ModelUnavailable
+from mars.llm import LLM, ModelConfigurationError, ModelUnavailable
 from mars.osutil import lock, unlock
 from mars.project import RUN_ID, Scope, research_settings
 from mars.materials import declaration
@@ -452,37 +452,13 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     llm = llm or LLM(log_path=root / "runs/director/llm_calls.jsonl")
 
     def parsed(role, messages, schema, *, tag):
-        from mars.llm import StructuredOutputError, ModelUnavailable
+        from mars.llm import StructuredOutputError
 
         try:
-            for retry in range(2):
-                try:
-                    with (
-                        llm.interactive(deadline, 60 if not retry else 20)
-                        if hasattr(llm, 'interactive')
-                        else nullcontext()
-                    ):
-                        return llm.structured(
-                            role if not retry or 'fast' not in getattr(llm, 'roles', {}) else 'fast',
-                            messages,
-                            schema,
-                            tag=tag if not retry else tag + '.fast',
-                        )
-                except ModelAccountError:
-                    raise
-                except (TimeoutError, ModelUnavailable):
-                    if retry or time.monotonic() >= deadline:
-                        raise
-        except ModelAccountError:
+            with llm.interactive(deadline, 60) if hasattr(llm, 'interactive') else nullcontext():
+                return llm.structured(role, messages, schema, tag=tag)
+        except ModelConfigurationError:
             raise
-        except (TimeoutError, ModelUnavailable):
-            if 'option' in schema.model_fields:
-                return schema.model_validate({'option': 'answer', 'reason': '已到模型等待上限，依据已有记录作答'})
-            from mars.inspection import available_answer
-
-            return Result(
-                action='answer', args={'facts': list(blocks), 'text': available_answer(summary), 'incomplete': True}
-            )
         except StructuredOutputError as error:
             salvaged = _salvage_answer(error.content)
             if salvaged and 'option' not in schema.model_fields:
@@ -891,10 +867,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                         else validate_result(root, value, registry=tools)
                     )
                 break
-            except ModelAccountError:
+            except ModelConfigurationError:
                 raise
             except (TimeoutError, ModelUnavailable):
-                break
+                raise
             except (ValueError, KeyError, TypeError, OSError) as error:
                 if value is None:
                     raise

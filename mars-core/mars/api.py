@@ -814,6 +814,12 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     account = read(run, 'model_account_error.json')
     if account:
         result.update(task_state='interrupted', task_error=account['reason'], error_type='ModelAccountError')
+    configuration = read(run, 'model_configuration_error.json')
+    if configuration and not account:
+        result.update(
+            task_state='interrupted', task_error=configuration['reason'], error_type=configuration['error_type']
+        )
+    result['model_profile_warnings'] = [warning for warning in read(run, 'model_profile_warnings.json').values()]
     invalidation = read(run, 'invalidation.json')
     if invalidation:
         result.update(
@@ -1650,6 +1656,8 @@ def _health(items: builtins.list[dict[str, Any]]) -> dict[str, Any]:
     )
     if failure and "余额" in json.dumps(failure, ensure_ascii=False):
         kind = "model_quota"
+    elif failure and failure.get('message') == 'model_configuration_error':
+        kind = 'model_configuration'
     elif failure and "模型调用失败" in json.dumps(failure, ensure_ascii=False):
         kind = "model_api"
     else:

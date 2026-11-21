@@ -7,6 +7,7 @@ import ast
 import json
 import math
 import os
+import sys
 import re
 import threading
 import time
@@ -19,7 +20,15 @@ import yaml
 from pydantic import BaseModel, ValidationError, create_model
 
 from mars.model_profiles import ModelProfiles, context_budget
-from mars.model_errors import ModelAccountError, ModelConfigurationError, ModelUnavailable, account_failure
+from mars.model_errors import (
+    ModelAccountError,
+    ModelConfigurationError,
+    ModelUnavailable,
+    account_failure,
+    always_thinking_rejection,
+    configuration_failure,
+    http_status,
+)
 from mars.nostream import IncompleteStream, UpstreamHTTPError, complete, stream_complete
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -27,6 +36,8 @@ ROOT = Path(__file__).resolve().parents[1]
 Schema = TypeVar("Schema", bound=BaseModel)
 StateCallback = Callable[[str, dict[str, Any]], None]
 DECISION_RECOVERY = {'retries': 2, 'total_seconds': 120, 'backoff_seconds': 2, 'format_repairs': 2}
+_ALWAYS_THINKING: set[tuple[str, str, str]] = set()
+_THINKING_LOCK = threading.RLock()
 
 
 class ModelStopped(InterruptedError):
@@ -83,6 +94,22 @@ def thinking_params(spec: dict[str, Any]) -> dict[str, Any]:
         params["extra_body"] = {**params.get("extra_body", {}), **spec["extra_body"]}
     if spec.get("reasoning_effort"):
         params["reasoning_effort"] = spec["reasoning_effort"]
+    return params
+
+
+def without_disabled_thinking(params: dict) -> dict:
+    """Remove only disabling switches; keep unrelated request/provider parameters."""
+    params = params.copy()
+    thinking = params.get('thinking')
+    if thinking is False or isinstance(thinking, dict) and thinking.get('type') == 'disabled':
+        params.pop('thinking')
+    if params.get('enable_thinking') is False:
+        params.pop('enable_thinking')
+    for key in ('extra_body', 'chat_template_kwargs'):
+        if isinstance(params.get(key), dict):
+            params[key] = without_disabled_thinking(params[key])
+            if not params[key]:
+                params.pop(key)
     return params
 
 
@@ -261,11 +288,17 @@ def raw_completion(
 
 
 def protocol_failure(error: Exception) -> bool:
+    if isinstance(error, ModelConfigurationError):
+        return False
     if isinstance(error, IncompleteStream):
         return False
     if isinstance(error, UpstreamHTTPError):
-        return (
-            error.status_code in (400, 422) and 'stream' in error.body.removeprefix('upstream stream error: ').lower()
+        return error.status_code in (400, 422) and bool(
+            re.search(
+                r'\bstream(?:ing)?\b|\bstream_(?:options|mode)\b|流式',
+                error.body.removeprefix('upstream stream error: '),
+                re.I,
+            )
         )
     return isinstance(error, (ValueError, KeyError, TypeError))
 
@@ -308,7 +341,7 @@ class LLM:
                 raise ValueError(
                     'decision_recovery values must be finite nonnegative numbers; retry counts must be integers'
                 )
-        self.profiles = ModelProfiles(profiles_path)
+        self.profiles = ModelProfiles(profiles_path, providers=self.providers)
         self.state_callback = state_callback
         self.event_callback: StateCallback | None = None
         self.stop_event = stop_event or threading.Event()
@@ -318,6 +351,8 @@ class LLM:
         self._log_lock, self._transport_lock, self._state_lock = threading.Lock(), threading.Lock(), threading.RLock()
         self._waiting, self._wait_started, self._wait_seconds = 0, 0.0, 0.0
         self._account_error = None
+        self._configuration_error = None
+        self.preflight_warnings: list[dict] = []
         self._local = threading.local()
         self.project_root: Path | None = None
         self.task_id = ""
@@ -332,7 +367,7 @@ class LLM:
         provider = self.providers[spec["provider"]]
         key = self._key(provider)
         if not key:
-            raise RuntimeError(f"缺少模型凭据环境变量 {provider['api_key_env']}（角色 {role}）")
+            raise ModelConfigurationError(f"缺少模型凭据环境变量 {provider['api_key_env']}（角色 {role}）")
         return {**spec, "api_base": provider["api_base"], "api_key": key}
 
     def preflight(self, roles=("strong", "fast", "coder")) -> None:
@@ -346,6 +381,30 @@ class LLM:
             if not provider.get('api_base') or not provider.get('api_key_env'):
                 raise ValueError(f"模型角色 {role} 的 provider、api_base 或 api_key_env 未配置")
             self.deployment(role)
+        self.preflight_warnings = []
+        for role in self.roles:
+            profile = self.profile(role)
+            if not profile['checked']:
+                warning = {
+                    'role': role,
+                    'model': self.roles[role]['model'],
+                    'context_length': profile['context_length'],
+                    'context_source': profile['context_source'],
+                    'context_budget': context_budget(profile),
+                    'budget_ratio': profile['context_budget_ratio'],
+                }
+                source = {'default': '缺省', 'config': '配置', 'probe': '体检'}.get(
+                    profile['context_source'], profile['context_source']
+                )
+                warning['reason'] = (
+                    f"角色 {role}（模型 {warning['model']}）未体检；按{source}上下文 "
+                    f"{profile['context_length']} × {profile['context_budget_ratio']:g}，预算 {warning['context_budget']} token。"
+                )
+                self.preflight_warnings.append(warning)
+                self._event('model_profile_unchecked', **warning)
+                # Config-only callers consume structured warnings; keep JSON CLI output clean.
+                if self.log_path is not None:
+                    print(warning['reason'], file=sys.stderr, flush=True)
 
     def _key(self, provider: dict[str, Any]) -> str:
         name = provider["api_key_env"]
@@ -361,29 +420,94 @@ class LLM:
         return safe_error(error, {"api_key": self._key(provider)})
 
     def raise_if_account_error(self):
-        if self._account_error is not None:
-            raise self._account_error
+        # Retain the old entry point used by gateways and research cancellation checks.
+        self.raise_if_configuration_error()
+
+    def raise_if_configuration_error(self):
+        if self._configuration_error is not None:
+            raise self._configuration_error
 
     def _fail_account(self, role, error):
         if not account_failure(error):
             return
+        self._fail_configuration(role, error)
+
+    def _fail_configuration(self, role, error):
+        if not configuration_failure(error):
+            return
         with self._state_lock:
-            if self._account_error is None:
+            if self._configuration_error is None:
                 details = str(error)
                 for provider in self.providers.values():
                     details = redact(details, self._key(provider))
+                account = account_failure(error)
                 message = (
-                    f'模型账户余额不足、额度已用完或账户已停用（角色 {role}，模型 {self.roles[role]["model"]}，'
-                    f'服务商返回：{details[:1500]}）。充值、恢复账户或更换模型后从检查点继续。'
+                    (
+                        f'模型账户余额不足、额度已用完或账户已停用（角色 {role}，模型 {self.roles[role]["model"]}，'
+                        f'服务商返回：{details[:1500]}）。充值、恢复账户或更换模型后从检查点继续。'
+                    )
+                    if account
+                    else (
+                        f'模型配置错误（角色 {role}，模型 {self.roles[role]["model"]}）：{details[:2000]}；'
+                        '请修正此角色的凭据、连接或模型参数后从检查点继续。'
+                    )
                 )
-                if isinstance(error, ModelAccountError) and details.startswith('模型账户'):
+                if isinstance(error, ModelConfigurationError) and ('角色' in details or details.startswith('模型账户')):
                     message = details
-                self._account_error = ModelAccountError(message)
+                if account:
+                    self._configuration_error = self._account_error = ModelAccountError(message)
+                elif isinstance(error, ModelConfigurationError):
+                    error.args = (message,)
+                    self._configuration_error = error
+                else:
+                    self._configuration_error = ModelConfigurationError(message)
+                self._configuration_error.status_code = http_status(error) or 400
+                event = 'model_account_error' if account else 'model_configuration_error'
                 self._event(
-                    'model_account_error', role=role, model=self.roles[role]['model'], reason=message, error=message
+                    event,
+                    role=role,
+                    model=self.roles[role]['model'],
+                    reason=message,
+                    error=message,
+                    error_type=type(self._configuration_error).__name__,
                 )
             # The provider may echo credentials. Keep unsanitized exception chains out of worker tracebacks.
-            raise self._account_error from None
+            raise self._configuration_error from None
+
+    def _thinking_key(self, role):
+        return (str(self.profiles.path.resolve()), self.profiles.api_base(self.roles[role]), self.roles[role]['model'])
+
+    def always_thinking(self, role):
+        with _THINKING_LOCK:
+            return self._thinking_key(role) in _ALWAYS_THINKING or self.profile(role).get('thinking_policy') == 'always'
+
+    def remember_always_thinking(self, role):
+        self.remember_thinking_policy(role, 'always', source='rejection')
+
+    def remember_thinking_policy(self, role, policy, *, source):
+        with _THINKING_LOCK:
+            if policy == 'always':
+                _ALWAYS_THINKING.add(self._thinking_key(role))
+            elif policy == 'switchable':
+                _ALWAYS_THINKING.discard(self._thinking_key(role))
+            self.profiles.update(self.roles[role], {'thinking_policy': policy, 'thinking_policy_source': source})
+
+    def _compatible_completion(self, role, spec, messages, streaming, **params):
+        started = time.monotonic()
+        if self.always_thinking(role):
+            spec, params = without_disabled_thinking(spec), without_disabled_thinking(params)
+        try:
+            return raw_completion(spec, messages, streaming, **params)
+        except Exception as error:
+            merged = {**thinking_params(spec), **params}
+            cleaned = without_disabled_thinking(merged)
+            if merged == cleaned or not always_thinking_rejection(error):
+                raise
+            self.remember_always_thinking(role)
+            self._event('thinking_compatibility_retry', role=role, model=spec['model'], thinking_policy='always')
+            spec = without_disabled_thinking(spec)
+            spec['timeout'] = max(0.001, float(spec['timeout']) - (time.monotonic() - started))
+            return raw_completion(spec, messages, streaming, **cleaned)
 
     def context_budget(self, role: str) -> int:
         return context_budget(self.profile(role))
@@ -495,9 +619,9 @@ class LLM:
                 if timeout_seconds is not None:
                     spec["timeout"] = min(float(spec["timeout"]), max(timeout_seconds / 8, 0.001))
                 try:
-                    probes = probe_transports(spec)
-                except ModelAccountError as error:
-                    self._fail_account(role, error)
+                    probes = probe_transports(spec, fail_configuration=True)
+                except ModelConfigurationError as error:
+                    self._fail_configuration(role, error)
                 transport = select_transport(probes)
                 failures = [
                     p.get("error", "failed") for checks in probes.values() for p in checks.values() if not p.get("ok")
@@ -520,8 +644,7 @@ class LLM:
                 ]
                 reason = " | ".join(failures) or "model has no usable transport"
                 self._fail_account(role, RuntimeError(reason))
-                if re.search(r'HTTP (400|401|403|404|405|413|422)\b', reason):
-                    raise ModelConfigurationError(reason)
+                self._fail_configuration(role, RuntimeError(reason))
                 raise ModelUnavailable(reason)
             return profile["transport"] == "stream"
 
@@ -564,7 +687,8 @@ class LLM:
                 raise TimeoutError("model retry window exhausted during transport checks")
             spec["timeout"] = min(float(spec["timeout"]), remaining)
         try:
-            return raw_completion(
+            return self._compatible_completion(
+                role,
                 spec,
                 messages,
                 streaming,
@@ -585,7 +709,8 @@ class LLM:
                     raise TimeoutError("model retry window exhausted before protocol retry") from error
                 spec["timeout"] = min(float(spec["timeout"]), remaining)
             self._event('model_request', role=role, protocol_retry=True)
-            data = raw_completion(
+            data = self._compatible_completion(
+                role,
                 spec,
                 messages,
                 not streaming,
@@ -624,19 +749,12 @@ class LLM:
                     return result
                 finally:
                     self._slots[role].release()
+            except ModelConfigurationError as error:
+                self._fail_configuration(role, error)
             except (ModelStopped, ModelUnavailable, ModelReplyError):
                 raise
             except Exception as error:
-                self._fail_account(role, error)
-                permanent = (
-                    isinstance(error, UpstreamHTTPError)
-                    and 400 <= error.status_code < 500
-                    and error.status_code not in (408, 409, 425, 429)
-                )
-                if isinstance(error, ModelConfigurationError) or permanent:
-                    raise ModelConfigurationError(
-                        self._error(role, error) + "；修正此角色的连接或模型配置后继续"
-                    ) from error
+                self._fail_configuration(role, error)
                 remaining = deadline - time.monotonic()
                 if getattr(self._local, 'decision_active', False):
                     raise
@@ -698,7 +816,8 @@ class LLM:
                         )
                         streaming = preferred if attempt % 2 == 0 else not preferred
                         self._event('model_request', role=role, tag=tag, probe=True)
-                        raw_completion(
+                        self._compatible_completion(
+                            role,
                             spec,
                             [{"role": "user", "content": "Reply with the single word pong."}],
                             streaming,
@@ -720,7 +839,7 @@ class LLM:
                     except ModelStopped:
                         raise
                     except Exception as error:
-                        self._fail_account(role, error)
+                        self._fail_configuration(role, error)
                         self._event("waiting_probe_failed", role=role, error=self._error(role, error))
                 attempt += 1
         finally:
@@ -728,7 +847,7 @@ class LLM:
                 False,
                 roles[0],
                 tag,
-                resumed=recovered or (not self.stop_event.is_set() and self._account_error is None),
+                resumed=recovered or (not self.stop_event.is_set() and self._configuration_error is None),
             )
 
     def _call_params(self, role: str, tag: str, params: dict, messages=()) -> dict:
@@ -746,12 +865,16 @@ class LLM:
             if self.roles[role].get('reasoning_effort'):
                 params.setdefault('reasoning_effort', 'low')
             body = thinking_params(self.roles[role]).get('extra_body', {}).copy()
-            if 'thinking' in self.roles[role] or 'thinking' in body:
+            if not self.always_thinking(role) and ('thinking' in self.roles[role] or 'thinking' in body):
                 body['thinking'] = {"type": "disabled"}
-            if 'enable_thinking' in body.get('chat_template_kwargs', {}):
+            if not self.always_thinking(role) and 'enable_thinking' in body.get('chat_template_kwargs', {}):
                 body['chat_template_kwargs'] = {**body['chat_template_kwargs'], 'enable_thinking': False}
+            if not self.always_thinking(role) and 'enable_thinking' in body:
+                body['enable_thinking'] = False
             if body:
                 params.setdefault('extra_body', body)
+        if self.always_thinking(role):
+            params = without_disabled_thinking(params)
         return params
 
     def revision_limit(self, role, messages):
@@ -779,7 +902,12 @@ class LLM:
         if getattr(self, "before_call", None):
             self.before_call()
         chain = [role] + ([self.fallbacks[role]] if role in self.fallbacks else [])
-        self.deployment(role)  # primary configuration/credentials fail before entering recovery
+        self.raise_if_account_error()
+        try:
+            self.deployment(role)  # primary configuration/credentials fail before entering recovery
+        except Exception as error:
+            self._fail_configuration(role, error)
+            raise
         self._local.cancel_event = cancel_event
         self._local.protocol_tried = set()
         started = time.monotonic()
@@ -790,8 +918,12 @@ class LLM:
                     raise ModelUnavailable('当前步骤的自动重试时间已用完')
                 from mars.context import prepare_call
 
-                current_params = self._call_params(current, tag, params, messages)
-                packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
+                try:
+                    current_params = self._call_params(current, tag, params, messages)
+                    packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
+                except Exception as error:
+                    self._fail_configuration(current, error)
+                    raise
                 self._local.context_manifest = manifest
                 from mars.activity import Action, current as activity_directory, label as activity_label, next_step
 
@@ -861,9 +993,13 @@ class LLM:
                     )
                     raise
                 except Exception as error:
-                    if account_failure(error):
-                        activity.finish(status='interrupted', stop_reason='model_account_error')
-                        self._fail_account(current, error)
+                    if configuration_failure(error):
+                        activity.finish(status='interrupted', stop_reason='model_configuration_error')
+                        # Keep per-call diagnostics inspectable without emitting the shared failure again.
+                        activity.record['error'] = self._error(current, error)
+                        if activity.path:
+                            activity.persist()
+                        self._fail_configuration(current, error)
                     activity.finish(error=self._error(current, error))
                     fallback_cause = self._error(current, error)
                     self._log(
@@ -876,8 +1012,6 @@ class LLM:
                             "error": self._error(current, error),
                         }
                     )
-                    if isinstance(error, ModelConfigurationError):
-                        raise
                     if getattr(self._local, 'decision_active', False) and current == chain[-1]:
                         raise
                     continue
@@ -947,6 +1081,9 @@ class LLM:
     def structured(
         self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str = "", repairs: int = 2
     ) -> Schema:
+        if tag.startswith('director.') and not getattr(self._local, 'interactive', False):
+            with self.interactive(time.monotonic() + 180, 60):
+                return self.structured(role, messages, schema, tag=tag, repairs=repairs)
         if tag.startswith('step2.decide') and not getattr(self._local, 'decision_active', False):
             with self.decision_scope():
                 return self.structured(role, messages, schema, tag=tag, repairs=repairs)

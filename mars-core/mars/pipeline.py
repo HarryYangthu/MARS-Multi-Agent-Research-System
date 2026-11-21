@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from mars.model_errors import raise_configuration
+
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from copy import deepcopy
@@ -105,10 +107,9 @@ class Pipeline:
                 self.run.save(path, saved)
                 self.run.event('pipeline', '下一批候选已准备', family=route['id'], iteration=iteration)
             except (RuntimeError, ValueError, OSError) as error:
-                from mars.llm import ModelAccountError, ModelStopped
+                from mars.llm import ModelStopped
 
-                if isinstance(error, ModelAccountError):
-                    raise
+                raise_configuration(error)
 
                 saved['state'] = 'queued' if isinstance(error, ModelStopped) else 'failed'
                 saved['reason'] = str(error)

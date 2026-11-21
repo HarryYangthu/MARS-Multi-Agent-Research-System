@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from mars.model_errors import raise_configuration
+
 import asyncio
 from contextlib import suppress, nullcontext
 import json
@@ -286,6 +288,7 @@ class Evolver:
 
             receipt = runtime / 'recovery.json'
             recovery = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
+            turns.extend(recovery.get('turns', []))
             progress = recovery.get('progress', '')
             message = prompt + (
                 '\n继续已有工作区，先检查现有改动。已完成到：\n' + recovery['summary'] if recovery else ''
@@ -331,8 +334,6 @@ class Evolver:
                             )
                         finally:
                             await session.close()
-                        if hasattr(self.run.llm, 'raise_if_account_error'):
-                            self.run.llm.raise_if_account_error()
                         reverted = self._revert_out_of_scope(workdir)
                         violations = self.kernel.check_scope(workdir)
                         changed = [
@@ -374,7 +375,11 @@ class Evolver:
                         progress = result.summary[-1500:] or progress
                         summary = f'保留文件：{changed}；最近进展：{progress}；工具：{result.tool_events[-8:]}；中断原因：{error}'
                         atomic_json(receipt, {'summary': summary, 'progress': progress, 'turns': turns})
+                        if hasattr(self.run.llm, 'raise_if_account_error'):
+                            self.run.llm.raise_if_account_error()
                         if failed:
+                            # Agent RPC may return a string instead of raising the gateway exception.
+                            self.run.llm._fail_configuration('coder', RuntimeError(error))
                             self.run.event(
                                 'implement',
                                 '编码服务中断，保留工作区',
@@ -417,7 +422,10 @@ class Evolver:
                 finally:
                     if waiting:
                         self.run.llm._waiting_state(
-                            False, 'coder', 'coding_service', resumed=not self.run.llm.stop_event.is_set()
+                            False,
+                            'coder',
+                            'coding_service',
+                            resumed=not self.run.llm.stop_event.is_set() and self.run.llm._configuration_error is None,
                         )
                     self.run.llm._local.recovery_deadline = deadline
 
@@ -576,6 +584,7 @@ class Evolver:
 
     def implement_once(self, spec: str, parent: str = "mars/base") -> dict[str, Any]:
         """Implement and check once; api.evaluate measures the committed checkout."""
+        self.run.begin_model_attempt()
         self.run.check_integrity('stage:step2.implement_once')
         from mars.jobs import atomic_json
 
@@ -672,9 +681,10 @@ class Evolver:
             except ResearchStopped:
                 raise
             except (ValueError, RuntimeError, OSError) as error:
-                from mars.llm import ModelAccountError, ModelStopped
+                from mars.llm import ModelStopped
 
-                if isinstance(error, (ModelStopped, ModelAccountError)):
+                raise_configuration(error)
+                if isinstance(error, ModelStopped):
                     raise
                 self.ledger.check(include_evaluations=False)
                 return {**spec, "error": str(error)}
@@ -710,6 +720,11 @@ class Evolver:
                 self.run.save(receipt, {"job_id": identity})
             state = jobs.status(identity, project_root=root)
             if state["state"] in {"interrupted", "awaiting_approval"} and not state["running"]:
+                if state.get('error_type') in ('ModelAccountError', 'ModelConfigurationError', 'ContextBudgetExceeded'):
+                    from mars.llm import ModelAccountError, ModelConfigurationError
+
+                    cls = ModelAccountError if state['error_type'] == 'ModelAccountError' else ModelConfigurationError
+                    self.run.llm._fail_configuration('strong', cls(state['error']))
                 jobs.resume(identity, project_root=root)
         token, model_waiting = object(), False
         try:
@@ -720,12 +735,19 @@ class Evolver:
                         raise RuntimeError(f"{identity}: {state['error']}")
                     return state["result"]
                 if state["state"] == "interrupted":
-                    if state.get('error_type') == 'ModelAccountError':
-                        from mars.llm import ModelAccountError
+                    if state.get('error_type') in (
+                        'ModelAccountError',
+                        'ModelConfigurationError',
+                        'ContextBudgetExceeded',
+                    ):
+                        from mars.llm import ModelAccountError, ModelConfigurationError
 
-                        error = ModelAccountError(state['error'])
-                        if hasattr(self.run.llm, '_fail_account'):
-                            self.run.llm._fail_account('strong', error)
+                        cls = (
+                            ModelAccountError if state['error_type'] == 'ModelAccountError' else ModelConfigurationError
+                        )
+                        error = cls(state['error'])
+                        if hasattr(self.run.llm, '_fail_configuration'):
+                            self.run.llm._fail_configuration('strong', error)
                         raise error
                     raise RuntimeError(f"工具任务已中断，可继续 {identity}")
                 waiting = state["state"] == "waiting_model"
@@ -1530,9 +1552,10 @@ class Evolver:
                         ):
                             record['decision'] = self._decide(route, record)
                 except (RuntimeError, ValueError, OSError) as error:
-                    from mars.llm import ModelAccountError, ModelStopped
+                    from mars.llm import ModelStopped
 
-                    if isinstance(error, (ModelStopped, ModelAccountError)):
+                    raise_configuration(error)
+                    if isinstance(error, ModelStopped):
                         raise
                     record['decision'] = self._conservative_decision(record, error)
                     degraded(self.run, f'step2.decide.{route["id"]}', error, '程序降级判断', subject=route['id'])
@@ -1886,6 +1909,7 @@ class Evolver:
     def _conservative_decision(self, record, error):
         from mars.recovery import detail
 
+        raise_configuration(error)
         readings = self._readings(record)
         evidence = record['evidence']
         stage = 'verify' if evidence.get('verify') else 'screen'

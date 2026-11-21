@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from mars.model_errors import raise_configuration
+
 from copy import deepcopy
 import json
 import re
 
 from mars.context import structured
 from mars.control import StageBudgetExhausted
-from mars.llm import ModelAccountError, ModelStopped
+from mars.llm import ModelStopped
 from mars.schemas import Proposal
 from mars.strategy import policy
 from mars_memory.workflow import register_proposal
@@ -136,8 +138,7 @@ def second(run, round_, analysis, cards, revised, ranking):
                     'precheck': [],
                 }
             except (RuntimeError, ValueError, OSError) as error:
-                if isinstance(error, ModelAccountError):
-                    raise
+                raise_configuration(error)
                 if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
                     raise
                 result = {'status': 'failed', 'reason': str(error)}

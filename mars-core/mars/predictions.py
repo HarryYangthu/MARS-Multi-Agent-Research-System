@@ -11,6 +11,7 @@ from typing import Literal
 
 from mars.context import Entry, structured
 from mars.llm import ModelStopped
+from mars.model_errors import raise_configuration
 from mars.strategy import policy, outcome
 from mars_memory.entities import put, query
 from mars_memory.service import snapshot
@@ -182,10 +183,8 @@ def forecast(run, round_, revised):
             }
         except (RuntimeError, ValueError, OSError, KeyError) as error:
             from mars.control import StageBudgetExhausted
-            from mars.llm import ModelAccountError
 
-            if isinstance(error, ModelAccountError):
-                raise
+            raise_configuration(error)
             if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
                 raise
             saved[pid] = {'status': 'unavailable', 'reason': f'{type(error).__name__}: {error}', 'historical': baseline}

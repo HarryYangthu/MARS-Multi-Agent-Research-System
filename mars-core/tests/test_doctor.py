@@ -172,7 +172,8 @@ def test_corrected_connection_reprobes_a_previously_unavailable_profile(memory_r
     run.llm.profiles.update(run.llm.roles['strong'], {'transport': None, 'available': False})
     calls = []
 
-    def probes(spec):
+    def probes(spec, *, fail_configuration=False):
+        assert fail_configuration
         calls.append(True)
         return {mode: {kind: {'ok': True} for kind in ('text', 'json', 'tools')} for mode in ('stream', 'nonstream')}
 

@@ -7,8 +7,8 @@ import time
 
 from langgraph.errors import GraphBubbleUp
 
-from mars.llm import ModelAccountError, ModelConfigurationError, ModelStopped, ModelUnavailable, StructuredOutputError
-from mars.model_errors import account_failure
+from mars.llm import ModelConfigurationError, ModelStopped, ModelUnavailable, StructuredOutputError
+from mars.model_errors import TRANSIENT_HTTP, configuration_failure, http_status, raise_configuration
 
 RETRY_DEFAULTS = {
     "step_retries": 2,
@@ -21,13 +21,19 @@ RETRY_DEFAULTS = {
 
 def transient(error) -> bool:
     from mars.context import ContextBudgetExceeded
+    from mars.nostream import IncompleteStream
     from mars_memory.workflow import ComponentValidationError
 
     if isinstance(error, (ContextBudgetExceeded, ComponentValidationError)):
         return False
-    if isinstance(error, (ModelStopped, ModelConfigurationError, GraphBubbleUp)) or account_failure(error):
+    if isinstance(error, (ModelStopped, GraphBubbleUp)) or configuration_failure(error):
         return False
-    return isinstance(error, (StructuredOutputError, ModelUnavailable, TimeoutError, ConnectionError)) or bool(
+    status = http_status(error)
+    if status is not None:
+        return status in TRANSIENT_HTTP or status >= 500
+    return isinstance(
+        error, (StructuredOutputError, ModelUnavailable, TimeoutError, ConnectionError, IncompleteStream)
+    ) or bool(
         re.search(
             r"timeout|timed out|connection|empty|format|validation|json|429|50[234]|格式|空响应|超时|超过.*秒",
             str(error),
@@ -37,23 +43,23 @@ def transient(error) -> bool:
 
 
 def transport_failure(error):
-    from mars.nostream import UpstreamHTTPError
+    from mars.nostream import IncompleteStream
     from mars.llm import ModelReplyError
 
     if isinstance(
         error, (ModelStopped, ModelConfigurationError, ModelReplyError, StructuredOutputError)
-    ) or account_failure(error):
+    ) or configuration_failure(error):
         return False
-    return (
-        isinstance(error, UpstreamHTTPError)
-        and error.status_code in (408, 409, 425, 429, 500, 502, 503, 504)
-        or isinstance(error, (TimeoutError, ConnectionError, ModelUnavailable))
-        or bool(re.search(r'timeout|timed out|connection|429|50[0234]|超时', str(error), re.I))
+    status = http_status(error)
+    if status is not None:
+        return status in TRANSIENT_HTTP or status >= 500
+    return isinstance(error, (TimeoutError, ConnectionError, ModelUnavailable, IncompleteStream)) or bool(
+        re.search(r'timeout|timed out|connection|429|50[0234]|超时', str(error), re.I)
     )
 
 
 def explain(error, step='') -> str:
-    if isinstance(error, ModelAccountError):
+    if configuration_failure(error):
         return str(error)
     stage = (
         '提案调研'
@@ -96,8 +102,7 @@ def detail(run, error) -> str:
 
 
 def degraded(run, tag, error, action, subject=None) -> None:
-    if isinstance(error, ModelAccountError):
-        raise error
+    raise_configuration(error)
     from mars.control import edit
 
     item = {

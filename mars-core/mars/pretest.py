@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from mars.model_errors import raise_configuration
+
 import statistics
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -167,9 +169,8 @@ def one(evolver, round_, item):
     except (ResearchStopped, StageBudgetExhausted) as error:
         result.update(status='budget', passed=False, reason=str(error))
     except (RuntimeError, ValueError, OSError) as error:
-        from mars.llm import ModelAccountError
-
-        if isinstance(error, (ModelStopped, ModelAccountError)):
+        raise_configuration(error)
+        if isinstance(error, ModelStopped):
             raise
         result['passed'] = False
         result['reason'] = f'{type(error).__name__}: {error}'

@@ -20,6 +20,7 @@ from pydantic import BaseModel, field_validator
 from mars.knowledge import KnowledgeBase
 from mars.store import Store, records
 from mars.project import digest
+from mars.model_errors import ModelConfigurationError
 
 FIXED = ("contract", "frontier", "parent_card", "user_note")
 KINDS = (
@@ -126,7 +127,7 @@ class Entry:
         return f"[{self.label or LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
 
 
-class ContextBudgetExceeded(ValueError):
+class ContextBudgetExceeded(ModelConfigurationError, ValueError):
     status_code, code = 413, 'context_length_exceeded'
 
 
@@ -708,6 +709,14 @@ def prepare_call(
         else:
             result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
     except ContextBudgetExceeded as error:
+        model = getattr(llm, 'roles', {}).get(role, {}).get('model', '未知')
+        label = '编码角色' if coding else '模型角色'
+        message = (
+            f'{label} {role}（模型 {model}）上下文预算 {budget} token，固定内容需要约 {reserve + minimum}；'
+            '请对该角色做模型体检或配置更大上下文的模型，修正后从检查点继续。'
+        )
+        error.args = (message,)
+        error.role, error.model, error.budget, error.required_tokens = role, model, budget, reserve + minimum
         path = directory / 'context' / (uuid.uuid4().hex + '.json')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
