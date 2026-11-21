@@ -6,7 +6,15 @@ MARS is a project-level autonomous research workbench. Given goals, hard constra
 
 ## Install
 
-Python 3.11+ and Git. From the source root:
+Python 3.11+ and Git. From the source root (macOS / Linux):
+
+```sh
+./start.sh
+```
+
+The first run creates `.venv`, installs the dependencies and copies the example model config to `local/models.yaml`, then starts the workbench; later runs start it directly. Use `MARS_APP_PORT=9000 ./start.sh` for another port and Ctrl+C to stop.
+
+<details><summary>Manual install</summary>
 
 ```sh
 python3 -m venv .venv
@@ -15,6 +23,8 @@ mkdir -p local && cp mars-core/configs/models.example.yaml local/models.yaml
 export MARS_MODELS_CONFIG="$PWD/local/models.yaml"
 .venv/bin/python -m uvicorn mars_app.main:app --app-dir mars-app/server --host 127.0.0.1 --port 8775
 ```
+
+</details>
 
 Open <http://127.0.0.1:8775>, configure and test models under Model connections, then create a project. Offline Windows / Linux packages: [install](mars-deploy/docs/install.md).
 

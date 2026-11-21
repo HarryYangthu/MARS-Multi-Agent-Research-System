@@ -6,7 +6,15 @@ MARS 是项目级自主研究工作台。给出目标、硬约束和预算，它
 
 ## 安装
 
-需要 Python 3.11+ 和 Git。在源码根目录：
+需要 Python 3.11+ 和 Git。在源码根目录（macOS / Linux）：
+
+```sh
+./start.sh
+```
+
+第一次运行会建好 `.venv`、装上依赖、把模型配置样例复制到 `local/models.yaml`，然后启动并打开 <http://127.0.0.1:8775>；之后每次运行直接启动。换端口用 `MARS_APP_PORT=9000 ./start.sh`，按 Ctrl+C 停止。在「模型连接」填好模型并测试连接，再「新建项目」。
+
+<details><summary>手动安装</summary>
 
 ```sh
 python3 -m venv .venv
@@ -16,7 +24,9 @@ export MARS_MODELS_CONFIG="$PWD/local/models.yaml"
 .venv/bin/python -m uvicorn mars_app.main:app --app-dir mars-app/server --host 127.0.0.1 --port 8775
 ```
 
-打开 <http://127.0.0.1:8775>，在「模型连接」填好模型并测试连接，再「新建项目」。Windows / Linux 离线包见 [离线安装](mars-deploy/docs/install.md)。
+</details>
+
+Windows / Linux 离线包见 [离线安装](mars-deploy/docs/install.md)。
 
 ## 文档
 
