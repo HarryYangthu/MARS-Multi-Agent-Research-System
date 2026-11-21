@@ -110,6 +110,9 @@ def apply_operations(
                     row.update(body=old["body"], scope=old["scope"])
             store.record_insight(id, **row)
             applied.append({"id": id, "op": "merge" if action == "add" and old else action})
+            from mars.memory_library_writeback import record_operation
+
+            record_operation(store, action, {'id': id, **row}, source=source, evidence=evidence)
         except (KeyError, TypeError, ValueError) as error:
             rejected.append({"operation": op, "error": str(error)})
     return {"applied": applied, "rejected": rejected}

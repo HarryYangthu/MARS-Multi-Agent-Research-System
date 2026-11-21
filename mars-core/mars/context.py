@@ -10,7 +10,7 @@ import uuid
 import hashlib
 import os
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -34,8 +34,15 @@ KINDS = (
     "current_evidence",
     "negative_index",
     "evidence_table",
+    "memory_library_core",
+    "memory_library_stage",
+    "memory_library_card",
 )
-LABELS = {"pending_insight": "待复核经验（旧条件下得到）", "insight": "有效经验"}
+LABELS = {
+    "pending_insight": "待复核经验（旧条件下得到）",
+    "insight": "有效经验",
+    **{kind: '记忆库' for kind in ('memory_library_core', 'memory_library_stage', 'memory_library_card')},
+}
 
 
 def dump(value: Any) -> str:
@@ -95,12 +102,18 @@ class Entry:
     required: bool = False
     references: tuple = ()
     priority: str = ""
+    metadata: dict = field(default_factory=dict)
+    precision: str = 'full'
+    label: str = ''
 
     @property
     def tier(self):
         return self.priority or ("must" if self.required or self.kind in FIXED else "should")
 
     def forms(self):
+        if self.precision == 'card':
+            forms = (("card", self.card or self.full), ("index", self.index or self.id))
+            return forms[:1] if self.tier == 'must' else forms
         if self.tier == "must":
             return (("full", self.full),)
         return (
@@ -110,7 +123,7 @@ class Entry:
         )
 
     def render(self, value: str) -> str:
-        return f"[{LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
+        return f"[{self.label or LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
 
 
 class ContextBudgetExceeded(ValueError):
@@ -143,6 +156,8 @@ def assemble(
         (e for e in entries if e not in fixed),
         key=lambda e: (
             1 if e.tier == "may" else 0,
+            0 if e.kind == 'memory_library_stage' else 1,
+            e.metadata.get('export_order', 0) if e.kind == 'memory_library_stage' else 0,
             0 if e.kind == "failed_attempt" and e.family == family and family else 1,
             -scores.get(e.id, 0) * e.strength * e.recency,
             e.id,
@@ -175,15 +190,36 @@ def assemble(
                         "priority": e.tier,
                         "score": scores.get(e.id, 0) * e.strength * e.recency,
                         'references': list(e.references),
+                        **{k: v for k, v in e.metadata.items() if k not in {'comparison_text', 'topics'}},
                     }
                 )
                 text.append(rendered)
                 used += cost
                 if precision != "full":
-                    downgraded.append({"id": e.id, "from": "full", "to": precision, "reason": "budget"})
+                    if e.precision == 'card':
+                        downgraded.append(
+                            {
+                                'id': e.id,
+                                'from': 'full',
+                                'to': 'card',
+                                'reason': 'deduplication' if e.metadata.get('deduplicated') else 'export',
+                            }
+                        )
+                    if precision != e.precision:
+                        downgraded.append({'id': e.id, 'from': e.precision, 'to': precision, 'reason': 'budget'})
                 break
         else:
-            dropped.append({"id": e.id, "kind": e.kind, "priority": e.tier, "reason": "budget", "source": e.source})
+            dropped.append(
+                {
+                    "id": e.id,
+                    "kind": e.kind,
+                    "priority": e.tier,
+                    "reason": "budget",
+                    "source": e.source,
+                    'precision': 'dropped',
+                    **{k: v for k, v in e.metadata.items() if k not in {'comparison_text', 'topics'}},
+                }
+            )
     return {
         "text": "".join(text),
         "budget": budget,
@@ -613,6 +649,17 @@ def prepare_call(
             )
     if not coding and not request.get("fixed_only"):
         entries.extend(request.get("entries", []))
+    from mars import memory_library
+
+    library_directory = directory if run else directory / 'calls' / uuid.uuid4().hex
+    library = memory_library.initialize(root, library_directory)
+    library_stage = memory_library.stage_for(tag, requested_role or role)
+    library_info = memory_library.call_metadata(library, library_stage)
+    library_info['snapshot_path'] = str((library_directory / 'memory_library/snapshot.json').relative_to(root))
+    library_info['manifest'] = library.get('manifest')
+    library_entries = memory_library.entries(library, library_stage, query)
+    original_entries = entries
+    entries = [*entries, *library_entries]
     budget = llm.context_budget(role)
 
     def message_tokens(text):
@@ -630,6 +677,7 @@ def prepare_call(
     if run is not None and not coding and reserve + minimum > budget:
         messages, panels = _sections(messages, directory, root)
         entries.extend(panels)
+        original_entries.extend(panels)
         reserve = (
             sum(
                 (4096 * len(m['content']) if isinstance(m.get('content'), list) else call_tokens(dump(m))) + 16
@@ -646,7 +694,19 @@ def prepare_call(
             messages.insert(0, {'role': 'user', 'content': images})
             reserve += 4096 * len(images) + 16
     try:
-        result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
+        if library.get('configured'):
+            # A working card may defer only to an external entry actually delivered in this call.
+            eligible = library_entries
+            while True:
+                entries = [*memory_library.reconcile(original_entries, eligible, library), *library_entries]
+                result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
+                selected_ids = {e['id'] for e in result['entries'] if e['precision'] in ('full', 'card')}
+                remaining = [e for e in eligible if e.id in selected_ids]
+                if len(remaining) == len(eligible):
+                    break
+                eligible = remaining
+        else:
+            result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
     except ContextBudgetExceeded as error:
         path = directory / 'context' / (uuid.uuid4().hex + '.json')
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -659,7 +719,18 @@ def prepare_call(
                     'budget': budget,
                     'reserved_tokens': reserve,
                     'required_tokens': minimum,
-                    'entries': [{'id': e.id, 'priority': e.tier, 'source': e.source} for e in entries],
+                    'entries': [
+                        {
+                            'id': e.id,
+                            'kind': e.kind,
+                            'priority': e.tier,
+                            'source': e.source,
+                            'precision': 'dropped',
+                            **{k: v for k, v in e.metadata.items() if k not in {'comparison_text', 'topics'}},
+                        }
+                        for e in entries
+                    ],
+                    'memory_library': library_info,
                 }
             )
         )
@@ -673,6 +744,12 @@ def prepare_call(
         0, {"id": "current_call", "kind": "current_evidence", "precision": "full", "tokens": reserve, "source": tag}
     )
     result["memory"] = memory
+    result['memory_library'] = library_info
+    for item in result['entries']:
+        if item.get('kind', '').startswith('memory_library_'):
+            item['dedup_working_entries'] = [
+                e['id'] for e in result['entries'] if item.get('entry_id') in e.get('dedup_matches', [])
+            ]
     result.update(role=role, tag=tag, family=family, parent=parent, iteration=request.get("iteration"))
     path = directory / "context" / (uuid.uuid4().hex + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)

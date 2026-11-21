@@ -112,10 +112,17 @@ def assemble(
         )
         directory = clip(directory, quotas['director']) if quotas['director'] else ''
 
-        def add(text, references, kind, fallback=''):
+        def add(text, references, kind, fallback='', *, topics=(), comparison_text=''):
             if text:
                 panels.append(
-                    {'text': text, 'references': list(dict.fromkeys(references)), 'kind': kind, 'fallback': fallback}
+                    {
+                        'text': text,
+                        'references': list(dict.fromkeys(references)),
+                        'kind': kind,
+                        'fallback': fallback,
+                        'topics': list(topics),
+                        'comparison_text': comparison_text or text,
+                    }
                 )
 
         # The director receives the bounded directory alone, without experiment or summary bodies.
@@ -135,7 +142,7 @@ def assemble(
         def direction_panels():
             for direction in directions:
                 value = summary('direction:' + direction)
-                add(value['text'], ['direction:' + direction], 'direction', clip(direction, 64))
+                add(value['text'], ['direction:' + direction], 'direction', clip(direction, 64), topics=[direction])
                 if stage == 'analysis':
                     for row in response_table(db, direction, limit=3)['rows']:
                         values = row['values'][:3]
@@ -151,11 +158,19 @@ def assemble(
                             ),
                             [item['experiment'] for item in values],
                             'parameters',
+                            topics=[direction],
                         )
 
         def cards(records):
             for record in records:
-                add(record['card'], [record['object_id']], 'card', summary('direction:' + record['direction'])['text'])
+                add(
+                    record['card'],
+                    [record['object_id']],
+                    'card',
+                    summary('direction:' + record['direction'])['text'],
+                    topics=record['change']['components'],
+                    comparison_text=record.get('conclusion', {}).get('text') or record['card'],
+                )
 
         if stage == 'analysis':
             add(global_summary['text'], ['global'], 'global', '全局摘要')
@@ -176,6 +191,8 @@ def assemble(
                     [value['object_id'], *value.get('experiment_ids', [])],
                     'refutation',
                     f"否定 {clip(c['text'], 40)}，{clip(c['scope'], 40)}",
+                    topics=value.get('components', []),
+                    comparison_text=c['text'],
                 )
                 if len(panels) >= 8:
                     break
@@ -195,6 +212,7 @@ def assemble(
                         [item['experiment'] for item in values],
                         'parameters',
                         summary('direction:' + direction)['text'],
+                        topics=[direction],
                     )
             cards(nearest)
             direction_panels()
@@ -203,7 +221,13 @@ def assemble(
             references_size = sum(len(reference_label([record['object_id']])) for record in nearest)
             width = max(0, (budget - references_size - max(0, len(nearest) - 1)) // max(1, len(nearest)))
             for record in nearest:
-                add(clip(record['card'], width) if width else '', [record['object_id']], 'card')
+                add(
+                    clip(record['card'], width) if width else '',
+                    [record['object_id']],
+                    'card',
+                    topics=record['change']['components'],
+                    comparison_text=record.get('conclusion', {}).get('text') or record['card'],
+                )
         elif stage == 'coding':
             parent_ids = [parent] if isinstance(parent, str) else list(parent)
             for parent_id in parent_ids:
@@ -277,6 +301,9 @@ def assemble(
                     'objects': panel['references'],
                     'kind': panel['kind'],
                     'precision': precision,
+                    'topics': panel['topics'],
+                    'comparison_text': panel['comparison_text'],
+                    'card': clip(panel['fallback'] or panel['text'], 180),
                 }
             )
         text = '\n'.join(parts)

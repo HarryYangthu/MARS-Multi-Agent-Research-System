@@ -60,6 +60,11 @@ class Run:
             )
         self.kernel.ensure_base()
         self.refresh_kb()
+        from mars.memory_library import initialize
+        from mars.memory_library_writeback import start_tracking
+
+        initialize(self.kernel.scope.root, self.run_dir)
+        start_tracking(self.kernel.scope.root, self.run_dir)
         from mars.control import Budget
 
         self.budget = Budget(self)

@@ -288,6 +288,20 @@ def call_context(id: str, *, project_root: str | Path | None = None) -> dict[str
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def memory_library_status(*, project_root: str | Path | None = None) -> dict[str, Any]:
+    """Live project export statistics; does not create or refresh a run snapshot."""
+    from mars.memory_library import project_summary
+
+    return project_summary(_scope(project_root).root)
+
+
+def run_memory_library(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
+    """Frozen provenance, delivered entries and candidate receipts for one run only."""
+    from mars.memory_library import run_summary
+
+    return run_summary(_run_path(run_id, project_root))
+
+
 def model_profiles(config_path: str | Path | None = None, *, save_tiers: bool = False) -> dict[str, Any]:
     """Read model observations through the app's core facade without making upstream calls."""
     from mars.llm import LLM

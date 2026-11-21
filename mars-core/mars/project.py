@@ -993,6 +993,9 @@ def prepare_run(
 
     protected = capture(context)
     context.validate()
+    from mars.memory_library import check_core
+
+    check_core(scope.root)
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
         run_dir.mkdir()
@@ -1008,6 +1011,11 @@ def prepare_run(
     from mars.jobs import atomic_json
 
     atomic_json(run_dir / 'protected_files.json', {'project_root': str(scope.root), 'files': protected})
+    from mars.memory_library import initialize
+    from mars.memory_library_writeback import start_tracking
+
+    initialize(scope.root, run_dir)
+    start_tracking(scope.root, run_dir)
 
 
 CONTRACT_FIELDS = frozenset(

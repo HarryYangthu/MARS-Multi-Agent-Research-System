@@ -459,6 +459,9 @@ def node_finish(state, config, run):
     refresh(run)
     run.distill("run_end")
     write_report(run, routes, level)
+    from mars.memory_library_writeback import finish as write_memory_candidates
+
+    write_memory_candidates(run)
     run.event("graph", f"结束 {level}", result_level=level, stop_reason=state.get("stop_reason"))
     return {"outcome": "success" if level == "expected" else level, "result_level": level}
 
