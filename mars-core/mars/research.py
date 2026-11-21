@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from mars.model_errors import account_failure
+
 HEADERS = {"User-Agent": "MARS-research/0.1 (mailto:research-tooling@localhost)"}
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCES = {
@@ -22,6 +24,20 @@ DEFAULT_SOURCES = {
     "fulltext": [],
     "on_unavailable": "continue",
 }
+
+
+class SearchAccountError(RuntimeError):
+    """An optional search engine needs billing/account action, not retries."""
+
+
+def _check_account(error):
+    body = None
+    if getattr(error, 'code', None) in (402, 403, 429) and hasattr(error, 'read'):
+        body = error.read().decode('utf-8', 'replace')
+    if account_failure(error, body=body):
+        raise SearchAccountError(
+            '检索服务账户余额不足、额度已用完或账户已停用：' + str(body or error)[:1000]
+        ) from error
 
 
 def _authorize(operation: str) -> None:
@@ -57,6 +73,7 @@ def _get(url: str, timeout: float = 30, attempts: int = 4, *, authorize=None) ->
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.read()
         except Exception as error:  # noqa: BLE001 - retried, then re-raised
+            _check_account(error)
             if attempt == attempts - 1 or (getattr(error, "code", None) not in (None, 429, 500, 502, 503, 504)):
                 raise
             time.sleep(3 * 2**attempt)
@@ -156,7 +173,8 @@ def web(query: str, limit: int = 5, attempts: int = 3, *, authorize=None) -> lis
                 }
                 for r in results
             ]
-        except Exception:  # noqa: BLE001 - ddgs raises on blocked/empty pages; retry with backoff
+        except Exception as error:  # noqa: BLE001 - ddgs raises on blocked/empty pages; retry with backoff
+            _check_account(error)
             if attempt == attempts - 1:
                 raise
             time.sleep(2 * (attempt + 1))
@@ -174,10 +192,10 @@ def json_api(
             else record
         )
 
-    records = (
-        pick(json.loads(_get(url.format(query=urllib.parse.quote(query), limit=limit), authorize=authorize)), items)
-        or []
-    )
+    data = json.loads(_get(url.format(query=urllib.parse.quote(query), limit=limit), authorize=authorize))
+    if isinstance(data, dict) and data.get('error') and account_failure(body=data):
+        raise SearchAccountError('检索服务账户不可用：' + json.dumps(data, ensure_ascii=False)[:1000])
+    records = pick(data, items) or []
     return [
         {
             "source": source,
@@ -255,14 +273,23 @@ class Library:
                 raise
             except Exception as error:  # noqa: BLE001 - one engine failing must not stop research
                 activity.finish(error=str(error))
-                failures[name] = failures.get(name, 0) + 1
+                account = isinstance(error, SearchAccountError)
+                failures[name] = (
+                    int(self.sources.get('max_failed_queries', 1)) if account else failures.get(name, 0) + 1
+                )
                 code = getattr(error, 'code', None)
                 self.log.append(
                     {
                         "engine": name,
                         "query": query,
                         "error": f"{type(error).__name__}: {error}"[:300],
-                        'cause': 'rate_limit' if code == 429 else 'unreachable' if code is None else 'http_error',
+                        'cause': 'account_error'
+                        if account
+                        else 'rate_limit'
+                        if code == 429
+                        else 'unreachable'
+                        if code is None
+                        else 'http_error',
                     }
                 )
                 return []
@@ -279,7 +306,8 @@ class Library:
                     )
                     continue
                 found += run(name, fn, query)
-                time.sleep(1.0)
+                if failures.get(name, 0) < int(self.sources.get('max_failed_queries', 1)):
+                    time.sleep(1.0)
             return found
 
         engines = self.engines()

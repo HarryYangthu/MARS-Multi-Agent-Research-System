@@ -10,6 +10,8 @@ from typing import Any, Iterable
 
 import httpx
 
+from mars.model_errors import account_failure
+
 
 class UpstreamHTTPError(RuntimeError):
     def __init__(self, status_code: int, body: str) -> None:
@@ -29,7 +31,8 @@ def stream_error(chunk):
         )
         status = (
             429
-            if any(s in kind for s in ('rate_limit', 'ratelimit', 'too many requests', 'quota', '余额不足', '资源包'))
+            if account_failure(body=fields)
+            or any(s in kind for s in ('rate_limit', 'ratelimit', 'too many requests', 'quota'))
             else 400
             if 'context' in kind or 'invalid' in kind
             else 401
@@ -98,7 +101,7 @@ def read_stream(chunks: Iterable[Any], timeout: float, started: float) -> tuple[
     return assemble(map(record, chunks)), first, count
 
 
-def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
+def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity, cancel_check=None):
     """Bound wall time even before headers or while a gateway sends only heartbeats."""
     output, stopped, connection = queue.Queue(), threading.Event(), []
     started = time.monotonic()
@@ -136,6 +139,8 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
     reading = False
     try:
         while True:
+            if cancel_check:
+                cancel_check()
             idle = idle_timeout if reading else max(0.25, idle_timeout)
             remaining = min(
                 timeout - (time.monotonic() - started),
@@ -145,9 +150,9 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
             if remaining <= 0:
                 raise TimeoutError("model total or idle timeout exceeded")
             try:
-                item = output.get(timeout=remaining)
+                item = output.get(timeout=min(remaining, 0.25) if cancel_check else remaining)
             except queue.Empty:
-                raise TimeoutError("model total or idle timeout exceeded") from None
+                continue
             if isinstance(item, Exception):
                 raise item
             if item is headers_ready:
@@ -163,7 +168,13 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
 
 
 def complete(
-    api_base: str, api_key: str, body: dict[str, Any], timeout: float, idle_timeout: float | None = None
+    api_base: str,
+    api_key: str,
+    body: dict[str, Any],
+    timeout: float,
+    idle_timeout: float | None = None,
+    *,
+    cancel_check=None,
 ) -> dict[str, Any]:
     body = {
         **{k: v for k, v in body.items() if k not in ("stream", "stream_options", "extra_body")},
@@ -171,7 +182,7 @@ def complete(
         "stream": False,
     }
     activity, parts, pending, sse = [time.monotonic()], [], b"", None
-    for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout or timeout, activity):
+    for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout or timeout, activity, cancel_check):
         parts.append(chunk)
         if sse is None:
             prefix = b''.join(parts).lstrip()
@@ -210,6 +221,7 @@ def stream_complete(
     idle_timeout: float,
     on_delta=None,
     first_output_timeout=None,
+    cancel_check=None,
 ) -> tuple[dict[str, Any], float | None, int]:
     body = {
         **{k: v for k, v in body.items() if k != "extra_body"},
@@ -222,7 +234,7 @@ def stream_complete(
 
     def chunks() -> Iterable[dict[str, Any]]:
         pending = b""
-        for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity):
+        for chunk in _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity, cancel_check):
             pending += chunk
             while b"\n" in pending:
                 raw, pending = pending.split(b"\n", 1)

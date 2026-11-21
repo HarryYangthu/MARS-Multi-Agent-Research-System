@@ -8,7 +8,7 @@ import re
 
 from mars.context import structured
 from mars.control import StageBudgetExhausted
-from mars.llm import ModelStopped
+from mars.llm import ModelAccountError, ModelStopped
 from mars.schemas import Proposal
 from mars.strategy import policy
 from mars_memory.workflow import register_proposal
@@ -74,7 +74,7 @@ def second(run, round_, analysis, cards, revised, ranking):
                 if item.get('precheck')
                 or next(
                     (
-                        row.get('pretest', {}).get('passed') is False
+                        (row.get('pretest') or {}).get('passed') is False
                         for row in ranking
                         if row['id'] == item['proposal']['id']
                     ),
@@ -104,7 +104,7 @@ def second(run, round_, analysis, cards, revised, ranking):
             if run.budget.step1_exhausted():
                 break
             prompt = (
-                '第二代提案，上限两代。按指定操作给出一个完整方案，保留研究约定。组合必须可叠加；改写仅修正有明确证据的失败；新提只覆盖尚未覆盖方向。所有方案仍须通过资源重算、程序门和小测。\n'
+                '第二代提案，上限两代。按指定操作给出一个完整方案，保留研究约定。组合必须可叠加；改写仅修正有明确证据的失败；新提只覆盖尚未覆盖方向。所有方案仍须通过资源重算和程序门；仅在约定开启时执行审批前小测。\n'
                 + json.dumps(
                     {
                         'operation': plan,
@@ -136,6 +136,8 @@ def second(run, round_, analysis, cards, revised, ranking):
                     'precheck': [],
                 }
             except (RuntimeError, ValueError, OSError) as error:
+                if isinstance(error, ModelAccountError):
+                    raise
                 if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
                     raise
                 result = {'status': 'failed', 'reason': str(error)}
@@ -162,14 +164,15 @@ def second(run, round_, analysis, cards, revised, ranking):
         children = run.load(root + '/judged_proposals.json')
         tests = run.load(root + '/pretest.json') if run.has(root + '/pretest.json') else {'items': []}
         original_tests = run.load(prefix + '/pretest.json') if run.has(prefix + '/pretest.json') else {'items': []}
-        run.save(
-            prefix + '/pretest.json',
-            {
-                **original_tests,
-                'status': tests.get('status', 'completed'),
-                'items': list({item['id']: item for item in [*original_tests['items'], *tests['items']]}.values()),
-            },
-        )
+        if run.has(root + '/pretest.json'):
+            run.save(
+                prefix + '/pretest.json',
+                {
+                    **original_tests,
+                    'status': tests.get('status', 'completed'),
+                    'items': list({item['id']: item for item in [*original_tests['items'], *tests['items']]}.values()),
+                },
+            )
         combined = [*revised, *children]
         run.save(prefix + '/judged_proposals.json', combined)
         original_judgements = run.load(prefix + '/judgements.json') if run.has(prefix + '/judgements.json') else {}

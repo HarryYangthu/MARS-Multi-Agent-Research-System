@@ -182,7 +182,10 @@ def forecast(run, round_, revised):
             }
         except (RuntimeError, ValueError, OSError, KeyError) as error:
             from mars.control import StageBudgetExhausted
+            from mars.llm import ModelAccountError
 
+            if isinstance(error, ModelAccountError):
+                raise
             if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
                 raise
             saved[pid] = {'status': 'unavailable', 'reason': f'{type(error).__name__}: {error}', 'historical': baseline}

@@ -137,11 +137,11 @@ def test_configuration_research_uses_hpo_feasible_points_and_direct_writes(confi
     assert (run.run_dir / 'resource_map/search/study.db').is_file()
 
 
-def test_new_strategy_defaults_are_frozen_and_legacy_saved_runs_keep_protocol(configured):
+def test_new_strategy_defaults_are_frozen_and_legacy_saved_runs_keep_protocol(toy):
     from mars.strategy import policy
 
-    run = configured[0]
-    assert run.contract['strategy']['pretest'] and run.contract['strategy']['early_stop']
+    run = Run.open(toy / 'runs/default-policy', toy / 'tasks/research.yaml', project_root=toy)
+    assert run.contract['strategy']['pretest'] is False and run.contract['strategy']['early_stop']
     assert run.contract['task_type'] == 'structural'
     old = deepcopy(run.contract)
     old.pop('strategy')

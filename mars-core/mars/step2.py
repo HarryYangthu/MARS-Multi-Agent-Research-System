@@ -331,6 +331,8 @@ class Evolver:
                             )
                         finally:
                             await session.close()
+                        if hasattr(self.run.llm, 'raise_if_account_error'):
+                            self.run.llm.raise_if_account_error()
                         reverted = self._revert_out_of_scope(workdir)
                         violations = self.kernel.check_scope(workdir)
                         changed = [
@@ -670,9 +672,9 @@ class Evolver:
             except ResearchStopped:
                 raise
             except (ValueError, RuntimeError, OSError) as error:
-                from mars.llm import ModelStopped
+                from mars.llm import ModelAccountError, ModelStopped
 
-                if isinstance(error, ModelStopped):
+                if isinstance(error, (ModelStopped, ModelAccountError)):
                     raise
                 self.ledger.check(include_evaluations=False)
                 return {**spec, "error": str(error)}
@@ -718,6 +720,13 @@ class Evolver:
                         raise RuntimeError(f"{identity}: {state['error']}")
                     return state["result"]
                 if state["state"] == "interrupted":
+                    if state.get('error_type') == 'ModelAccountError':
+                        from mars.llm import ModelAccountError
+
+                        error = ModelAccountError(state['error'])
+                        if hasattr(self.run.llm, '_fail_account'):
+                            self.run.llm._fail_account('strong', error)
+                        raise error
                     raise RuntimeError(f"工具任务已中断，可继续 {identity}")
                 waiting = state["state"] == "waiting_model"
                 if waiting != model_waiting:
@@ -1521,9 +1530,9 @@ class Evolver:
                         ):
                             record['decision'] = self._decide(route, record)
                 except (RuntimeError, ValueError, OSError) as error:
-                    from mars.llm import ModelStopped
+                    from mars.llm import ModelAccountError, ModelStopped
 
-                    if isinstance(error, ModelStopped):
+                    if isinstance(error, (ModelStopped, ModelAccountError)):
                         raise
                     record['decision'] = self._conservative_decision(record, error)
                     degraded(self.run, f'step2.decide.{route["id"]}', error, '程序降级判断', subject=route['id'])

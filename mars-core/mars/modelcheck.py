@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from mars.llm import LLM, raw_completion, redact, safe_error, strip_thinking
+from mars.model_errors import ModelAccountError, account_failure
 
 PONG = [{"role": "user", "content": "Reply with the single word: pong"}]
 TOOL = {
@@ -253,12 +254,22 @@ def probe_json(spec: dict, streaming: bool) -> dict:
 
 def probe_transports(spec: dict) -> dict:
     spec = {**spec, "max_tokens": min(int(spec.get("max_tokens", 4096)), 4096)}
+
+    def checked(result):
+        if account_failure(status=result.get('status_code'), body=result.get('error')):
+            raise ModelAccountError(result['error'])
+        return result
+
     results = {}
     for mode, streaming in (("stream", True), ("nonstream", False)):
-        text = call(spec, stream=streaming)
+        text = checked(call(spec, stream=streaming))
         if text.get("ok") and strip_thinking(text.get("content", "")).strip().lower() != "pong":
             text.update(ok=False, error="text probe expected pong")
-        results[mode] = {"text": text, "json": probe_json(spec, streaming), "tools": check_tools(spec, streaming)}
+        results[mode] = {
+            "text": text,
+            "json": checked(probe_json(spec, streaming)),
+            "tools": checked(check_tools(spec, streaming)),
+        }
     return results
 
 

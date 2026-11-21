@@ -380,6 +380,10 @@ def draft(root, *, error='', previous=None):
     from mars.context import Entry
 
     source, files = _inventory(root)
+    from mars.materials import listing
+
+    unselected = {str(resolve_path(item['path'], Path(root))) for item in listing(root) if not item['enabled']}
+    files = [path for path in files if str(path) not in unselected]
     llm = LLM(log_path=jobs.current_directory() / 'llm_calls.jsonl')
     llm.project_root = Path(root)
     tree = [p.relative_to(source).as_posix() for p in files]

@@ -176,20 +176,27 @@ class LocalGateway:
                 except (BrokenPipeError, ConnectionResetError):
                     cancelled.set()
                 except Exception as error:
+                    from mars.llm import ModelAccountError
+
                     cause = error
                     while cause.__cause__:
                         cause = cause.__cause__
-                    status = getattr(cause, 'status_code', 503 if isinstance(error, ModelStopped) else 500)
+                    status = (
+                        402
+                        if isinstance(error, ModelAccountError)
+                        else getattr(cause, 'status_code', 503 if isinstance(error, ModelStopped) else 500)
+                    )
                     details = {
                         'message': safe_error(error, gateway.llm.deployment(gateway.role)),
                         'status': status,
                         'code': getattr(cause, 'code', 'upstream_error'),
                         'type': type(cause).__name__,
-                        'retryable': not isinstance(error, ModelStopped)
+                        'retryable': not isinstance(error, (ModelStopped, ModelAccountError))
                         and (status in (408, 409, 425, 429) or status >= 500),
                     }
                     gateway.errors.append(details)
-                    gateway.llm._event('coding_model_error', role=gateway.role, error=details)
+                    if not isinstance(error, ModelAccountError):
+                        gateway.llm._event('coding_model_error', role=gateway.role, error=details)
                     with (gateway.root / 'errors.jsonl').open('a', encoding='utf-8') as log:
                         log.write(json.dumps(details, ensure_ascii=False) + '\n')
                     data = {"error": details}

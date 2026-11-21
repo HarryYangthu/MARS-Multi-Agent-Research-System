@@ -88,6 +88,8 @@ def test_project_default_unknown_fields_and_pending_contract_are_visible(toy):
         )
         payload = state['__interrupt__'][0].value['payload']
         assert payload['review'] == {
+            'pretest_enabled': False,
+            'writes_code_before_approval': False,
             'external_research': False,
             'project_external_research': False,
             'requested_external_research': False,

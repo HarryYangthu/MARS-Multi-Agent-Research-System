@@ -105,7 +105,10 @@ class Pipeline:
                 self.run.save(path, saved)
                 self.run.event('pipeline', '下一批候选已准备', family=route['id'], iteration=iteration)
             except (RuntimeError, ValueError, OSError) as error:
-                from mars.llm import ModelStopped
+                from mars.llm import ModelAccountError, ModelStopped
+
+                if isinstance(error, ModelAccountError):
+                    raise
 
                 saved['state'] = 'queued' if isinstance(error, ModelStopped) else 'failed'
                 saved['reason'] = str(error)

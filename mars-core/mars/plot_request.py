@@ -79,7 +79,7 @@ def interpret(root, text, context, llm=None, *, deadline=None):
 
 def _model(root, text, context, rows, chosen, labels, llm, deadline=None):
     from mars.director import Result, validate_result
-    from mars.llm import LLM, ModelUnavailable
+    from mars.llm import LLM, ModelAccountError, ModelUnavailable
 
     llm = llm or LLM(log_path=Scope(root).path('runs/director/llm_calls.jsonl'))
     llm.project_root, llm.task_id = root, 'director'
@@ -111,6 +111,8 @@ def _model(root, text, context, rows, chosen, labels, llm, deadline=None):
             with llm.interactive(deadline, 60 if not retry else 20) if hasattr(llm, 'interactive') else nullcontext():
                 value = llm.structured('fast', [{'role': 'user', 'content': prompt}], Result, tag='director.plot')
             break
+        except ModelAccountError:
+            raise
         except (TimeoutError, ModelUnavailable):
             if retry or time.monotonic() >= deadline:
                 return {

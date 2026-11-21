@@ -8,7 +8,7 @@ from mars.project import digest, rebase
 
 DEFAULTS = {
     'version': 1,
-    'pretest': True,
+    'pretest': False,
     'pretrain_checks': True,
     'resume_training': True,
     'early_stop': True,
@@ -109,7 +109,9 @@ def policy(run):
     saved = getattr(run, 'contract', {}).get('strategy')
     if not isinstance(saved, dict) or saved.get('version') != 1:
         return {**DEFAULTS, 'version': 0, **{key: False for key in DEFAULTS if type(DEFAULTS[key]) is bool}}
-    result = {**DEFAULTS, **saved}
+    # Version 1 snapshots predating the proposal-only default may omit this switch.
+    # New runs freeze an explicit value; old version 1 runs keep their original True fallback.
+    result = {**DEFAULTS, 'pretest': True, **saved}
     for key in (
         'program_gate',
         'predictions',
@@ -122,6 +124,20 @@ def policy(run):
     ):
         result[key] = saved.get(key, False)
     return result
+
+
+def preapproval_coding(contract):
+    from types import SimpleNamespace
+
+    frozen = bool((contract.get('execution') or {}).get('binding_id') or contract.get('inheritance'))
+    selected = (
+        policy(SimpleNamespace(contract=contract)) if frozen else {**DEFAULTS, **(contract.get('strategy') or {})}
+    )
+    kind = contract.get('task_type', 'structural') if not frozen or selected['version'] == 1 else 'structural'
+    return {
+        'pretest_enabled': selected['pretest'],
+        'writes_code_before_approval': selected['pretest'] or kind == 'configuration',
+    }
 
 
 def task_type(run):

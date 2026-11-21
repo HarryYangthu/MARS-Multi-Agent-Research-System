@@ -62,6 +62,8 @@ def guarded(function):
         phase = function.__name__.removeprefix('node_')
         jobs.update(current_step=phase, research_stage=phase)
         run.budget.phase = phase
+        if read(run.run_dir, 'model_account_error.json'):
+            run.save('model_account_error.json', {})
         try:
             run.check_integrity('stage:' + phase)
             if phase != 'finish' and read(run.run_dir, 'timing.json').get('finished_at'):
@@ -69,7 +71,11 @@ def guarded(function):
 
                 with edit(run.run_dir, 'timing.json') as timing:
                     timing.pop('finished_at', None)
-            return attempt(run, phase, lambda: function(state, config, run))
+            result = attempt(run, phase, lambda: function(state, config, run))
+            llm = getattr(run, 'llm', None)
+            if hasattr(llm, 'raise_if_account_error'):
+                llm.raise_if_account_error()
+            return result
         except ResearchStopped as error:
             return {"stop_reason": str(error)}
         finally:

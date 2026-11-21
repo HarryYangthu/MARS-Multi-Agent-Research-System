@@ -167,7 +167,9 @@ def one(evolver, round_, item):
     except (ResearchStopped, StageBudgetExhausted) as error:
         result.update(status='budget', passed=False, reason=str(error))
     except (RuntimeError, ValueError, OSError) as error:
-        if isinstance(error, ModelStopped):
+        from mars.llm import ModelAccountError
+
+        if isinstance(error, (ModelStopped, ModelAccountError)):
             raise
         result['passed'] = False
         result['reason'] = f'{type(error).__name__}: {error}'

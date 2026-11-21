@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, create_model
 
 from mars import jobs
 from mars.jobs import KINDS
-from mars.llm import LLM, ModelUnavailable
+from mars.llm import LLM, ModelAccountError, ModelUnavailable
 from mars.osutil import lock, unlock
 from mars.project import RUN_ID, Scope, research_settings
 from mars.materials import declaration
@@ -468,9 +468,13 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                             schema,
                             tag=tag if not retry else tag + '.fast',
                         )
+                except ModelAccountError:
+                    raise
                 except (TimeoutError, ModelUnavailable):
                     if retry or time.monotonic() >= deadline:
                         raise
+        except ModelAccountError:
+            raise
         except (TimeoutError, ModelUnavailable):
             if 'option' in schema.model_fields:
                 return schema.model_validate({'option': 'answer', 'reason': '已到模型等待上限，依据已有记录作答'})
@@ -887,6 +891,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                         else validate_result(root, value, registry=tools)
                     )
                 break
+            except ModelAccountError:
+                raise
             except (TimeoutError, ModelUnavailable):
                 break
             except (ValueError, KeyError, TypeError, OSError) as error:

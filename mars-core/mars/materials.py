@@ -21,6 +21,10 @@ IMAGES = {'.png', '.jpg', '.jpeg', '.svg'}
 EXTENSIONS = TEXT | IMAGES
 
 
+def repository_document(path):
+    return path.name == 'AGENTS.md' or path.name.upper().startswith('README')
+
+
 def extract(path: Path) -> str:
     if '.private' in path.resolve().parts:
         raise ValueError('私有留出读数不进入上下文')
@@ -101,13 +105,18 @@ def listing(root, spec=None):
     spec = declaration(root) if spec is None else spec
     settings = spec.get('materials', {})
     excluded = set(settings.get('excluded', []))
+    included = set(settings.get('included', []))
     labels = settings.get('labels', {})
     descriptions = settings.get('descriptions', {})
     found = {}
     for value in spec.get('context_sources', []):
         path = resolve_path(value, root)
         for file in sorted(path.rglob('*')) if path.is_dir() else [path]:
-            if file.is_file() and not file.is_symlink() and file.suffix.lower() in EXTENSIONS:
+            if (
+                file.is_file()
+                and not file.is_symlink()
+                and (file.suffix.lower() in EXTENSIONS or repository_document(file))
+            ):
                 found[str(file)] = False
     repo_path = (spec.get('repo') or {}).get('path')
     if repo_path:
@@ -120,12 +129,8 @@ def listing(root, spec=None):
             ]
             for name in files:
                 file = Path(directory) / name
-                if (
-                    (name == 'AGENTS.md' or name.upper().startswith('README'))
-                    and file.is_file()
-                    and not file.is_symlink()
-                ):
-                    found[str(file)] = True
+                if repository_document(file) and file.is_file() and not file.is_symlink():
+                    found.setdefault(str(file), True)
     result = []
     for path, automatic in found.items():
         file = Path(path)
@@ -136,6 +141,7 @@ def listing(root, spec=None):
         state = settings.get('extractions', {}).get(key, {})
         signature = [file.stat().st_mtime_ns, file.stat().st_size]
         error = state.get('error', '') if state.get('signature') == signature else ''
+        enabled = key not in excluded and (not automatic or key in included)
         result.append(
             {
                 'error': error,
@@ -144,9 +150,10 @@ def listing(root, spec=None):
                 'name': labels.get(key, file.name),
                 'description': descriptions.get(key, ''),
                 'automatic': automatic,
-                'enabled': key not in excluded,
+                'optional': automatic,
+                'enabled': enabled,
                 'image': image,
-                'indexed': not image and key not in excluded and not error,
+                'indexed': not image and enabled and not error,
                 'size': file.stat().st_size,
             }
         )
@@ -229,11 +236,15 @@ def change(root, action, **values):
                 raise ValueError('资料不存在')
             settings = spec.setdefault('materials', {})
             excluded = set(settings.get('excluded', []))
+            included = set(settings.get('included', []))
             if action == 'delete' or values.get('enabled') is False:
                 excluded.add(item['path'])
-            if values.get('enabled') is True:
+                included.discard(item['path'])
+            elif values.get('enabled') is True:
                 excluded.discard(item['path'])
+                included.add(item['path'])
             settings['excluded'] = sorted(excluded)
+            settings['included'] = sorted(included)
             for key in ('name', 'description'):
                 if key in values:
                     settings.setdefault('labels' if key == 'name' else 'descriptions', {})[item['path']] = str(

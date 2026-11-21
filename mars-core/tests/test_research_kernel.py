@@ -59,6 +59,7 @@ class OfflineModel:
 def research(toy, monkeypatch):
     task = yaml.safe_load((toy / "tasks/research.yaml").read_text())
     task.update(
+        strategy={'pretest': True},
         approval_mode="key",
         targets={
             "gates": [
@@ -552,7 +553,9 @@ def test_detached_worker_propagates_result_level_and_cli_approvals(toy, tmp_path
         monkeypatch.setenv("MARS_MODELS_CONFIG", str(config))
         task = yaml.safe_load((toy / "tasks/research.yaml").read_text())
         task.update(
-            approval_mode="key", targets={"gates": [{"check": "build", "field": "params", "max": 0, "acceptable": 4}]}
+            strategy={'pretest': True},
+            approval_mode="key",
+            targets={"gates": [{"check": "build", "field": "params", "max": 0, "acceptable": 4}]},
         )
         if timeout is not None:
             task["approval_timeout_hours"] = timeout

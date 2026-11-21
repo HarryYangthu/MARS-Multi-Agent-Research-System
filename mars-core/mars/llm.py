@@ -19,6 +19,7 @@ import yaml
 from pydantic import BaseModel, ValidationError, create_model
 
 from mars.model_profiles import ModelProfiles, context_budget
+from mars.model_errors import ModelAccountError, ModelConfigurationError, ModelUnavailable, account_failure
 from mars.nostream import IncompleteStream, UpstreamHTTPError, complete, stream_complete
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -30,14 +31,6 @@ DECISION_RECOVERY = {'retries': 2, 'total_seconds': 120, 'backoff_seconds': 2, '
 
 class ModelStopped(InterruptedError):
     pass
-
-
-class ModelUnavailable(RuntimeError):
-    pass
-
-
-class ModelConfigurationError(ModelUnavailable):
-    """A rejected request needs corrected credentials/model settings, rather than outage waiting."""
 
 
 class ModelReplyError(RuntimeError):
@@ -206,6 +199,7 @@ def raw_completion(
     *,
     allow_incomplete: bool = False,
     on_delta=None,
+    cancel_check=None,
     **params: Any,
 ) -> tuple[dict[str, Any], float | None, float]:
     """One HTTP request. Health checks and normal calls use the same parser and timeouts."""
@@ -238,10 +232,16 @@ def raw_completion(
             float(spec.get("idle_timeout", 180)),
             on_delta=on_delta,
             first_output_timeout=spec.get('first_output_timeout'),
+            **({'cancel_check': cancel_check} if cancel_check else {}),
         )
     else:
         data = complete(
-            spec["api_base"], spec["api_key"], body, float(spec["timeout"]), float(spec.get("idle_timeout", 180))
+            spec["api_base"],
+            spec["api_key"],
+            body,
+            float(spec["timeout"]),
+            float(spec.get("idle_timeout", 180)),
+            **({'cancel_check': cancel_check} if cancel_check else {}),
         )
         first = None  # the first token is unobservable in a buffered response
     try:
@@ -317,6 +317,7 @@ class LLM:
         self.log_path = log_path
         self._log_lock, self._transport_lock, self._state_lock = threading.Lock(), threading.Lock(), threading.RLock()
         self._waiting, self._wait_started, self._wait_seconds = 0, 0.0, 0.0
+        self._account_error = None
         self._local = threading.local()
         self.project_root: Path | None = None
         self.task_id = ""
@@ -358,6 +359,31 @@ class LLM:
     def _error(self, role: str, error: object) -> str:
         provider = self.providers[self.roles[role]["provider"]]
         return safe_error(error, {"api_key": self._key(provider)})
+
+    def raise_if_account_error(self):
+        if self._account_error is not None:
+            raise self._account_error
+
+    def _fail_account(self, role, error):
+        if not account_failure(error):
+            return
+        with self._state_lock:
+            if self._account_error is None:
+                details = str(error)
+                for provider in self.providers.values():
+                    details = redact(details, self._key(provider))
+                message = (
+                    f'模型账户余额不足、额度已用完或账户已停用（角色 {role}，模型 {self.roles[role]["model"]}，'
+                    f'服务商返回：{details[:1500]}）。充值、恢复账户或更换模型后从检查点继续。'
+                )
+                if isinstance(error, ModelAccountError) and details.startswith('模型账户'):
+                    message = details
+                self._account_error = ModelAccountError(message)
+                self._event(
+                    'model_account_error', role=role, model=self.roles[role]['model'], reason=message, error=message
+                )
+            # The provider may echo credentials. Keep unsanitized exception chains out of worker tracebacks.
+            raise self._account_error from None
 
     def context_budget(self, role: str) -> int:
         return context_budget(self.profile(role))
@@ -418,6 +444,7 @@ class LLM:
     def _sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + max(0, seconds)
         while True:
+            self.raise_if_account_error()
             if getattr(self, "cancel_check", None):
                 self.cancel_check()
             request_stop = getattr(self._local, "cancel_event", None)
@@ -467,7 +494,10 @@ class LLM:
                 spec = self.deployment(role)
                 if timeout_seconds is not None:
                     spec["timeout"] = min(float(spec["timeout"]), max(timeout_seconds / 8, 0.001))
-                probes = probe_transports(spec)
+                try:
+                    probes = probe_transports(spec)
+                except ModelAccountError as error:
+                    self._fail_account(role, error)
                 transport = select_transport(probes)
                 failures = [
                     p.get("error", "failed") for checks in probes.values() for p in checks.values() if not p.get("ok")
@@ -489,6 +519,7 @@ class LLM:
                     if not result.get("ok")
                 ]
                 reason = " | ".join(failures) or "model has no usable transport"
+                self._fail_account(role, RuntimeError(reason))
                 if re.search(r'HTTP (400|401|403|404|405|413|422)\b', reason):
                     raise ModelConfigurationError(reason)
                 raise ModelUnavailable(reason)
@@ -534,9 +565,15 @@ class LLM:
             spec["timeout"] = min(float(spec["timeout"]), remaining)
         try:
             return raw_completion(
-                spec, messages, streaming, on_delta=getattr(self._local, "activity_delta", None), **params
+                spec,
+                messages,
+                streaming,
+                on_delta=getattr(self._local, "activity_delta", None),
+                cancel_check=self.raise_if_account_error,
+                **params,
             )
         except Exception as error:
+            self._fail_account(role, error)
             tried = getattr(self._local, "protocol_tried", set())
             if not protocol_failure(error) or role in tried:
                 raise
@@ -549,7 +586,12 @@ class LLM:
                 spec["timeout"] = min(float(spec["timeout"]), remaining)
             self._event('model_request', role=role, protocol_retry=True)
             data = raw_completion(
-                spec, messages, not streaming, on_delta=getattr(self._local, "activity_delta", None), **params
+                spec,
+                messages,
+                not streaming,
+                on_delta=getattr(self._local, "activity_delta", None),
+                cancel_check=self.raise_if_account_error,
+                **params,
             )
             mode = "nonstream" if streaming else "stream"
             self.profiles.update(self.roles[role], {"transport": mode, "available": True})
@@ -585,6 +627,7 @@ class LLM:
             except (ModelStopped, ModelUnavailable, ModelReplyError):
                 raise
             except Exception as error:
+                self._fail_account(role, error)
                 permanent = (
                     isinstance(error, UpstreamHTTPError)
                     and 400 <= error.status_code < 500
@@ -660,6 +703,7 @@ class LLM:
                             [{"role": "user", "content": "Reply with the single word pong."}],
                             streaming,
                             allow_incomplete=True,
+                            cancel_check=self.raise_if_account_error,
                             max_tokens=128,
                         )
                         self._sleep(0)
@@ -676,10 +720,16 @@ class LLM:
                     except ModelStopped:
                         raise
                     except Exception as error:
+                        self._fail_account(role, error)
                         self._event("waiting_probe_failed", role=role, error=self._error(role, error))
                 attempt += 1
         finally:
-            self._waiting_state(False, roles[0], tag, resumed=recovered or not self.stop_event.is_set())
+            self._waiting_state(
+                False,
+                roles[0],
+                tag,
+                resumed=recovered or (not self.stop_event.is_set() and self._account_error is None),
+            )
 
     def _call_params(self, role: str, tag: str, params: dict, messages=()) -> dict:
         params = params.copy()
@@ -811,6 +861,9 @@ class LLM:
                     )
                     raise
                 except Exception as error:
+                    if account_failure(error):
+                        activity.finish(status='interrupted', stop_reason='model_account_error')
+                        self._fail_account(current, error)
                     activity.finish(error=self._error(current, error))
                     fallback_cause = self._error(current, error)
                     self._log(

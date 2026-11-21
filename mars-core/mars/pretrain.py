@@ -11,7 +11,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from mars.context import structured
-from mars.llm import ModelStopped
+from mars.llm import ModelAccountError, ModelStopped
 from mars.objectives import check_gates, field, gates
 from mars.project import digest
 from mars.strategy import protocol
@@ -36,7 +36,7 @@ def fast_check(run, tag, payload, fallback):
             )
         return {**answer.model_dump(), 'method': 'fast_model'}
     except (RuntimeError, ValueError, OSError, KeyError) as error:
-        if isinstance(error, ModelStopped):
+        if isinstance(error, (ModelStopped, ModelAccountError)):
             raise
         result = {**fallback, 'method': 'deterministic_fallback', 'error': type(error).__name__ + ': ' + str(error)}
         run.event('pretrain', '快模型检查使用程序降级', check=tag, **result)

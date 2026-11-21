@@ -475,8 +475,9 @@ def _pretest_pending(run, latest):
     if latest is None or (latest / 'handoff.json').exists():
         return False
     contract = yaml.safe_load((run / 'contract.yaml').read_text(encoding='utf-8')) or {}
-    strategy = contract.get('strategy')
-    if not isinstance(strategy, dict) or strategy.get('version') != 1 or not strategy.get('pretest'):
+    from mars.strategy import preapproval_coding
+
+    if not preapproval_coding(contract)['pretest_enabled']:
         return False
     path = latest / 'pretest.json'
     return not path.is_file() or json.loads(path.read_text(encoding='utf-8')).get('status', 'completed') != 'completed'
@@ -796,6 +797,9 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root)
         result.update(job_id=job["id"], task_state=job["state"], task_error=job.get("error"))
     result.update(research_state(run_id, project_root=project_root))
+    account = read(run, 'model_account_error.json')
+    if account:
+        result.update(task_state='interrupted', task_error=account['reason'], error_type='ModelAccountError')
     invalidation = read(run, 'invalidation.json')
     if invalidation:
         result.update(
@@ -1626,7 +1630,7 @@ def _health(items: builtins.list[dict[str, Any]]) -> dict[str, Any]:
         (
             e
             for e in reversed(items)
-            if "error" in e or re.search(r"(调用|执行|实现|训练)失败|失败：", e.get("message", ""))
+            if e.get('error') or re.search(r"(调用|执行|实现|训练)失败|失败：", e.get("message", ""))
         ),
         None,
     )

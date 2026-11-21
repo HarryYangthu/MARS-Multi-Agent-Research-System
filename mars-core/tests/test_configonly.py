@@ -103,6 +103,8 @@ print(json.dumps(r))
     task_path = toy / 'tasks/research.yaml'
     contract = yaml.safe_load(task_path.read_text())
     contract.update(constraints=['Only declared editable files'], approval_mode='ai', human_approval=False)
+    # This fixture exercises the opt-in measured pretest protocol.
+    contract['strategy'] = {'pretest': True}
     contract['budget'].update(
         routes=1,
         prequick=None,

@@ -626,9 +626,13 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             "项目声明不能包含模型或 SSH 凭据，请移到本机配置",
         )
 
-        from mars.materials import documents as material_documents
+        from mars.materials import documents as material_documents, listing as material_listing
 
         documents = material_documents(scope.root, spec)
+        unselected_materials = {
+            resolve_path(item['path'], scope.root) for item in material_listing(scope.root, spec) if not item['enabled']
+        }
+        context_files = [name for name in context_files if (source / name).resolve() not in unselected_materials]
         require(
             "context_sources",
             len(documents) <= 500 and sum(len(d['text'].encode('utf-8')) for d in documents) <= 100 * 1024 * 1024,
@@ -1038,7 +1042,7 @@ def research_settings(contract: dict, project: dict) -> dict:
         if type(value.get('external_research', True)) is not bool:
             raise ValueError('external_research 必须是布尔值')
     from mars_memory.components import validate_settings
-    from mars.strategy import validate as validate_strategy
+    from mars.strategy import validate as validate_strategy, preapproval_coding
 
     validate_settings(contract.get('memory', {}))
     strategy = contract.get('strategy')
@@ -1051,6 +1055,7 @@ def research_settings(contract: dict, project: dict) -> dict:
     if type(sources) is not int or sources < 0:
         raise ValueError('budget.research_sources 必须是非负整数')
     return {
+        **preapproval_coding(contract),
         'external_research': project.get('external_research', True)
         and contract.get('external_research', True)
         and sources > 0,

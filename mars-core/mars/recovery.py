@@ -7,7 +7,8 @@ import time
 
 from langgraph.errors import GraphBubbleUp
 
-from mars.llm import ModelConfigurationError, ModelStopped, ModelUnavailable, StructuredOutputError
+from mars.llm import ModelAccountError, ModelConfigurationError, ModelStopped, ModelUnavailable, StructuredOutputError
+from mars.model_errors import account_failure
 
 RETRY_DEFAULTS = {
     "step_retries": 2,
@@ -24,7 +25,7 @@ def transient(error) -> bool:
 
     if isinstance(error, (ContextBudgetExceeded, ComponentValidationError)):
         return False
-    if isinstance(error, (ModelStopped, ModelConfigurationError, GraphBubbleUp)):
+    if isinstance(error, (ModelStopped, ModelConfigurationError, GraphBubbleUp)) or account_failure(error):
         return False
     return isinstance(error, (StructuredOutputError, ModelUnavailable, TimeoutError, ConnectionError)) or bool(
         re.search(
@@ -39,7 +40,9 @@ def transport_failure(error):
     from mars.nostream import UpstreamHTTPError
     from mars.llm import ModelReplyError
 
-    if isinstance(error, (ModelStopped, ModelConfigurationError, ModelReplyError, StructuredOutputError)):
+    if isinstance(
+        error, (ModelStopped, ModelConfigurationError, ModelReplyError, StructuredOutputError)
+    ) or account_failure(error):
         return False
     return (
         isinstance(error, UpstreamHTTPError)
@@ -50,6 +53,8 @@ def transport_failure(error):
 
 
 def explain(error, step='') -> str:
+    if isinstance(error, ModelAccountError):
+        return str(error)
     stage = (
         '提案调研'
         if 'step1' in step
@@ -91,6 +96,8 @@ def detail(run, error) -> str:
 
 
 def degraded(run, tag, error, action, subject=None) -> None:
+    if isinstance(error, ModelAccountError):
+        raise error
     from mars.control import edit
 
     item = {

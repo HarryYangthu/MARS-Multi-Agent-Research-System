@@ -8,7 +8,7 @@
 task_type: structural   # 缺省；configuration 为配置组合型
 strategy:
   version: 1
-  pretest: true
+  pretest: false
   pretrain_checks: true
   resume_training: true
   early_stop: true
@@ -29,7 +29,11 @@ budget:
 
 `configuration_trials` 是每次配置选点的上限，缺省使用路线数。资源组合数上限由项目声明。两者各自约束枚举与训练。所有评测共用现有评测次数、时长、Token 与评测并发限制。`training_steps` 可省略，也可以通过 `mars.api.set_budget/adjust_budget` 追加。
 
-`strategy.pretest` 控制结构研究在人选前增加的小测阶段。配置组合型通过自身的 HPO 选点评测获得预测所需的读数，选点结果始终按实测排序并复用准备好的候选。
+`strategy.pretest` 控制结构研究在人选前增加的小测阶段，新研究默认 `false`。只有在约定里显式设置 `strategy.pretest: true` 才会在提案审批前调用编码智能体实现和小测；关闭时评审排序后直接等待提案审批，用户方案完善与第二代提案沿用这一开关。配置组合型通过自身的 HPO 选点评测获得预测所需的读数，选点结果始终按实测排序并复用准备好的候选。
+
+约定检查与运行状态的 `review` / `contract_review` 增加 `pretest_enabled` 和 `writes_code_before_approval`。后者直接表示本约定是否会在提案审批前写代码，配置组合型即使关闭 pretest 也会返回 true，因为它会在隔离副本中直接写配置再评测。界面应在确认约定时展示这个字段。
+
+版本保持 1。新运行由 `strategy.freeze` 保存明确的 `pretest: false`；已保存的版本 1 策略完全沿用快照，旧版缺少 pretest 字段仍按原来的 true 回退，无策略的历史运行继续使用版本 0 并关闭各项新增策略。恢复不重写约定、哈希和执行快照。
 
 ## 配置组合型项目声明
 
@@ -187,7 +191,7 @@ targets:
 
 ## 小测与人选
 
-所有通过程序门的方案先实现并通过训练前检查，再执行预筛。缺省采用 budget.prequick，缺省预筛时使用筛选组首份数据和不超过 50 步的短预算。并发数不超过项目 evaluate.max_parallel，每个请求由研究预算统一预留。结果写入 step1/rN/pretest.json，单项保存到 pretests 子目录，准备与实测记录保存为 step1/rN/pretests/方案ID/record.json。一个方案失败只影响该方案。小测未过时记录一级否定并限定于本次实现或初始化，全部未过时完成为 pretest_failed。预算中断的单项可在追加预算后恢复，已完成的小测与读数继续复用。
+显式开启 `strategy.pretest: true` 时，所有通过程序门的方案先实现并通过训练前检查，再执行预筛。缺省采用 budget.prequick，缺省预筛时使用筛选组首份数据和不超过 50 步的短预算。并发数不超过项目 evaluate.max_parallel，每个请求由研究预算统一预留。结果写入 step1/rN/pretest.json，单项保存到 pretests 子目录，准备与实测记录保存为 step1/rN/pretests/方案ID/record.json。一个方案失败只影响该方案，模型账户错误会中断整轮。小测未过时记录一级否定并限定于本次实现或初始化，全部未过时完成为 pretest_failed。预算中断的单项可在追加预算后恢复，已完成的小测与读数继续复用。
 
 `step1_minutes` 继续限定调研和提案，小测单独使用 `pretest` 阶段时钟。已完成的提案在调研时长耗尽后仍可进入小测，小测继续受总时长、Token、评测次数和实际训练步数预算限制。
 

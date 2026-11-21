@@ -613,7 +613,12 @@ def _read(root, topic, *, object_id='', section='progress', path='', query='', c
             return rows
         return [row for row in rows if row['id'] == object_id] if object_id else experiment_index(rows)
     if topic == 'materials':
-        return preview(root, object_id) if object_id else listing(root)
+        if not object_id:
+            return listing(root)
+        selected = next((item for item in listing(root) if item['id'] == object_id), None)
+        if selected and not selected['enabled']:
+            raise ValueError('资料未选中，请先在项目资料中启用')
+        return preview(root, object_id)
     if topic == 'conversation':
         return [
             {'text': row['text'], 'result': row.get('result')} for _, row in records(scope.runs / 'director.jsonl')

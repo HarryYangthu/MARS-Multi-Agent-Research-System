@@ -24,6 +24,8 @@ def test_natural_goal_worker_merge_restart_distillation_and_budget(toy, tmp_path
         'title': 'Toy multi-objective acceptance',
         'objective': '降低误差并控制特征个数，期望尽量低，预算内连续比较。',
         'constraints': ['Only edit model.py'],
+        # Keep this measured-selection acceptance protocol explicit; proposal-only defaults have separate coverage.
+        'strategy': {'pretest': True},
         'approval_mode': mode,
         'skills': ['fixture'],
         'targets': {

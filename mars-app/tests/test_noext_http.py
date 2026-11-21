@@ -36,6 +36,8 @@ def test_contract_preview_lists_unknown_fields_and_effective_project_restriction
         'requested_external_research': True,
         'unrecognized_fields': ['imaginary_budget', 'offline_mode'],
         'hard_conflicts': body['errors'],
+        'pretest_enabled': False,
+        'writes_code_before_approval': False,
     }
     assert body['contract']['offline_mode'] is True
     assert not (roots[0] / 'tasks').exists()
