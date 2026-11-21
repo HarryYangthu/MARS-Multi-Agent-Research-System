@@ -94,8 +94,8 @@ def test_live_probe_uses_its_temporary_directory(tmp_path):
     live = importlib.util.module_from_spec(live_spec)
     live_spec.loader.exec_module(live)
     outside = tmp_path / 'sandbox_probe.txt'
-    task = live.TASK.format(outside=str(outside))
-    assert repr(str(outside)) in task
+    task = live.task(outside)
+    assert repr(outside.as_posix()) in task
     assert 'print(calc.add(2, 3))' in task
     assert not outside.exists()
 
