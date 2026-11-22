@@ -54,7 +54,8 @@ body.embed header h1,body.embed header label,body.embed header a{display:none}
 <select id="filt"><option value="llm">只看模型调用</option><option value="all">全部动作</option></select>
 <button id="follow" title="每 3 秒读一次运行记录，有新调用就播放">跟随运行</button><a href="/" class="mut">提示词编辑器</a></header>
 <div class="wrap">
-<div class="card"><div id="stage"></div>
+<div class="card"><div class="status" id="runstate" style="display:none"></div>
+ <div id="stage"></div>
  <div class="status"><span class="dot" id="dot"></span><span id="st"></span></div>
  <div id="tl"></div>
  <div class="legend"><span><i style="background:var(--pipe)"></i>Context Management</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span><span>来源连线：实线 作为条目进草稿 · 虚线 填进角色模板</span><span>流程连线：虚线 视情况才走</span><span><i style="background:var(--bad);height:2px;width:26px;vertical-align:3px"></i>红色虚线 = 把关不通过时带意见退回返工</span><span>产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选</span><span><i style="background:var(--s1);width:26px"></i>实色标题栏 = Agent（带角色说明、调模型、交出产物）。编码和主控是多轮、自己用工具；其余 Agent 一次调用出产物。没有标题栏的是程序或人</span><span id="mlegend" style="display:contents"></span></div>
@@ -83,7 +84,7 @@ const nsrc=o=>{const r={};Object.entries(o||{}).forEach(([k,v])=>{k=AL(k);if(r[k
 const CHIPCOL={contract:'--k-contract',userprop:'--k-contract',baseline:'--k-msg',literature:'--k-lit',artifacts:'--k-msg',notes:'--k-note',memory:'--k-mem',project:'--k-skill',material:'--k-mat',skills:'--k-skill',memlib:'--k-lib',kernel:'--k-role',schema:'--k-schema',ctool:'--k-role'};
 const SECOND={contract:1,material:1,notes:1,literature:1,artifacts:1};   // 除了作为条目进草稿，还有内容被填进角色模板的来源
 // 第二层：上下文拼接，只有这四个程序动作，全程不调模型
-const STAGES=[['collect','① 收集','从上面各区取候选条目'],['budget','② 算预算','上下文长度 × 0.6'],['rank','③ 排序与摘要','按相关度 · 全文→卡片→索引'],['render','④ 填进角色模板','再接上产物格式，拼成上下文']];
+const STAGES=[['collect','① 收集','从上面各区取候选条目'],['budget','② 算预算','上下文长度 × 0.6'],['rank','③ 排序与摘要','按相关度 · 全文→摘要→索引'],['render','④ 填进角色模板','再接上产物格式，拼成上下文']];
 const S1=[['discuss','研究前讨论','主控 Director · 多轮，用工具',['strong'],'agent'],['start','启动','你：确认研究目标与约束、点开始',['human'],'human'],['analyze','分析','Analyze Agent',['strong'],'agent'],['research','外部调研','筛选来源 · 写证据卡',['fast'],'agent'],
  ['rtools','检索与核验','程序工具',['prog'],'tool'],['propose','独立提案','Proposer Agent ×N',['strong'],'agent'],['critique','质询','Reviewer + Proposer(peer)',['strong','fast'],'agent'],
  ['revise','修订','Proposer Agent ×N',['strong'],'agent'],['judge','预测与评判','独立评委 · 预测 / 打分',['strong','fast'],'agent'],['pretest','小测','Coder 实现 · 程序预筛',['coder','prog'],'tool'],['approval','人工审批','你：选路线',['human'],'human']];
@@ -265,7 +266,7 @@ function frameOn(g,extra){for(const k in FRAMES){const F=FRAMES[k],on=k===g;F.r.
    t='▶ '+F.base;if(extra&&est(t+' · '+extra)<w)t+=' · '+extra;else if(est(t)>w)t='▶ '+F.base.replace(/\s*·.*$/,'')+(extra&&est(F.base.replace(/\s*·.*$/,'')+extra)+40<w?' · '+extra:'')}
   F.t.textContent=t}}
 function resetFx(){pipeClear();frameOn(null);for(const k in NODES){light(k,false);BADGE[k].textContent='';pillOn(k,null)}for(const k in BARS)setBar(k,AVGCOMP[k.slice(2)]);for(const k in EDGES)if(k!=='dyn')EDGES[k].classList.remove('on');
- EDGES.dyn.style.display='none';$('#fx').innerHTML='';STAGES.forEach(([id,,s])=>{CAP['p:'+id][0].textContent=s;CAP['p:'+id][1].textContent=''});
+ EDGES.dyn.style.display='none';$('#fx').innerHTML='';STAGES.forEach(([id,,s])=>{CAP['p:'+id][0].textContent=s;CAP['p:'+id][1].textContent=id==='rank'&&SUMN?`本次运行模型写摘要 ${SUMN} 次`:''});
  for(const [id] of ALLSTEPS)CAP['n:'+id][0].textContent=STAT[id]||(id==='approval'?'不调用模型':'')}
 function particle(path,col,delay,dur){const c=sv('circle',{r:3.2,fill:col,opacity:0},$('#fx'));const L=path.getTotalLength();const t0=performance.now()+delay;
  return new Promise(res=>{const f=t=>{const u=(t-t0)/dur;if(u<0)return requestAnimationFrame(f);if(u>=1){c.remove();return res()}
@@ -293,8 +294,21 @@ async function loadRun(keep){const t=await j(`${API}/trace?project=${PID}&run=${
   if(!STAT.pretest)STAT.pretest='这次运行没开小测';const mk=T.markers||[],ho=mk.filter(m=>/^交接包/.test(m.text)).pop(),en=mk.filter(m=>/^结束 /.test(m.text)).pop();
   if(ho&&!ITEMS.some(x=>x.kind==='human'&&x.node==='approval'))STAT.approval='AI 接管 · '+ho.text.replace(/[\[\]']/g,'').replace('交接包：','交接 ');
   if(en&&!ITEMS.some(x=>x.kind==='human'&&x.node==='finish'))STAT.finish='自动'+en.text}
- filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:'未接记忆库';libCap()});
+ SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:'未接记忆库';libCap()});
  if(!keep)discussOf().then(d=>{STAT.discuss=!d||!d.id?'这次运行没有讨论':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
+let SUMN=0;
+function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g)g.remove();g=sv('g',{id:'liveg','pointer-events':'none'},$('#fx').parentNode);
+ const names=a=>a.map(k=>NODE_NAME[k]||k).join('、'),mark=(k,col,txt)=>{const p=POS['n:'+k];if(!p)return;sv('rect',{x:p.x-3,y:p.y-3,width:p.w+6,height:p.h+6,rx:11,fill:'none',stroke:col,'stroke-width':2.5,...(txt?{}:{class:'pulse'})},g);
+  if(txt){const t=sv('text',{x:p.x+p.w/2,y:p.y+p.h+17,'text-anchor':'middle','font-size':12,'font-weight':600,fill:col},g);t.textContent=txt}};
+ box.innerHTML='';box.style.display='none';if(!s)return;const it=s.interruption,live=ITEMS.filter(x=>x.live&&!x.cut);
+ if(it&&it.state!=='resumed'){const who=/^(user|human)/.test(it.requested_by||'')?'你':(it.requested_by||'');
+  if(it.node)mark(it.node,css('--bad'),it.state==='stopping'?'正在停下':'停在这里');
+  (it.nodes||[]).filter(k=>k!==it.node).forEach(k=>mark(k,css('--bad'),'停在这里'));
+  box.style.display='';box.append(el('span','phase',it.state==='stopping'?'正在中断':'已中断'),' ',el('b',null,it.node?`停在 ${NODE_NAME[it.node]||it.node}`:(it.node_id?`停在 ${it.node_id}`:'停下的位置没有记录')),
+   ' ',el('span','mut',`${it.requested_at?when(it.requested_at)+' ':''}${who?'由'+who+'发起':''}${it.state==='interrupted'?' · 检查点已保留，可以续跑':''}`));return}
+ const act=[...new Set([...(s.active||[]),...live.map(x=>x.node)])].filter(k=>POS['n:'+k]);act.forEach(k=>mark(k,css('--ok')));
+ if(act.length||s.current_id){box.style.display='';const d=el('span','dot live');d.style.display='inline-block';box.append(d,el('b',null,act.length?`正在运行：${names(act)}`:`正在运行：${s.current_id==='orchestrator.approval'?'等你审批':s.current_id}`),
+  ' ',el('span','mut',live.length?`${live.length} 次模型调用还没返回，点对应的方块能看到已经发出的上下文`:''))}}
 function resetCaps(){for(const [id] of ALLSTEPS)if(!NODES['n:'+id].r.getAttribute('stroke-width').startsWith('2'))CAP['n:'+id][0].textContent=STAT[id]||''}
 function filter(){avgComp();VIEW=ITEMS.filter(x=>$('#filt').value==='all'||['llm','fail','human','skip','pretest'].includes(x.kind));
  BATCH=[];let b=-1,end=0;VIEW.forEach((x,i)=>{const p=VIEW[i-1];if(p&&p.node===x.node&&x.kind===p.kind&&x.start<end+1){end=Math.max(end,x.ts)}else{b++;end=x.ts}BATCH.push(b)})}
@@ -326,7 +340,7 @@ function pipeSteps(x,mi){const P=x.pack||{},R=x.render||{};
  const kinds=Object.entries(P.kinds||{}).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([k,v])=>(KIND_NAME[k]||k)+' '+v).join(' · ');
  const steps=[()=>P.collect_skipped?cap('collect','跳过','编码 Agent 不收集'):cap('collect',`${P.collected??0} 条候选`,kinds),
   ()=>cap('budget',`预算 ${kc(P.budget)}`,`预留 ${kc(P.reserved)}`),
-  ()=>cap('rank',`全文 ${P.prec?P.prec.full:0} · 卡 ${P.prec?P.prec.card:0} · 索引 ${P.prec?P.prec.index:0}`,`丢弃 ${P.dropped||0} · 用 ${kc(P.used)}`),
+  ()=>cap('rank',`全文 ${P.prec?P.prec.full:0} · 摘要 ${P.prec?P.prec.summary||0:0} · 卡 ${P.prec?P.prec.card:0} · 索引 ${P.prec?P.prec.index:0}`,`丢弃 ${P.dropped||0} · 用 ${kc(P.used)}`),
   ()=>cap('render',R.tpl||'代码内说明',`${x.msgs.length} 条消息 · ${kc(x.msgs.reduce((a,m)=>a+m.chars,0))} 字`)];
  return steps}
 // 顶部流水只留这次调用用到的：来源标条目数，没用到的来源和跳过的步骤变暗；x 为空表示程序节点，整排变暗
@@ -372,7 +386,7 @@ async function select(i,anim=true){if(i<0||i>=VIEW.length)return;nvStop();CUR=i;
   if(anim)await Promise.all(B.slice(0,6).map((_,k)=>particle(EDGES.dyn,css('--pipe'),k*160/SP(),1000/SP())));if(seq!==SEQ)return;
   light(nk,true,true);pillOn(nk,x.role);pulse(nk);setBar(nk,x.comp);
   CAP[nk][0].textContent=par>1?`并行 ${par} 个 · ${kc(B.reduce((a,k)=>a+(VIEW[k].tin||0),0))} tokens`:`${kc(x.tin)} → ${kc(x.tout)} tokens`}
- st.append(' ',el('span','mut',`· ${x.model} · 上下文 ${fmt(x.tin)} → 产物 ${fmt(x.tout)} tokens · ${x.secs?x.secs.toFixed(1):'?'} s`));pipeFocus(x);detailCall(x,B);flowOut(x,seq,anim)}
+ st.append(' ',el('span','mut',x.live?`· ${x.model} · ${x.cut?'上下文已发出，模型返回前被中断':'进行中，上下文已发出，模型还没返回'}`:`· ${x.model} · 上下文 ${fmt(x.tin)} → 产物 ${fmt(x.tout)} tokens · ${x.secs?x.secs.toFixed(1):'?'} s`));pipeFocus(x);detailCall(x,B);flowOut(x,seq,anim)}
 
 function detailAct(x){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='';
  L.append(el('h3',null,x.kind==='human'?'人的介入':x.kind==='tool'?(x.node==='rtools'?'外部调研的程序动作':'编码工具动作'):({check:'检查',eval:'评测',fail:'失败的模型调用',skip:'跳过外部调研',pretest:'小测'}[x.kind]||x.kind)),el('div','mut',when(x.ts)));
@@ -405,31 +419,37 @@ async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';
  row('收集来源',P.collect_skipped?'跳过：编码智能体不带资料包':`${P.collected} 条：`+Object.entries(P.kinds||{}).map(([k,v])=>(KIND_NAME[k]||k)+' '+v).join('、'));
  row('拼记忆',P.mem?`阶段 ${P.mem.stage}，${fmt(P.mem.chars)} 字（上限 ${fmt(P.mem.quota)}），近邻 ${P.mem.nearest} 条`:'无');
  row('本步条目',`${P.step_own||0} 条`);row('算预算',`${fmt(P.budget)} tokens，先预留 ${fmt(P.reserved)} 给角色说明与产物格式`);
- row('排序与降级',`全文 ${P.prec?P.prec.full:0}、卡片 ${P.prec?P.prec.card:0}、索引 ${P.prec?P.prec.index:0}、丢弃 ${P.dropped||0}；资料包共 ${fmt(P.used)} tokens`);
+ row('排序与摘要',`全文 ${P.prec?P.prec.full:0}、摘要 ${P.prec?P.prec.summary||0:0}、卡片 ${P.prec?P.prec.card:0}、索引 ${P.prec?P.prec.index:0}、丢弃 ${P.dropped||0}；资料包共 ${fmt(P.used)} tokens`+sumTxt(P.summ));
  row('填进角色模板',R.tpl?`${R.tpl}；占位符 ${(R.keys||[]).join('、')}`:'代码里写死的说明');
  row('拼成上下文',(x.msgs.length>6?x.msgs.slice(0,4).map((m,k)=>`${k+1}. ${m.role} ${fmt(m.chars)} 字`).join('；')+`；……共 ${x.msgs.length} 条（编码工具的多轮工具往返）`:x.msgs.map((m,k)=>`${k+1}. ${m.role} ${fmt(m.chars)} 字`).join('；')));
  row('调用模型',`${x.model}（${x.role}），上下文 ${fmt(x.tin)}、产物 ${fmt(x.tout)} tokens，首字 ${x.first?x.first.toFixed(1):'?'} s，共 ${x.secs?x.secs.toFixed(1):'?'} s`);
  row('校验产物',x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'按 JSON Schema 校验通过':'—'));L.append(g);
  L.append(el('h4',null,'用到的来源（点开看说明和源文件）'));const ch=el('div','chips'),srcs=nsrc(P.srcs);(R.sources||[]).map(AL).forEach(s=>{if(srcs[s]==null)srcs[s]='填进角色模板'});
  Object.entries(srcs).forEach(([k,v])=>{const s=el('span',null,`${NODE_NAME[k]||k} · ${v}`);s.onclick=()=>info('src',AL(k),'c:'+AL(k));ch.append(s)});L.append(ch);
- const d=await j(`${API}/callx?project=${PID}&run=${encodeURIComponent(RUN)}&i=${x.i}`);Rr.innerHTML='';if(!d){Rr.append(el('p','mut','取不到这次调用的记录。'));return}if(VIEW[CUR]===x){asmDraw(x,d);pipeFocus(x,d)}
+ const d=await j(callUrl(x));Rr.innerHTML='';if(!d){Rr.append(el('p','mut','取不到这次调用的记录。'));return}if(VIEW[CUR]===x){asmDraw(x,d);pipeFocus(x,d)}
  if(d.received&&d.received.length){L.append(el('h4',null,`收到的产物（${(msgIn(x)&&SENDER[msgIn(x)[0]])||'其他节点'} 发来，${d.received.length} 条，作为必带条目放进上下文包）`));d.received.forEach(r=>{const dt=el('details');dt.append(el('summary',null,`${r.id} · ${fmt(r.chars)} 字`));const pr=el('pre');pr.textContent=r.text;dt.append(pr);L.append(dt)})}
  else{const mi=msgIn(x);if(mi&&mi[2]==='render')L.append(el('h4',null,'收到的产物'),el('p',null,`来自 ${SENDER[mi[0]]||NODE_NAME[mi[0]]}：${mi[1]}。这条消息直接嵌在角色说明里（右侧第 2 条），不经过上下文包。`))}
  Rr.append(el('h3',null,'实际发给模型的上下文'),el('div','mut',`${d.messages.length} 条消息，按发送顺序；限制改动范围的句子高亮`));
  const names=(x.coder||x.node==='coder')?['记忆（每次请求前插入）','编码工具自带的系统提示词','日期提醒','编码任务（implement 模板 + 项目写代码说明）']:['① 资料包','② 角色说明','③ 产物格式'];
  const more=k=>(x.coder||x.node==='coder')?(d.messages[k].role==='tool'?'工具结果':d.messages[k].role==='assistant'?'编码模型的回复与工具调用':'后续消息'):'修复与重试';
  d.messages.forEach((m,k)=>{const det=el('details');if(k===((x.coder||x.node==='coder')?3:1))det.open=true;det.append(el('summary',null,`${names[k]||('第 '+(k+1)+' 条（'+more(k)+'）')} · ${m.role} · ${fmt(m.text.length)} 字`));
-  if(k===0&&d.entries.length&&!(x.coder||x.node==='coder')){const t=el('table');t.innerHTML='<tr><th>来源</th><th>类型</th><th>精度</th><th>tokens</th><th>文件</th></tr>'+d.entries.filter(e=>e.id!=='current_call').map(e=>`<tr><td>${esc(NODE_NAME[e.src]||e.src||'')}</td><td>${esc(KIND_NAME[e.kind]||e.kind)}</td><td>${esc(e.precision||'')}</td><td>${e.tokens||''}</td><td class="path">${esc((e.source||e.id||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,''))}</td></tr>`).join('');det.append(t)}
+  if(k===0&&d.entries.length&&!(x.coder||x.node==='coder')){const t=el('table');t.innerHTML='<tr><th>来源</th><th>类型</th><th>精度</th><th>tokens</th><th>文件</th></tr>'+d.entries.filter(e=>e.id!=='current_call').map(e=>`<tr><td>${esc(NODE_NAME[e.src]||e.src||'')}</td><td>${esc(KIND_NAME[e.kind]||e.kind)}</td><td>${esc(precName(e)||e.precision||'')}</td><td>${e.tokens||''}</td><td class="path">${esc((e.source||e.id||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,''))}</td></tr>`).join('');det.append(t)}
   const pre=el('pre');pre.innerHTML=hl(m.text);det.append(pre);Rr.append(det)});
  const o=el('details');o.append(el('summary',null,`产物 · ${fmt(d.output.length)} 字`));const po=el('pre');po.textContent=d.output;o.append(po);Rr.append(o)}
 // ---------- 点卡片：这个节点在本次运行里的每次调用，角色、上下文、加工过程（实时） ----------
 let NV=null,NVT=null;
 const nodeCalls=id=>ITEMS.filter(x=>x.node===id&&(x.kind==='llm'||x.kind==='fail'));
+// 精度的叫法：摘要注明谁写的、原文多长；程序取开头的单独标出
+const precName=e=>{const p={full:'全文',summary:'摘要',card:'卡片',index:'索引'}[e.precision]||'';if(!e.summarizer)return p;
+ const who=e.summarizer==='program:head'?'程序取开头':'快模型摘要 '+e.summarizer.replace(/^model:[^/]*\//,'');
+ return `${p==='全文'?'':p+' · '}${who}${e.original_chars?` · 原文 ${fmt(e.original_chars)} 字`+(e.summary_chars?` → ${fmt(e.summary_chars)} 字`:''):''}${e.summary_cached?' · 用的是存下的摘要':''}${e.summary_error?' · 未写成摘要：'+e.summary_error:''}`};
+const sumTxt=m=>m&&(m.model||m.program)?`；模型摘要 ${m.model} 条${m.cached?`（${m.cached} 条用的是存下的）`:''}${m.program?`、程序取开头 ${m.program} 条`:''}`:'';
+const callUrl=x=>`${API}/callx?project=${PID}&run=${encodeURIComponent(RUN)}&`+(x.live?'act='+encodeURIComponent(x.act):'i='+x.i);
 const SRC_NAME=id=>(CHIPS.find(c=>c[0]===AL(id))||[])[1]||id||'';
 const short=p=>String(p||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,'');
 function nvStop(){asmClear();NV=null;if(NVT){clearInterval(NVT);NVT=null}}
 async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)return false;
- const ok=calls.filter(x=>x.kind==='llm');const latest=ok[ok.length-1]||calls[calls.length-1];
+ const ok=calls.filter(x=>x.kind==='llm');const latest=ok.filter(x=>x.live&&!x.cut).pop()||ok[ok.length-1]||calls[calls.length-1];
  const x=pick==null?latest:(calls.find(c=>c.i===pick)||latest);NV={id,pick,shown:x.i,n:calls.length};pipeFocus(x.kind==='llm'?x:null);
  const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
  const stp=ALLSTEPS.find(z=>z[0]===id);
@@ -437,13 +457,13 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
  const live=el('span','mut');live.id='nvlive';live.innerHTML=(pick==null?'<span class="dot live" style="display:inline-block;margin-right:6px"></span>显示最新一次，运行有新调用时自动更新':'固定在所选的一次');head.append(live);L.append(head);
  const list=el('div','list');list.style.maxHeight='220px';list.style.overflow='auto';
  [...calls].reverse().forEach(y=>{const d=el('div');const tag=y.tag.replace(/^step[12]\./,'');
-  d.append(`${when(y.ts).slice(5,19)}　${instLabel(y)||y.family||''}　`,el('span','tag',tag),el('span','tag',y.kind==='fail'?'失败':`${kc(y.tin)} → ${kc(y.tout)}`));
+  d.append(`${when(y.ts).slice(5,19)}　${instLabel(y)||y.family||''}　`,el('span','tag',tag),el('span','tag',y.cut?'被中断，没有返回':y.live?'进行中，还没返回':y.kind==='fail'?'失败':`${kc(y.tin)} → ${kc(y.tout)}`));
   if(y.i===x.i){d.style.color='var(--ins)';d.style.fontWeight='600'}
   d.onclick=()=>nodeView(id,y===latest?null:y.i);list.append(d)});
  L.append(el('h4',null,'本次运行的调用（新的在上）'),list);
  const pts=progActs(id);if(pts.length)L.append(el('h4',null,id==='pretest'?'方案小测结果（点开看记录）':'这一步里的程序动作（点开看记录）'),actList(pts,null,actView));
  if(x.kind==='fail'){Rr.innerHTML='';Rr.append(el('p','mut','这次调用失败，只记了错误，没有记录输入。'));return true}
- const d=await j(`${API}/callx?project=${PID}&run=${encodeURIComponent(RUN)}&i=${x.i}`);if(!NV||NV.shown!==x.i)return true;
+ const d=await j(callUrl(x));if(!NV||NV.shown!==x.i)return true;
  Rr.innerHTML='';if(!d){Rr.append(el('p','mut','取不到这次调用的记录。'));return true}
  const P=x.pack||{},M=d.meta||{},mem=M.memory||{};asmDraw(x,d);pipeFocus(x,d);
  // 加工过程
@@ -454,11 +474,11 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
  row('③ 收到的产物',(d.received||[]).length?(d.received||[]).map(r=>`${r.id}（${fmt(r.chars)} 字）`).join('、'):'无');
  row('④ 算预算',M.budget?`${fmt(M.budget)} tokens，预留 ${fmt(M.reserved)} 给角色说明与产物格式`:'—');
  const pc={};segs.forEach(s=>{if(s.precision)pc[s.precision]=(pc[s.precision]||0)+1});const dropped=(d.entries||[]).filter(e=>e.precision==='丢弃').length;
- row('⑤ 排序与降级',`全文 ${pc.full||0}、卡片 ${pc.card||0}、索引 ${pc.index||0}、丢弃 ${dropped}；共 ${fmt(M.used)} tokens`);
+ row('⑤ 排序与摘要',`全文 ${pc.full||0}、摘要 ${pc.summary||0}、卡片 ${pc.card||0}、索引 ${pc.index||0}、丢弃 ${dropped}；共 ${fmt(M.used)} tokens`+sumTxt(P.summ));
  const R=d.role;row('⑥ 渲染角色说明',R&&R.tpl?`${R.tpl}：${R.keys.filter(k=>k.chars).length}/${R.keys.length} 个占位符有内容`+(R.keys.some(k=>k.found&&!k.chars)?`，空：${R.keys.filter(k=>k.found&&!k.chars).map(k=>k.key).join('、')}`:'')+(R.keys.some(k=>!k.found)?`，文本里没找到：${R.keys.filter(k=>!k.found).map(k=>k.key).join('、')}`:''):((x.coder||x.node==='coder')?'编码工具自带系统提示词 + implement 模板':'代码里写死的说明'));
  row('⑦ 拼成消息',d.messages.slice(0,6).map((m,k)=>`${k+1}. ${m.role} ${fmt(m.text.length)} 字`).join('；')+(d.messages.length>6?`；……共 ${d.messages.length} 条`:''));
- row('⑧ 调用模型',`${M.model||x.model}（${M.role||x.role}），${fmt(M.tin)} → ${fmt(M.tout)} tokens，${M.secs?Number(M.secs).toFixed(1):'?'} s`);
- row('⑨ 校验输出',x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'JSON Schema 通过':'—'));L.append(g);
+ row('⑧ 调用模型',`${M.model||x.model}（${M.role||x.role}），`+(x.live?(x.cut?'上下文已发出，模型返回前被中断':'上下文已发出，模型还没返回'):`${fmt(M.tin)} → ${fmt(M.tout)} tokens，${M.secs?Number(M.secs).toFixed(1):'?'} s`));
+ row('⑨ 校验输出',x.live?'还没有输出':x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'JSON Schema 通过':'—'));L.append(g);
  L.append(el('h4',null,'组成（按字数）'),compBar(x.comp));
  // 角色
  const sec=(t,open)=>{const s=el('details');s.open=!!open;s.append(el('summary',null,t));Rr.append(s);return s};
@@ -474,7 +494,7 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
    const t=el('table');t.innerHTML='<tr><th>占位符</th><th>来源</th><th>字数</th><th>填入的内容</th></tr>'+R.keys.map(k=>`<tr><td>{{${esc(k.key)}}}</td><td>${esc(SRC_NAME(k.src))}</td><td>${k.found?k.chars:'—'}</td><td>${k.found?(k.chars?esc(k.preview.slice(0,120)):'<b>空</b>'):'文本里没找到（空节已删或模板已改）'}</td></tr>`).join('');r.append(t)}
   if(d.messages[1]){const p=el('pre');p.innerHTML=hl(d.messages[1].text);r.append(p)}
   const c=sec(`上下文 · ① 资料包 ${fmt((d.messages[0]||{text:''}).text.length)} 字 · ${segs.filter(s=>s.kind).length} 条`,true);
-  segs.forEach((s,si)=>{const dt=el('details');dt.dataset.seg=si;const pr={full:'全文',card:'卡片',index:'索引'}[s.precision]||s.precision||'';
+  segs.forEach((s,si)=>{const dt=el('details');dt.dataset.seg=si;const pr=precName(s)||s.precision||'';
    dt.append(el('summary',null,`${s.kind?'['+s.kind+' '+s.id+']':s.id} · ${SRC_NAME(s.src)||'—'} · ${pr}${s.score?' · 相关度 '+Number(s.score).toFixed(2):''} · ${fmt(s.chars)} 字${s.source?' · '+short(s.source):''}`));
    const p=el('pre');p.textContent=s.text;dt.append(p);c.append(dt)});
   const drop=(d.entries||[]).filter(e=>e.precision==='丢弃');if(drop.length){c.append(el('h4',null,`丢弃 ${drop.length} 条`));drop.forEach(e=>c.append(el('div','path',`[${e.kind} ${e.id}] ${short(e.source)}`)))}
@@ -486,7 +506,7 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
  return true}
 // ---------- 流程图下方：这次调用发给模型的内容是怎么拼起来的（发送顺序，宽度按字数） ----------
 function asmClear(){const g=document.getElementById('asmg');if(g)g.remove();asmEmpty()}
-const ASM_RANK=['必带的固定在前；其余按 相关度 × 强度 × 新近度 从高到低排。相关度 = BM25 关键词匹配（英文词 + 中文二字组），不用向量、不调模型','放不下时缩短：全文 → 卡片 → 一行索引 → 丢弃。当前内核的"卡片"是程序截取开头一段，不是模型写的摘要（改成摘要已提给内核）'];
+const ASM_RANK=['必带的固定在前；其余按 相关度 × 强度 × 新近度 从高到低排。相关度 = BM25 关键词匹配（英文词 + 中文二字组），不用向量、不调模型','放不下时缩短：全文 → 摘要 → 一行索引 → 丢弃。背景资料和大段证据的摘要由快模型写，写过的存下来重复用；记忆库卡、证据卡、技能说明本来就是卡片，直接用'];
 function asmEmpty(){if(!SVG||document.getElementById('asmg'))return;const g=sv('g',{id:'asmg'},SVG),X0=BX0,X1=BX1,c=css('--mut');
  [[164,170,'草稿 · 收集到的候选'],[370,376,'成稿 · 这次调用的上下文']].forEach(([ly,by,t])=>{const a=txt(X0,ly,t,'ttl','start',g);a.setAttribute('font-size','12');a.setAttribute('fill',c);
   sv('rect',{x:X0,y:by,width:X1-X0,height:16,rx:3,fill:c,'fill-opacity':.08,stroke:c,'stroke-opacity':.5,'stroke-dasharray':'4 4'},g);txt((X0+X1)/2,by+12,'空 · 还没选调用','lbl','middle',g)});
@@ -501,7 +521,7 @@ function asmDraw(x,d){let asmNote='';{const g0=document.getElementById('asmg');i
   one('实验记忆',0,'--k-mem');one('编码工具系统提示词',1,'--k-role');one('日期提醒',2,'--k-schema');one('编码任务',3,'--k-code');
   if(m.length>4){const g=grp(`工具往返 ${m.length-4} 条 · ${fmt(m.slice(4).reduce((s,z)=>s+len(z),0))} 字 · 按发生顺序`);m.slice(4).forEach((z,k)=>g.items.push({n:len(z),col:z.role==='tool'?'--tool':'--k-code',title:`${k+5}. ${z.role} · ${fmt(len(z))} 字`}))}
  }else{const segs=d.segments||[];const must=grp(''),rest=grp('');const hasP=segs.some(s=>s.priority),isMust=s=>hasP?s.priority==='must':['contract','frontier','parent_card','user_note'].includes(s.kind);
-  segs.forEach((s,i)=>{if(!s.kind){return}const g=isMust(s)?must:rest;const pr={full:'全文',card:'卡片',index:'索引'}[s.precision]||'';
+  segs.forEach((s,i)=>{if(!s.kind){return}const g=isMust(s)?must:rest;const pr=precName(s);
    g.items.push({n:s.chars,col:CHIPCOL[s.src]||'--k-msg',prec:s.precision,seg:i,title:`[${s.kind} ${s.id}] · ${SRC_NAME(s.src)} · ${pr}${s.score?' · 相关度 '+Number(s.score).toFixed(2):''} · ${fmt(s.chars)} 字`})});
   const cut=rest.items.filter(z=>z.prec&&z.prec!=='full').length,drop=(d.entries||[]).filter(e=>e.precision==='丢弃').length;
   must.label=`必带 ${must.items.length} 条`;asmNote=hasP?'':' · 这次运行没记优先级，必带按条目类型认';rest.label=`其余条目 ${rest.items.length} 条 · 按相关度从高到低`+(cut?` · 缩短 ${cut}`:'')+(drop?` · 丢弃 ${drop}`:'');
@@ -514,7 +534,7 @@ function asmDraw(x,d){let asmNote='';{const g0=document.getElementById('asmg');i
  const X0=BX0,X1=BX1,g=sv('g',{id:'asmg','data-real':1},SVG),M=d.meta||{},ents=(d.entries||[]).filter(e=>e.id!=='current_call');
  const lab=(y,t)=>{txt(X0,y,t,'ttl','start',g).setAttribute('font-size','12')};
  const bar=(y,items,h)=>{const n=items.reduce((u,z)=>u+z.n,0)||1,gap=.8,inner=X1-X0-gap*(items.length-1);let px=X0;items.forEach(z=>{const bw=Math.max(z.n/n*inner,1.5),c=css(z.col);
-   const r=sv('rect',{x:px,y,width:bw,height:h,rx:1.5,fill:z.ghost||z.prec==='index'?'none':c,'fill-opacity':z.prec==='card'?.4:1,stroke:c,'stroke-width':z.ghost||(z.prec&&z.prec!=='full')?1.2:0,...(z.ghost||z.prec==='card'?{'stroke-dasharray':'2 2'}:{})},g);
+   const r=sv('rect',{x:px,y,width:bw,height:h,rx:1.5,fill:z.ghost||z.prec==='index'?'none':c,'fill-opacity':z.prec==='card'||z.prec==='summary'?.4:1,stroke:c,'stroke-width':z.ghost||(z.prec&&z.prec!=='full')?1.2:0,...(z.ghost||z.prec==='card'||z.prec==='summary'?{'stroke-dasharray':'2 2'}:{})},g);
    sv('title',{},r).textContent=z.title;if(z.seg!=null){r.style.cursor='pointer';r.onclick=()=>openSeg(z.seg)}z.x=px;z.w=bw;px+=bw+gap})};
  if(coder){lab(164,'草稿 · 编码 Agent 不收集、不排序');const t=txt(X0,184,'没有候选池：记忆由程序按编码阶段拼一段（500 字上限），其余是编码工具自己的对话','lbl','start',g);
   txt(X0,254,'按对话顺序原样发送，不排序、不截短；旧的工具输出换成一行路径','lbl','start',g).setAttribute('fill',css('--fg'));
@@ -532,7 +552,7 @@ function asmDraw(x,d){let asmNote='';{const g0=document.getElementById('asmg');i
    sv('rect',{x:X0,y:252,width:BW,height:12,rx:2,fill:'none',stroke:css('--mut'),'stroke-opacity':.7},g);
    txt(X0+536,262,`预留 ${fmt(Rv)} · 条目用掉 ${fmt(U)} · 剩余 ${fmt(F)} tokens`,'lbl','start',g)}
   ml(306,ASM_RANK[0]);ml(322,ASM_RANK[1]);
-  ml(338,`这次的结果：全文 ${pc.full||0} · 缩成卡片 ${pc.card||0} · 只留索引 ${pc.index||0} · 丢弃 ${pc['丢弃']||0}`)}
+  ml(338,`这次的结果：全文 ${pc.full||0} · 摘要 ${pc.summary||0} · 卡片 ${pc.card||0} · 只留索引 ${pc.index||0} · 丢弃 ${pc['丢弃']||0}`)}
  const flat=[];groups.forEach(G=>G.items.forEach(z=>flat.push(z)));lab(370,'成稿 · 这次调用的上下文');bar(376,flat,16);
  let lx=X0;groups.forEach(G=>{const f=G.items[0],l=G.items[G.items.length-1];if(!f)return;const x0=f.x,x1=l.x+l.w;sv('path',{d:`M${x0} 396 V399 H${x1} V396`,stroke:css('--mut'),fill:'none','stroke-width':1},g);
   const t=txt(Math.max(x0,lx),412,G.label,'lbl','start',g);lx=Math.max(x0,lx)+[...G.label].reduce((w,ch)=>w+(ch.charCodeAt(0)>255?11.5:6.5),0)+14});
@@ -579,11 +599,11 @@ function hl(t,at){return t.split('\n').map((l,i)=>{const r=/只写|只用|只改
  return '<span class="'+(at===i+1?'at':(r?'hl':''))+'"><span class="ln">'+(i+1)+'</span>'+esc(l)+'</span>'}).join('\n')}
 
 // ---------- 静态说明 ----------
-const STAGE_INFO={collect:['程序从各来源取条目，不调模型。研究目标与约束、前沿、父版本卡、路线留言是必带条目，直接带入，不参与检索；背景资料块、文献证据卡、技能、各步产物作为候选，交给后面的"排序与截短"挑。编码智能体跳过这一步。'],
+const STAGE_INFO={collect:['程序从各来源取条目，不调模型。研究目标与约束、前沿、父版本卡、路线留言是必带条目，直接带入，不参与检索；背景资料块、文献证据卡、技能、各步产物作为候选，交给后面的"排序与摘要"挑。编码智能体跳过这一步。'],
  memory:['实验记忆的取法：程序按当前环节的阶段（分析、提案、质询、编码、决策……）从实验记忆拼一段文字，有字数上限，不调模型。其中"最近记录"按改动涉及的组件和改动签名去匹配，取最接近的 3 条。拼成功时，零散的历史与经验条目由这段文字代替。'],
  own:['前面步骤的产物：本环节点名的必带条目：待质询的方案、收到的质询、评审面板、待筛选的文献摘要等。角色说明里只放引用编号。'],
  budget:['预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。先按角色说明、产物格式等消息的长度预留，剩下的给资料包。'],
- rank:['必带条目先放，顺序固定。其余候选由程序打分排序：相关度用 BM25 关键词匹配（英文按词、中文按相邻两个字切），检索词是当前环节的问题（分析用研究目标，提案用方向名加假设，调研用调研问题）；再乘以条目强度和新近度。按分数从高到低依次放全文，放不下截成卡片，再放不下只留一行索引，还放不下就丢弃。没有向量库，也不调模型。每次调用写一份清单。'],
+ rank:['必带条目先放，顺序固定。其余候选由程序打分排序：相关度用 BM25 关键词匹配（英文按词、中文按相邻两个字切），检索词是当前环节的问题（分析用研究目标，提案用方向名加假设，调研用调研问题）；再乘以条目强度和新近度。按分数从高到低依次放全文；放不下时，背景资料和大段证据交给快模型写摘要（背景资料最多 600 字，证据最多 240 字），记忆库卡、证据卡、技能说明沿用已有的卡片；再放不下只留一行索引，还放不下就丢弃。摘要按原文存在 runs/context-summaries/，同一段原文只写一次。一次调用最多新写 4 条，其余这次先由程序取开头并标明，下次调用补上。排序不用向量库，也不调模型。每次调用写一份清单，记下每一条是谁做的摘要、原文和摘要各多长。'],
  render:['读内核模板，把 {{占位符}} 换成值：项目领域说明、指标定义、基线实测、知识库检索编号、分析结果、可改范围等。少数环节没有模板，说明写在代码里。'],
  assemble:['资料包放第 1 条，角色说明第 2 条，需要时加诊断清单或草稿提示，最后追加"只输出一个 JSON 对象……"和整份 JSON Schema。全部是 user 消息。'],
  model:['按角色（strong / fast / judge / coder）选模型发出请求，记录到 runs/<运行>/llm_calls.jsonl。'],
@@ -592,7 +612,11 @@ function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-r
  SEQ++;resetFx();light(k,true,true);nvStop();if(kind==='src')PRODS.filter(z=>z[3]===id).forEach(z=>light('o:'+z[0],true,true));if(kind==='prod'){prodView(id);return}if(id==='rq'){rqView();return}if(kind==='step'&&nodeCalls(id).length){nodeView(id);return}if(kind==='step'&&progActs(id).length){progView(id);return}const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='';
  const codeList=how=>{const h=el('div','list');how.forEach(([a,f,l,sym])=>{const full=f.startsWith('/')?f:CORE+f;const d=el('div');d.append(a+' ',el('span','path',full.replace(CORE,'')+(l?':'+l:'（当前代码里没找到）')+(sym?' '+sym:'')));d.onclick=()=>view(full,l);h.append(d)});const box=el('details');box.append(el('summary',null,`内核里读取和使用它的代码（${how.length} 处，维护内核时用）`),h);return box};
  if(kind==='stage'){const parts={collect:['collect','memory','own'],render:['render','assemble']}[id]||[id],what=parts.map(k=>STAGE_INFO[k][0]).join(' '),how=parts.flatMap(k=>(FLOW.extra||{})[k]||[]);L.append(el('h3',null,STAGES.find(s=>s[0]===id)[1]),el('div','mut','上下文拼接'),el('h4',null,'做什么'),el('p',null,what),codeList(how));
-  Rr.append(el('p','mut','在下方时间线选一次调用，能看到这一步在那次调用里的具体数字。'));return}
+  Rr.append(el('p','mut','在下方时间线选一次调用，能看到这一步在那次调用里的具体数字。'));
+  if(id==='rank'){const ss=ITEMS.filter(x=>x.node==='ctxsum');L.append(el('h4',null,ss.length?`这次运行里模型写的摘要（${ss.length} 次，新的在上）`:'这次运行里模型没有写摘要：要带的内容全文都放得下，或者用的是以前存下的摘要'));
+   const list=el('div','list');list.style.maxHeight='260px';list.style.overflow='auto';[...ss].reverse().forEach(y=>{const d=el('div');d.append(`${when(y.ts).slice(5,19)}　`,el('span','tag',y.model||''),el('span','tag',y.cut?'被中断':y.live?'进行中':y.kind==='fail'||!y.ok?'失败':`${kc(y.tin)} → ${kc(y.tout)}`));
+    d.onclick=async()=>{Rr.innerHTML='<p class="mut">载入中…</p>';const c=y.kind==='fail'?null:await j(callUrl(y));Rr.innerHTML='';if(!c){Rr.append(el('p','mut','这次摘要调用失败，只记了错误。'));return}
+     c.messages.forEach((m,k)=>{Rr.append(el('h4',null,k===c.messages.length-1&&c.messages.length>1?'摘要要求':`交给模型的原文 · ${fmt(m.text.length)} 字`),el('pre',null,m.text))});Rr.append(el('h4',null,`模型写的摘要 · ${fmt((c.output||'').length)} 字`),el('pre',null,c.output||'（还没返回）'))};list.append(d)});if(ss.length)L.append(list)}return}
  let n=FLOW.nodes.find(x=>x.id===id);if(!n&&NODE_EXTRA[id]){const e=NODE_EXTRA[id];n={title:NODE_NAME[id]||{orchestrator:'Orchestrator',director:'Director Agent'}[id],sub:'',what:e[0],where:e[1],how:(FLOW.extra||{})[id]||[],files:[]}}
  if(n&&!(n.how&&n.how.length)&&FLOW.extra&&FLOW.extra[id])n={...n,how:FLOW.extra[id]};
  if(!n){L.append(el('p','mut','没有说明'));return}

@@ -45,3 +45,41 @@ def test_files_outside_the_view_are_refused(tmp_path):
     c = client(tmp_path)
     assert c.get('/api/sysview/file', params={'path': str(tmp_path / 'secret.md')}).status_code == 403
     assert c.get('/api/sysview/file', params={'path': str(tmp_path / 'core/prompts/analyze.md')}).json()['content'] == 'role'
+
+
+class Kernel:
+    """Stands in for mars.api: one call still in flight and an interruption record."""
+
+    def run_calls(self, run):
+        return [{'id': 'activity-1', 'call_id': '', 'activity_id': 'activity-1', 'status': 'running', 'started': 5.0, 'finished': None}]
+
+    def run_call_context(self, run, ident):
+        if ident != 'activity-1':
+            raise ValueError('此运行没有这次调用')
+        entry = {'id': 'material:a', 'kind': 'project_material', 'precision': 'summary', 'tokens': 9, 'source': 'docs/a.md',
+                 'summarizer': 'model:fast/m', 'original_chars': 900, 'summary_chars': 120, 'summary_cached': True}
+        return {'call': {'tag': 'step1.propose', 'role': 'strong', 'model': 'm', 'started': 5.0, 'activity_id': 'activity-1'},
+                'messages': [{'role': 'user', 'content': '[project_material material:a]\nshort'}, {'role': 'user', 'content': 'role'}],
+                'entries': [entry], 'dropped': [], 'budget': 100, 'tokens': 9}
+
+    def status(self, run):
+        return {'task_state': 'interrupted', 'current_node': 'step2.implement', 'active_nodes': ['step2.implement'],
+                'interruption': {'state': 'interrupted', 'node_id': 'step2.implement', 'active_nodes': ['step2.implement', 'step2.checks'],
+                                 'requested_by': 'user', 'requested_at': 6.0}}
+
+
+def test_calls_in_flight_and_the_stop_position_come_from_the_kernel(tmp_path):
+    c = client(tmp_path)
+    project = tmp_path / 'project'
+    app = FastAPI()
+    app.include_router(sysview.routes(lambda: project / 'runs', lambda: project, tmp_path / 'core', lambda: None, Kernel))
+    c = TestClient(app)
+    trace = c.get('/api/sysview/trace', params={'run': 'r1'}).json()
+    live = [item for item in trace['items'] if item.get('live')]
+    assert [(item['tag'], item['act'], item['node'], item['cut']) for item in live] == [('step1.propose', 'activity-1', 'propose', False)]
+    assert trace['state']['interruption']['node'] == 'coder'
+    assert trace['state']['interruption']['nodes'] == ['checks', 'coder']
+    shown = c.get('/api/sysview/callx', params={'run': 'r1', 'act': 'activity-1'}).json()
+    assert shown['live'] and shown['messages'][1]['text'] == 'role'
+    assert shown['segments'][0]['summarizer'] == 'model:fast/m' and shown['segments'][0]['original_chars'] == 900
+    assert c.get('/api/sysview/callx', params={'run': 'r1', 'act': 'other'}).status_code == 404

@@ -208,7 +208,7 @@ app.include_router(sysview.routes(
     _runs_root,
     lambda: Path(_project_root() or settings.core_root),
     settings.core_root,
-    lambda: models_config.config_path() or settings.core_root / "configs/models.yaml",
+    lambda: models_config.config_path() or settings.core_root / "configs/models.yaml",    _api,
 ))
 app.include_router(report_routes.routes(_api))
 

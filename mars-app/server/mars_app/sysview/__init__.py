@@ -1,11 +1,11 @@
 """System view: one chart of a research run — what each Agent was given, where it came from, what it produced.
 
-Read-only. It reads the run folder the workbench already serves and the kernel's prompt templates; it never
-imports the kernel and never writes.
+Read-only. Finished calls come from the run folder the workbench already serves; calls still in flight, the
+current node and the interruption record come from `mars.api` (run_calls, run_call_context, status).
 """
 
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
@@ -15,9 +15,53 @@ from mars_app.sysview import context_flow, trace
 PAGE = Path(__file__).with_name('flow.html')
 
 
+def chart_node(node_id: str) -> str:
+    """The chart card a kernel node id belongs to ('' when the chart has no card for it)."""
+    if node_id == 'orchestrator.approval':
+        return 'approval'
+    if node_id.startswith('step1.research'):
+        return 'research'
+    node = trace.node_of(node_id)[0]
+    return '' if node == 'other' else node
+
+
 def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core_root: Path,
-           models_file: Callable[[], Path | None]) -> APIRouter:
+           models_file: Callable[[], Path | None], api: Callable[[], Any] | None = None) -> APIRouter:
     router = APIRouter(prefix='/api/sysview')
+
+    def kernel(name: str, *args: Any) -> Any:
+        """A read through mars.api; None when this project has no kernel or the kernel predates the call."""
+        if api is None:
+            return None
+        try:
+            return getattr(api(), name)(*args)
+        except (HTTPException, AttributeError, OSError, KeyError, ValueError):
+            return None
+
+    def in_flight(run: str) -> list[dict]:
+        """Calls with no reply on record: still streaming, or cut off by an interruption."""
+        return [c for c in kernel('run_calls', run) or [] if c.get('status') not in ('completed', 'failed')]
+
+    def record(run: str, ident: str) -> tuple[dict, dict] | None:
+        """A call that has not returned yet, as a call record plus its context manifest."""
+        found = kernel('run_call_context', run, ident)
+        if not found:
+            return None
+        call = found.get('call') or {}
+        return ({'tag': call.get('tag'), 'role': call.get('role'), 'model': call.get('model'), 'ts': call.get('started'),
+                 'family': call.get('family'), 'iteration': call.get('iteration'), 'activity_id': call.get('activity_id'),
+                 'context_manifest': call.get('context_manifest'), 'prompt': found.get('messages') or []}, found)
+
+    def state(run: str) -> dict | None:
+        status = kernel('status', run)
+        if not isinstance(status, dict):
+            return None
+        stop = status.get('interruption') or None
+        active = [n for n in status.get('active_nodes') or [] if isinstance(n, str)]
+        return {'task_state': status.get('task_state') or status.get('state'), 'current': chart_node(status.get('current_node') or ''),
+                'current_id': status.get('current_node'), 'active': sorted({chart_node(n) for n in active} - {''}),
+                'interruption': stop and {**stop, 'node': chart_node(stop.get('node_id') or ''),
+                                          'nodes': sorted({chart_node(n) for n in stop.get('active_nodes') or [] if isinstance(n, str)} - {''})}}
 
     def setup() -> tuple[Path, Path]:
         context_flow.configure(core_root, models_file())
@@ -26,7 +70,7 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
     def run_dir(name: str) -> Path:
         _, root = setup()
         path = root / name
-        if not name or '/' in name or '..' in name or not (path / 'llm_calls.jsonl').exists():
+        if not name or '/' in name or '..' in name or not ((path / 'llm_calls.jsonl').exists() or (path / 'contract.yaml').exists()):
             raise HTTPException(404, '没有这次运行的调用记录')
         return path
 
@@ -60,11 +104,25 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
     @router.get('/trace')
     def run_trace(run: str, since: int = 0) -> dict:
         path = run_dir(run)
-        return trace.trace(path.parent.parent, path, since)
+        data = trace.trace(path.parent.parent, path, since)
+        for k, row in enumerate(in_flight(run)):
+            found = record(run, row.get('activity_id') or row.get('id') or '')
+            if found and found[0]['prompt']:
+                data['items'].append({**trace.live_item(path.parent.parent, -1 - k, found[0]), 'ts': row.get('started') or 0,
+                                      'start': row.get('started') or 0, 'cut': row.get('status') != 'running'})
+        data['items'].sort(key=lambda item: item['ts'])
+        data['state'] = state(run)
+        return data
 
     @router.get('/callx')
-    def call(run: str, i: int = -1) -> dict:
-        found = trace.call_messages(run_dir(run), i)
+    def call(run: str, i: int = -1, act: str = '') -> dict:
+        path = run_dir(run)
+        if act:
+            found = record(run, act)
+            if not found:
+                raise HTTPException(404, '取不到这次调用的记录')
+            return {**trace.call_view(path.parent.parent, i, found[0], found[1]), 'live': True}
+        found = trace.call_messages(path, i)
         if not found:
             raise HTTPException(404, '取不到这次调用的记录')
         return found

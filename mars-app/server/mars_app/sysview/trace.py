@@ -19,6 +19,7 @@ NODE = [
     ('step2.user_proposal', 'change', None), ('step2.pretrain', 'pretrain', None), ('step2.diagnostics', 'decide', None),
     ('step1.pretest', 'pretest', None),
     ('insights.distill', 'distill', None),
+    ('context.summary', 'ctxsum', None),
 ]
 # 渲染角色说明时嵌进去的来源（按模板）
 RENDER_SOURCES = {
@@ -179,9 +180,9 @@ def runs(project):
     out = []
     for r in sorted((project / 'runs').iterdir() if (project / 'runs').exists() else []):
         f = r / 'llm_calls.jsonl'
-        if r.is_dir() and f.exists():
-            st = f.stat()
-            out.append(dict(name=r.name, size=st.st_size, mtime=st.st_mtime))
+        if r.is_dir() and (f.exists() or (r / 'contract.yaml').exists()):     # 刚启动、还没调过模型的研究也列出来
+            st = (f if f.exists() else r / 'contract.yaml').stat()
+            out.append(dict(name=r.name, size=st.st_size if f.exists() else 0, mtime=st.st_mtime))
     out.sort(key=lambda x: -x['mtime'])
     return out
 
@@ -245,7 +246,7 @@ def _summary(project, n, c, nxt, wins=()):
     pack = dict(collect_skipped=coder)   # 编码智能体不走收集
     if man:
         ents, drop = man.get('entries', []), man.get('dropped', [])
-        srcs, kinds, prec, step_own = {}, {}, {'full': 0, 'card': 0, 'index': 0}, 0
+        srcs, kinds, prec, step_own = {}, {}, {'full': 0, 'summary': 0, 'card': 0, 'index': 0}, 0
         for e in ents + drop:
             s = source_of(e)
             if s:
@@ -261,6 +262,9 @@ def _summary(project, n, c, nxt, wins=()):
         mem = man.get('memory') or {}
         pack.update(budget=man.get('budget'), used=man.get('tokens'), reserved=man.get('reserved_tokens'),
                     collected=sum(kinds.values()), kinds=kinds, srcs=srcs, prec=prec, dropped=len(drop), step_own=step_own,
+                    summ=dict(model=sum(str(e.get('summarizer', '')).startswith('model:') for e in ents + drop),
+                              program=sum(e.get('summarizer') == 'program:head' for e in ents + drop),
+                              cached=sum(bool(e.get('summary_cached')) for e in ents + drop)),
                     mem=dict(stage=mem.get('stage'), chars=mem.get('chars'), quota=mem.get('quota'),
                              nearest=len(mem.get('nearest') or []), calls=mem.get('model_calls')) if mem else None)
     item['pack'] = pack
@@ -358,34 +362,49 @@ def trace(project, run, since=0):
                 last=calls[-1][0] + 1 if calls else 0, models={r: max(m, key=m.get) for r, m in used.items()})
 
 
+SUMMARY_KEYS = ('summarizer', 'original_chars', 'summary_chars', 'summary_cached', 'summary_error')
+
+
+def _entry(e, dropped=False):
+    out = dict(kind=e.get('kind'), id=e.get('id'), precision='丢弃' if dropped else e.get('precision'), tokens=e.get('tokens'),
+               source=e.get('source', ''), src=source_of(e), score=e.get('score'), priority=e.get('priority'))
+    out.update({k: e[k] for k in SUMMARY_KEYS if e.get(k) not in (None, '', False)})
+    return out
+
+
+def call_view(project, n, c, man=None):
+    """一次调用的完整内容：消息原文、上下文条目清单（来源、精度、谁做的摘要）、预算、输出。c 是调用记录。"""
+    m = c.get('context_manifest')
+    if man is None:
+        man = json.load(open(project / m, encoding='utf-8')) if m and (project / m).exists() else {}
+    entries = [_entry(e) for e in man.get('entries', [])] + [_entry(e, True) for e in man.get('dropped', [])]
+    texts = [_text(x) for x in c.get('prompt') or []]
+    node, tpl = node_of(c.get('tag'))
+    if is_coder(c.get('tag')):
+        node = 'coder'
+    _, received = composition(texts, [x.get('role') for x in c.get('prompt') or []], node)
+    return dict(i=n, tag=c.get('tag'), received=received, messages=[dict(role=x.get('role'), text=_text(x)) for x in c.get('prompt') or []],
+                output=(c.get('output') or '')[:20000], entries=entries, manifest=m,
+                segments=segments(texts[0] if texts else '', entries) if node != 'coder' else [],
+                role=role_parts(tpl, texts[1] if len(texts) > 1 else '') if node != 'coder' else None,
+                meta=dict(budget=man.get('budget'), reserved=man.get('reserved_tokens'), used=man.get('tokens'),
+                          memory=man.get('memory'), model=c.get('model'), role=c.get('role'), ts=c.get('ts'),
+                          tin=c.get('input_tokens'), tout=c.get('output_tokens'), secs=c.get('seconds'),
+                          family=c.get('family'), iteration=c.get('iteration')))
+
+
 def call_messages(run, n):
-    project = run.parent.parent
     for k, c in _calls(run):
         if k == n:
-            entries = []
-            m = c.get('context_manifest')
-            if m and (project / m).exists():
-                man = json.load(open(project / m, encoding='utf-8'))
-                entries = [dict(kind=e.get('kind'), id=e.get('id'), precision=e.get('precision'), tokens=e.get('tokens'),
-                                source=e.get('source', ''), src=source_of(e), score=e.get('score'), priority=e.get('priority')) for e in man.get('entries', [])]
-                entries += [dict(kind=e.get('kind'), id=e.get('id'), precision='丢弃', tokens=e.get('tokens'),
-                                 source=e.get('source', ''), src=source_of(e)) for e in man.get('dropped', [])]
-            texts = [_text(m) for m in c.get('prompt') or []]
-            node, _ = node_of(c.get('tag'))
-            if is_coder(c.get('tag')):
-                node = 'coder'
-            _, received = composition(texts, [m.get('role') for m in c.get('prompt') or []], node)
-            _, tpl = node_of(c.get('tag'))
-            man = json.load(open(project / m, encoding='utf-8')) if m and (project / m).exists() else {}
-            return dict(i=n, tag=c.get('tag'), received=received, messages=[dict(role=m.get('role'), text=_text(m)) for m in c.get('prompt') or []],
-                        output=(c.get('output') or '')[:20000], entries=entries, manifest=m,
-                        segments=segments(texts[0] if texts else '', entries) if node != 'coder' else [],
-                        role=role_parts(tpl, texts[1] if len(texts) > 1 else '') if node != 'coder' else None,
-                        meta=dict(budget=man.get('budget'), reserved=man.get('reserved_tokens'), used=man.get('tokens'),
-                                  memory=man.get('memory'), model=c.get('model'), role=c.get('role'), ts=c.get('ts'),
-                                  tin=c.get('input_tokens'), tout=c.get('output_tokens'), secs=c.get('seconds'),
-                                  family=c.get('family'), iteration=c.get('iteration')))
+            return call_view(run.parent.parent, n, c)
     return None
+
+
+def live_item(project, n, c):
+    """还没返回的一次调用：输入已经存好，按同样的办法算出它的加工数据。"""
+    item = _summary(project, n, c, None)
+    item.update(kind='llm', live=True, act=c.get('activity_id') or '', ok=True)
+    return item
 
 
 def models():
@@ -451,7 +470,7 @@ def segments(first, entries):
         e = by_id.get(mk.group(2), {})
         out.append(dict(kind=mk.group(1), id=mk.group(2), text=first[mk.end():end].strip()[:12000], chars=end - mk.start(),
                         source=e.get('source', ''), precision=e.get('precision'), score=e.get('score'), tokens=e.get('tokens'), priority=e.get('priority'),
-                        src=source_of(dict(kind=mk.group(1), id=mk.group(2)))))
+                        src=source_of(dict(kind=mk.group(1), id=mk.group(2))), **{k: e[k] for k in SUMMARY_KEYS if k in e}))
     head = first[:marks[0].start()].strip() if marks else first.strip()
     if head:
         out.insert(0, dict(kind='', id='开头说明', text=head[:4000], chars=len(head), source='', precision=None, score=None, tokens=None, src=None))
