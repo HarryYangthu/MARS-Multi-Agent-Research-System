@@ -46,6 +46,7 @@ class Run:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.llm.event_callback = lambda event, details: self.event("llm", event, **details)
         self.llm.context_run = self
+        self.kernel.context_run = self
         from mars.integrity import ProtectedFiles
 
         self.protection = ProtectedFiles(self)

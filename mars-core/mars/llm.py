@@ -565,6 +565,10 @@ class LLM:
     def cancel(self) -> None:
         self.stop_event.set()
 
+    def _cancel_transport(self):
+        """Poll the same stop/budget checks while awaiting headers, bytes or stream heartbeats."""
+        self._sleep(0)
+
     def _sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + max(0, seconds)
         while True:
@@ -693,7 +697,7 @@ class LLM:
                 messages,
                 streaming,
                 on_delta=getattr(self._local, "activity_delta", None),
-                cancel_check=self.raise_if_account_error,
+                cancel_check=self._cancel_transport,
                 **params,
             )
         except Exception as error:
@@ -715,7 +719,7 @@ class LLM:
                 messages,
                 not streaming,
                 on_delta=getattr(self._local, "activity_delta", None),
-                cancel_check=self.raise_if_account_error,
+                cancel_check=self._cancel_transport,
                 **params,
             )
             mode = "nonstream" if streaming else "stream"
@@ -822,7 +826,7 @@ class LLM:
                             [{"role": "user", "content": "Reply with the single word pong."}],
                             streaming,
                             allow_incomplete=True,
-                            cancel_check=self.raise_if_account_error,
+                            cancel_check=self._cancel_transport,
                             max_tokens=128,
                         )
                         self._sleep(0)
@@ -901,7 +905,7 @@ class LLM:
         """Shared entry for research, standalone tasks and the coding-agent gateway (including native tools)."""
         if getattr(self, "before_call", None):
             self.before_call()
-        chain = [role] + ([self.fallbacks[role]] if role in self.fallbacks else [])
+        chain = [role] + ([self.fallbacks[role]] if role in self.fallbacks and tag != 'context.summary' else [])
         self.raise_if_account_error()
         try:
             self.deployment(role)  # primary configuration/credentials fail before entering recovery
@@ -972,12 +976,14 @@ class LLM:
                         **current_params,
                     )
                 except ModelStopped:
-                    activity.finish(error="已停止")
+                    activity.finish(error="已停止", status='interrupted')
                     raise
                 except ModelReplyError as error:
+                    usage = self._summary_usage(tag, packed, error.response)
                     activity.finish(
                         (error.response.get('choices') or [{}])[0].get('message', {}).get('content'),
                         error=self._error(current, error),
+                        **usage,
                     )
                     self._log(
                         {
@@ -988,17 +994,30 @@ class LLM:
                             'ok': False,
                             'error': self._error(current, error),
                             'output': (error.response.get('choices') or [{}])[0].get('message', {}).get('content'),
-                            **token_usage(error.response.get('usage')),
+                            **usage,
                         }
                     )
                     raise
                 except Exception as error:
                     if configuration_failure(error):
-                        activity.finish(status='interrupted', stop_reason='model_configuration_error')
+                        usage = self._summary_usage(tag, packed)
+                        activity.finish(status='interrupted', stop_reason='model_configuration_error', **usage)
                         # Keep per-call diagnostics inspectable without emitting the shared failure again.
                         activity.record['error'] = self._error(current, error)
                         if activity.path:
                             activity.persist()
+                        if tag == 'context.summary':
+                            self._log(
+                                {
+                                    'ts': time.time(),
+                                    'tag': tag,
+                                    'role': current,
+                                    'model': self.roles[current]['model'],
+                                    'ok': False,
+                                    'error': self._error(current, error),
+                                    **usage,
+                                }
+                            )
                         self._fail_configuration(current, error)
                     activity.finish(error=self._error(current, error))
                     fallback_cause = self._error(current, error)
@@ -1010,15 +1029,17 @@ class LLM:
                             "ok": False,
                             "model": self.roles[current]["model"],
                             "error": self._error(current, error),
+                            **self._summary_usage(tag, packed),
                         }
                     )
                     if getattr(self._local, 'decision_active', False) and current == chain[-1]:
                         raise
                     continue
                 message = data["choices"][0]["message"]
+                usage = self._summary_usage(tag, packed, data)
                 activity.finish(
                     message.get('content') or (message if message.get('tool_calls') else ''),
-                    **token_usage(data.get('usage')),
+                    **usage,
                 )
                 self._local.activity_delta = None
                 status = "degraded_completed" if current != role else "completed"
@@ -1049,7 +1070,7 @@ class LLM:
                         "ok": True,
                         "status": status,
                         "reasoning_chars": len(message.get("reasoning_content") or ""),
-                        **token_usage(data.get("usage")),
+                        **usage,
                         "prompt": packed,
                         "output": message.get("content") or "",
                     }
@@ -1059,6 +1080,18 @@ class LLM:
                 raise ModelUnavailable(locals().get('fallback_cause', '本次问答的模型等待时间已用完'))
             recovered = self._wait_available(chain, tag)
             chain = [recovered, *[current for current in chain if current != recovered]]
+
+    @staticmethod
+    def _summary_usage(tag, messages, data=None):
+        usage = token_usage((data or {}).get('usage'))
+        if tag == 'context.summary' and (usage['input_tokens'] is None or usage['output_tokens'] is None):
+            from mars.context import call_tokens, dump
+
+            usage['input_tokens'] = usage['input_tokens'] or sum(call_tokens(dump(m)) + 16 for m in messages)
+            message = ((data or {}).get('choices') or [{}])[0].get('message') or {}
+            usage['output_tokens'] = usage['output_tokens'] or (call_tokens(dump(message)) if message else 0)
+            usage['usage_estimated'] = True
+        return usage
 
     def text(
         self,

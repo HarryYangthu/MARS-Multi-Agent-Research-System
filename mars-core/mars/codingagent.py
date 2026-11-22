@@ -509,9 +509,42 @@ class CodingAgentSession:
         self.process.stdin.write(json.dumps({"id": key, "method": method, "params": params}).encode() + b"\n")
         await self.process.stdin.drain()
         try:
-            return await asyncio.wait_for(future, self.rpc_timeout)
+            deadline = time.monotonic() + self.rpc_timeout
+            while True:
+                if method != 'session/stop':
+                    self._check_cancel()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('CodingAgent RPC timeout: ' + method)
+                try:
+                    return await asyncio.wait_for(asyncio.shield(future), min(remaining, 0.2))
+                except TimeoutError:
+                    continue
         finally:
             self.pending.pop(key, None)
+            if not future.done():
+                future.cancel()
+
+    def _check_cancel(self):
+        from mars.control import check_stop
+        from mars import jobs
+        from mars.llm import ModelStopped
+
+        activity = getattr(self, 'activity', None)
+        path = (
+            activity.path
+            if activity
+            else next((p for p in self.log_path.parents if (p / 'contract.yaml').is_file()), None)
+        )
+        try:
+            check_stop(path)
+        except (ModelStopped, jobs.Stopped):
+            if activity:
+                activity.finish(activity.record.get('output'), status='interrupted', error='已停止')
+                self._finish_tools()
+            if self.process:
+                self._terminate(signal.SIGTERM)
+            raise
 
     async def _respond(self, key: Any, result: Any) -> None:
         assert self.process is not None and self.process.stdin is not None
@@ -619,6 +652,7 @@ class CodingAgentSession:
         )
         count, tools, last_text = 0, [], ""
         while True:
+            self._check_cancel()
             remaining = remaining_budget(timeout, time.monotonic() - started, self.paused_seconds() - paused_at_start)
             if remaining <= 0:
                 with suppress(Exception):
@@ -629,7 +663,7 @@ class CodingAgentSession:
                     "timeout", time.monotonic() - started, last_text, "active time exhausted", count, tools
                 )
             try:
-                event = await asyncio.wait_for(self.events.get(), remaining)
+                event = await asyncio.wait_for(self.events.get(), min(remaining, 0.2))
             except TimeoutError:
                 continue
             count += 1

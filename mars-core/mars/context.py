@@ -1,4 +1,4 @@
-"""Typed, deterministic context packing. Token accounting uses a conservative UTF-8 byte bound."""
+"""Typed context packing with lazy model summaries and explicit precision receipts."""
 
 from __future__ import annotations
 
@@ -106,6 +106,7 @@ class Entry:
     metadata: dict = field(default_factory=dict)
     precision: str = 'full'
     label: str = ''
+    summary_limit: int = 0
 
     @property
     def tier(self):
@@ -132,7 +133,14 @@ class ContextBudgetExceeded(ModelConfigurationError, ValueError):
 
 
 def assemble(
-    entries: list[Entry], budget: int, *, query: str = "", family: str = "", reserve: int = 0, measure=tokens
+    entries: list[Entry],
+    budget: int,
+    *,
+    query: str = "",
+    family: str = "",
+    reserve: int = 0,
+    measure=tokens,
+    summarize=None,
 ) -> dict:
     """Required facts are indivisible; preferred material precedes optional material."""
     if budget < 1 or reserve < 0 or reserve > budget:
@@ -173,11 +181,27 @@ def assemble(
         if is_fixed:
             minimum -= measure(e.render(e.forms()[-1][1]))
         available = budget - used - minimum
+        summary_info = {}
         for precision, value in e.forms():
+            if precision == 'card' and e.summary_limit:
+                from mars.context_summary import head
+
+                minimum_summary = '此段已降为摘要 / Reduced to summary\n' + 'x' * min(32, e.summary_limit, len(e.full))
+                if measure(e.render(minimum_summary)) > available:
+                    precision, value, summary_info = head(e, '本次上下文放不下最短摘要与条目路径开销，未调用摘要模型')
+                else:
+                    precision, value, summary_info = summarize(e) if summarize else head(e, '未提供摘要模型')
             if not value.strip():
                 continue
-            if precision != "full" and e.tier == "should":
-                value = "此段已降为摘要 / Reduced to summary\n" + value
+            payload_chars = len(value)
+            if precision != "full" and (e.tier == "should" or e.summary_limit):
+                value = (
+                    '程序截取开头 / Program head excerpt\n'
+                    if summary_info.get('summarizer') == 'program:head' and precision == 'card'
+                    else '索引 / Index only\n'
+                    if e.summary_limit and precision == 'index'
+                    else "此段已降为摘要 / Reduced to summary\n"
+                ) + value
             rendered = e.render(value)
             cost = measure(rendered)
             if cost <= available:
@@ -185,13 +209,20 @@ def assemble(
                     {
                         "id": e.id,
                         "kind": e.kind,
-                        "precision": precision,
                         "tokens": cost,
                         "source": e.source,
                         "priority": e.tier,
                         "score": scores.get(e.id, 0) * e.strength * e.recency,
                         'references': list(e.references),
                         **{k: v for k, v in e.metadata.items() if k not in {'comparison_text', 'topics'}},
+                        'content': value,
+                        'original_chars': len(e.full),
+                        'summary_chars': payload_chars if precision in ('summary', 'card') else 0,
+                        'summarizer': '',
+                        'summary_cached': False,
+                        'summary_path': '',
+                        **summary_info,
+                        'precision': precision,
                     }
                 )
                 text.append(rendered)
@@ -217,8 +248,14 @@ def assemble(
                     "priority": e.tier,
                     "reason": "budget",
                     "source": e.source,
-                    'precision': 'dropped',
                     **{k: v for k, v in e.metadata.items() if k not in {'comparison_text', 'topics'}},
+                    'original_chars': len(e.full),
+                    'summary_chars': 0,
+                    'summarizer': '',
+                    'summary_cached': False,
+                    'summary_path': '',
+                    **summary_info,
+                    'precision': 'dropped',
                 }
             )
     return {
@@ -471,7 +508,7 @@ def collect(
                     c["id"],
                     "project_material",
                     c["text"],
-                    card=c['text'][:600],
+                    summary_limit=600,
                     index=c["title"] or c["id"],
                     source=c["source"],
                     priority="may",
@@ -536,7 +573,7 @@ def _sections(messages, directory, root):
                     identity,
                     'current_evidence',
                     body,
-                    card=body[:240],
+                    summary_limit=240,
                     index=heading.strip(),
                     source=str(path.relative_to(root)),
                     strength=3,
@@ -559,6 +596,10 @@ def prepare_call(
     run = getattr(llm, "context_run", None)
     root = run.kernel.scope.root if run else Path(llm.project_root).resolve()
     directory = run.run_dir if run else root / "runs/director"
+    if tag == 'context.summary':
+        from mars.context_summary import prepare_summary_call
+
+        return prepare_summary_call(llm, role, messages, params, directory, root)
     messages = list(messages)
     for index, message in enumerate(messages[:-1]):
         if message.get("role") == "tool" and message.get("content"):
@@ -695,19 +736,38 @@ def prepare_call(
             messages.insert(0, {'role': 'user', 'content': images})
             reserve += 4096 * len(images) + 16
     try:
+        from mars.context_summary import Summaries
+
+        summarize = Summaries(llm, root)
         if library.get('configured'):
             # A working card may defer only to an external entry actually delivered in this call.
             eligible = library_entries
             while True:
                 entries = [*memory_library.reconcile(original_entries, eligible, library), *library_entries]
-                result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
-                selected_ids = {e['id'] for e in result['entries'] if e['precision'] in ('full', 'card')}
+                result = assemble(
+                    entries,
+                    budget,
+                    query=query,
+                    family=family,
+                    reserve=reserve,
+                    measure=message_tokens,
+                    summarize=summarize,
+                )
+                selected_ids = {e['id'] for e in result['entries'] if e['precision'] in ('full', 'card', 'summary')}
                 remaining = [e for e in eligible if e.id in selected_ids]
                 if len(remaining) == len(eligible):
                     break
                 eligible = remaining
         else:
-            result = assemble(entries, budget, query=query, family=family, reserve=reserve, measure=message_tokens)
+            result = assemble(
+                entries,
+                budget,
+                query=query,
+                family=family,
+                reserve=reserve,
+                measure=message_tokens,
+                summarize=summarize,
+            )
     except ContextBudgetExceeded as error:
         model = getattr(llm, 'roles', {}).get(role, {}).get('model', '未知')
         label = '编码角色' if coding else '模型角色'
@@ -736,6 +796,11 @@ def prepare_call(
                             'source': e.source,
                             'precision': 'dropped',
                             **{k: v for k, v in e.metadata.items() if k not in {'comparison_text', 'topics'}},
+                            'original_chars': len(e.full),
+                            'summary_chars': 0,
+                            'summarizer': '',
+                            'summary_cached': False,
+                            'summary_path': '',
                         }
                         for e in entries
                     ],
@@ -750,7 +815,19 @@ def prepare_call(
     if result["text"]:
         packed.insert(0, {"role": "user", "content": result["text"]})
     result["entries"].insert(
-        0, {"id": "current_call", "kind": "current_evidence", "precision": "full", "tokens": reserve, "source": tag}
+        0,
+        {
+            "id": "current_call",
+            "kind": "current_evidence",
+            "precision": "full",
+            "tokens": reserve,
+            "source": tag,
+            'original_chars': sum(len(str(m.get('content') or '')) for m in messages),
+            'summary_chars': 0,
+            'summarizer': '',
+            'summary_cached': False,
+            'summary_path': '',
+        },
     )
     result["memory"] = memory
     result['memory_library'] = library_info
@@ -760,9 +837,17 @@ def prepare_call(
                 e['id'] for e in result['entries'] if item.get('entry_id') in e.get('dedup_matches', [])
             ]
     result.update(role=role, tag=tag, family=family, parent=parent, iteration=request.get("iteration"))
+    from mars.observability import node_id
+
+    result.update(node_id=node_id(tag, role=role), messages=packed)
     path = directory / "context" / (uuid.uuid4().hex + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump({k: v for k, v in result.items() if k != "text"}), encoding="utf-8")
+    from mars.llm import redact
+
+    receipt = {k: v for k, v in result.items() if k != 'text'}
+    for provider in getattr(llm, 'providers', {}).values():
+        receipt = redact(receipt, llm._key(provider))
+    path.write_text(dump(receipt), encoding="utf-8")
     return packed, str(path.relative_to(root))
 
 

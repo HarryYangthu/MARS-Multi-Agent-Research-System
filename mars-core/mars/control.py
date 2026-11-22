@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 
 from langgraph.types import interrupt
@@ -48,6 +48,62 @@ def edit(run_dir, name="control.json"):
         data = read(run_dir, name)
         yield data
         jobs.atomic_json(run_dir / name, data)
+
+
+def request_stop(run_dir, initiator='user'):
+    from mars.observability import state
+
+    position = state(run_dir)
+    with edit(run_dir) as controls:
+        controls['stop'] = True
+        previous = read(run_dir, 'interruption.json')
+        if previous and previous.get('state') in ('stopping', 'interrupted'):
+            return previous
+        request = {
+            'state': 'stopping',
+            'node_id': position['current_node'],
+            'active_nodes': position['active_nodes'],
+            'requested_by': initiator,
+            'requested_at': time.time(),
+            'stopped_at': None,
+        }
+        jobs.atomic_json(run_dir / 'interruption.json', request)
+        return request
+
+
+def interrupting(run_dir) -> bool:
+    """A hard interruption (api.interrupt_research / api.stop) as opposed to finishing early."""
+    return (read(run_dir, 'interruption.json') or {}).get('state') in ('stopping', 'interrupted')
+
+
+def mark_interrupted(run_dir):
+    with edit(run_dir, 'interruption.json') as request:
+        if request and request.get('state') != 'resumed':
+            request.update(state='interrupted', stopped_at=request.get('stopped_at') or time.time())
+
+
+def clear_stop(run_dir, *, locked=False):
+    # Job launch already holds its state/control lock; avoid re-entering the same file lock.
+    with nullcontext() if locked else jobs.control(run_dir):
+        request = read(run_dir, 'interruption.json')
+        # Only a hard interruption is cleared on resume; a finish-early stop flag must survive the wake-up
+        # that lets the research close out with its report.
+        if not request or request.get('state') not in ('stopping', 'interrupted'):
+            return
+        controls = read(run_dir)
+        controls['stop'] = False
+        jobs.atomic_json(run_dir / 'control.json', controls)
+        request.update(state='resumed', resumed_at=time.time())
+        jobs.atomic_json(run_dir / 'interruption.json', request)
+
+
+def check_stop(run_dir=None):
+    """Cheap polling for long I/O/tool operations, without charging or refreshing the whole budget."""
+    if run_dir and read(run_dir).get('stop'):
+        mark_interrupted(run_dir)
+        raise ResearchStopped('user')
+    if jobs.cancelled.is_set():
+        raise jobs.Stopped()
 
 
 def mode(contract: dict, controls: dict | None = None, auto: bool = False) -> str:
@@ -266,6 +322,8 @@ class Budget:
             key for key in status["exhausted"] if not finalizing or key not in ('evaluations', 'training_steps')
         ]
         if status["stop"] or exhausted:
+            if status['stop']:
+                mark_interrupted(self.run.run_dir)
             raise ResearchStopped("user" if status["stop"] else "budget:" + ",".join(exhausted))
         if getattr(self, 'phase', '') == 'step1' and self.step1_exhausted(status):
             raise StageBudgetExhausted("提案调研时长已用完（step1_minutes）；将用已有提案提前收尾")

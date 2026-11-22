@@ -1,5 +1,7 @@
 # 实验记忆 v2
 
+原始资料块的模型摘要、程序截取回退与每次调用的精度字段见 [上下文装配](context-management.md)。这里的已有记忆卡保持原有确定性生成规则。
+
 API 15。项目声明与记忆记录的 schema_version 仍为 2，derivation_version 为 7。新增 literature、decision 对象，沿用 prediction、settlement；否定证据等级与同一/同类/同部件签名在派生层计算，原始记录不可变。只有三级同一改动拦截，一级与二级进入上下文提示。字段、结算指标与兼容规则见 [策略 B](strategy-b.md)。应用与内核配套升级后，旧项目和研究检查点可直接读取。本轮文献、确认纪要、历史经验与上下文规则见 [策略 C](strategy-c.md)。
 
 ## 实验与方向

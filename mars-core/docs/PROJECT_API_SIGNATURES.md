@@ -32,6 +32,9 @@ insights(*, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str
 edit_insight(id: 'str', changes: 'dict', *, project_root: 'str | Path | None' = None) -> 'dict[str, Any]'
 insight_evidence(id: 'str', *, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'
 call_context(id: 'str', *, project_root: 'str | Path | None' = None) -> 'dict[str, Any]'
+run_calls(run_id: str, *, project_root=None) -> list[dict]
+run_call_context(run_id: str, id: str, *, project_root=None) -> dict
+run_trace(run_id: str, since: int = 0, *, project_root=None) -> dict
 model_profiles(config_path: 'str | Path | None' = None, *, save_tiers: 'bool' = False) -> 'dict[str, Any]'
 check_models(role: 'str', config_path: 'str | Path | None' = None, *, skip_thinking: 'bool' = False, ping: 'bool' = False) -> 'dict[str, Any]'
 inspect_project(project_root: 'str | Path') -> 'dict[str, Any]'
@@ -62,7 +65,8 @@ add_proposal(run_id: 'str', proposal: 'str', *, project_root: 'str | Path | None
 set_budget(run_id: 'str', values: 'dict', *, project_root: 'str | Path | None' = None) -> 'None'
 set_approval(run_id: 'str', mode: 'str', timeout_hours: 'float | None' = None, *, project_root: 'str | Path | None' = None) -> 'None'
 stop_research(run_id: 'str', *, project_root: 'str | Path | None' = None) -> 'None'
-stop(run_id: 'str', wait_seconds: 'float' = 30, *, project_root: 'str | Path | None' = None) -> 'bool'
+interrupt_research(run_id: 'str', *, project_root: 'str | Path | None' = None, initiator: str = 'user') -> 'None'
+stop(run_id: 'str', wait_seconds: 'float' = 30, *, project_root: 'str | Path | None' = None, initiator: str = 'user') -> 'bool'
 stop_route(run_id: 'str', route_id: 'str', reason: 'str' = '', *, project_root: 'str | Path | None' = None) -> 'None'
 add_route_note(run_id: 'str', route: 'str', text: 'str', *, project_root: 'str | Path | None' = None) -> 'None'
 route_summaries(run_id: 'str', *, project_root: 'str | Path | None' = None) -> 'builtins.list[dict[str, Any]]'

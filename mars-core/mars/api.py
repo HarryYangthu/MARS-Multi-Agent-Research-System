@@ -282,10 +282,34 @@ def call_context(id: str, *, project_root: str | Path | None = None) -> dict[str
     found = Store(scope.root).rows("calls", id=id)
     if not found or not found[0]["context_manifest"]:
         raise ValueError("调用没有上下文清单")
-    path = scope.path(found[0]["context_manifest"])
-    if not path.resolve().is_relative_to(scope.runs.resolve()) or not path.is_file():
-        raise ValueError("上下文清单不在项目运行目录内")
-    return json.loads(path.read_text(encoding="utf-8"))
+    from mars.observability import context
+
+    return context(scope.root, found[0]['context_manifest'])
+
+
+def run_calls(run_id: str, *, project_root=None) -> builtins.list[dict]:
+    """Every actual model request, including calls still streaming; IDs select run_call_context."""
+    from mars.observability import calls
+
+    return calls(_research_path(run_id, project_root))
+
+
+def run_call_context(run_id: str, id: str, *, project_root=None) -> dict:
+    from mars.observability import call_context
+
+    directory = _research_path(run_id, project_root)
+    rows = run_calls(run_id, project_root=project_root)
+    row = next((row for row in rows if id in (row['id'], row['call_id'], row['activity_id'])), None)
+    if row is None:
+        raise ValueError('此运行没有这次调用')
+    return call_context(directory, row['id'])
+
+
+def run_trace(run_id: str, since: int = 0, *, project_root=None) -> dict:
+    """Cursor-based real event replay plus the current in-flight call list and stop position."""
+    from mars.observability import trace
+
+    return trace(_research_path(run_id, project_root), since)
 
 
 def memory_library_status(*, project_root: str | Path | None = None) -> dict[str, Any]:
@@ -840,6 +864,12 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         json.loads(path.read_text(encoding='utf-8')) for path in (run / 'step2/pipeline').glob('*/i*.json')
     ]
     result['proposal_exceptions'] = (read(latest, 'proposal_exceptions.json') or []) if latest else []
+    from mars.observability import state as runtime_state
+
+    result.update(runtime_state(run))
+    if result['interruption'] and result['interruption']['state'] == 'interrupted':
+        result['task_state'] = 'interrupted'
+        result['current_node'] = result['interruption']['node_id']
     snapshot = run / "execution.json"
     result["binding_id"] = (
         json.loads(snapshot.read_text(encoding="utf-8"))["binding"]["id"] if snapshot.exists() else None
@@ -1004,6 +1034,7 @@ def _wake_research(run_id, project_root):
 
 
 def stop_research(run_id: str, *, project_root: str | Path | None = None) -> None:
+    """Finish early: the research stops taking new steps and closes out with its report (not an interruption)."""
     from mars.control import edit
 
     with edit(_research_path(run_id, project_root)) as data:
@@ -1011,26 +1042,52 @@ def stop_research(run_id: str, *, project_root: str | Path | None = None) -> Non
     _wake_research(run_id, project_root)
 
 
-def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | None = None) -> bool:
+def interrupt_research(run_id: str, *, project_root: str | Path | None = None, initiator: str = 'user') -> None:
+    """Interrupt now: stop the running step, keep checkpoints, resumable later; no closeout or report."""
+    from mars.control import request_stop, mark_interrupted
+
+    path = _research_path(run_id, project_root)
+    request_stop(path, initiator)
+    link = path / 'job_id'
+    if link.is_file():
+        jobs.stop(link.read_text(encoding='utf-8'), project_root=project_root, initiator=initiator)
+    elif _process(run_id, project_root)[0]:
+        stop(run_id, wait_seconds=5, project_root=project_root, initiator=initiator)
+    else:
+        mark_interrupted(path)
+
+
+def stop(
+    run_id: str, wait_seconds: float = 30, *, project_root: str | Path | None = None, initiator: str = 'user'
+) -> bool:
     """Stop the process executing a run and everything it started (training, gateways, CodingAgent)."""
     if _is_job(run_id, project_root):
-        return jobs.stop(run_id, project_root=project_root, wait_seconds=wait_seconds)
+        return jobs.stop(run_id, project_root=project_root, wait_seconds=wait_seconds, initiator=initiator)
     link = _run_path(run_id, project_root) / "job_id"
     if link.is_file():
-        return jobs.stop(link.read_text(encoding="utf-8"), project_root=project_root, wait_seconds=wait_seconds)
+        return jobs.stop(
+            link.read_text(encoding="utf-8"), project_root=project_root, wait_seconds=wait_seconds, initiator=initiator
+        )
     running, pid = _process(run_id, project_root)
     if not running or not pid:
         return False
+    from mars.control import request_stop, mark_interrupted
+
+    path = _run_path(run_id, project_root)
+    request_stop(path, initiator)
     if os.name == "nt":  # no SIGSTOP/ps on Windows: taskkill ends the whole tree
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
         deadline = time.time() + wait_seconds
         while time.time() < deadline and _process(run_id, project_root)[0]:
             time.sleep(0.5)
+        mark_interrupted(path)
         return True
     os.kill(pid, signal.SIGSTOP)  # freeze it so no new children appear while the tree is collected
+    for group in jobs._evaluation_groups(path) - {pid}:
+        jobs._terminate(group, force=True)
     try:
         tree = _descendants(pid)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         tree = []
     for child in reversed(tree):
         try:
@@ -1047,6 +1104,10 @@ def stop(run_id: str, wait_seconds: float = 30, *, project_root: str | Path | No
             os.kill(leftover, signal.SIGKILL)
         except ProcessLookupError:
             pass
+    mark_interrupted(path)
+    from mars.activity import interrupt
+
+    interrupt(path)
     return True
 
 

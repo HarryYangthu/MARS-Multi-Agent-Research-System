@@ -197,9 +197,13 @@ def test_stage_limits_and_thinking_follow_the_actual_fallback_provider(memory_ru
     run.llm.roles['fast'].pop('thinking', None)
     run.llm.fallbacks = {'strong': 'fast'}
     run.llm.retry_window_minutes = 0
-    seen = []
+    seen, summaries = [], []
 
     def complete(spec, messages, stream, **params):
+        if '<source>' in str(messages[0].get('content', '')):
+            # Lazy material summaries (context.summary) go to fast; they are not part of the fallback chain.
+            summaries.append(spec['model'])
+            return {'choices': [{'message': {'content': 'summary'}}], 'usage': {}}, None, 0
         seen.append((spec['model'], params))
         if spec['model'] == 'primary':
             raise UpstreamHTTPError(503, 'temporarily unavailable')
@@ -212,6 +216,7 @@ def test_stage_limits_and_thinking_follow_the_actual_fallback_provider(memory_ru
     monkeypatch.setattr('mars.llm.raw_completion', complete)
     run.llm.chat('strong', [{'role': 'user', 'content': 'Revise'}], tag='step1.revise')
     assert [model for model, _ in seen] == ['primary', 'fallback']
+    assert all(model == 'fallback' for model in summaries)
     assert seen[0][1]['extra_body']['thinking']['type'] == 'disabled'
     assert seen[1][1]['extra_body'] == {'chat_template_kwargs': {'enable_thinking': False}}
     short_limit = seen[1][1]['max_tokens']

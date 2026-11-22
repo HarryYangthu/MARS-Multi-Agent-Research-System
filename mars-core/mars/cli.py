@@ -665,6 +665,7 @@ def _invoke(
                 "run_dir": str(run_dir),
                 "project_root": str(project_root) if project_root else None,
                 "environment": environment,
+                "resumable_stops": True,
             },
             "recursion_limit": 500,
         }

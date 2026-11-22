@@ -60,11 +60,17 @@ def guarded(function):
         from mars import jobs
 
         phase = function.__name__.removeprefix('node_')
+        jobs.atomic_json(run.run_dir / 'runtime.json', {'node_id': 'orchestrator.' + phase})
         jobs.update(current_step=phase, research_stage=phase)
         run.budget.phase = phase
         if hasattr(run, 'begin_model_attempt'):
             run.begin_model_attempt()
         try:
+            from mars.control import check_stop, interrupting
+
+            # Only a hard interruption blocks node entry; a finish-early stop must still reach the closeout node.
+            if config.get('configurable', {}).get('resumable_stops') and interrupting(run.run_dir):
+                check_stop(run.run_dir)
             run.check_integrity('stage:' + phase)
             if phase != 'finish' and read(run.run_dir, 'timing.json').get('finished_at'):
                 from mars.control import edit
@@ -77,6 +83,10 @@ def guarded(function):
                 llm.raise_if_account_error()
             return result
         except ResearchStopped as error:
+            from mars.control import interrupting
+
+            if config.get('configurable', {}).get('resumable_stops') and interrupting(run.run_dir):
+                raise
             return {"stop_reason": str(error)}
         except Exception as error:
             llm = getattr(run, 'llm', None)

@@ -9,7 +9,7 @@ import time
 import uuid
 import subprocess
 import os
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 
 from mars import jobs
 from mars.project import RUN_ID, Scope
@@ -18,6 +18,8 @@ from mars.presentation import VOCABULARY, public_text
 
 
 def label(tag):
+    if tag == 'context.summary':
+        return {'zh': '压缩上下文摘要', 'en': 'Summarizing context'}
     return next(
         (value for key, value in VOCABULARY['activities'].items() if tag.startswith(key)),
         {'zh': '请求模型分析', 'en': 'Requesting model analysis'},
@@ -88,6 +90,16 @@ def interrupt(path):
 
 class Action:
     def __init__(self, path, name, *, inputs=None, secrets=(), **details):
+        from mars.observability import node_id
+
+        details.setdefault(
+            'node_id',
+            node_id(
+                details.get('tag', ''),
+                details.get('role', ''),
+                (inputs or {}).get('step', '') if isinstance(inputs, dict) else '',
+            ),
+        )
         self.path, self.started = path, time.time()
         self._lock, self._stopped = threading.RLock(), threading.Event()
         self.secrets = secrets
@@ -201,7 +213,12 @@ def action(path, name, *, inputs=None, **details):
     try:
         yield item
     except BaseException as error:
-        item.finish(error=str(error).splitlines()[0] if str(error) else '已停止')
+        from mars.llm import ModelStopped
+
+        item.finish(
+            error=str(error).splitlines()[0] if str(error) else '已停止',
+            **({'status': 'interrupted'} if isinstance(error, (ModelStopped, jobs.Stopped, KeyboardInterrupt)) else {}),
+        )
         raise
 
 
@@ -224,6 +241,9 @@ def read(root, object_id, id=None):
     for file in (path / 'activity').glob('activity-*.json'):
         try:
             item = json.loads(file.read_text(encoding='utf-8'))
+            from mars.observability import node_id
+
+            item.setdefault('node_id', node_id(item.get('tag', ''), item.get('role', '')))
             inputs = item.get('inputs') or {}
             if isinstance(inputs, dict):
                 source = inputs.get('source') or {}
@@ -449,18 +469,32 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
         ExitStack() as process_scope,
     ):
         output, errors = [], []
-        child = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            env={**os.environ, **(env or {}), 'PYTHONUNBUFFERED': '1'},
-            **jobs.process_options(),
-        )
+        registration = jobs.current_directory() or path
+        # Stop cannot sweep process groups between spawn and registration, including foreground runs.
+        with jobs.control(registration) if registration else nullcontext():
+            from mars.control import check_stop
+
+            check_stop(path)
+            child = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                env={**os.environ, **(env or {}), 'PYTHONUNBUFFERED': '1'},
+                **jobs.process_options(),
+            )
+            try:
+                process_scope.enter_context(jobs.command_group(child.pid, directory=registration))
+            except BaseException:
+                from mars.osutil import terminate_tree
+
+                terminate_tree(child.pid, force=True)
+                child.wait()
+                raise
 
         def drain(stream, target):
             for line in stream:
@@ -475,15 +509,15 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
         failure = None
         deadline = time.monotonic() + timeout
         try:
-            process_scope.enter_context(jobs.command_group(child.pid))
             if input is not None:
                 child.stdin.write(input)
                 child.stdin.close()
             while child.poll() is None:
+                from mars.control import check_stop
+
+                check_stop(path)
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(argv, timeout)
-                if jobs.cancelled.is_set():
-                    raise jobs.Stopped()
                 if not private and time.monotonic() - item.last_emit >= 2:
                     item.record['output'] = ''.join(output + errors)
                 for line in reversed(output[-20:] if not private else []):
@@ -499,6 +533,7 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
                     child.wait(timeout=0.2)
                 except subprocess.TimeoutExpired:
                     pass
+            check_stop(path)
         except BaseException as error:
             failure = error
             raise

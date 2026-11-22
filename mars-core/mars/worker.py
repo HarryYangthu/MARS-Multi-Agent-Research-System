@@ -346,6 +346,13 @@ def evaluate(request_file: str) -> None:
         lease.truncate(0)
         lease.write(str(os.getpid()))
         lease.flush()
+        parent = jobs.current_directory()
+        if (
+            parent
+            and (parent / 'job.json').is_file()
+            and json.loads((parent / 'job.json').read_text(encoding='utf-8')).get('stop_requested')
+        ):
+            return  # registered for stop cleanup; do not start work after a concurrent stop request
 
         def measure():
             workspace = request.get("workspace")

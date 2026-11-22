@@ -15,8 +15,17 @@ def terminate_tree(pid: int, force: bool = False, *, probe: bool = False) -> Non
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
     else:
-        with suppress(ProcessLookupError):
-            os.killpg(pid, 0 if probe else signal.SIGKILL if force else signal.SIGTERM)
+        # macOS answers EPERM for a session leader that is still finishing its spawn; retry briefly.
+        deadline = time.monotonic() + (0 if probe else 1.0)
+        while True:
+            try:
+                with suppress(ProcessLookupError):
+                    os.killpg(pid, 0 if probe else signal.SIGKILL if force else signal.SIGTERM)
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
 
 
 if os.name == "nt":

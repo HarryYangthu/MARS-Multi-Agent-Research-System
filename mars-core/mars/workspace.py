@@ -338,7 +338,7 @@ class Workspace:
                 argv,
                 cwd=workdir,
                 timeout=int(spec.get("timeout_seconds", timeout)),
-                path=current(self.scope.root),
+                path=current(self.scope.root, getattr(self, 'context_run', None)),
                 inputs={'command': argv, 'workdir': str(workdir), 'stage': kind, 'check': name},
                 name={
                     'zh': spec.get('label') or ('构建检查' if kind == 'checks' else '项目诊断'),
@@ -610,7 +610,7 @@ class Workspace:
                         argv,
                         cwd=job.workdir,
                         timeout=timeout,
-                        path=current(self.scope.root),
+                        path=current(self.scope.root, getattr(self, 'context_run', None)),
                         inputs=info,
                         name={
                             'zh': f"{zh} {dataset} · {job.steps or '完整'} 步 · 种子 {job.seed}",
@@ -850,7 +850,7 @@ class Workspace:
             input=json.dumps(overrides),
             cwd=job.workdir,
             timeout=int(self.cfg["evaluate"]["timeout_seconds"]),
-            path=current(self.scope.root),
+            path=current(self.scope.root, getattr(self, 'context_run', None)),
             inputs={
                 'dataset': job.dataset,
                 'steps': job.steps,

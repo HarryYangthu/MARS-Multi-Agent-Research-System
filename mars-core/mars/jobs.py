@@ -218,6 +218,16 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
     if data.get('params', {}).get('run_id'):
         interrupt(Scope(data['project_root']).run(data['params']['run_id']))
     heartbeat = path / "heartbeat"
+    from mars.control import clear_stop, read
+
+    clear_stop(path, locked=True)
+    research = data.get('params', {}).get('run_id')
+    resumed_interruption = read(path, 'interruption.json')
+    if research:
+        run_dir = Scope(data['project_root']).run(research)
+        if run_dir.exists():
+            clear_stop(run_dir)
+            resumed_interruption = read(run_dir, 'interruption.json')
     _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else time.time())
     (path / "worker.started").unlink(missing_ok=True)
     (path / "heartbeat").touch()
@@ -237,6 +247,8 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
         started_at=time.time(),
         clock_at=time.time(),
         boot_time=time.time() - time.monotonic(),
+        interruption=resumed_interruption or None,
+        current_node=None,
     )
     with (path / "log.txt").open("a", encoding="utf-8") as log:
         try:
@@ -362,9 +374,9 @@ def _evaluation_groups(path):
 
 
 @contextmanager
-def command_group(pid: int):
+def command_group(pid: int, *, directory: Path | None = None):
     """Keep a command session discoverable by stop without changing evaluation recovery."""
-    path = current_directory()
+    path = directory or current_directory()
     if path is None or os.name == "nt":
         yield
         return
@@ -377,12 +389,24 @@ def command_group(pid: int):
         yield
 
 
-def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: float = 5) -> bool:
+def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: float = 5, initiator='user') -> bool:
     path = directory(job_id, project_root)
+    data = status(job_id, project_root=project_root)
+    if data['state'] == 'completed':
+        return False
+    from mars.control import request_stop, mark_interrupted, read
+
+    run_id = data.get('params', {}).get('run_id')
+    target = Scope(data['project_root']).run(run_id) if run_id else path
+    if not target.is_dir():
+        target = path
+    request = request_stop(target, initiator)
     with control(path):
         data = status(job_id, project_root=project_root)
         if data["state"] == "completed":
             return False
+        with edit(path) as latest:
+            latest.update(stop_requested=True, interruption=request, current_node=request['node_id'])
         active = data["running"]
         for group in _evaluation_groups(path) - {data.get('pid')}:
             _terminate(group, force=True)
@@ -398,11 +422,22 @@ def stop(job_id: str, *, project_root: str | Path | None = None, wait_seconds: f
                     raise
                 with edit(path) as latest:
                     latest['stop_cleanup_error'] = str(error)
+        # A child may have registered a separate evaluation/command session during the first sweep.
+        for group in _evaluation_groups(path) - {data.get('pid')}:
+            _terminate(group, force=True)
         with edit(path) as latest:
             if latest["state"] != "completed":
                 _account_time(latest)
                 latest.update(state="interrupted", pid=None, stop_requested=True)
-        return active
+    mark_interrupted(target)
+    from mars.activity import interrupt
+
+    interrupt(target)
+    if target != path:
+        interrupt(path)
+    with edit(path) as latest:
+        latest['interruption'] = read(target, 'interruption.json')
+    return active
 
 
 def resume(job_id: str, *, project_root: str | Path | None = None, approve: Any = None) -> None:
@@ -525,6 +560,8 @@ def set_state(state: str, *, reason: str | None = None, result_level: str | None
     if path is None:
         return
     with edit(path) as data:
+        if data.get('stop_requested') and state == 'completed':
+            state, result_level = 'interrupted', None
         changed = data["state"] != state
         _account_time(data)
         data.update(state=state)
