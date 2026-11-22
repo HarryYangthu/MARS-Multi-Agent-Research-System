@@ -116,6 +116,9 @@ def mode(contract: dict, controls: dict | None = None, auto: bool = False) -> st
 
 
 def validate(contract: dict) -> None:
+    from mars.gates import validate as validate_gates
+
+    validate_gates(contract)
     if contract.get("approval_mode", "key") not in MODES:
         raise ValueError("approval_mode 必须是 key、step 或 ai")
     timeout = contract.get("approval_timeout_hours")
@@ -150,6 +153,10 @@ def validate(contract: dict) -> None:
 
 
 def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False, confirmed: bool = False):
+    from mars.gates import LEGACY, approval as gate_approval
+
+    if kind in LEGACY:
+        return gate_approval(run, kind, identity, payload, auto=auto)
     previous = read(run.run_dir, "approvals.json").get(identity)
     if previous and kind != "paused":
         jobs.atomic_json(run.run_dir / "pending.json", {})

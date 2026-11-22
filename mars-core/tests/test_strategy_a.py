@@ -689,8 +689,18 @@ def test_configuration_graph_runs_through_normal_entry_without_any_model_or_code
     run = fresh(configured, monkeypatch, 'configuration-graph')
     monkeypatch.setattr(graph, '_run', lambda config: run)
     monkeypatch.setattr(run, 'distill', lambda *a, **k: {})
-    monkeypatch.setattr(run.llm, 'structured', lambda *a, **k: pytest.fail('Configuration research called a model'))
+    directed = []
+
+    def director_only(role, messages, schema, tag='', **k):
+        # AI takeover: the human decisions are made by the director; research itself calls no model.
+        if not tag.startswith('director.gate.'):
+            pytest.fail('Configuration research called a model')
+        directed.append(tag)
+        return schema.model_validate({'decision': 'pass', 'comment': '配置候选可直接执行'})
+
+    monkeypatch.setattr(run.llm, 'structured', director_only)
     result, waits = invoke_all(run, {'round': 0, 'contract_confirmed': True, 'auto_approve': True})
+    assert directed and all(tag.startswith('director.gate.') for tag in directed)
     assert result['result_level'] == 'expected' and result['stop_reason'] == 'expected_confirmed'
     assert waits == []
     assert run.has('step1/r0/pretest.json') and run.has('report.md') and run.has('result.json')
@@ -1047,5 +1057,12 @@ def test_failed_initialization_pretest_is_first_level_scoped_memory_and_never_a_
     monkeypatch.setattr(step1, 'propose', lambda *a: revised)
     monkeypatch.setattr(step1, 'debate', lambda *a: revised)
     monkeypatch.setattr(step1, 'judge', lambda *a: ranking)
+
+    def director_passes(role, messages, schema, tag='', **k):
+        if tag.startswith('director.gate.'):
+            return schema.model_validate({'decision': 'pass', 'comment': '初始化预检失败，按约定收尾'})
+        return NextChange.model_validate(task(change(0.5)))
+
+    monkeypatch.setattr(run.llm, 'structured', director_passes)
     final, waits = invoke_all(run, {'round': 0, 'contract_confirmed': True, 'auto_approve': True})
     assert final['stop_reason'] == 'pretest_failed' and final.get('routes', []) == [] and waits == []

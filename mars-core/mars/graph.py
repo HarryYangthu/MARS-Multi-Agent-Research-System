@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any, TypedDict
@@ -10,6 +11,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from mars import step1
+from mars import gates
 from mars.archive import Archive
 from mars.control import ResearchStopped, StageBudgetExhausted, approval, read
 from mars.objectives import numeric
@@ -39,6 +41,12 @@ class State(TypedDict, total=False):
     measured_round: bool
     legacy_completed: bool
     step1_skipped: bool
+    gate_action: dict
+    rework_next: str
+    rework_family: str
+    evolve_incomplete: bool
+    evolve_measured: bool
+    evaluation_pending: dict
 
 
 def _run(config: RunnableConfig) -> Run:
@@ -157,6 +165,19 @@ def node_step1(state, config, run):
     try:
         run.budget.check()
         analysis = step1.analyze(run, round_, state.get("feedback", ""))
+        answer = gates.review(
+            run,
+            'analysis',
+            f'analysis-{round_}',
+            {
+                'analysis': analysis.model_dump() if hasattr(analysis, 'model_dump') else analysis,
+                'artifacts': [f'step1/r{round_}/analysis.json'],
+                'call_ids': gates.calls(run.run_dir, ('step1.analyze',)),
+            },
+            auto=state.get('auto_approve', False),
+        )
+        if action := gate_action(answer):
+            return action
         cards = step1.research(run, round_, analysis)
         proposals = step1.propose(run, round_, analysis, cards)
         from mars.discussions import proposals as joint_proposals
@@ -255,6 +276,20 @@ def entry(state: State) -> str:
     return "refine" if state.get("mode") == "refine" else "step1"
 
 
+def gate_action(answer):
+    if answer and answer.get('decision') == 'return':
+        return {'gate_action': answer}
+    if answer and answer.get('decision') == 'stop':
+        return {'stop_reason': 'gate:stop'}
+    return {}
+
+
+def apply_drops(routes, answer):
+    for route in routes:
+        if route['id'] in (answer or {}).get('drop_routes', []):
+            route.update(status='refuted', gate_dropped=True)
+
+
 @guarded
 def node_approve(state, config, run):
     round_ = state.get("round", 0)
@@ -273,7 +308,11 @@ def node_approve(state, config, run):
         else None
     )
     chosen = answer.get("approve") if isinstance(answer, dict) else answer if isinstance(answer, list) else None
-    packages = step1.handoff(run, round_, revised, ranking, chosen)
+    if action := gate_action(answer):
+        return action
+    identifier = answer.get('_gate_record_id') if isinstance(answer, dict) else None
+    receipt = next((r for r in gates.records(run.run_dir) if r['id'] == identifier), {})
+    packages = step1.handoff(run, round_, revised, ranking, chosen, actor=receipt.get('actor', 'human'))
     evolver, routes = Evolver(run), copy.deepcopy(state.get("routes", []))
     limit = int(run.contract["budget"].get("max_families", 8))
     for package in packages[: max(0, limit - len(routes))]:
@@ -287,8 +326,13 @@ def node_approve(state, config, run):
 @guarded
 def node_evolve(state, config, run):
     run.budget.check()
-    scheduling = state.get('scheduling_round', state.get('evolution_round', 0)) + 1
-    routes = Evolver(run).round(state["routes"], scheduling)
+    scheduling = state.get('scheduling_round', state.get('evolution_round', 0)) + (not state.get('evolve_incomplete'))
+    evolver = Evolver(run)
+    routes = evolver.round(state["routes"], scheduling)
+    for route in routes:
+        if answer := route.pop('_gate_action', None):
+            run.save('step2/families.json', routes)
+            return {'routes': routes, **gate_action(answer), 'scheduling_round': scheduling, 'evolve_incomplete': False}
     previous = {f['id']: len(f['history']) for f in state['routes']}
     counted = any(len(family['history']) > previous.get(family['id'], 0) for family in routes)
     previous_failures = {f['id']: len(f.get('failures', [])) for f in state['routes']}
@@ -297,11 +341,20 @@ def node_evolve(state, config, run):
         for family in routes
         for failure in family.get('failures', [])[previous_failures.get(family['id'], 0) :]
     )
+    counted = counted or state.get('evolve_measured', False)
+    incomplete = not getattr(evolver, 'round_complete', True)
     number = state.get('evolution_round', 0) + int(counted)
     for family in routes:
         for record in family['history'][previous.get(family['id'], 0) :]:
             record['round'] = number
-    return {"routes": routes, "evolution_round": number, 'scheduling_round': scheduling}
+    run.save('step2/families.json', routes)
+    return {
+        "routes": routes,
+        "evolution_round": state.get('evolution_round', 0) if incomplete else number,
+        'scheduling_round': scheduling,
+        'evolve_incomplete': incomplete,
+        'evolve_measured': counted if incomplete else False,
+    }
 
 
 @guarded
@@ -325,21 +378,65 @@ def node_verify(state, config, run):
                     run,
                     "verify",
                     f"verify-{family['id']}-{record['iteration']}",
-                    {"candidate": record["branch"], "evidence": record["evidence"]},
+                    {
+                        "candidate": record["branch"],
+                        "evidence": record["evidence"],
+                        'family': family['id'],
+                        'families': [family['id']],
+                        'iteration': record['iteration'],
+                        'artifacts': [f"step2/{family['id']}/i{record['iteration']}/record.json"],
+                    },
                     auto=state.get("auto_approve", False),
                 )
+                if action := gate_action(answer):
+                    return {'routes': routes, **action}
                 if isinstance(answer, dict) and answer.get("approve") is False:
                     record["evidence"].pop("needs_verify", None)
                     record["evidence"]["verification_declined"] = True
-            evolver.finish_candidate(family, record)
+            saved = f"step2/{family['id']}/i{record['iteration']}/record.json"
+            if run.has(saved):
+                record.update(run.load(saved))
+            if not record.get('finalized'):
+                evolver.finish_candidate(family, record)
             run.save("step2/families.json", routes)
-            return {"routes": routes}
+            return {"routes": routes, 'evaluation_pending': {'family': family['id'], 'iteration': record['iteration']}}
     return {}
 
 
+@guarded
+def node_evaluation(state, config, run):
+    routes = copy.deepcopy(state['routes'])
+    pending = state['evaluation_pending']
+    family = next(r for r in routes if r['id'] == pending['family'])
+    record = next(r for r in family['history'] if r['iteration'] == pending['iteration'])
+    answer = gates.review(
+        run,
+        'evaluation',
+        f"evaluation-{family['id']}-{record['iteration']}",
+        {
+            'evidence': record['evidence'],
+            'decision': record.get('decision'),
+            'evolution_round': state.get('evolution_round', 0),
+            'family': family['id'],
+            'families': [family['id']],
+            'iteration': record['iteration'],
+            'artifacts': [f"step2/{family['id']}/i{record['iteration']}/record.json"],
+            'call_ids': gates.calls(run.run_dir, ('step2.decide',), family['id'], record['iteration']),
+        },
+        auto=state.get('auto_approve', False),
+    )
+    apply_drops(routes, answer)
+    run.save('step2/families.json', routes)
+    return {'routes': routes, 'evaluation_pending': {}, **gate_action(answer)}
+
+
 def after_verify(state):
+    if state.get('gate_action'):
+        return 'rework'
     if state.get("stop_reason"):
         return "finish"
+    if state.get('evaluation_pending'):
+        return 'evaluation'
     return (
         "verify" if any(not record.get("finalized") for f in state["routes"] for record in f["history"]) else "summary"
     )
@@ -430,6 +527,113 @@ def node_restart(state, config, run):
 
 
 @guarded
+def node_rework(state, config, run):
+    answer = state['gate_action']
+    target = answer['target']
+    result = {
+        'gate_action': {},
+        'stop_reason': '',
+        'outcome': '',
+        'result_level': '',
+        'evolve_incomplete': False,
+        'evolve_measured': False,
+    }
+    if target in ('analysis', 'proposal'):
+        previous = state.get('round', 0)
+        round_ = previous + 1
+        if target == 'proposal':
+            # Re-propose against the same analysis and evidence; old receipts remain at their original paths.
+            source, dest = run.run_dir / f'step1/r{previous}', run.run_dir / f'step1/r{round_}'
+            dest.mkdir(parents=True, exist_ok=True)
+            for path in source.iterdir():
+                if path.name in (
+                    'analysis.json',
+                    'analysis_kb_context.json',
+                    'cards.json',
+                    'sources.json',
+                    'sources',
+                    'search_log.json',
+                    'research_log.json',
+                    'research_status.json',
+                    'screen.json',
+                    'screening.json',
+                ):
+                    if path.is_dir():
+                        shutil.copytree(path, dest / path.name, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(path, dest / path.name)
+        gates.feedback(run, answer, round_=round_)
+        return {**result, 'round': round_, 'approved': [], 'step1_skipped': False, 'rework_next': 'step1'}
+    routes = copy.deepcopy(state.get('routes', []))
+    family = answer['family']
+    route = next(r for r in routes if r['id'] == family)
+    # The returned implementation/evaluation stays immutable. Give its replacement a fresh iteration and branch.
+    row = next(r for r in gates.records(run.run_dir) if r['id'] == answer['_gate_record_id'])
+    source_iteration = row.get('iteration') or answer.get('iteration') or route.get('iteration', 0)
+    attempted = [
+        int(path.name[1:])
+        for path in (run.run_dir / 'step2' / family).glob('i*')
+        if path.is_dir() and path.name[1:].isdigit()
+    ]
+    iteration = max([source_iteration, route.get('iteration', 0), *attempted])
+    prepared = f'step2/{family}/i{source_iteration}/prepared.json'
+    if run.has(prepared):
+        candidate = run.load(prepared)
+        branch = 'cand/' + Path(candidate['workdir']).name
+        task = candidate['task']
+    elif route.get('history'):
+        source = next((r for r in route['history'] if r['iteration'] == source_iteration), route['history'][-1])
+        branch, task = source['branch'], source['task']
+    else:
+        branch, task = route['parent'], route.get('next_change', {})
+    from mars.workspace import git
+
+    parent_id = (
+        branch.removeprefix('cand/')
+        if branch.startswith('cand/')
+        else 'baseline:' + git(run.kernel.base, 'rev-parse', branch)
+    )
+    route.update(
+        iteration=iteration,
+        parent=branch,
+        selected_parent={'id': parent_id},
+        next_change=task,
+        status='active',
+        success=False,
+        refuted_streak=0,
+        merge=[],
+        gate_rework_task=task,
+    )
+    route.pop('pretested', None)
+    gates.feedback(run, answer, family=family, iteration=iteration + 1)
+    run.save('step2/families.json', routes)
+    return {**result, 'routes': routes, 'rework_family': family, 'rework_next': 'recode'}
+
+
+@guarded
+def node_recode(state, config, run):
+    run.budget.check()
+    limits = run.budget.snapshot()['limits']
+    if state.get('evolution_round', 0) >= int(
+        limits.get('max_rounds', limits.get('max_iterations_per_route', 1000000))
+    ):
+        run.event('gate_return', '返工等待增加演进轮次预算', node_id='gate.return')
+        return {'stop_reason': 'budget:rounds'}
+    routes = copy.deepcopy(state['routes'])
+    route = next(r for r in routes if r['id'] == state['rework_family'])
+    before = len(route['history'])
+    Evolver(run).step(route, defer_verify=True)
+    route.pop('gate_rework_task', None)
+    answer = route.pop('_gate_action', None)
+    number = state.get('evolution_round', 0) + int(len(route['history']) > before)
+    for record in route['history'][before:]:
+        record['round'] = number
+        run.save(f"step2/{route['id']}/i{record['iteration']}/record.json", record)
+    run.save('step2/families.json', routes)
+    return {'routes': routes, 'evolution_round': number, **gate_action(answer)}
+
+
+@guarded
 def node_finish(state, config, run):
     routes = state.get("routes", [])
     pending = read(run.run_dir, "pending.json")
@@ -441,7 +645,12 @@ def node_finish(state, config, run):
         pending.get("kind") == "conclusion"
         and state.get("stop_reason", "").startswith("budget:")
         and not budget["exhausted"]
+        and not budget['stop']
         and not rounds_exhausted
+        and not any(
+            row.get('key') == 'submission:' + pending.get('id', '') and row.get('accepted', True)
+            for row in gates.records(run.run_dir)
+        )
     ):
         run.save("pending.json", {})
         return {"stop_reason": ""}
@@ -453,8 +662,50 @@ def node_finish(state, config, run):
         budget['exhausted'].append('max_rounds')
     run.save('budget_status.json', budget)
     summary = Archive(run).summary(routes)
-    if not state.get("legacy_completed"):
-        approval(run, "conclusion", "conclusion", summary, auto=state.get("auto_approve", False))
+    if budget['stop']:
+        if pending.get('gate') and pending['gate'] != 'conclusion':
+            gates.automatic(
+                run,
+                pending['gate'],
+                'program',
+                'stop',
+                '用户要求提前收尾，撤出当前待审点',
+                artifacts=pending.get('payload', {}).get('artifacts', []),
+            )
+        run.save('pending.json', {})
+        gates.automatic(
+            run, 'conclusion', 'program', 'stop', '用户要求提前收尾，生成现有结果报告', artifacts=['budget_status.json']
+        )
+    if not state.get("legacy_completed") and state.get('stop_reason') != 'gate:stop' and not budget['stop']:
+        draft = write_report(run, routes, summary['result_level'])
+        serial = sum(
+            r['gate'] == 'conclusion' and r['decision'] == 'return' and r.get('accepted', True)
+            for r in gates.records(run.run_dir)
+        )
+        identity = 'conclusion' + (f'-{serial}' if serial else '')
+        # The draft is reviewed from its snapshot; the final report appears only after the conclusion passes.
+        snapshot = run.run_dir / f'conclusion-drafts/{identity}' / draft.name
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        draft.replace(snapshot)
+        answer = approval(
+            run,
+            'conclusion',
+            identity,
+            {
+                **summary,
+                'families': [r['id'] for r in routes],
+                'artifacts': [str(snapshot.relative_to(run.run_dir))],
+                'evolution_round': state.get('evolution_round', 0),
+            },
+            auto=state.get('auto_approve', False),
+        )
+        apply_drops(routes, answer)
+        if (answer or {}).get('drop_routes'):
+            run.save('step2/families.json', routes)
+        if action := gate_action(answer):
+            if action.get('gate_action'):
+                return {'routes': routes, **action}
+            state = {**state, **action}
     level = summary["result_level"]
     run.save("step2/routes_final.json", routes)
     from mars.predictions import settle
@@ -478,10 +729,17 @@ def node_finish(state, config, run):
 
     write_memory_candidates(run)
     run.event("graph", f"结束 {level}", result_level=level, stop_reason=state.get("stop_reason"))
-    return {"outcome": "success" if level == "expected" else level, "result_level": level}
+    return {
+        "outcome": "success" if level == "expected" else level,
+        "result_level": level,
+        'stop_reason': state.get('stop_reason', ''),
+        'routes': routes,
+    }
 
 
 def after_finish(state):
+    if state.get('gate_action'):
+        return 'rework'
     if state.get('result_level'):
         return END
     if not state.get('routes'):
@@ -500,10 +758,13 @@ def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
         ("approve", node_approve),
         ("evolve", node_evolve),
         ("verify", node_verify),
+        ('evaluation', node_evaluation),
         ("summary", node_summary),
         ("wait", node_wait),
         ("restart", node_restart),
         ("finish", node_finish),
+        ('rework', node_rework),
+        ('recode', node_recode),
     ):
         graph.add_node(name, function)
     graph.add_edge(START, "contract")
@@ -514,16 +775,39 @@ def build(run_dir: Path) -> tuple[Any, sqlite3.Connection]:
     )
     for name in ("step1", "refine"):
         graph.add_conditional_edges(
-            name, lambda s: "finish" if s.get("stop_reason") else "evolve" if s.get('step1_skipped') else "approve"
+            name,
+            lambda s: 'rework'
+            if s.get('gate_action')
+            else "finish"
+            if s.get("stop_reason")
+            else "evolve"
+            if s.get('step1_skipped')
+            else "approve",
         )
-    graph.add_edge("approve", "evolve")
-    graph.add_conditional_edges("evolve", lambda s: "finish" if s.get("stop_reason") else "verify")
+    graph.add_conditional_edges(
+        'approve', lambda s: 'rework' if s.get('gate_action') else 'finish' if s.get('stop_reason') else 'evolve'
+    )
+    graph.add_conditional_edges(
+        "evolve",
+        lambda s: 'rework'
+        if s.get('gate_action')
+        else "finish"
+        if s.get("stop_reason")
+        else 'evolve'
+        if s.get('evolve_incomplete')
+        else "verify",
+    )
     graph.add_conditional_edges("verify", after_verify)
+    graph.add_conditional_edges('evaluation', after_verify)
     graph.add_conditional_edges(
         "summary", after_evolve, {"evolve": "evolve", "restart": "restart", "finish": "finish", "wait": "wait"}
     )
     graph.add_edge("wait", "evolve")
     graph.add_conditional_edges("restart", lambda s: 'finish' if s.get('stop_reason') else 'step1')
     graph.add_conditional_edges("finish", after_finish)
+    graph.add_conditional_edges('rework', lambda s: s['rework_next'])
+    graph.add_conditional_edges(
+        'recode', lambda s: 'rework' if s.get('gate_action') else 'finish' if s.get('stop_reason') else 'verify'
+    )
     connection = sqlite3.connect(run_dir / "checkpoint.sqlite", check_same_thread=False)
     return graph.compile(checkpointer=SqliteSaver(connection)), connection

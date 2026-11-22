@@ -41,6 +41,7 @@ from mars.llm import ModelStopped, ModelUnavailable, StructuredOutputError
 from mars.recovery import attempt, degraded, optional, transient
 from mars.proposal_audit import tracking, record as audit_proposal
 from mars.strategy import policy
+from mars.gates import automatic
 
 CRITERIA = ("innovation", "evidence", "constraints_feasible", "mechanism_clarity", "history_distinct")
 
@@ -168,6 +169,7 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
             [{"role": "user", "content": prompt}],
             ProblemAnalysis if external else LocalProblemAnalysis,
             tag="step1.analyze",
+            round_=round_,
             query=goal(run),
         ),
         lambda: ProblemAnalysis.model_validate(
@@ -192,6 +194,7 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
     for lesson in analysis.history_lessons:
         lesson.kb_ids = [i for i in lesson.kb_ids if i in valid]
     run.save(target, analysis)
+    automatic(run, 'analysis', 'program', 'pass', '问题分析格式校验通过', artifacts=[target], tags=('step1.analyze',))
     run.event(
         "step1", f"问题分析完成：{len(analysis.directions)} 个方向、{len(analysis.research_questions)} 个调研问题"
     )
@@ -426,6 +429,18 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
                 run, 'step1.card.' + source['id'], error, '此来源证据卡未完成，跳过此来源', subject=source['title']
             )
             return {"source_id": source["id"], "error": str(error)[:300], "verified": False}
+        verified = quote_found(card.quote, text)
+        automatic(
+            run,
+            'evidence',
+            'program',
+            'pass' if verified else 'return',
+            card.quote,
+            artifacts=[str(source_path.relative_to(run.run_dir)), f"{_dir(round_)}/parts/card-{source['id']}.json"],
+            tags=('step1.card',),
+            check='quote_found',
+            source_id=source['id'],
+        )
         return {
             **card.model_dump(),
             "source_id": source["id"],
@@ -433,7 +448,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
             "url": source.get("url", ""),
             "question_id": selection.question_id,
             "full_text": source.get("full_text", False),
-            "verified": quote_found(card.quote, text),
+            "verified": verified,
         }
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -544,6 +559,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
                 messages,
                 Proposal,
                 tag="step1.propose",
+                round_=round_,
                 subject=direction.name,
                 draft=correction == 0,
                 query=direction.name + " " + direction.hypothesis_seed,
@@ -584,10 +600,21 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
                 'step1', f'{proposal.id} 未引用外部文献证据，仅依据项目资料提出假设，后续以实测判断', status='degraded'
             )
         valid = {c["id"] for c in verified_cards} | {c["id"] for c in excerpts} | {c["id"] for c in run.kb.chunks}
+        precheck = _check_proposal(proposal, run, valid)
+        automatic(
+            run,
+            'proposal',
+            'program',
+            'return' if precheck else 'pass',
+            json.dumps(precheck, ensure_ascii=False),
+            artifacts=[f'{_dir(round_)}/parts/proposal-{index}.json'],
+            tags=('step1.propose',),
+            proposal=proposal.id,
+        )
         return {
             "proposal": proposal.model_dump(),
             "kb_context": [c["id"] for c in excerpts],
-            "precheck": _check_proposal(proposal, run, valid),
+            "precheck": precheck,
         }
 
     def saved(item):
@@ -879,6 +906,28 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             }
         )
     run.save(target, revised)
+    automatic(
+        run,
+        'proposal',
+        'program',
+        'return' if any(r['precheck'] for r in revised) else 'pass',
+        json.dumps({r['proposal']['id']: r['precheck'] for r in revised}, ensure_ascii=False),
+        artifacts=[target],
+        tags=('step1.revise',),
+        check='proposal_references',
+    )
+    automatic(
+        run,
+        'proposal',
+        'model',
+        'pass' if all(r['settled'] for r in revised) else 'return',
+        json.dumps(
+            [{'id': r['proposal']['id'], 'debate_rounds': r['debate_rounds']} for r in revised], ensure_ascii=False
+        ),
+        artifacts=[target],
+        tags=('step1.critique', 'step1.revise'),
+        check='debate',
+    )
     run.event(
         "step1",
         "提案者完成答辩与修订",
@@ -1226,6 +1275,17 @@ def rank(run, round_, revised, judgements):
             row['selected_by_default'] = row['id'] in selected
     run.save(f"{_dir(round_)}/judgements.json", judgements)
     run.save(f'{_dir(round_)}/ranking.json', ranking)
+    if judgements:
+        automatic(
+            run,
+            'ranking',
+            'model',
+            'pass',
+            json.dumps(judgements, ensure_ascii=False),
+            artifacts=[f'{_dir(round_)}/judgements.json', f'{_dir(round_)}/ranking.json'],
+            tags=('step1.judge',),
+            check='judgement',
+        )
     run.event("step1", "评审排序完成", ranking=[(r["id"], r["score"], len(r["precheck"])) for r in ranking])
     return ranking
 
@@ -1279,6 +1339,8 @@ def handoff(
     revised: list[dict[str, Any]],
     ranking: list[dict[str, Any]],
     approved_ids: list[str] | None = None,
+    *,
+    actor: str = 'human',
 ) -> list[dict[str, Any]]:
     run.check_integrity('stage:step1.handoff')
     routes = int(run.contract["budget"]["routes"])
@@ -1336,11 +1398,13 @@ def handoff(
             ', '.join(chosen),
             references=[package['proposal_ref']['reference'] for package in packages],
             impact={'selected': chosen, 'research': run.run_dir.name},
+            actor=actor,
         )
     if approved_ids is not None:
         run.event(
             'step1',
-            '人工选择已保存',
+            '主控选择已保存' if actor == 'director' else '人工选择已保存',
+            actor=actor,
             chosen=chosen,
             overrides=[pid for pid in chosen if next(r for r in ranking if r['id'] == pid)['precheck']],
         )

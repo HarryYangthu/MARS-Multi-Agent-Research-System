@@ -529,6 +529,22 @@ def _validate_approval(run_id: str, approve: Any, project_root: str | Path | Non
 
     pending = read(run, "pending.json")
     if pending:
+        from mars.gates import LEGACY, validate_decision, records as gate_rows
+
+        gate = pending.get('gate') or LEGACY.get(pending.get('kind'))
+        if gate and isinstance(approve, dict) and 'decision' in approve:
+            receipt = approve.get('_gate_record_id')
+            if receipt:
+                allowed_keys = {'submission:' + pending['id']}
+                if pending.get('legacy_id'):
+                    allowed_keys.add('submission:' + pending['legacy_id'])
+                if not any(
+                    r['id'] == receipt and r.get('key') in allowed_keys and r['gate'] == gate for r in gate_rows(run)
+                ):
+                    raise ValueError('把关答案收据与当前节点不一致')
+            else:
+                validate_decision(run, gate, approve, pending['payload'])
+            return
         if pending["kind"] == "proposals":
             selection = approve.get("approve") if isinstance(approve, dict) else approve
             allowed = {r["id"] for r in pending["payload"]["choices"]}
@@ -912,10 +928,14 @@ def research_state(run_id: str, *, project_root: str | Path | None = None) -> di
     )
     return {
         **summary,
-        'contract_review': review_contract(contract, project_root=project_root),
+        'contract_review': {
+            **review_contract(contract, project_root=project_root),
+            'gate_config': gate_config(run_id, project_root=project_root),
+        },
         "pending_node": read(path, "pending.json") or None,
         "controls": controls,
         "approval_mode": mode(contract, controls, auto),
+        'gate_config': gate_config(run_id, project_root=project_root),
         "budget_status": read(path, "budget_status.json"),
     }
 
@@ -927,10 +947,14 @@ def approve_research(
 
     path = _research_path(run_id, project_root)
     pending = read(path, "pending.json")
-    if not pending or approval_id is not None and pending["id"] != approval_id:
+    if not pending or approval_id is not None and approval_id not in (pending['id'], pending.get('legacy_id')):
         raise ValueError("确认节点已改变或不存在")
     answer = {"approve": True} if answer is None else answer
     _validate_approval(run_id, answer, project_root)
+    from mars.gates import LEGACY, submit as submit_gate
+
+    if pending.get('gate') or pending.get('kind') in LEGACY:
+        answer = submit_gate(path, pending, answer)
     link = path / "job_id"
     job = jobs.status(link.read_text(encoding="utf-8"), project_root=project_root) if link.is_file() else {}
     if job.get("running") and job.get("state") == "awaiting_approval":
@@ -938,6 +962,42 @@ def approve_research(
             controls.setdefault("answers", {})[pending["id"]] = answer
     else:
         _resume_run(run_id, approve=answer, project_root=project_root)
+
+
+def gate_config(run_id: str, *, project_root=None) -> dict:
+    from mars.gates import config
+
+    return config(_research_path(run_id, project_root))
+
+
+def gate_records(run_id: str, since: int = 0, *, project_root=None) -> builtins.list[dict]:
+    from mars.gates import records
+
+    return records(_research_path(run_id, project_root), since)
+
+
+def gate_decide(run_id: str, gate: str, decision: str, comment='', target=None, family=None, *, project_root=None):
+    """Answer the current human gate. For select, target is a list of current proposal IDs."""
+    from mars.control import read
+    from mars.gates import LEGACY, submit as submit_gate
+
+    path = _research_path(run_id, project_root)
+    pending = read(path, 'pending.json')
+    if not pending or (pending.get('gate') or LEGACY.get(pending.get('kind'))) != gate:
+        raise ValueError('当前待审点与 gate 不一致')
+    answer = {'decision': decision, 'comment': comment, 'family': family}
+    answer['selected' if decision == 'select' else 'target'] = target
+    answer = submit_gate(path, pending, answer)
+    link = path / 'job_id'
+    job = jobs.status(link.read_text(encoding='utf-8'), project_root=project_root) if link.is_file() else {}
+    if job.get('running') and job.get('state') == 'awaiting_approval':
+        from mars.control import edit
+
+        with edit(path) as controls:
+            controls.setdefault('answers', {})[pending['id']] = answer
+    else:
+        _resume_run(run_id, approve=answer, project_root=project_root)
+    return answer
 
 
 def research_note(run_id: str, text: str, family: str = "", *, project_root: str | Path | None = None) -> None:

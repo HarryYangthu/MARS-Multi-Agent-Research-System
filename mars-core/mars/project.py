@@ -1010,6 +1010,9 @@ def prepare_run(
     )
     from mars.jobs import atomic_json
 
+    from mars.gates import freeze as freeze_gates
+
+    freeze_gates(run_dir, contract)
     atomic_json(run_dir / 'protected_files.json', {'project_root': str(scope.root), 'files': protected})
     from mars.memory_library import initialize
     from mars.memory_library_writeback import start_tracking
@@ -1040,6 +1043,9 @@ CONTRACT_FIELDS = frozenset(
         'discussion_id',
         'editable_files',
         'max_parallel',
+        'gates',
+        'gates_limits',
+        'director_authority',
     )
 )
 
@@ -1051,7 +1057,9 @@ def research_settings(contract: dict, project: dict) -> dict:
             raise ValueError('external_research 必须是布尔值')
     from mars_memory.components import validate_settings
     from mars.strategy import validate as validate_strategy, preapproval_coding
+    from mars.gates import validate as validate_gates, resolve as gate_config
 
+    validate_gates(contract)
     validate_settings(contract.get('memory', {}))
     strategy = contract.get('strategy')
     saved_legacy = (contract.get('execution') or {}).get('binding_id') and (
@@ -1064,6 +1072,7 @@ def research_settings(contract: dict, project: dict) -> dict:
         raise ValueError('budget.research_sources 必须是非负整数')
     return {
         **preapproval_coding(contract),
+        'gate_config': gate_config(contract),
         'external_research': project.get('external_research', True)
         and contract.get('external_research', True)
         and sources > 0,

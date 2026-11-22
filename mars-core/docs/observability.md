@@ -1,6 +1,6 @@
 # 系统视图观测接口
 
-应用通过 `mars.api` 调用；本轮只新增读取接口与可选字段，`API_VERSION` 暂保持 16，统一集成时登记升版。项目 `schema_version=2` 不变。
+应用通过 `mars.api` 调用；观测接口为读取接口，产物把关控制见 [把关与退回](gates.md)。`API_VERSION` 暂保持 16，统一集成时登记升版。项目 `schema_version=2` 不变。
 
 | 接口 | 返回与用途 |
 | --- | --- |
@@ -23,13 +23,19 @@
 | --- | --- |
 | `context.summary` | 上下文管理层的模型摘要；事件 layer=`context_management` |
 | `director` | 主控调用 |
+| `gate.analysis / evidence / proposal / ranking / code / evaluation / reverify / conclusion` | 产物把关；程序/模型检查、人工与主控决定写 gate 事件。`director.gate.<id>` 调用及其清单也共用 `gate.<id>` |
+| `gate.return` | 已接受的退回定位事件，含目标步骤、路线和原决定记录 id |
 | `step1.analyze / research / screen / card / propose / critique / revise / judge / predict` | 相应实际调用，以 `step1.` 为前缀 |
 | `step2.change / decide / implement / verify / screen / checks` | 相应模型或工具动作，以 `step2.` 为前缀 |
 | `orchestrator.<phase>` | 图节点正在执行但没有更具体活动时的状态 |
 | `orchestrator.approval` | 正在等待人工审批 |
+| `orchestrator.rework / recode` | 从检查点定位退回 / 只重新编码指定路线 |
+| `orchestrator.evaluation` | 评测后独立审核检查点，与复验前确认分别保存答案 |
 | `orchestrator.unknown` | 旧记录无法判定节点 |
 
 除特殊映射外，调用 tag 的前两段是节点 ID；角色变体、对象编号及 repair 等后缀保留在 tag。编码网关、编码会话及其工具统一为 `step2.implement`。其他事件的 layer 为 `orchestration`。来源层通过清单的 kind/source/references 与缓存路径展示，不合成未发生的来源动作；全文装得下时也不合成摘要事件。
+
+产物待审使用 `pending_node.node_id=gate.<id>`；约定确认等原审批仍使用 `orchestrator.approval`。把关配置、记录字段与退回 API 见 [产物把关](gates.md)。
 
 `active_nodes` 表示并行活动集合，`current_node` 取最新活动；中断另存当时完整集合。trace 游标仅针对事件，不是调用列表偏移。新活动/输出仍通过既有事件文件增量读取，旧记录缺字段时按已有 tag/role 做只读投影。
 

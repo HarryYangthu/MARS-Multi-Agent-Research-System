@@ -22,7 +22,7 @@ from mars.store import Store, records
 from mars.project import digest
 from mars.model_errors import ModelConfigurationError
 
-FIXED = ("contract", "frontier", "parent_card", "user_note")
+FIXED = ("contract", "frontier", "parent_card", "user_note", "gate_feedback")
 KINDS = (
     *FIXED,
     "family_history",
@@ -691,6 +691,10 @@ def prepare_call(
             )
     if not coding and not request.get("fixed_only"):
         entries.extend(request.get("entries", []))
+    if run:
+        from mars.gates import feedback_entries
+
+        entries.extend(feedback_entries(run, tag, request))
     from mars import memory_library
 
     library_directory = directory if run else directory / 'calls' / uuid.uuid4().hex
@@ -873,6 +877,7 @@ def structured(
     family="",
     parent="",
     iteration=None,
+    round_=None,
     draft=False,
     entries=(),
     subject="",
@@ -888,6 +893,7 @@ def structured(
         "family": family,
         "parent": parent,
         "iteration": iteration,
+        "round": round_,
         "entries": list(entries),
         "subject": subject,
         "memory_options": memory_options or {},
@@ -931,11 +937,29 @@ def structured(
         for correction in range(max(diagnostics.REPAIRS, reference_repairs) + 1):
             answer = llm.structured(role, messages, schema, tag=tag)
             value = answer.model_dump()
+            from mars.gates import model_result
+
+            model_result(run, tag, value, request)
             citation_value = value.get('fields', value)
             references = citation_value.get('evidence', []) if isinstance(citation_value, dict) else []
             manifest = getattr(llm._local, 'context_manifest', '')
             visible = seen(run, manifest) if references and policy(run)['program_gate'] else None
             unseen = [item['id'] for item in references if visible is not None and item['id'] not in visible]
+            if visible is not None:
+                from mars.gates import automatic, gate_for_tag
+
+                automatic(
+                    run,
+                    gate_for_tag(tag) or 'proposal',
+                    'program',
+                    'return' if unseen else 'pass',
+                    dump({'unseen': unseen, 'references': references}),
+                    artifacts=[manifest] if manifest else [],
+                    tags=(tag,),
+                    check='visible_references',
+                    family=family,
+                    iteration=iteration,
+                )
             if unseen:
                 audit_proposal('degraded', '引用未以卡片或全文进入本次调用：' + ', '.join(unseen), value, stage=tag)
                 if correction < reference_repairs:

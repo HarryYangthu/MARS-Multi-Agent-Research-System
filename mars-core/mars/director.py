@@ -98,6 +98,9 @@ CONTRACT_SCHEMA = {
                 }
             ),
             'approval_mode': {'enum': list(APPROVAL_MODES)},
+            'gates': {'type': 'object'},
+            'gates_limits': {'type': 'object'},
+            'director_authority': {'type': 'object'},
             'human_approval': {'type': 'boolean'},
             'external_research': {'type': 'boolean'},
             'execution': {'type': 'object'},

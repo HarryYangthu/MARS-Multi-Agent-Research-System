@@ -205,6 +205,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         timeout = controls.get("approval_timeout_hours", contract.get("approval_timeout_hours"))
         if (
             not pending
+            or pending.get('reason')
             or pending["kind"] in ("contract", "paused")
             or timeout is None
             or mode(contract, controls) != "key"

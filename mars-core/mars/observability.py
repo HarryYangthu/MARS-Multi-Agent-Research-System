@@ -13,6 +13,8 @@ def node_id(tag='', role='', step=''):
     """Stable system-view IDs; subject, role variant and repair suffixes do not create nodes."""
     if tag.startswith('context.summary'):
         return 'context.summary'
+    if tag.startswith('director.gate.'):
+        return 'gate.' + tag.split(':', 1)[0].split('.')[2]
     if tag.startswith('director.'):
         return 'director'
     if role == 'coder' or tag.startswith(('coder.', 'step2.implement')):
@@ -187,7 +189,7 @@ def state(directory):
     interruption = read(directory, 'interruption.json')
     current = running[-1]['node_id'] if running else runtime.get('node_id')
     if pending and not running:
-        current = 'orchestrator.approval'
+        current = pending.get('node_id') or 'orchestrator.approval'
     return {
         'current_node': current,
         'active_nodes': sorted({row['node_id'] for row in running}),

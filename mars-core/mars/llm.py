@@ -1181,7 +1181,12 @@ class LLM:
 
                     capture(tag, content)
                     received = True
-                    return schema.model_validate(normalize_fields(schema, extract_json(content)))
+                    result = schema.model_validate(normalize_fields(schema, extract_json(content)))
+                    if getattr(self, 'context_run', None):
+                        from mars.gates import format_result
+
+                        format_result(self.context_run, tag, True, '输出格式校验通过')
+                    return result
             except ModelReplyError as error:
                 content = (error.response.get('choices') or [{}])[0].get('message', {}).get('content', '')
                 failure = error
@@ -1191,6 +1196,10 @@ class LLM:
                 failure = error
             from mars.proposal_audit import model_failure
 
+            if getattr(self, 'context_run', None):
+                from mars.gates import format_result
+
+                format_result(self.context_run, tag, False, str(failure))
             model_failure(tag, failure, content)
             self._event(
                 "format_retry" if attempt < repairs else "format_unavailable",

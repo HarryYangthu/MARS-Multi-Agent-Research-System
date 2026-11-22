@@ -94,11 +94,16 @@ def test_project_default_unknown_fields_and_pending_contract_are_visible(toy):
             'project_external_research': False,
             'requested_external_research': False,
             'unrecognized_fields': ['misspelled_switch', 'offline'],
+            'gate_config': payload['review']['gate_config'],
         }
+        assert payload['review']['gate_config']['approval_mode']
         assert payload['contract']['external_research'] is False
     finally:
         connection.close()
-    assert api.research_state('review', project_root=toy)['contract_review'] == payload['review']
+    live = api.research_state('review', project_root=toy)['contract_review']
+    # The running view reports the frozen run configuration; otherwise it is the reviewed summary.
+    assert live['gate_config'].pop('frozen') is True
+    assert live == payload['review']
 
 
 @pytest.fixture

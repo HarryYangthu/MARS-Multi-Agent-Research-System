@@ -43,6 +43,7 @@ from mars.config_edit import (
     verify as verify_config,
 )
 from mars.strategy import policy, protocol, seed as trajectory_seed, confirmation_seeds, task_type
+from mars import gates as review_gates
 
 ALLOWED_COMMANDS = [
     "python ",
@@ -298,6 +299,9 @@ class Evolver:
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
                 gateway.context_request = {
                     'parent': route.get('parent', ''),
+                    'family': route['id'].split('-repair')[0],
+                    'iteration': int(tag[1:]),
+                    'coding_gate_feedback': True,
                     'memory_options': memory_options(route.get('proposal', {})),
                     'skill_entries': skill_entries,
                 }
@@ -375,6 +379,20 @@ class Evolver:
                         progress = result.summary[-1500:] or progress
                         summary = f'保留文件：{changed}；最近进展：{progress}；工具：{result.tool_events[-8:]}；中断原因：{error}'
                         atomic_json(receipt, {'summary': summary, 'progress': progress, 'turns': turns})
+                        review_gates.automatic(
+                            self.run,
+                            'code',
+                            'program',
+                            'pass'
+                            if not failed and not violations and all(c.get('ok') for c in checks.values())
+                            else 'return',
+                            json.dumps(turns[-1], ensure_ascii=False),
+                            artifacts=[str(receipt.relative_to(self.run.run_dir))],
+                            tags=('coder.', 'step2.implement'),
+                            check='implementation_turn',
+                            family=route['id'].split('-repair')[0],
+                            iteration=int(tag[1:]),
+                        )
                         if hasattr(self.run.llm, 'raise_if_account_error'):
                             self.run.llm.raise_if_account_error()
                         if failed:
@@ -1111,6 +1129,27 @@ class Evolver:
         from mars.blocks import declarations, guidance, choose
         from mars.schemas import ChangeOptions
 
+        if 'gate_rework_task' in route:
+            task = structured(
+                self.run,
+                'strong',
+                [
+                    {
+                        'role': 'user',
+                        'content': '依据必带的 gate_feedback 退回意见修改此编码任务，保持研究约定。\n'
+                        + json.dumps(
+                            {'proposal': route.get('proposal', {}), 'returned_task': route['gate_rework_task']},
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+                NextChange,
+                tag='step2.change.gate_rework',
+                family=route['id'],
+                parent=route['parent'],
+                iteration=route['iteration'] + 1,
+            )
+            return {**task.model_dump(), 'kind': 'gate_rework'}
         if route.get("merge"):
             pair = route["merge"]
             return {
@@ -1376,6 +1415,18 @@ class Evolver:
                 if not implementation['ok'] or not failed:
                     prepared['pretrain'] = {**report, 'repairs': index, 'passed': bool(implementation['ok'])}
                     self.run.save(ready, prepared)
+                    review_gates.automatic(
+                        self.run,
+                        'code',
+                        'program',
+                        'pass' if prepared['pretrain']['passed'] else 'return',
+                        json.dumps(
+                            {'implementation': implementation, 'checks': checks, 'pretrain': report}, ensure_ascii=False
+                        ),
+                        artifacts=[ready, done],
+                        family=route['id'],
+                        iteration=int(tag[1:]),
+                    )
                     return prepared
             failed = 'description' if prepared is None else failed
             journal['attempts'].append({'task': task, 'report': report, 'candidate': current_name, 'failed': failed})
@@ -1384,6 +1435,16 @@ class Evolver:
                 self.policy['initialization_repairs'] if failed == 'initialization' else self.policy['check_repairs']
             )
             self.run.save(journal_path, journal)
+            review_gates.automatic(
+                self.run,
+                'code',
+                'program',
+                'return',
+                json.dumps(report, ensure_ascii=False),
+                artifacts=[journal_path],
+                family=route['id'],
+                iteration=int(tag[1:]),
+            )
             self.run.event(
                 'pretrain',
                 '训练前检查未通过，退回修改',
@@ -1424,6 +1485,27 @@ class Evolver:
                 )
             base_commit = git(self.kernel.base, "rev-parse", route["parent"])
             prepared = self.prepare(route, tag, name)
+            answer = review_gates.review(
+                self.run,
+                'code',
+                f"code-{route['id']}-{k}",
+                {
+                    'prepared': prepared,
+                    'family': route['id'],
+                    'families': [route['id']],
+                    'iteration': k,
+                    'artifacts': [f"step2/{route['id']}/{tag}/prepared.json"],
+                    'call_ids': review_gates.calls(
+                        self.run.run_dir, ('coder.', 'step2.implement', 'step2.pretrain'), route['id'], k
+                    ),
+                },
+            )
+            if route['id'] in answer.get('drop_routes', []):
+                route.update(status='refuted', gate_dropped=True)
+                return route
+            if answer.get('decision') in ('return', 'stop'):
+                route['_gate_action'] = {**answer, 'family': route['id'], 'iteration': k}
+                return route
             task, implementation, commit = prepared['task'], prepared['implementation'], prepared['commit']
             workdir = Path(prepared['workdir'])
             name = workdir.name
@@ -1564,6 +1646,7 @@ class Evolver:
         if "decision" not in record:
             record["decision"] = {
                 "verdict": "stop",
+                'programmatic': True,
                 "card": json.dumps(
                     {
                         "change": record["task"].get("summary"),
@@ -1594,6 +1677,30 @@ class Evolver:
             record.setdefault('holdout_qualified_at', time.time())
             evidence.pop('stop_reason', None)
         self.run.save(f"step2/{route['id']}/{tag}/record.json", record)
+        if any(evidence.get(key) for key in ('check_gates', 'prequick', 'screen', 'verify', 'confirm')):
+            review_gates.automatic(
+                self.run,
+                'evaluation',
+                'program',
+                'pass' if evidence.get('screen_passed') or evidence.get('verify', {}).get('passed') else 'return',
+                json.dumps(evidence, ensure_ascii=False),
+                artifacts=[f"step2/{route['id']}/{tag}/record.json"],
+                family=route['id'],
+                iteration=record['iteration'],
+                check='thresholds',
+            )
+        review_gates.automatic(
+            self.run,
+            'evaluation',
+            'program' if record['decision'].get('programmatic') or task_type(self.run) == 'configuration' else 'model',
+            'stop' if record['decision'].get('verdict') in ('stop', 'refuted') else 'pass',
+            json.dumps(record['decision'], ensure_ascii=False),
+            artifacts=[f"step2/{route['id']}/{tag}/record.json"],
+            tags=('step2.decide',),
+            family=route['id'],
+            iteration=record['iteration'],
+            check='decision',
+        )
         self.archive_record(route, record)
         self._update_route(route, record)
         from mars.blocks import save as save_blocks
@@ -2094,10 +2201,31 @@ class Evolver:
 
     def round(self, routes: list[dict[str, Any]], number: int = 1) -> list[dict[str, Any]]:
         routes = copy.deepcopy(routes)
+        gated = review_gates.code_review_enabled(self.run)
+
+        def restore(route, saved):
+            current = {(r['iteration'], r.get('commit')): r for r in route['history']}
+            route.update(saved)
+            for record in route['history']:
+                record.update(current.get((record['iteration'], record.get('commit')), {}))
+
         if task_type(self.run) == 'configuration':
             for route in routes:
+                saved = f"step2/gate-rounds/r{number}/{route['id']}.json"
+                if gated and self.run.has(saved):
+                    restore(route, self.run.load(saved))
+            for route in routes:
+                saved = f"step2/gate-rounds/r{number}/{route['id']}.json"
+                if gated and self.run.has(saved):
+                    continue
                 if route['status'] == 'active':
                     self.step(route, defer_verify=True)
+                if gated:
+                    self.run.save(saved, route)
+                    self.round_complete = all(
+                        self.run.has(f"step2/gate-rounds/r{number}/{r['id']}.json") for r in routes
+                    )
+                    return routes
             self.run.save(f'step2/rounds/r{number}.json', [{'family': r['id']} for r in routes if r['history']])
             return routes
         controls = read(self.run.run_dir)
@@ -2210,10 +2338,10 @@ class Evolver:
         # A family may occupy several slots. Distinct rounds within that family stay sequential.
         from mars.pipeline import Pipeline
 
-        pipeline = Pipeline(self, number) if self.policy['pipeline'] else None
+        pipeline = Pipeline(self, number) if self.policy['pipeline'] and not gated else None
 
-        def advance(family):
-            for slot in [s for s in schedule if s["family"] == family["id"]]:
+        def advance(family, slots=None):
+            for slot in slots if slots is not None else [s for s in schedule if s["family"] == family["id"]]:
                 if read(self.run.run_dir).get("families", {}).get(family["id"], False):
                     self.run.distill("family_disabled", family=family["id"])
                     family["status"] = "paused"
@@ -2254,6 +2382,23 @@ class Evolver:
 
         from contextvars import copy_context
 
+        if gated:
+            # One optional code gate per graph task keeps interrupt/resume indices stable. Durable slot
+            # receipts reuse completed families when a later family waits for review or is returned.
+            for index, slot in enumerate(schedule):
+                saved = f'step2/gate-rounds/r{number}/slot-{index}.json'
+                if self.run.has(saved):
+                    restore(next(r for r in routes if r['id'] == slot['family']), self.run.load(saved))
+            for index, slot in enumerate(schedule):
+                saved = f'step2/gate-rounds/r{number}/slot-{index}.json'
+                if self.run.has(saved):
+                    continue
+                family = next(r for r in routes if r['id'] == slot['family'])
+                advance(family, [slot])
+                self.run.save(saved, family)
+                self.round_complete = index == len(schedule) - 1
+                break
+            return routes
         try:
             with ThreadPoolExecutor(max_workers=len(active)) as pool:
                 futures = [pool.submit(copy_context().run, advance, family) for family in active]
