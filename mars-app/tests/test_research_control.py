@@ -50,7 +50,9 @@ def test_each_approval_node_is_visible_and_accepted_through_api(research_api, mo
     answers = []
     monkeypatch.setattr(api, "_resume_run", lambda run_id, approve=None, **kw: answers.append((run_id, approve, kw)))
     response = client.post("/api/runs/research/approval", json={"approve": True, "approval_id": kind})
-    assert response.status_code == 202 and answers[0][1] == {"approve": True}
+    answer = answers[0][1]
+    # The contract keeps the plain answer; verify and conclusion are gates and carry a decision with its receipt.
+    assert response.status_code == 202 and (answer == {"approve": True} or answer["decision"] == "pass")
     assert answers[0][2]["project_root"] == str(root)
     assert client.post("/api/runs/research/approval", json={"approve": True, "approval_id": "stale"}).status_code == 400
     # Copied runs retain the node and result without a connected execution environment.

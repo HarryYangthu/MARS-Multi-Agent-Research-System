@@ -30,6 +30,8 @@ def test_contract_preview_lists_unknown_fields_and_effective_project_restriction
     assert checked.status_code == 200
     body = checked.json()
     assert body['errors'] and 'external_research' in body['errors'][0] and '.mars/project.yaml' in body['errors'][0]
+    gate_config = body['review'].pop('gate_config')
+    assert gate_config['gates'] and 'frozen' not in gate_config
     assert body['review'] == {
         'external_research': False,
         'project_external_research': False,
