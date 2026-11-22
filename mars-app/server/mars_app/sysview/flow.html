@@ -283,6 +283,7 @@ async function loadProject(){FLOW=await j(API+'/flow?project='+PID);CORE=(FLOW&&
  const s=$('#run');s.innerHTML='';rs.forEach(r=>{const o=el('option',null,r.name);o.value=r.name;s.append(o)});
  const want=new URLSearchParams(location.search).get('run');RUN=(rs.find(r=>r.name===want)||rs.find(r=>r.name===FLOW.run)||rs[0]||{}).name||'';s.value=RUN;await loadRun()}
 async function loadRun(keep){const t=await j(`${API}/trace?project=${PID}&run=${encodeURIComponent(RUN)}`);if(!t)return false;const grew=!!T&&t.items.length>ITEMS.length;T=t;ITEMS=t.items;
+ {const m=t.models||{};if(Object.keys(m).some(r=>MODELS[r]!==m[r])){MODELS={...MODELS,...m};draw();legendModels()}}   // 模型名按这次运行的调用记录
  STAT={};const cnt=f=>ITEMS.filter(f).length;
  ITEMS.forEach(x=>{if(x.kind==='llm'||x.kind==='fail')STAT[x.node]=(STAT[x.node]||0)+1});for(const k in STAT)STAT[k]=STAT[k]+' 次调用';
  if(cnt(x=>x.kind==='eval'))STAT.evaluate=cnt(x=>x.kind==='eval')+' 次评测';if(cnt(x=>x.kind==='check'))STAT.checks=cnt(x=>x.kind==='check')+' 次检查';if(cnt(x=>x.kind==='pretest'))STAT.pretest=(STAT.pretest?STAT.pretest+' · ':'')+cnt(x=>x.kind==='pretest')+' 个方案出结果';

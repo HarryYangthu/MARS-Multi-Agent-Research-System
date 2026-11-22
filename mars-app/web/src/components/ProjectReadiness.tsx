@@ -311,7 +311,9 @@ export function ProjectReadiness({
           if (alive) setError(e.message);
         },
       );
-    void refresh();
+    let timer = 0;
+    const cycle = (): Promise<void> => refresh().finally(() => { if (alive) timer = window.setTimeout(cycle, 5000); });
+    void cycle(); // the next check waits for the last answer; a large project takes longer than the interval
     void api.jobs().then(
       (value) => {
         const pending = value.tasks.find(
@@ -328,10 +330,9 @@ export function ProjectReadiness({
       },
       () => {},
     );
-    const timer = setInterval(refresh, 5000);
     return () => {
       alive = false;
-      clearInterval(timer);
+      window.clearTimeout(timer);
     };
   }, []);
   const start = async (operation = 'draft') => {

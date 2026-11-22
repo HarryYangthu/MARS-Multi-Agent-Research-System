@@ -35,9 +35,12 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
     const load = () => Promise.all([workbench.experiments(), api.jobs(), setup.dashboard()]).then(([rows, jobs, dashboard]) => {
       if (alive) { setExperiments(rows); setTasks(jobs.tasks); setDashboard(dashboard); setLoadError(''); }
     }, (e: Error) => alive && setLoadError(e.message));
-    load(); api.declaration().then((value) => alive && setDeclaration(value), () => {});
-    const timer = setInterval(load, 5000);
-    return () => { alive = false; clearInterval(timer); };
+    // The next read starts only after the last one answered: on a large project these take longer than the interval,
+    // and overlapping reads would hold every connection the browser allows this host.
+    let timer = 0;
+    const cycle = () => load().finally(() => { if (alive) timer = window.setTimeout(cycle, 5000); });
+    cycle(); api.declaration().then((value) => alive && setDeclaration(value), () => {});
+    return () => { alive = false; window.clearTimeout(timer); };
   }, []);
   const primary = declaration?.metrics?.primary;
   const active = dashboard.active;

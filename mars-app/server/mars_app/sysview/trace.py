@@ -349,8 +349,13 @@ def trace(project, run, since=0):
     for x in items:
         x['start'] = x['ts'] - float(x.get('secs') or 0)
     items.sort(key=lambda x: x['ts'])
+    used = {}                       # 这次运行里各角色实际用的模型（按调用记录，不看现在的配置）
+    for _, c in calls:
+        if c.get('role') and c.get('model'):
+            used.setdefault(c['role'], {}).setdefault(c['model'], 0)
+            used[c['role']][c['model']] += 1
     return dict(run=run.name, total=len(calls), items=items, markers=markers if since == 0 else [],
-                last=calls[-1][0] + 1 if calls else 0)
+                last=calls[-1][0] + 1 if calls else 0, models={r: max(m, key=m.get) for r, m in used.items()})
 
 
 def call_messages(run, n):
