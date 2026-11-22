@@ -103,14 +103,21 @@ const PRODS=[['minutes','discuss','讨论纪要','contract','确认后的纪要�
  ['decision','decide','决策记录','memory','跑完后变成记录卡，回到实验记忆'],['nextchange','change','下一项改动','artifacts','成为下一轮的编码任务'],
  ['insights','distill','经验','memory','以后的运行按阶段取用'],['report','finish','结论与报告','artifacts','运行结束时写出']];
 // 把关：谁在检查这份产物。now=现在内核里实际在做的，opt=可选。程=程序 模=模型 人=你 控=主控 Agent
-const GATES={analysis:{now:['程'],opt:['控','人'],cur:'程序只校验格式，没有人或模型检查内容。',plan:'主控检查方向和调研问题是否对题；不合格带意见退回分析。可设为由你检查。'},
+const GATES={analysis:{now:['程'],opt:['控','人'],cur:'默认只有程序校验格式。',plan:'可在研究目标里加上主控或你来检查方向和调研问题是否对题；不合格带意见退回分析。'},
  cards:{now:['程'],opt:[],cur:'程序核对引用的原话是否真的出现在原文里。',plan:''},
  proposals:{now:['程','模'],opt:[],cur:'程序检查引用编号和可改范围；Reviewer 和同行质询，辩论到没有致命问题为止。',plan:''},
- ranking:{now:['模','人'],opt:['控'],cur:'评委打分排序。关键节点和逐步模式下由你选路线；AI 接管时没有人把关，程序按排序取前几名。',plan:'AI 接管时由主控看过方案再选并写下理由；你或主控都可以把方案带意见退回提案者。'},
- diff:{now:['程','模'],opt:['控','人'],cur:'检查门（程序）查越界和资源；预训练检查（模型）核对改动与方案是否一致；不过就回编码修复。',plan:'可选由主控或你看过代码改动再放行，不合格带意见退回编码。'},
- readings:{now:['程','模'],opt:['控','人'],cur:'程序按门限判定；决策 Agent 决定继续、通过或放弃。',plan:'可选由主控或你复核这次决策，退回重判或重做。'},
- decision:{now:['人'],opt:['控'],cur:'只有逐步模式下，每个候选复验前等你确认；其他模式不停。',plan:'AI 接管时由主控确认。'},
- report:{now:['人'],opt:['控'],cur:'关键节点和逐步模式下等你确认结论；AI 接管时自动通过。',plan:'AI 接管时由主控确认并写下理由；可以退回继续演进或回到第一步重新分析。'}};
+ ranking:{now:['模','人'],opt:['控'],cur:'评委打分排序。关键节点和逐步模式下由你选路线；AI 接管时由主控看过方案再选，并写下理由。',plan:'你或主控都可以把方案带意见退回提案者，退回次数有上限。'},
+ diff:{now:['程','模'],opt:['控','人'],cur:'检查门（程序）查越界和资源；预训练检查（模型）核对改动与方案是否一致；不过就回编码修复。',plan:'可在研究目标里加上主控或你看过代码改动再放行，不合格带意见退回编码。'},
+ readings:{now:['程','模'],opt:['控','人'],cur:'程序按门限判定；决策 Agent 决定继续、通过或放弃。',plan:'可在研究目标里加上主控或你复核这次读数，不合格带意见退回编码。'},
+ decision:{now:['人'],opt:['控'],cur:'逐步模式下，每个候选复验前等你确认；AI 接管时由主控确认。关键节点模式不停。',plan:''},
+ report:{now:['人'],opt:['控'],cur:'关键节点和逐步模式下等你确认结论；AI 接管时由主控确认并写下理由。',plan:'可以带意见退回继续演进，或回到第一步重新分析。'}};
+// 图上的产物对应内核的哪个把关点；把关者和退回目标的叫法
+const GATE_ID={analysis:'analysis',cards:'evidence',proposals:'proposal',ranking:'ranking',diff:'code',readings:'evaluation',decision:'reverify',report:'conclusion'},
+ ACTOR={program:'程',model:'模',human:'人',director:'控'},ACTOR_NAME={program:'程序',model:'模型',human:'你',director:'主控'},RET_NODE={analysis:'analyze',proposal:'propose',code:'coder'},
+ DECISION={pass:'通过',return:'退回',select:'选定',stop:'提前收尾'};
+let GCFG=null;   // 这次运行冻结的把关配置；没有时按内核默认画
+const gateOn=id=>{const G=GATES[id],e=GCFG&&GCFG.effective_gates&&GCFG.effective_gates[GATE_ID[id]];return e?e.map(a=>ACTOR[a]).filter(Boolean):G.now};
+const gateRecs=id=>((T&&T.gates&&T.gates.records)||[]).filter(r=>r.gate===GATE_ID[id]);
 // 退回返工：把关不通过时，带意见退给谁。[把关的产物, 退回到的环节]
 const REWORK=[['analysis','analyze'],['ranking','propose'],['diff','coder'],['readings','coder'],['report','coder'],['report','analyze']];
 const GCOL={程:'--tool',模:'--s1',人:'--m-human',控:'--a-lead'};
@@ -230,7 +237,7 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
   sv('path',{d:`M${lft('n:discuss')+14} ${y+h} V${topY('n:discuss')-4}`,fill:'none',stroke:c,'stroke-width':1.6,'marker-end':'url(#ar)'},g);g.onclick=()=>{stopPlay();info('step','director','x:director')};
   PRODS.forEach(([id])=>{const G=GATES[id];if(!G)return;const o='o:'+id,yy=bot(o)+2,pill=(x,t,on)=>{const cc=css(GCOL[t]),pg=sv('g',{},SVG);sv('rect',{x,y:yy,width:15,height:12,rx:3,fill:cc,'fill-opacity':on?.92:0,stroke:cc,'stroke-width':1,...(on?{}:{'stroke-dasharray':'2 2'})},pg);
      const tt=txt(x+7.5,yy+9.5,t,'pill','middle',pg);tt.style.fontSize='9px';tt.style.fontWeight='700';tt.style.fill=on?'#fff':cc;sv('title',{},pg).textContent=on?G.cur:G.plan};
-    G.now.forEach((t,i)=>pill(cx(o)-6-(G.now.length-i)*17+2,t,true));G.opt.forEach((t,i)=>pill(cx(o)+6+i*17,t,false))})}
+    const on=gateOn(id),off=[...G.now,...G.opt].filter(a=>!on.includes(a));on.forEach((t,i)=>pill(cx(o)-6-(on.length-i)*17+2,t,true));off.forEach((t,i)=>pill(cx(o)+6+i*17,t,false))})}
  {const c=css('--bad'),seen={},g=sv('g',{},SVG);
   REWORK.forEach(([pid,t],i)=>{const o='o:'+pid,n='n:'+PRODS.find(z=>z[0]===pid)[1],tk='n:'+t,k=seen[t]=(seen[t]||0)+1,tx=cx(tk)-68-k*6,yT=topY(tk)-3,x0=lft(o),y0=cy(o);
    const sameRow=Math.abs(topY(n)-topY(tk))<5,yc=topY(n)-PL+2-k*3;
@@ -278,13 +285,13 @@ const API=location.pathname.startsWith('/api/sysview')?'/api/sysview':'/api',EMB
 if(EMBED)document.body.classList.add('embed');
 let PID='fxp',RUN='',T=null,ITEMS=[],VIEW=[],CUR=-1,PLAY=null,FOLLOW=null,STAT={},FLOW=null,SEQ=0;
 const NODE_NAME=Object.fromEntries(ALLSTEPS.concat(CHIPS.map(c=>[c[0],c[1]])));
-const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',literature:'文献',current_evidence:'本步证据'};
+const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',literature:'文献',current_evidence:'本步证据',gate_feedback:'把关意见'};
 async function j(u){if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?')+'project='+encodeURIComponent(PID);const r=await fetch(u);return r.ok?r.json():null}
 async function loadProject(){FLOW=await j(API+'/flow?project='+PID);CORE=(FLOW&&FLOW.core)||'';const rs=await j(API+'/runs?project='+PID)||[];
  const s=$('#run');s.innerHTML='';rs.forEach(r=>{const o=el('option',null,r.name);o.value=r.name;s.append(o)});
  const want=new URLSearchParams(location.search).get('run');RUN=(rs.find(r=>r.name===want)||rs.find(r=>r.name===FLOW.run)||rs[0]||{}).name||'';s.value=RUN;await loadRun()}
 async function loadRun(keep){const t=await j(`${API}/trace?project=${PID}&run=${encodeURIComponent(RUN)}`);if(!t)return false;const grew=!!T&&t.items.length>ITEMS.length;T=t;ITEMS=t.items;
- {const m=t.models||{};if(Object.keys(m).some(r=>MODELS[r]!==m[r])){MODELS={...MODELS,...m};draw();legendModels()}}   // 模型名按这次运行的调用记录
+ {const m=t.models||{},gc=(t.gates&&t.gates.config)||null,chg=JSON.stringify(gc&&gc.effective_gates)!==JSON.stringify(GCFG&&GCFG.effective_gates);GCFG=gc;if(chg||Object.keys(m).some(r=>MODELS[r]!==m[r])){MODELS={...MODELS,...m};draw();legendModels()}}   // 模型名按这次运行的调用记录
  STAT={};const cnt=f=>ITEMS.filter(f).length;
  ITEMS.forEach(x=>{if(x.kind==='llm'||x.kind==='fail')STAT[x.node]=(STAT[x.node]||0)+1});for(const k in STAT)STAT[k]=STAT[k]+' 次调用';
  if(cnt(x=>x.kind==='eval'))STAT.evaluate=cnt(x=>x.kind==='eval')+' 次评测';if(cnt(x=>x.kind==='check'))STAT.checks=cnt(x=>x.kind==='check')+' 次检查';if(cnt(x=>x.kind==='pretest'))STAT.pretest=(STAT.pretest?STAT.pretest+' · ':'')+cnt(x=>x.kind==='pretest')+' 个方案出结果';
@@ -294,9 +301,14 @@ async function loadRun(keep){const t=await j(`${API}/trace?project=${PID}&run=${
   if(!STAT.pretest)STAT.pretest='这次运行没开小测';const mk=T.markers||[],ho=mk.filter(m=>/^交接包/.test(m.text)).pop(),en=mk.filter(m=>/^结束 /.test(m.text)).pop();
   if(ho&&!ITEMS.some(x=>x.kind==='human'&&x.node==='approval'))STAT.approval='AI 接管 · '+ho.text.replace(/[\[\]']/g,'').replace('交接包：','交接 ');
   if(en&&!ITEMS.some(x=>x.kind==='human'&&x.node==='finish'))STAT.finish='自动'+en.text}
- SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:'未接记忆库';libCap()});
+ SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();gateMarks();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:'未接记忆库';libCap()});
  if(!keep)discussOf().then(d=>{STAT.discuss=!d||!d.id?'这次运行没有讨论':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
 let SUMN=0;
+// 真实的把关记录：产物旁标次数；发生过的退回把对应的红线画实
+function gateMarks(){let g=$('#gateg');if(g)g.remove();g=sv('g',{id:'gateg','pointer-events':'none'},$('#fx').parentNode);const c=css('--bad');
+ PRODS.forEach(([id])=>{if(!GATES[id])return;const rs=gateRecs(id).filter(r=>r.source!=='existing_check');if(!rs.length)return;const o='o:'+id,ret=rs.filter(r=>r.decision==='return');
+  const t=sv('text',{x:cx(o),y:bot(o)+27,'text-anchor':'middle','font-size':10,'font-weight':600,fill:ret.length?c:css('--mut')},g);t.textContent=`把关 ${rs.length} 次`+(ret.length?` · 退回 ${ret.length}`:'');
+  ret.forEach(r=>{const i=REWORK.findIndex(([p,n])=>p===id&&n===RET_NODE[r.target]);if(i>=0&&EDGES['rw:'+i])sv('path',{d:EDGES['rw:'+i].getAttribute('d'),fill:'none',stroke:c,'stroke-width':3,'marker-end':'url(#ar)'},g)})})}
 function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g)g.remove();g=sv('g',{id:'liveg','pointer-events':'none'},$('#fx').parentNode);
  const names=a=>a.map(k=>NODE_NAME[k]||k).join('、'),mark=(k,col,txt)=>{const p=POS['n:'+k];if(!p)return;sv('rect',{x:p.x-3,y:p.y-3,width:p.w+6,height:p.h+6,rx:11,fill:'none',stroke:col,'stroke-width':2.5,...(txt?{}:{class:'pulse'})},g);
   if(txt){const t=sv('text',{x:p.x+p.w/2,y:p.y+p.h+17,'text-anchor':'middle','font-size':12,'font-weight':600,fill:col},g);t.textContent=txt}};
@@ -306,8 +318,10 @@ function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g
   (it.nodes||[]).filter(k=>k!==it.node).forEach(k=>mark(k,css('--bad'),'停在这里'));
   box.style.display='';box.append(el('span','phase',it.state==='stopping'?'正在中断':'已中断'),' ',el('b',null,it.node?`停在 ${NODE_NAME[it.node]||it.node}`:(it.node_id?`停在 ${it.node_id}`:'停下的位置没有记录')),
    ' ',el('span','mut',`${it.requested_at?when(it.requested_at)+' ':''}${who?'由'+who+'发起':''}${it.state==='interrupted'?' · 检查点已保留，可以续跑':''}`));return}
+ if(s.task_state==='interrupted'){box.style.display='';box.append(el('span','phase','已停下'),' ',el('b',null,'运行进程已经退出'),' ',el('span','mut','没有中断记录；进度保留，可以在运行页续跑'));return}
+ if(!['running','waiting_model','awaiting_approval'].includes(s.task_state))return;
  const act=[...new Set([...(s.active||[]),...live.map(x=>x.node)])].filter(k=>POS['n:'+k]);act.forEach(k=>mark(k,css('--ok')));
- if(act.length||s.current_id){box.style.display='';const d=el('span','dot live');d.style.display='inline-block';box.append(d,el('b',null,act.length?`正在运行：${names(act)}`:`正在运行：${s.current_id==='orchestrator.approval'?'等你审批':s.current_id}`),
+ if(act.length||s.current_id){box.style.display='';const d=el('span','dot live');d.style.display='inline-block';box.append(d,el('b',null,act.length?`正在运行：${names(act)}`:`${s.current_id==='orchestrator.approval'?'等你审批':/^gate\./.test(s.current_id)?'等待把关：'+((PRODS.find(z=>GATE_ID[z[0]]===s.current_id.slice(5))||[])[2]||s.current_id):'正在运行：'+s.current_id}`),
   ' ',el('span','mut',live.length?`${live.length} 次模型调用还没返回，点对应的方块能看到已经发出的上下文`:''))}}
 function resetCaps(){for(const [id] of ALLSTEPS)if(!NODES['n:'+id].r.getAttribute('stroke-width').startsWith('2'))CAP['n:'+id][0].textContent=STAT[id]||''}
 function filter(){avgComp();VIEW=ITEMS.filter(x=>$('#filt').value==='all'||['llm','fail','human','skip','pretest'].includes(x.kind));
@@ -668,7 +682,10 @@ async function prodView(id){const [, n, title, dest, use]=PRODS.find(z=>z[0]===i
  L.innerHTML='';L.append(el('h3',null,title),el('div','mut','产物'));const kv=el('div','kv');kv.style.gridTemplateColumns='96px 1fr';
  const src=el('span','path',SRC_NAME(dest));src.style.cursor='pointer';src.onclick=()=>info('src',dest,ck);
  kv.append(el('b',null,'谁产出'),el('span',null,NODE_NAME[n]||n),el('b',null,'存进'),src,el('b',null,'之后谁用'),el('span',null,use));L.append(kv);
- {const G=GATES[id];L.append(el('h4',null,'谁在把关'),el('p',null,G?G.cur:'只有程序校验格式，没有内容上的把关。'));if(G&&G.plan)L.append(el('h4',null,'可选的把关方式'),el('p',null,G.plan))}
+ {const G=GATES[id];L.append(el('h4',null,'谁在把关'),el('p',null,G?G.cur:'只有程序校验格式，没有内容上的把关。'));if(G&&G.plan)L.append(el('h4',null,'可选的把关方式'),el('p',null,G.plan));
+  if(G){const rs=gateRecs(id);L.append(el('h4',null,rs.length?`这次运行的把关记录（${rs.length} 条）`:'这次运行没有把关记录'));rs.forEach(r=>{const dt=el('details');const ts=typeof r.timestamp==='number'?when(r.timestamp).slice(5,19):String(r.timestamp||'').slice(5,19);
+   dt.append(el('summary',null,`${ts}　${ACTOR_NAME[r.actor]||r.actor}${r.director_for_human?'（代你决定）':''}　${DECISION[r.decision]||r.decision}${r.decision==='return'&&r.target?' → '+(NODE_NAME[RET_NODE[r.target]]||r.target):''}${r.selected&&r.selected.length?'：'+r.selected.join('、'):''}${r.family?' · 路线 '+r.family:''}${r.check?' · '+r.check:''}${r.accepted===false?' · 未被接受':''}`));
+   const p=el('pre');p.textContent=(r.comment||'（没有写意见）')+(r.rejection?'\n\n未被接受的原因：'+(typeof r.rejection==='string'?r.rejection:JSON.stringify(r.rejection)):'');dt.append(p);if(r.source!=='existing_check')dt.open=true;L.append(dt)})}}
  Rr.innerHTML='<p class="mut">载入中…</p>';const d=RUN?await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':prod-'+id)}`):null;Rr.innerHTML='';
  if(id==='minutes'){discussView();return}
  if(!d||!d.known){Rr.append(el('p','mut','这个产物没有单独的文件，记录在运行的数据库里。'));return}

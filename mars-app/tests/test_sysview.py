@@ -62,6 +62,12 @@ class Kernel:
                 'messages': [{'role': 'user', 'content': '[project_material material:a]\nshort'}, {'role': 'user', 'content': 'role'}],
                 'entries': [entry], 'dropped': [], 'budget': 100, 'tokens': 9}
 
+    def gate_config(self, run):
+        return {'frozen': True, 'effective_gates': {'ranking': ['model', 'director']}}
+
+    def gate_records(self, run):
+        return [{'index': 0, 'gate': 'ranking', 'actor': 'director', 'decision': 'return', 'target': 'proposal', 'comment': 'too close'}]
+
     def status(self, run):
         return {'task_state': 'interrupted', 'current_node': 'step2.implement', 'active_nodes': ['step2.implement'],
                 'interruption': {'state': 'interrupted', 'node_id': 'step2.implement', 'active_nodes': ['step2.implement', 'step2.checks'],
@@ -79,6 +85,8 @@ def test_calls_in_flight_and_the_stop_position_come_from_the_kernel(tmp_path):
     assert [(item['tag'], item['act'], item['node'], item['cut']) for item in live] == [('step1.propose', 'activity-1', 'propose', False)]
     assert trace['state']['interruption']['node'] == 'coder'
     assert trace['state']['interruption']['nodes'] == ['checks', 'coder']
+    assert trace['gates']['config']['effective_gates']['ranking'] == ['model', 'director']
+    assert trace['gates']['records'][0]['comment'] == 'too close'
     shown = c.get('/api/sysview/callx', params={'run': 'r1', 'act': 'activity-1'}).json()
     assert shown['live'] and shown['messages'][1]['text'] == 'role'
     assert shown['segments'][0]['summarizer'] == 'model:fast/m' and shown['segments'][0]['original_chars'] == 900

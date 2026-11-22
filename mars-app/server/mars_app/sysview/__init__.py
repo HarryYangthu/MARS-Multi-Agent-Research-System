@@ -112,6 +112,9 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
                                       'start': row.get('started') or 0, 'cut': row.get('status') != 'running'})
         data['items'].sort(key=lambda item: item['ts'])
         data['state'] = state(run)
+        config = kernel('gate_config', run)
+        data['gates'] = {'config': config if isinstance(config, dict) and config.get('frozen') else None,
+                         'records': kernel('gate_records', run) or []}
         return data
 
     @router.get('/callx')

@@ -82,6 +82,8 @@ def _cat(kind, ident):
         return '实验记忆'
     if kind == 'user_note':
         return '备注'
+    if kind == 'gate_feedback':
+        return '把关意见'
     if kind == 'skill':
         return '技能'
     if kind == 'literature':
