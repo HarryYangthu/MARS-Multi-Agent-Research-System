@@ -6,6 +6,7 @@ import base64
 import hashlib
 import mimetypes
 import os
+import threading
 import uuid
 import zipfile
 from functools import lru_cache
@@ -100,6 +101,47 @@ def write(root, spec):
         temporary.unlink(missing_ok=True)
 
 
+SKIPPED_FOLDERS = {'node_modules', '__pycache__', 'workspace', 'runs', 'venv'}
+_REPOSITORY_CACHE: dict[str, tuple[dict[str, int], list[str]]] = {}
+_REPOSITORY_LOCK = threading.Lock()
+
+
+def _walk_repository(source: Path) -> tuple[dict[str, int], list[str]]:
+    folders_seen, documents = {}, []
+    for directory, folders, files in os.walk(source):
+        try:
+            folders_seen[directory] = os.stat(directory).st_mtime_ns
+        except OSError:
+            continue
+        folders[:] = [n for n in folders if not n.startswith('.') and n not in SKIPPED_FOLDERS]
+        for name in files:
+            file = Path(directory) / name
+            if repository_document(file) and file.is_file() and not file.is_symlink():
+                documents.append(str(file))
+    return folders_seen, documents
+
+
+def _unchanged(folders: dict[str, int]) -> bool:
+    try:
+        return all(os.stat(directory).st_mtime_ns == modified for directory, modified in folders.items())
+    except OSError:
+        return False
+
+
+def repository_documents(source: Path) -> list[str]:
+    """README/AGENTS.md files in a repository; a directory's mtime changes whenever an entry is added,
+    removed or renamed in it, so the walk is reused until any visited directory changes."""
+    key = str(source)
+    with _REPOSITORY_LOCK:
+        cached = _REPOSITORY_CACHE.get(key)
+    if cached and _unchanged(cached[0]):
+        return list(cached[1])
+    walked = _walk_repository(source)
+    with _REPOSITORY_LOCK:
+        _REPOSITORY_CACHE[key] = walked
+    return list(walked[1])
+
+
 def listing(root, spec=None):
     root = Scope(root).root
     spec = declaration(root) if spec is None else spec
@@ -120,17 +162,8 @@ def listing(root, spec=None):
                 found[str(file)] = False
     repo_path = (spec.get('repo') or {}).get('path')
     if repo_path:
-        source = resolve_path(repo_path, root)
-        for directory, folders, files in os.walk(source):
-            folders[:] = [
-                n
-                for n in folders
-                if not n.startswith('.') and n not in {'node_modules', '__pycache__', 'workspace', 'runs', 'venv'}
-            ]
-            for name in files:
-                file = Path(directory) / name
-                if repository_document(file) and file.is_file() and not file.is_symlink():
-                    found.setdefault(str(file), True)
+        for file in repository_documents(resolve_path(repo_path, root)):
+            found.setdefault(file, True)
     result = []
     for path, automatic in found.items():
         file = Path(path)
