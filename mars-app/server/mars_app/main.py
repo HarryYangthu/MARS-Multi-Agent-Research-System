@@ -33,6 +33,7 @@ from mars_app import (
     memory_routes,
     figure_routes,
     report_routes,
+    sysview,
 )
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
@@ -203,6 +204,12 @@ def _core_supports_projects() -> bool:
 
 app.include_router(job_routes.routes(_api, settings.data_dir / "job-settings.json"))
 app.include_router(memory_routes.routes(_api))
+app.include_router(sysview.routes(
+    _runs_root,
+    lambda: Path(_project_root() or settings.core_root),
+    settings.core_root,
+    lambda: models_config.config_path() or settings.core_root / "configs/models.yaml",
+))
 app.include_router(report_routes.routes(_api))
 
 

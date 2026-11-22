@@ -13,6 +13,7 @@ import { shortId, startTime } from '../experimentTable';
 import { projectIdentity, useProjects } from '../projects';
 import { ProjectReadiness } from '../components/ProjectReadiness';
 import { setup } from '../projectSetup';
+import { SystemView } from '../components/SystemView';
 import { useT } from '../prefs';
 
 export function RunList({ runs, error }: { runs: RunSummary[] | null; error: string }) {
@@ -42,6 +43,7 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
   const active = dashboard.active;
   return <section className="stack overview-page"><div className="page-head"><h1>{t('概览')}</h1><a className="button" href="#/files?tab=datasets">{t('数据集')} · {declaration?.datasets?.length ?? 0}</a><span title={current?.path}>{current?.name}<span className="small muted"> · {current && projectIdentity(current)}</span></span></div>
     {(error || loadError) && <ErrorNote error={error || loadError} />}
+    {Boolean(runs?.length) && <SystemView runs={runs ?? []} />}
     {!current?.demo && <ProjectReadiness onReady={setReady} />}
     {(ready || goalRows.length > 0 || progress.frontier.length > 0) && <section className="stack overview-block"><h2>{t('目标进度与折中前沿')}</h2><div className="overview-charts">
       <div className="card">{charts.progress ? <ChartView data={charts.progress} height={300} /> : <span className="muted">{t('暂无数据')}</span>}</div>
