@@ -10,6 +10,8 @@ export const EN: Record<string, string> = {
   '系统视图': 'System view',
   '打开运行': 'Open run',
   '中断运行': 'Stop run',
+  '全屏': 'Full screen',
+  '这个项目还没有研究运行，先看系统结构': 'No research run in this project yet; showing the system structure',
   '中断研究 {id}？当前这一步立即停下，进度保留，之后可以续跑。': 'Interrupt research {id}? The current step stops now; progress is kept and the run can be resumed.',
   '小测': 'Pretest',
   '小测通过': 'Pretest passed',

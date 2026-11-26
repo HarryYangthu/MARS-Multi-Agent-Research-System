@@ -351,9 +351,12 @@ export function ProjectReadiness({
     <section className="card stack readiness">
       <div className="section-head">
         <h2>{t('项目就绪清单')}</h2>
-        <button className="primary" disabled={busy} onClick={() => start()}>
-          {t('智能接入')}
-        </button>
+        {/* A project whose required checks all pass is already set up: drafting a declaration would overwrite it. */}
+        {state?.checks?.some((item) => !item.ok && !item.optional && !item.warning) && (
+          <button className="primary" disabled={busy} onClick={() => start()}>
+            {t('智能接入')}
+          </button>
+        )}
       </div>
       {error && <ErrorNote error={error} />}
       {state?.checks?.map((item) => {

@@ -290,7 +290,10 @@ async function j(u){if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?
 async function loadProject(){FLOW=await j(API+'/flow?project='+PID);CORE=(FLOW&&FLOW.core)||'';const rs=await j(API+'/runs?project='+PID)||[];
  const s=$('#run');s.innerHTML='';rs.forEach(r=>{const o=el('option',null,r.name);o.value=r.name;s.append(o)});
  const want=new URLSearchParams(location.search).get('run');RUN=(rs.find(r=>r.name===want)||rs.find(r=>r.name===FLOW.run)||rs[0]||{}).name||'';s.value=RUN;await loadRun()}
-async function loadRun(keep){const t=await j(`${API}/trace?project=${PID}&run=${encodeURIComponent(RUN)}`);if(!t)return false;const grew=!!T&&t.items.length>ITEMS.length;T=t;ITEMS=t.items;
+async function loadRun(keep){
+ // 项目还没有研究运行：照样画出系统结构，只是没有调用可回放
+ if(!RUN){T={items:[],markers:[],state:null,models:{}};ITEMS=[];STAT={};SUMN=0;filter();CUR=-1;resetFx();timeline();runState();gateMarks();return false}
+ const t=await j(`${API}/trace?project=${PID}&run=${encodeURIComponent(RUN)}`);if(!t)return false;const grew=!!T&&t.items.length>ITEMS.length;T=t;ITEMS=t.items;
  {const m=t.models||{},gc=(t.gates&&t.gates.config)||null,chg=JSON.stringify(gc&&gc.effective_gates)!==JSON.stringify(GCFG&&GCFG.effective_gates);GCFG=gc;if(chg||Object.keys(m).some(r=>MODELS[r]!==m[r])){MODELS={...MODELS,...m};draw();legendModels()}}   // 模型名按这次运行的调用记录
  STAT={};const cnt=f=>ITEMS.filter(f).length;
  ITEMS.forEach(x=>{if(x.kind==='llm'||x.kind==='fail')STAT[x.node]=(STAT[x.node]||0)+1});for(const k in STAT)STAT[k]=STAT[k]+' 次调用';

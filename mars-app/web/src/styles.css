@@ -705,4 +705,7 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .dataset-manager fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .dataset-manager .table-wrap { max-height: min(60vh, 640px); overflow: auto; }
 .dataset-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
-.system-view iframe { width: 100%; height: 78vh; min-height: 560px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, transparent); }
+/* The system view takes the whole content width; the other overview blocks keep the reading width. */
+.page:has(> .overview-page) { max-width: none; }
+.overview-page > :not(.system-view) { width: 100%; max-width: 1184px; margin-inline: auto; box-sizing: border-box; }
+.system-view iframe { width: 100%; height: calc(100vh - 140px); min-height: 640px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, transparent); }
