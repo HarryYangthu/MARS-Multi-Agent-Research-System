@@ -39,7 +39,7 @@ svg text{font-family:-apple-system,"PingFang SC",sans-serif}
 .edge{fill:none;stroke:var(--line);stroke-width:1.2}.edge.on{stroke:var(--pipe);stroke-width:1.6;stroke-dasharray:5 5;animation:flow .6s linear infinite}
 @keyframes flow{to{stroke-dashoffset:-20}}
 .fb{fill:none;stroke:var(--mut);stroke-width:1;opacity:.6}.loop{fill:none;stroke-width:1.1;opacity:.85}
-.lbl{font-size:11.5px;fill:var(--mut)}.ttl{font-size:13.5px;font-weight:600;fill:var(--fg)}.sub{font-size:11.5px;fill:var(--mut)}.lit .sub,.lit .badge{fill:var(--fg)}
+.lbl{font-size:11.5px;fill:var(--mut)}.ttl{font-size:13.5px;font-weight:600;fill:var(--fg)}tspan.en{font-weight:500;opacity:.8}text.en{fill:var(--mut)}.sub{font-size:11.5px;fill:var(--mut)}.lit .sub,.lit .badge{fill:var(--fg)}
 .badge{font-size:11px;font-weight:600}.agent{font-size:11.5px;fill:var(--mut)}.glbl{font-size:12px;font-weight:600}.mainb{font-size:10.5px;font-weight:700}
 .roster{padding:4px 14px 12px}.roster table{font-size:12.5px}.roster td:first-child{white-space:nowrap;font-weight:600}.roster tr{cursor:pointer}.roster tr:hover td{background:var(--faint)}.tband{font-size:10px;font-weight:600}.pill{font-size:10.5px;font-weight:600}.pulse{animation:pulse 1.1s ease-out infinite}@keyframes pulse{0%{stroke-opacity:.9;stroke-width:2}100%{stroke-opacity:0;stroke-width:14}}
 @media (prefers-reduced-motion:reduce){.edge.on,.pulse,.dot.live{animation:none}}
@@ -52,7 +52,7 @@ body.embed header h1,body.embed header label,body.embed header a{display:none}
 <button id="restart" title="回到第一次调用重新播放">⏮ 从头</button><button id="prev" title="上一个">◀</button><button id="play">▶ 回放</button><button id="next" title="下一个">▶</button>
 <select id="speed" title="回放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
 <select id="filt"><option value="llm">只看模型调用</option><option value="all">全部动作</option></select>
-<button id="follow" title="每 3 秒读一次运行记录，有新调用就播放">跟随运行</button><a href="/" class="mut">提示词编辑器</a></header>
+<button id="follow" title="每 3 秒读一次运行记录，有新调用就播放">跟随运行</button><button id="lang" title="中文 / English">EN</button><a href="/" class="mut">提示词编辑器</a></header>
 <div class="wrap">
 <div class="card"><div class="status" id="runstate" style="display:none"></div>
  <div id="stage"></div>
@@ -74,7 +74,7 @@ const when=ts=>new Date(ts*1000).toLocaleString('zh-CN',{hour12:false});
 // ---------- 布局 ----------
 const DY=278,PL=52,D1=DY+PL,D2=DY+2*PL,W=2540,H=880+D2,AT=128,AB=424,OT=AB+40;   // PL：每排卡片上方留给产物框的一行；D1、D2 是 Step 1、Step 2 的纵向偏移   // OT：编排区的上沿，和上面的记忆区留出间距
 // 第一排：文字材料，从左到右按"多久变一次"分区。[id,名称,去向,分区]  去向 E=作为条目进草稿 R=填进角色模板 S=系统自带，直接进成稿
-const ZONES=[['run','即时上下文 · 本次运行，跑完就结束','--c-run'],['acc','Memory · 累积','--c-short'],['long','Memory · 长期，运行不改它','--c-long'],['sys','系统自带 · 所有项目一样','--k-role']];
+const ZONES=[['run','即时上下文 Run Context · 本次运行，跑完就结束','--c-run'],['acc','Memory · 累积 Accumulated','--c-short'],['long','Memory · 长期 Long-term，运行不改它','--c-long'],['sys','系统自带 Built-in · 所有项目一样','--k-role']];
 const FXX=640;   // 成稿从拼接框底部出来的位置
 const CHIPS=[['contract','研究目标与约束','E','run'],['userprop','用户方案','R','run'],['baseline','基线实测','R','run'],['literature','外部文献','E','run'],['artifacts','各步产物','E','run'],['notes','路线留言','E','run'],
  ['memory','实验记忆','E','acc'],['project','项目设置与说明','R','long'],['material','背景资料','E','long'],['skills','技能','E','long'],['memlib','记忆库','E','long'],
@@ -83,6 +83,20 @@ const AL=s=>({inline:'kernel',prompts:'project'})[s]||s,PARTNER={kernel:'inline'
 const nsrc=o=>{const r={};Object.entries(o||{}).forEach(([k,v])=>{k=AL(k);if(r[k]==null)r[k]=v});return r};
 const CHIPCOL={contract:'--k-contract',userprop:'--k-contract',baseline:'--k-msg',literature:'--k-lit',artifacts:'--k-msg',notes:'--k-note',memory:'--k-mem',project:'--k-skill',material:'--k-mat',skills:'--k-skill',memlib:'--k-lib',kernel:'--k-role',schema:'--k-schema',ctool:'--k-role'};
 const SECOND={contract:1,material:1,notes:1,literature:1,artifacts:1};   // 除了作为条目进草稿，还有内容被填进角色模板的来源
+// 每个环节的英文名：c: 来源  p: 拼接步骤  n: 环节  o: 产物
+const EN={'c:contract':'Goal & Constraints','c:userprop':'User Proposal','c:baseline':'Baseline Results','c:literature':'Literature','c:artifacts':'Step Artifacts','c:notes':'Route Notes',
+ 'c:memory':'Experiment Memory','c:project':'Project Settings','c:material':'Background Materials','c:skills':'Skills','c:memlib':'Memory Library',
+ 'c:kernel':'Role Templates','c:schema':'Output Schemas','c:ctool':'Coding Tool Prompt',
+ 'p:collect':'Collect','p:budget':'Budget','p:rank':'Rank & Summarize','p:render':'Render',
+ 'n:discuss':'Pre-run Discussion','n:start':'Start','n:analyze':'Analyze','n:research':'Research','n:rtools':'Search & Verify','n:propose':'Propose',
+ 'n:critique':'Critique','n:revise':'Revise','n:judge':'Predict & Judge','n:pretest':'Pretest','n:approval':'Human Approval','n:refine':'Refine','n:rq':'Research Questions',
+ 'n:coder':'Coding','n:ctools':'Tool Calls','n:checks':'Check Gate','n:pretrain':'Pre-train Check','n:evaluate':'Evaluate','n:decide':'Decide',
+ 'n:change':'Next Change','n:distill':'Memory Consolidation','n:finish':'Confirm Conclusion',
+ 'o:minutes':'Discussion Minutes','o:analysis':'Analysis & Directions','o:cards':'Evidence Cards','o:proposals':'Proposals','o:critiques':'Critiques','o:revisions':'Revisions',
+ 'o:ranking':'Predictions & Ranking','o:pretestres':'Pretest Results','o:handoff':'Handoff Package','o:diff':'Code Changes','o:checkres':'Check Results',
+ 'o:pretrainres':'Pre-train Report','o:readings':'Eval Readings','o:decision':'Decision Record','o:nextchange':'Next Change','o:insights':'Insights','o:report':'Conclusion & Report'};
+const enOf=id=>EN['n:'+id]||EN['c:'+id]||EN['p:'+id]||EN['o:'+id]||'';
+const bi=(zh,id)=>enOf(id)?`${zh} · ${enOf(id)}`:zh;
 // 第二层：上下文拼接，只有这四个程序动作，全程不调模型
 const STAGES=[['collect','① 收集','从上面各区取候选条目'],['budget','② 算预算','上下文长度 × 0.6'],['rank','③ 排序与摘要','按相关度 · 全文→摘要→索引'],['render','④ 填进角色模板','再接上产物格式，拼成上下文']];
 const S1=[['discuss','研究前讨论','主控 Director · 多轮，用工具',['strong'],'agent'],['start','启动','你：确认研究目标与约束、点开始',['human'],'human'],['analyze','分析','Analyze Agent',['strong'],'agent'],['research','外部调研','筛选来源 · 写证据卡',['fast'],'agent'],
@@ -129,7 +143,7 @@ const LLMN=S1.concat(S2).filter(z=>(z[4]==='agent'||z[4]==='step'||z[0]==='prete
 const feed=nk=>{const id=nk.slice(2),x=rgt(nk)-22,BY=262+DY,B2=582+D1;return S2.some(z=>z[0]===id)?`M${FXX} ${AB} V${BY} H${W-18} V${B2} H${x} V${topY(nk)-3}`:`M${FXX} ${AB} V${BY} H${LLMN.includes(id)?x:cx(nk)} V${topY(nk)-3}`};
 const STACK=new Set(['propose','critique','revise','judge','coder','evaluate']);
 let MODELS={strong:'strong',fast:'fast',coder:'coder'};
-const ROLE_TXT=r=>r==='prog'?'程序，不用模型':r==='human'?'人':(MODELS[r]||r);
+const ROLE_TXT=r=>r==='prog'?(LANG==='en'?'program, no model':'程序，不用模型'):r==='human'?(LANG==='en'?'Human':'人'):(MODELS[r]||r);
 const POS={};
 {let x=34,pz=null;CHIPS.forEach(([id,,,z])=>{if(pz&&z!==pz)x+=36;POS['c:'+id]={x,y:46,w:118,h:44};x+=152;pz=z})}
 STAGES.forEach(([id],i)=>POS['p:'+id]={x:40,y:152+i*68,w:190,h:60});
@@ -152,7 +166,7 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
  sv('title',{},SVG).textContent='MARS 上下文加载与智能体循环';const LATE=[],cm0=css('--pipe');
  const m=sv('marker',{id:'ar',viewBox:'0 0 10 10',refX:'8',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto-start-reverse'},sv('defs',{},SVG));
  sv('path',{d:'M2 1L8 5L2 9',fill:'none',stroke:'context-stroke','stroke-width':'1.5','stroke-linecap':'round'},m);
- {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'每次调用前由程序完成，全程不调模型 · 点一个 Agent 卡片，这里显示它这次的上下文怎么拼出来','lbl')}txt(34,300+DY,'Step 1 提案','lbl');txt(24,578+D1,'Step 2 演进','lbl');
+ {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'每次调用前由程序完成，全程不调模型 · 点一个 Agent 卡片，这里显示它这次的上下文怎么拼出来','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl');txt(24,578+D1,'Step 2 演进 · Evolve','lbl');
  const gf=sv('g',{},SVG);FRAMES={};
  {// 两个维度用底色分开：上面是 Memory（给 Agent 什么上下文），下面是 Orchestration（Agent 谁先谁后）
   const cm=css('--pipe'),co=css('--ins'),ttl=(x,y,t,c,sz)=>{const a=txt(x,y,t,'glbl','start',gf);a.setAttribute('fill',c);a.setAttribute('font-size',sz||'13');return a};
@@ -236,7 +250,7 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
   txt(x0+bw+14,y+19,'研究前：和你讨论，起草目标与纪要。　运行中：在带「控」标记的把关点检查产物，AI 接管时代替你做决定并写下理由','lbl','start',g).setAttribute('fill',css('--fg'));
   sv('path',{d:`M${lft('n:discuss')+14} ${y+h} V${topY('n:discuss')-4}`,fill:'none',stroke:c,'stroke-width':1.6,'marker-end':'url(#ar)'},g);g.onclick=()=>{stopPlay();info('step','director','x:director')};
   PRODS.forEach(([id])=>{const G=GATES[id];if(!G)return;const o='o:'+id,yy=bot(o)+2,pill=(x,t,on)=>{const cc=css(GCOL[t]),pg=sv('g',{},SVG);sv('rect',{x,y:yy,width:15,height:12,rx:3,fill:cc,'fill-opacity':on?.92:0,stroke:cc,'stroke-width':1,...(on?{}:{'stroke-dasharray':'2 2'})},pg);
-     const tt=txt(x+7.5,yy+9.5,t,'pill','middle',pg);tt.style.fontSize='9px';tt.style.fontWeight='700';tt.style.fill=on?'#fff':cc;sv('title',{},pg).textContent=on?G.cur:G.plan};
+     const tt=txt(x+7.5,yy+9.5,LANG==='en'?({程:'P',模:'M',人:'H',控:'D'}[t]||t):t,'pill','middle',pg);tt.style.fontSize='9px';tt.style.fontWeight='700';tt.style.fill=on?'#fff':cc;sv('title',{},pg).textContent=on?G.cur:G.plan};
     const on=gateOn(id),off=[...G.now,...G.opt].filter(a=>!on.includes(a));on.forEach((t,i)=>pill(cx(o)-6-(on.length-i)*17+2,t,true));off.forEach((t,i)=>pill(cx(o)+6+i*17,t,false))})}
  {const c=css('--bad'),seen={},g=sv('g',{},SVG);
   REWORK.forEach(([pid,t],i)=>{const o='o:'+pid,n='n:'+PRODS.find(z=>z[0]===pid)[1],tk='n:'+t,k=seen[t]=(seen[t]||0)+1,tx=cx(tk)-68-k*6,yT=topY(tk)-3,x0=lft(o),y0=cy(o);
@@ -248,6 +262,9 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
    const a=txt(x,y,t,'glbl','middle',gt);a.setAttribute('fill',c);a.style.fontSize=sz+'px'})}
  sv('g',{id:'fx'},SVG);asmEmpty()}
 const PILLS={};
+// 文字放不下时先缩小英文，再整体压窄
+function fitText(t,max,small){try{if(!t.getComputedTextLength())return;for(const sz of [9.5,8.5]){if(t.getComputedTextLength()<=max||!small)break;small.style.fontSize=sz+'px'}
+ if(t.getComputedTextLength()>max){t.setAttribute('textLength',max);t.setAttribute('lengthAdjust','spacingAndGlyphs')}}catch(e){}}
 function box(k,title,sub,col,kind,id,agent,roles){const p=POS[k],c=css(col),gg=sv('g',{class:kind==='src'?'chip':kind==='stage'?'stg':'nd'},SVG);
  const r=sv('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:9,fill:c,'fill-opacity':.07,stroke:c,'stroke-opacity':.45,'stroke-width':1},gg);
  const ty=kind==='stage'?p.y+19:kind==='step'?p.y+21:kind==='mini'?p.y+20:p.y+p.h/2+5;
@@ -255,7 +272,11 @@ function box(k,title,sub,col,kind,id,agent,roles){const p=POS[k],c=css(col),gg=s
  const isAgent=(kind==='step'||kind==='mini')&&(ALLSTEPS.find(z=>z[0]===id)||[])[4]==='agent';
  if(isAgent){const x=p.x,y=p.y,w=p.w,hh=29;sv('path',{d:`M${x} ${y+hh} V${y+9} Q${x} ${y} ${x+9} ${y} H${x+w-9} Q${x+w} ${y} ${x+w} ${y+9} V${y+hh} Z`,fill:c,'fill-opacity':.92},gg);
   const tg=txt(x+8,y+12,'AGENT','pill','start',gg);tg.style.fill='#fff';tg.style.fontSize='8.5px';tg.style.fontWeight='700';tg.style.letterSpacing='1px';tg.setAttribute('opacity',.85)}
- {const tt=txt(p.x+p.w/2,ty,title,'ttl','middle',gg);if(isAgent)tt.style.fill='#fff'}
+ {const en=EN[k],eng=LANG==='en'&&en;const tt=txt(p.x+p.w/2,ty,eng?(kind==='stage'?title.slice(0,2)+en:en):title,'ttl','middle',gg);if(isAgent)tt.style.fill='#fff';
+  if(eng){if(isAgent)tt.setAttribute('y',p.y+23);fitText(tt,p.w-12)}
+  else if(en&&(kind==='src'||kind==='prod')){tt.setAttribute('y',p.y+(kind==='src'?19:13));const e=txt(p.x+p.w/2,p.y+(kind==='src'?34:25),en,'en','middle',gg);e.style.fontSize=kind==='src'?'10px':'8.5px';fitText(e,p.w-8)}
+  else if(en&&isAgent){tt.setAttribute('y',p.y+23);const e=txt(p.x+p.w-8,p.y+12,en,'en','end',gg);e.style.fill='#fff';e.style.fontSize='9.5px';e.style.fontWeight='600';e.setAttribute('opacity',.9);fitText(e,p.w-52)}
+  else if(en){const s=sv('tspan',{dx:5,class:'en'},tt);s.textContent=en;s.style.fontSize='10.5px';fitText(tt,p.w-(isAgent?10:12),s)}}
  let cap=null;if(kind==='mini'){txt(p.x+p.w/2,p.y+38,agent,'sub','middle',gg);cap=[txt(-99,-99,'','sub','middle',gg)]}
  else if(kind==='stage'){cap=[txt(p.x+p.w/2,p.y+36,sub,'sub','middle',gg),txt(p.x+p.w/2,p.y+51,'','sub','middle',gg)]}
  else if(kind==='step'){const at=txt(p.x+p.w/2,p.y+39,agent,'agent','middle',gg);if(AGENT_OF[id]){at.setAttribute('fill',css('--a-'+AGENT_OF[id]));at.setAttribute('font-weight','700')}
@@ -300,7 +321,7 @@ async function loadRun(keep){
  if(cnt(x=>x.kind==='eval'))STAT.evaluate=cnt(x=>x.kind==='eval')+' 次评测';if(cnt(x=>x.kind==='check'))STAT.checks=cnt(x=>x.kind==='check')+' 次检查';if(cnt(x=>x.kind==='pretest'))STAT.pretest=(STAT.pretest?STAT.pretest+' · ':'')+cnt(x=>x.kind==='pretest')+' 个方案出结果';
  if(cnt(x=>x.node==='rtools'))STAT.rtools=cnt(x=>x.node==='rtools')+' 次检索与抓取';if(cnt(x=>x.node==='ctools'))STAT.ctools=cnt(x=>x.node==='ctools')+' 次工具调用';
  {const sk=ITEMS.filter(x=>x.kind==='skip'&&x.node==='research').pop();if(sk)STAT.research=(STAT.research?STAT.research+' · ':'')+(/复用/.test(sk.label)?'复用证据卡，未联网':'未联网');
-  {const am=(T.markers||[]).map(m=>/问题分析完成：(\d+) 个方向、(\d+) 个调研问题/.exec(m.text)).filter(Boolean).pop();if(am){STAT.analyze=`产物：${am[1]} 个方向 · ${am[2]} 个调研问题`;}{const t=NODES['n:rq']&&NODES['n:rq'].g.querySelector('text.ttl');if(t)t.textContent=am?`调研问题 ×${am[2]}`:'调研问题'}}
+  {const am=(T.markers||[]).map(m=>/问题分析完成：(\d+) 个方向、(\d+) 个调研问题/.exec(m.text)).filter(Boolean).pop();if(am){STAT.analyze=`产物：${am[1]} 个方向 · ${am[2]} 个调研问题`;}{const t=NODES['n:rq']&&NODES['n:rq'].g.querySelector('text.ttl');if(t)t.firstChild.nodeValue=am?`调研问题 ×${am[2]}`:'调研问题'}}
   if(!STAT.pretest)STAT.pretest='这次运行没开小测';const mk=T.markers||[],ho=mk.filter(m=>/^交接包/.test(m.text)).pop(),en=mk.filter(m=>/^结束 /.test(m.text)).pop();
   if(ho&&!ITEMS.some(x=>x.kind==='human'&&x.node==='approval'))STAT.approval='AI 接管 · '+ho.text.replace(/[\[\]']/g,'').replace('交接包：','交接 ');
   if(en&&!ITEMS.some(x=>x.kind==='human'&&x.node==='finish'))STAT.finish='自动'+en.text}
@@ -310,7 +331,7 @@ let SUMN=0;
 // 真实的把关记录：产物旁标次数；发生过的退回把对应的红线画实
 function gateMarks(){let g=$('#gateg');if(g)g.remove();g=sv('g',{id:'gateg','pointer-events':'none'},$('#fx').parentNode);const c=css('--bad');
  PRODS.forEach(([id])=>{if(!GATES[id])return;const rs=gateRecs(id).filter(r=>r.source!=='existing_check');if(!rs.length)return;const o='o:'+id,ret=rs.filter(r=>r.decision==='return');
-  const t=sv('text',{x:cx(o),y:bot(o)+27,'text-anchor':'middle','font-size':10,'font-weight':600,fill:ret.length?c:css('--mut')},g);t.textContent=`把关 ${rs.length} 次`+(ret.length?` · 退回 ${ret.length}`:'');
+  const t=sv('text',{x:rgt(o)+5,y:cy(o)+4,'text-anchor':'start','font-size':10,'font-weight':600,fill:ret.length?c:css('--mut')},g);t.textContent=`把关 ${rs.length} 次`+(ret.length?` · 退回 ${ret.length}`:'');
   ret.forEach(r=>{const i=REWORK.findIndex(([p,n])=>p===id&&n===RET_NODE[r.target]);if(i>=0&&EDGES['rw:'+i])sv('path',{d:EDGES['rw:'+i].getAttribute('d'),fill:'none',stroke:c,'stroke-width':3,'marker-end':'url(#ar)'},g)})})}
 function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g)g.remove();g=sv('g',{id:'liveg','pointer-events':'none'},$('#fx').parentNode);
  const names=a=>a.map(k=>NODE_NAME[k]||k).join('、'),mark=(k,col,txt)=>{const p=POS['n:'+k];if(!p)return;sv('rect',{x:p.x-3,y:p.y-3,width:p.w+6,height:p.h+6,rx:11,fill:'none',stroke:col,'stroke-width':2.5,...(txt?{}:{class:'pulse'})},g);
@@ -423,7 +444,7 @@ async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';
  if(B&&B.length>1){const tb=el('div','chips');tb.append(el('span','mut',`同时在跑的 ${B.length} 个调用：`));B.forEach(k=>{const y=VIEW[k];const c=el('span',null,`${y.family||y.tag.replace(/^step[12]\./,'')}${y.tag.includes('peer')?' 同行':y.tag.includes('reviewer')?' 审稿人':''}`);
   if(y===x){c.style.borderColor='var(--ins)';c.style.color='var(--ins)'}c.onclick=()=>detailCall(y,B);tb.append(c)});L.append(tb)}
  const stp=ALLSTEPS.find(z=>z[0]===x.node);
- L.append(el('h3',null,`${NODE_NAME[x.node]||x.node} · ${x.tag}`),el('div','mut',when(x.ts)+(x.family?' · 路线 '+x.family:'')+(x.iteration?' · 第 '+x.iteration+' 轮':'')),
+ L.append(el('h3',null,`${bi(NODE_NAME[x.node]||x.node,x.node)} · ${x.tag}`),el('div','mut',when(x.ts)+(x.family?' · 路线 '+x.family:'')+(x.iteration?' · 第 '+x.iteration+' 轮':'')),
   el('p',null,`智能体：${stp?stp[2]:'—'}${x.tag.includes('reviewer')?'（审稿人）':x.tag.includes('peer')?'（同行）':''}；模型：${x.model}（${x.role}${x.requested&&x.requested!==x.role?'，原定 '+x.requested:''}）`));
  const owner=x.ikind==='peer'?x.inst:(x.ikind==='reviewer'||x.ikind==='judge')?x.target.split('、')[0]:x.inst;
  if(owner){const life=lifeOf(owner);if(life.length){L.append(el('h4',null,`${owner} 的经历（同一个实例跨节点、跨轮次；点一行跳到那次调用）`));const box=el('div','list');
@@ -470,7 +491,7 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
  const x=pick==null?latest:(calls.find(c=>c.i===pick)||latest);NV={id,pick,shown:x.i,n:calls.length};pipeFocus(x.kind==='llm'?x:null);
  const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
  const stp=ALLSTEPS.find(z=>z[0]===id);
- const head=el('div');head.append(el('h3',null,NODE_NAME[id]||id),el('div','mut',`${stp?stp[2]:''} · ${calls.length} 次调用`));
+ const head=el('div');head.append(el('h3',null,bi(NODE_NAME[id]||id,id)),el('div','mut',`${stp?stp[2]:''} · ${calls.length} 次调用`));
  const live=el('span','mut');live.id='nvlive';live.innerHTML=(pick==null?'<span class="dot live" style="display:inline-block;margin-right:6px"></span>显示最新一次，运行有新调用时自动更新':'固定在所选的一次');head.append(live);L.append(head);
  const list=el('div','list');list.style.maxHeight='220px';list.style.overflow='auto';
  [...calls].reverse().forEach(y=>{const d=el('div');const tag=y.tag.replace(/^step[12]\./,'');
@@ -573,7 +594,7 @@ function asmDraw(x,d){let asmNote='';{const g0=document.getElementById('asmg');i
  const flat=[];groups.forEach(G=>G.items.forEach(z=>flat.push(z)));lab(370,'成稿 · 这次调用的上下文');bar(376,flat,16);
  let lx=X0;groups.forEach(G=>{const f=G.items[0],l=G.items[G.items.length-1];if(!f)return;const x0=f.x,x1=l.x+l.w;sv('path',{d:`M${x0} 396 V399 H${x1} V396`,stroke:css('--mut'),fill:'none','stroke-width':1},g);
   const t=txt(Math.max(x0,lx),412,G.label,'lbl','start',g);lx=Math.max(x0,lx)+[...G.label].reduce((w,ch)=>w+(ch.charCodeAt(0)>255?11.5:6.5),0)+14});
- txt(X1,AT+15,`${NODE_NAME[x.node]||x.node} ${instLabel(x)||''} · ${when(x.ts).slice(11,19)} · ${M.model||x.model||''} · 上下文 ${fmt(M.tin)} tokens${asmNote}`,'lbl','end',g)}
+ const cap0=txt(X1,AT+15,`${NODE_NAME[x.node]||x.node} ${instLabel(x)||''} · ${when(x.ts).slice(11,19)} · ${M.model||x.model||''} · 上下文 ${fmt(M.tin)} tokens${asmNote}`,'lbl','end',g);if(LANG==='en')trNode(cap0);fitText(cap0,X1-W/2-180)}
 // ---------- 点程序节点：本次运行里这个节点的每个动作，输入、输出、报错（实时） ----------
 const ACTK=['tool','check','eval','pretest','skip'];
 const progActs=id=>ITEMS.filter(x=>x.node===id&&ACTK.includes(x.kind));
@@ -602,7 +623,7 @@ async function actView(x){const Rr=$('#right');Rr.innerHTML='<p class="mut">载�
 async function progView(id,pick){const acts=progActs(id);if(!acts.length)return false;
  const x=pick==null?acts[acts.length-1]:(acts.find(a=>a.act===pick)||acts[acts.length-1]);NV={id,pick,n:acts.length,prog:true};pipeFocus(null);asmClear();
  const L=$('#left');L.innerHTML='';const stp=ALLSTEPS.find(z=>z[0]===id);const bad=acts.filter(a=>!a.ok).length;
- const head=el('div');head.append(el('h3',null,NODE_NAME[id]||id),el('div','mut',`${stp?stp[2]:''} · ${acts.length} 个动作${bad?'，失败 '+bad:''}`));
+ const head=el('div');head.append(el('h3',null,bi(NODE_NAME[id]||id,id)),el('div','mut',`${stp?stp[2]:''} · ${acts.length} 个动作${bad?'，失败 '+bad:''}`));
  const live=el('span','mut');live.innerHTML=(pick==null?'<span class="dot live" style="display:inline-block;margin-right:6px"></span>显示最新一个，运行有新动作时自动更新':'固定在所选的一个');head.append(live);L.append(head);
  L.append(el('h4',null,'本次运行的动作（新的在上）'),actList(acts,x,y=>progView(id,y===acts[acts.length-1]?null:y.act)));
  await actView(x);
@@ -628,7 +649,7 @@ const STAGE_INFO={collect:['程序从各来源取条目，不调模型。研究�
 function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-real]'))return;
  SEQ++;resetFx();light(k,true,true);nvStop();if(kind==='src')PRODS.filter(z=>z[3]===id).forEach(z=>light('o:'+z[0],true,true));if(kind==='prod'){prodView(id);return}if(id==='rq'){rqView();return}if(kind==='step'&&nodeCalls(id).length){nodeView(id);return}if(kind==='step'&&progActs(id).length){progView(id);return}const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='';
  const codeList=how=>{const h=el('div','list');how.forEach(([a,f,l,sym])=>{const full=f.startsWith('/')?f:CORE+f;const d=el('div');d.append(a+' ',el('span','path',full.replace(CORE,'')+(l?':'+l:'（当前代码里没找到）')+(sym?' '+sym:'')));d.onclick=()=>view(full,l);h.append(d)});const box=el('details');box.append(el('summary',null,`内核里读取和使用它的代码（${how.length} 处，维护内核时用）`),h);return box};
- if(kind==='stage'){const parts={collect:['collect','memory','own'],render:['render','assemble']}[id]||[id],what=parts.map(k=>STAGE_INFO[k][0]).join(' '),how=parts.flatMap(k=>(FLOW.extra||{})[k]||[]);L.append(el('h3',null,STAGES.find(s=>s[0]===id)[1]),el('div','mut','上下文拼接'),el('h4',null,'做什么'),el('p',null,what),codeList(how));
+ if(kind==='stage'){const parts={collect:['collect','memory','own'],render:['render','assemble']}[id]||[id],what=parts.map(k=>STAGE_INFO[k][0]).join(' '),how=parts.flatMap(k=>(FLOW.extra||{})[k]||[]);L.append(el('h3',null,bi(STAGES.find(s=>s[0]===id)[1],id)),el('div','mut','上下文拼接'),el('h4',null,'做什么'),el('p',null,what),codeList(how));
   Rr.append(el('p','mut','在下方时间线选一次调用，能看到这一步在那次调用里的具体数字。'));
   if(id==='rank'){const ss=ITEMS.filter(x=>x.node==='ctxsum');L.append(el('h4',null,ss.length?`这次运行里模型写的摘要（${ss.length} 次，新的在上）`:'这次运行里模型没有写摘要：要带的内容全文都放得下，或者用的是以前存下的摘要'));
    const list=el('div','list');list.style.maxHeight='260px';list.style.overflow='auto';[...ss].reverse().forEach(y=>{const d=el('div');d.append(`${when(y.ts).slice(5,19)}　`,el('span','tag',y.model||''),el('span','tag',y.cut?'被中断':y.live?'进行中':y.kind==='fail'||!y.ok?'失败':`${kc(y.tin)} → ${kc(y.tout)}`));
@@ -637,7 +658,7 @@ function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-r
  let n=FLOW.nodes.find(x=>x.id===id);if(!n&&NODE_EXTRA[id]){const e=NODE_EXTRA[id];n={title:NODE_NAME[id]||{orchestrator:'Orchestrator',director:'Director Agent'}[id],sub:'',what:e[0],where:e[1],how:(FLOW.extra||{})[id]||[],files:[]}}
  if(n&&!(n.how&&n.how.length)&&FLOW.extra&&FLOW.extra[id])n={...n,how:FLOW.extra[id]};
  if(!n){L.append(el('p','mut','没有说明'));return}
- L.append(el('h3',null,n.title),el('div','mut',n.sub||''));const st=ALLSTEPS.find(z=>z[0]===id);
+ L.append(el('h3',null,bi(n.title,id)),el('div','mut',n.sub||''));const st=ALLSTEPS.find(z=>z[0]===id);
  if(st)L.append(el('h4',null,'谁来做'),el('p',null,`${st[2]}；模型：${st[3].map(r=>({strong:'强模型',fast:'快模型',coder:'编码模型',prog:'',human:''}[r]||'')+(r==='prog'||r==='human'?ROLE_TXT(r):' '+ROLE_TXT(r))).join('、')}`+(id==='critique'?'。审稿人用强模型（配置了评委模型时用评委模型），同行用快模型。':id==='judge'?'。配置了评委模型时只用评委模型，否则强、快两个模型各评一次。':id==='coder'?'。ZCode 是外部编码工具，它向模型发的每个请求都经过 MARS 的网关。':'')));
  if(n.what)L.append(el('h4',null,'是什么'),el('p',null,n.what));if(n.where)L.append(el('h4',null,'怎么进上下文'),el('p',null,n.where));
  if(STAT[id])L.append(el('p','mut','本次运行：'+STAT[id]));if(n.how&&n.how.length)L.append(codeList(n.how));
@@ -682,7 +703,7 @@ async function memlibView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">�
 async function prodView(id){const [, n, title, dest, use]=PRODS.find(z=>z[0]===id),o='o:'+id,ck='c:'+dest,L=$('#left'),Rr=$('#right'),col=NODES[ck].col;
  light('n:'+n,true);light(ck,true,true);BADGE[ck].textContent='存入';
  const up=S2.some(z=>z[0]===n)?570+D1:276+DY;sv('path',{d:`M${cx(o)} ${topY(o)} V${up} H${W-6} V12 H${cx(ck)} V${topY(ck)-3}`,fill:'none',stroke:col,'stroke-width':2.4,'marker-end':'url(#ar)'},$('#fx'));
- L.innerHTML='';L.append(el('h3',null,title),el('div','mut','产物'));const kv=el('div','kv');kv.style.gridTemplateColumns='96px 1fr';
+ L.innerHTML='';L.append(el('h3',null,bi(title,id)),el('div','mut','产物'));const kv=el('div','kv');kv.style.gridTemplateColumns='96px 1fr';
  const src=el('span','path',SRC_NAME(dest));src.style.cursor='pointer';src.onclick=()=>info('src',dest,ck);
  kv.append(el('b',null,'谁产出'),el('span',null,NODE_NAME[n]||n),el('b',null,'存进'),src,el('b',null,'之后谁用'),el('span',null,use));L.append(kv);
  {const G=GATES[id];L.append(el('h4',null,'谁在把关'),el('p',null,G?G.cur:'只有程序校验格式，没有内容上的把关。'));if(G&&G.plan)L.append(el('h4',null,'可选的把关方式'),el('p',null,G.plan));
@@ -697,7 +718,7 @@ async function prodView(id){const [, n, title, dest, use]=PRODS.find(z=>z[0]===i
  d.files.forEach(f=>{const r=el('div');r.append(short(f.path).split('/runs/').pop().split('/').slice(1).join('/'),el('span','tag',when(f.saved).slice(5,16)));r.title=f.path;r.onclick=()=>view(f.path);fl.append(r)});Rr.append(fl)}
 async function rqOf(){return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':rq')}`)}
 async function rqView(){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
- L.append(el('h3',null,'调研问题'),el('div','mut','分析 Agent 的产物之一'),el('h4',null,'是什么'),el('p',null,'分析这一次调用除了给出方向，还写出一组调研问题。每个问题带：为什么要查、1 到 3 条英文论文检索词、最多 2 条网页检索词。没有单独的一次调用专门生成问题。'),
+ L.append(el('h3',null,bi('调研问题','rq')),el('div','mut','分析 Agent 的产物之一'),el('h4',null,'是什么'),el('p',null,'分析这一次调用除了给出方向，还写出一组调研问题。每个问题带：为什么要查、1 到 3 条英文论文检索词、最多 2 条网页检索词。没有单独的一次调用专门生成问题。'),
   el('h4',null,'外部调研怎么用它'),el('p',null,'先拿问题本身去查以前存下的文献证据卡，命中 2 条以上就直接复用、不联网；没命中的问题才用它的检索词去搜论文和网页，搜到的来源由模型筛选、抓原文、做成证据卡并核验。'));
  const d=await rqOf();Rr.innerHTML='';if(!d||!d.found){Rr.append(el('p','mut','这次运行还没有问题分析的记录。'));return}
  Rr.append(el('h3',null,`这次运行的 ${d.questions.length} 个调研问题`),el('div','path',short(d.file)));
@@ -767,6 +788,114 @@ function legendModels(){const m=$('#mlegend');m.innerHTML='';
  [['strong','强模型'],['fast','快模型'],['coder','编码模型'],['judge','评委模型'],['human','人']].forEach(([r,t])=>{if(r==='judge'&&!MODELS.judge)return;
   const s=el('span');const i=el('i');i.style.background=css('--m-'+r);i.style.borderRadius='8px';s.append(i,`${t}${MODELS[r]?' '+MODELS[r]:''}`);m.append(s)});
 }
+// ---------- 中英切换 ----------
+// 图、图例、按钮、状态行切成英文；运行里的真实内容（提示词、模型输出、事件原文）保持原样
+let LANG=(()=>{const q=new URLSearchParams(location.search).get('lang');if(q)return q==='en'?'en':'zh';try{return localStorage.getItem('mars.sysview.lang')==='en'?'en':'zh'}catch(e){return 'zh'}})();
+const I18N={'MARS 系统视图':'MARS System View','项目':'Project','运行':'Run','⏮ 从头':'⏮ Restart','▶ 回放':'▶ Replay','⏸ 暂停':'⏸ Pause','▶ 继续':'▶ Resume',
+ '只看模型调用':'Model calls only','全部动作':'All actions','跟随运行':'Follow run','提示词编辑器':'Prompt editor',
+ '回到第一次调用重新播放':'Replay from the first call','上一个':'Previous','下一个':'Next','回放速度':'Replay speed','每 3 秒读一次运行记录，有新调用就播放':'Read the run every 3 s and play new calls',
+ 'MARS 上下文加载与智能体循环':'MARS context loading and agent loop',
+ '每次调用前由程序完成，全程不调模型 · 点一个 Agent 卡片，这里显示它这次的上下文怎么拼出来':'Done by code before every call, no model involved · click an Agent card to see how its context was assembled',
+ 'Step 1 提案 · Propose':'Step 1 · Propose','Step 2 演进 · Evolve':'Step 2 · Evolve',
+ '上下文 → 各 Agent':'Context → each Agent','辩论 ≤2 轮':'Debate ≤2 rounds','检查失败 → 修复':'Check fails → fix','继续 → 下一项改动':'Continue → next change','补出的下一项改动':'Generated next change',
+ '停止 → 收尾':'Stop → wrap up','纪要里的候选方向 → 联合提案':'Directions in the minutes → joint proposal','问题分析与方向 → Proposer（每次都传）':'Analysis & directions → Proposer (every call)',
+ '你给了方案：跳过分析，直接细化':'You gave a proposal: skip analysis, refine it','细化后直接送审批':'Refined proposal goes to approval','交接包：选中的路线进入 Step 2':'Handoff: chosen routes enter Step 2',
+ '前沿停滞或路线全被否定 → 回到 Step 1 重新分析':'Frontier stalls or all routes rejected → back to Step 1','产物写回来源：各步产物、实验记忆、外部文献':'Products written back: step artifacts, experiment memory, literature',
+ '即时上下文 Run Context · 本次运行，跑完就结束':'Run Context · this run only','Memory · 累积 Accumulated':'Memory · Accumulated','Memory · 长期 Long-term，运行不改它':'Memory · Long-term, not changed by runs','系统自带 Built-in · 所有项目一样':'Built-in · same for every project',
+ '从上面各区取候选条目':'Take candidates from the sources above','上下文长度 × 0.6':'context length × 0.6','按相关度 · 全文→摘要→索引':'by relevance · full → summary → index','再接上产物格式，拼成上下文':'add the output schema, assemble',
+ '主控 Director · 多轮，用工具':'Director · multi-turn, uses tools','你：确认研究目标与约束、点开始':'You: confirm goal & constraints, start','筛选来源 · 写证据卡':'screen sources · write evidence cards',
+ '程序工具':'program tool','独立评委 · 预测 / 打分':'independent judges · predict / score','Coder 实现 · 程序预筛':'Coder builds · program prescreen','你：选路线':'You: choose routes',
+ '分析的产物 · 含检索词':'from Analyze · with search terms','Analyze Agent · 你给方案时':'Analyze Agent · when you give a proposal','Coder Agent · 多轮，自己用工具':'Coder Agent · multi-turn, own tools',
+ '程序工具 · Coder 自主调用':'program tools · called by Coder','程序工具 · scope / resource':'program tool · scope / resource','核对改动与方案是否一致':'checks the change matches the proposal',
+ '程序工具 · 预筛 / 筛选 / 确认 / 复验':'program tool · prescreen / screen / confirm / verify','程序 · 旧运行为 LLM 提炼':'program · LLM distillation in old runs','你':'You',
+ 'Orchestrator · 程序 · 按状态机推进各阶段':'Orchestrator · program · state machine drives the phases','主控 Director Agent':'Director Agent',
+ '研究前：和你讨论，起草目标与纪要。　运行中：在带「控」标记的把关点检查产物，AI 接管时代替你做决定并写下理由':'Before the run: discusses with you, drafts the goal and minutes.　During the run: reviews products at gates marked D; under AI takeover decides for you and writes its reasons',
+ '未接记忆库':'No memory library','这次运行没有讨论':'No discussion in this run','讨论记录找不到':'Discussion record missing','这次运行没开小测':'Pretest off in this run','未联网':'offline','复用证据卡，未联网':'reused evidence cards, offline','不调用模型':'no model call',
+ '草稿 · 收集到的候选':'Draft · collected candidates','空 · 还没选调用':'Empty · no call selected','成稿 · 这次调用的上下文':'Final · context of this call',
+ '预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。先留出角色模板和产物格式要占的长度，剩下的给草稿里的条目':'Budget = model context length × 0.6 (weak model × 0.4). Room for the role template and output schema is reserved first; the rest goes to the draft entries',
+ '预留 · 条目用掉 · 剩余（选一次调用后显示）':'Reserved · used by entries · left (shown after choosing a call)',
+ '必带的固定在前；其余按 相关度 × 强度 × 新近度 从高到低排。相关度 = BM25 关键词匹配（英文词 + 中文二字组），不用向量、不调模型':'Required entries first; the rest ranked by relevance × strength × recency. Relevance = BM25 keyword match (English words + Chinese bigrams), no vectors, no model',
+ '放不下时缩短：全文 → 摘要 → 一行索引 → 丢弃。背景资料和大段证据的摘要由快模型写，写过的存下来重复用；记忆库卡、证据卡、技能说明本来就是卡片，直接用':'If it does not fit: full → summary → one-line index → dropped. Summaries of background materials and long evidence are written by the fast model and cached; memory-library cards, evidence cards and skill descriptions are used as they are',
+ '按对话顺序原样发送，不排序、不截短；旧的工具输出换成一行路径':'Sent as the conversation goes, no ranking or cutting; old tool outputs become a one-line path',
+ '程序':'Program','来源连线：实线 作为条目进草稿 · 虚线 填进角色模板':'Source lines: solid = entry into the draft · dashed = filled into the role template','流程连线：虚线 视情况才走':'Flow lines: dashed = taken only when needed',
+ '红色虚线 = 把关不通过时带意见退回返工':'Red dashed = returned for rework with comments when a gate fails',
+ '产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选':'Squares under products = who reviews: P program · M model · H you · D Director; solid = enabled, dashed = optional',
+ '实色标题栏 = Agent（带角色说明、调模型、交出产物）。编码和主控是多轮、自己用工具；其余 Agent 一次调用出产物。没有标题栏的是程序或人':'Solid title bar = Agent (role prompt, calls a model, hands over a product). Coding and Director are multi-turn with tools; other Agents produce in one call. No title bar = program or human',
+ '默认只有程序校验格式。':'By default only the program checks the format.',
+ '可在研究目标里加上主控或你来检查方向和调研问题是否对题；不合格带意见退回分析。':'The goal can add the Director or you to check the directions and questions are on topic; otherwise returned to Analyze with comments.',
+ '程序核对引用的原话是否真的出现在原文里。':'The program checks each quote really appears in the source.',
+ '程序检查引用编号和可改范围；Reviewer 和同行质询，辩论到没有致命问题为止。':'The program checks citation ids and editable scope; Reviewer and peers critique until no fatal issue remains.',
+ '评委打分排序。关键节点和逐步模式下由你选路线；AI 接管时由主控看过方案再选，并写下理由。':'Judges score and rank. In key-node and step modes you choose routes; under AI takeover the Director reviews and chooses, with reasons.',
+ '你或主控都可以把方案带意见退回提案者，退回次数有上限。':'You or the Director can return a proposal with comments; returns are capped.',
+ '检查门（程序）查越界和资源；预训练检查（模型）核对改动与方案是否一致；不过就回编码修复。':'Check gate (program) checks scope and resources; pre-train check (model) checks the change matches the proposal; failures go back to Coding.',
+ '可在研究目标里加上主控或你看过代码改动再放行，不合格带意见退回编码。':'The goal can add the Director or you to review code changes; otherwise returned to Coding with comments.',
+ '程序按门限判定；决策 Agent 决定继续、通过或放弃。':'The program applies thresholds; the Decision Agent continues, accepts or abandons.',
+ '可在研究目标里加上主控或你复核这次读数，不合格带意见退回编码。':'The goal can add the Director or you to review the readings; otherwise returned to Coding with comments.',
+ '逐步模式下，每个候选复验前等你确认；AI 接管时由主控确认。关键节点模式不停。':'In step mode each candidate waits for you before re-verification; under AI takeover the Director confirms. Key-node mode does not stop.',
+ '关键节点和逐步模式下等你确认结论；AI 接管时由主控确认并写下理由。':'In key-node and step modes the conclusion waits for you; under AI takeover the Director confirms with reasons.',
+ '可以带意见退回继续演进，或回到第一步重新分析。':'Can be returned with comments to keep evolving, or back to step one.',
+ '按环节跳转':'Jump to step','图的大小':'Chart size','适应屏幕':'Fit to screen','目标与启动':'Goal & Start','答辩修订':'Revise','评审排序':'Ranking','人选路线':'Choose routes',
+ '跳过':'skipped','编码 Agent 不收集':'Coding Agent does not collect','代码内说明':'inline prompt','停在这里':'Stopped here','正在停下':'Stopping','写入':'write','存入':'stored','用到':'used','填入':'filled','自带':'built-in',
+ '已中断':'Interrupted','正在中断':'Interrupting','已停下':'Stopped','运行进程已经退出':'The run process has exited','没有中断记录；进度保留，可以在运行页续跑':'No interruption record; progress is kept and the run can be resumed',
+ '停下的位置没有记录':'Stop position not recorded','等你审批':'waiting for your approval','人':'Human',
+ '这次的上下文由什么组成（按字数）':'What this context is made of (by characters)','从来源到最终上下文（这一次）':'From sources to the final context (this call)','收集来源':'Collect sources','拼记忆':'Assemble memory',
+ '本步条目':'Entries of this step','算预算':'Budget','填进角色模板':'Fill role template','拼成上下文':'Assemble context','调用模型':'Call the model','校验产物':'Validate output',
+ '用到的来源（点开看说明和源文件）':'Sources used (open for notes and files)','实际发给模型的上下文':'Context actually sent to the model','来源':'Source','类型':'Type','精度':'Precision','文件':'File',
+ '加工过程':'Processing','本次运行的调用（新的在上）':'Calls in this run (newest first)','谁在把关':'Who reviews','可选的把关方式':'Optional reviewers','这次运行没有把关记录':'No gate records in this run',
+ '做什么':'What it does','谁来做':'Who does it','是什么':'What it is','产物':'Product','谁产出':'Produced by','存进':'Stored in','之后谁用':'Used by',
+ '① 收集来源':'① Collect sources','② 取记忆':'② Take memory','③ 收到的产物':'③ Received products','④ 算预算':'④ Budget','⑤ 排序与摘要':'⑤ Rank & summarize','⑥ 渲染角色说明':'⑥ Render role prompt',
+ '⑦ 拼成消息':'⑦ Assemble messages','⑧ 调用模型':'⑧ Call the model','⑨ 校验输出':'⑨ Validate output','这一步里的程序动作（点开看记录）':'Program actions in this step (open for records)'};
+// 名称：卡片、来源、产物、拼接步骤的中文名 → 英文名；分组标题
+const I18N_TERMS=[];
+function i18nTerms(){if(I18N_TERMS.length)return;const add=(zh,en)=>{if(zh&&en&&!I18N[zh])I18N[zh]=en;I18N_TERMS.push([zh,en])};
+ CHIPS.forEach(([id,zh])=>add(zh,EN['c:'+id]));STAGES.forEach(([id,zh])=>add(zh,zh.slice(0,2)+EN['p:'+id]));ALLSTEPS.forEach(([id,zh])=>add(zh,EN['n:'+id]));PRODS.forEach(([id,,zh])=>add(zh,EN['o:'+id]));add('调研问题','Research Questions');
+ [['⓪ 讨论与启动 · Discuss & Start','⓪ Discuss & Start'],['① 理解问题 · Analyze','① Analyze'],['② 外部调研 · Research','② Research'],['③ 独立推理 · Propose','③ Propose'],['④ 辩论 · Debate（≤2 轮）','④ Debate (≤2 rounds)'],
+  ['⑤ 评判、小测与人工审批 · Judge & HITL','⑤ Judge, Pretest & Approval'],['⑥ 实现与检查 · Implement','⑥ Implement & Check'],['⑦ 评测 · Evaluate','⑦ Evaluate'],['⑧ 决策与演进 · Decide','⑧ Decide & Evolve'],['⑨ 记忆整理与收尾 · Memory','⑨ Memory & Wrap-up']].forEach(([a,b])=>add(a,b));
+ [['研究目标与约束','Goal & constraints'],['角色说明','Role prompt'],['产物格式','Output schema'],['收到的产物','Received products'],['修复与重试','Repair & retry'],['编码工具系统提示','Coding tool system prompt'],['编码任务','Coding task'],
+  ['工具往返','Tool round trips'],['日期提醒','Date reminder'],['备注','Notes'],['文献原文','Source text'],['其他','Other'],['强模型','Strong model'],['快模型','Fast model'],['编码模型','Coding model'],['评委模型','Judge model'],
+  ['本步证据','Step evidence'],['待质询的提案','proposals to critique'],['上一轮修订稿','last round revisions'],['原方案与收到的质询','original proposal and critiques received'],['修订稿与辩论记录（评审面板）','revisions and debate record (review panel)'],['下一项改动（编码任务）','next change (coding task)'],['选中路线的方案（编码任务）','chosen route proposal (coding task)'],['本轮记录与读数','records and readings of this round'],['当前方案与父版本读数','current proposal and parent readings'],['代码改动与方案','code changes and proposal'],['排序后的方案（编码任务）','ranked proposals (coding task)'],['检索结果摘要','search result abstracts'],['抓下的原文','fetched source text'],['互评','reviews'],['Reviewer 质询','Reviewer critiques'],['评审','Judging'],['方案','Proposal'],['填入','filled'],['用到','used'],['自带','built-in'],['新实验记录','new experiment record'],['组成（按字数）','Composition (by characters)'],['占位符','Placeholder'],['填入的内容','Filled content'],['字数','Chars'],['：',': '],['角色模板和产物格式','role template and output schema'],['讨论与启动','Discuss & Start'],['理解问题','Analyze'],['独立推理','Propose'],['辩论','Debate'],['评判、小测与人工审批','Judge & Approval'],['实现与检查','Implement & Check'],['决策与演进','Decide & Evolve'],['记忆整理与收尾','Memory & Wrap-up'],['前沿','Frontier'],['父版本卡','Parent card'],['家族历史','Family history'],['失败尝试','Failed attempt'],['待复核经验','Pending insight'],['把关意见','Gate feedback']].forEach(([a,b])=>add(a,b));
+ I18N_TERMS.sort((a,b)=>b[0].length-a[0].length)}
+const I18N_RE=[[/(\d+) 次调用/g,'$1 calls'],[/(\d+) 次工具调用/g,'$1 tool calls'],[/(\d+) 次检查/g,'$1 checks'],[/(\d+) 次评测/g,'$1 evaluations'],[/(\d+) 次检索与抓取/g,'$1 searches'],[/(\d+) 个方案出结果/g,'$1 proposals tested'],
+ [/产物：(\d+) 个方向 · (\d+) 个调研问题/g,'Output: $1 directions · $2 questions'],[/核心 (\d+) · 阶段 (\d+) · 按需 (\d+) · 归档 (\d+)/g,'core $1 · stage $2 · on demand $3 · archive $4'],[/(\d+) 轮讨论/g,'$1 discussion rounds'],
+ [/AI 接管 · 交接 /g,'AI takeover · handoff '],[/^自动结束 /g,'auto end '],[/并行 (\d+) 个/g,'$1 in parallel'],[/本次运行模型写摘要 (\d+) 次/g,'model summaries this run: $1'],[/把关 (\d+) 次/g,'$1 gate reviews'],[/退回 (\d+)/g,'returned $1'],
+ [/草稿 · 收集到 (\d+) 条候选/g,'Draft · $1 candidates collected'],[/(\d+) 条候选/g,'$1 candidates'],[/^按来源：/g,'By source: '],
+ [/其中(.+?)由程序按"(\w+)"阶段拼成一段（([\d,]+)\/([\d,]+) 字），不调模型/g,'$1 assembled by code for stage "$2" ($3/$4 chars), no model'],
+ [/^预算 ([\d,]+) tokens = 模型上下文长度 × 0\.6（弱模型 × 0\.4）。先留 ([\d,]+) 给角色模板和产物格式，剩下 ([\d,]+) 给草稿里的条目/g,'Budget $1 tokens = context length × 0.6 (weak model × 0.4). $2 reserved for the role template and output schema, $3 left for draft entries'],
+ [/条目用掉 ([\d,]+)/g,'entries use $1'],[/剩余 ([\d,]+)/g,'left $1'],[/预算 ([\d,.]+k?)/g,'budget $1'],[/预留 ([\d,.]+k?)/g,'reserved $1'],
+ [/全文 (\d+)/g,'full $1'],[/摘要 (\d+)/g,'summary $1'],[/卡片 (\d+)/g,'card $1'],[/只留索引 (\d+)/g,'index only $1'],[/缩成卡片 (\d+)/g,'card $1'],[/索引 (\d+)/g,'index $1'],[/卡 (\d+)/g,'card $1'],[/丢弃 (\d+)/g,'dropped $1'],[/· 用 /g,'· used '],
+ [/角色说明（填好的角色模板）/g,'Role prompt (filled role template)'],[/上下文 ([\d,]+) tokens/g,'context $1 tokens'],[/这次运行没记优先级，必带按条目类型认/g,'priorities not recorded in this run; required entries inferred by type'],
+ [/(\d+) 个动作/g,'$1 actions'],[/（模型调用 (\d+) 次）/g,' (model calls $1)'],[/（模型调用 (\d+) 次，失败 (\d+) 次）/g,' (model calls $1, failed $2)'],[/· 柱高 = 输入 tokens · 竖虚线 = 阶段/g,'· bar height = input tokens · dashed line = phase'],
+ [/Step1 第 (\d+) 轮开始/g,'Step 1 round $1 starts'],[/(P\d+) 第 (\d+) 轮开始实现/g,'$1 round $2: implementation starts'],[/(P\d+) 第 (\d+) 轮完成/g,'$1 round $2 done'],[/结束 (\w+)/g,'End: $1'],[/ · 全文( ·|$)/g,' · full$1'],[/ · 卡片( ·|$)/g,' · card$1'],[/ · 索引( ·|$)/g,' · index$1'],[/^摘要 · /g,'summary · '],[/快模型摘要 /g,'fast-model summary '],[/程序取开头/g,'program head cut'],[/原文 /g,'original '],[/用的是存下的摘要/g,'cached summary'],[/未写成摘要：/g,'no summary: '],[/^加工过程/g,'Processing'],
+ [/辩论第 (\d+) 轮：(\d+) 份质询（审稿人 \+ 同行），(\d+) 个提案在辩论/g,'Debate round $1: $2 critiques (reviewer + peers), $3 proposals'],[/(\d+) 个独立提案完成/g,'$1 independent proposals done'],
+ [/问题分析完成：(\d+) 个方向、(\d+) 个调研问题/g,'Analysis done: $1 directions, $2 research questions'],[/答辩与修订第 (\d+) 轮完成/g,'Response & revision round $1 done'],[/评审排序完成/g,'Ranking done'],[/交接包：/g,'Handoff: '],
+ [/收到的产物（(.+?) 发来，(\d+) 条，作为必带条目放进上下文包）/g,'Received products (from $1, $2 entries, required in the context pack)'],[/这次运行的把关记录（(\d+) 条）/g,'Gate records in this run ($1)'],
+ [/(\d[\d,]*) 字/g,'$1 chars'],[/（程序）/g,' (program)'],
+ [/(\d+) 条消息/g,'$1 messages'],[/ 字$/g,' chars'],[/路线 /g,'route '],[/第 (\d+) 轮/g,'round $1'],[/最近事件：/g,'latest event: '],[/收到 ← /g,'received ← '],[/进上下文包，必带/g,'in the context pack, required'],[/嵌入角色说明/g,'embedded in the role prompt'],
+ [/正在运行：/g,'Running: '],[/等待把关：/g,'Waiting at gate: '],[/(\d+) 次模型调用还没返回，点对应的方块能看到已经发出的上下文/g,'$1 model calls still running; click the card to see the context already sent'],
+ [/^停在 /g,'Stopped at '],[/由你发起/g,'by you'],[/ · 检查点已保留，可以续跑/g,' · checkpoint kept, resumable'],[/上下文 ([\d,]+) → 产物 ([\d,]+) tokens/g,'context $1 → product $2 tokens'],
+ [/调用失败（未记录上下文）/g,'call failed (no context recorded)'],[/进行中，上下文已发出，模型还没返回/g,'running, context sent, no reply yet'],[/上下文已发出，模型返回前被中断/g,'context sent, interrupted before reply'],[/写入(.+?)：/g,'write to $1: '],
+ [/ · 被丢弃/g,' · dropped'],[/相关度 /g,'relevance '],[/必带 (\d+) 条/g,'$1 required'],[/其余条目 (\d+) 条 · 按相关度从高到低/g,'$1 others · by relevance'],[/缩短 (\d+)/g,'shortened $1'],[/这次的结果：/g,'This call: '],[/缩成卡片 /g,'card '],[/只留索引 /g,'index only ']];
+const I18N_ORIG=new WeakMap(),CJK=/[一-鿿]/;
+function trText(s){if(!CJK.test(s))return s;const k=s.trim();if(I18N[k]!=null)return s.replace(k,I18N[k]);let o=s;for(const [re,to] of I18N_RE)o=o.replace(re,to);let p=o;for(const [a,b] of I18N_TERMS)if(p.includes(a))p=p.split(a).join(b);
+ // 还剩一段中文的是运行里的原文（事件、方案内容），不拼成半中半英，保持原样
+ return (p.match(/[\u4e00-\u9fff]/g)||[]).length>4?o:p}
+function trNode(n){if(n.nodeType===3){const v=n.nodeValue;if(!CJK.test(v))return;const t=trText(v);if(t!==v){if(!I18N_ORIG.has(n))I18N_ORIG.set(n,v);n.nodeValue=t}}
+ else if(n.nodeType===1){if(n.title&&CJK.test(n.title)){n.dataset.zhTitle=n.dataset.zhTitle||n.title;n.title=trText(n.title)}const w=document.createTreeWalker(n,NodeFilter.SHOW_TEXT);let x;while(x=w.nextNode())trNode(x);n.querySelectorAll&&n.querySelectorAll('[title]').forEach(e=>{if(CJK.test(e.title)){e.dataset.zhTitle=e.dataset.zhTitle||e.title;e.title=trText(e.title)}})}}
+// 只翻译界面：图、图例、按钮、状态行，以及右侧面板的标题和字段名；数据原文不动
+const I18N_ROOTS=()=>['header','#chap','#stage','.legend','.status','#tl'].map(s=>document.querySelector(s)).filter(Boolean);
+const I18N_PANEL='h3,h4,th,.pipe-ops > span.mut,.kv > b';
+function trAll(){if(LANG!=='en')return;i18nTerms();I18N_ROOTS().forEach(trNode);document.querySelectorAll('#left,#right').forEach(p=>p.querySelectorAll(I18N_PANEL).forEach(trNode))}
+let I18N_OBS=null;
+function i18nWatch(){if(I18N_OBS)I18N_OBS.disconnect();if(LANG!=='en')return;
+ I18N_OBS=new MutationObserver(ms=>{for(const m of ms){if(m.type==='characterData'){const p=m.target.parentElement;if(p&&(p.closest('#left,#right')?p.closest(I18N_PANEL):true))trNode(m.target)}
+  else m.addedNodes.forEach(n=>{const e=n.nodeType===1?n:n.parentElement;if(!e)return;if(e.closest('#left,#right')){if(n.nodeType===1){if(n.matches&&n.matches(I18N_PANEL))trNode(n);n.querySelectorAll&&n.querySelectorAll(I18N_PANEL).forEach(trNode)}else if(e.closest(I18N_PANEL))trNode(n)}else trNode(n)})}});
+ I18N_OBS.observe(document.body,{subtree:true,childList:true,characterData:true})}
+function restoreZh(){const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let x;while(x=w.nextNode()){const o=I18N_ORIG.get(x);if(o!=null)x.nodeValue=o}
+ document.querySelectorAll('[data-zh-title]').forEach(e=>{e.title=e.dataset.zhTitle;delete e.dataset.zhTitle})}
+function setLang(l){LANG=l;try{localStorage.setItem('mars.sysview.lang',l)}catch(e){}document.documentElement.lang=l==='en'?'en':'zh-CN';
+ if(I18N_OBS){I18N_OBS.disconnect();I18N_OBS=null}if(l==='zh')restoreZh();
+ draw();legendModels();resetFx();timeline();if(T){runState();gateMarks()}$('#lang').textContent=l==='en'?'中文':'EN';
+ i18nWatch();trAll();if(CUR>=0){const c=CUR;CUR=-1;select(c,false)}}
 // ---------- 回放与跟随 ----------
 const SP=()=>+$('#speed').value||1;
 let RESUME=false;   // 只有回放中途按"暂停"才接着播，其余情况回放都从第一次调用开始
@@ -781,9 +910,10 @@ $('#filt').onchange=()=>{stopPlay();filter();CUR=-1;resetFx();timeline()};
 $('#follow').onclick=()=>{if(FOLLOW){clearInterval(FOLLOW);FOLLOW=null;$('#follow').classList.remove('on');$('#dot').classList.remove('live');return}
  stopPlay();$('#follow').classList.add('on');$('#dot').classList.add('live');
  FOLLOW=setInterval(async()=>{const before=VIEW.length;if(await loadRun(true)&&VIEW.length>before)await select(VIEW.length-1)},3000)};
+$('#lang').onclick=()=>setLang(LANG==='en'?'zh':'en');
 $('#proj').onchange=e=>{stopPlay();PID=e.target.value;T=null;loadProject()};$('#run').onchange=e=>{stopPlay();RUN=e.target.value;T=null;loadRun()};
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{draw();resetFx();timeline()});
 (async()=>{const q=new URLSearchParams(location.search);if(q.get('project'))PID=q.get('project');MODELS={...MODELS,...(await j(API+'/models')||{})};legendModels();
  const pr=await j(API+'/flow?project='+PID),s=$('#proj');for(const[k,v]of Object.entries((pr&&pr.projects)||{})){const o=el('option',null,v);o.value=k;o.selected=k===PID;s.append(o)}
- draw();await loadProject()})();
+ draw();await loadProject();if(LANG==='en')setLang('en')})();
 </script></body></html>
