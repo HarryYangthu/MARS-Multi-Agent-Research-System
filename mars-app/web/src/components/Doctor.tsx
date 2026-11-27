@@ -24,7 +24,7 @@ export function Doctor() {
     }}>{t(busy ? '检查中…' : '运行自检')}</button></div>
     {error && <ErrorNote error={error} />}
     {busy && <OperationProgress title={t('安装自检')} stage="检查中…" />}
-    {report && <><span>{new Date(report.checked_at * 1000).toLocaleString()}</span>
+    {Boolean(report?.checked_at) && report && <><span>{new Date(report.checked_at * 1000).toLocaleString()}</span>
       <div className="table-wrap"><table><tbody>{report.checks.map((item) => <tr key={item.name}>
         <td>{item.label ? t(item.label) : LABELS[item.name] ? t(LABELS[item.name]) : t('模型 {role}', { role: item.name.replace('Model ', '') })}</td><td className={item.ok ? 'tone-good-text' : 'tone-bad-text'}>{t(item.ok ? '通过' : '失败')}</td>
         <td>{item.detail}{!item.ok && <div>{fix(item)}</div>}</td>

@@ -28,6 +28,11 @@ export function Files({ readOnly = false }: { readOnly?: boolean }) {
   const viewer = useSplit('mars.files.viewer', 440, 300, () => Math.max(300, window.innerWidth - 690), 'after');
   const refresh = () => api.artifacts().then((data) => { setItems(data); setError(''); }, (e: Error) => setError(e.message));
   useEffect(() => { void refresh(); }, []);
+  useEffect(() => {  // a link to another tab of this page (e.g. the Datasets button) only changes the hash
+    const follow = () => { const wanted = new URLSearchParams(location.hash.split('?')[1]).get('tab'); if (wanted) setTab(wanted); };
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
   const filtered = useMemo(() => (items ?? []).filter((item) => (kind === 'all' || kind === item.kind)
     && (run === 'all' || run === item.run_id) && `${item.title} ${item.source} ${item.path}`.toLowerCase().includes(search.toLowerCase())), [items, kind, run, search]);
   const current = filtered.find((item) => item.id === selected || item.relative_path === selected) ?? null;
