@@ -15,12 +15,27 @@ from mars_app.sysview import context_flow, trace
 PAGE = Path(__file__).with_name('flow.html')
 
 
+# Kernel gate id -> the chart step that hands over the reviewed product (same table as PRODS/GATE_ID in flow.html).
+GATE_STEP = {'analysis': 'analyze', 'evidence': 'rtools', 'proposal': 'propose', 'ranking': 'approval', 'code': 'coder',
+             'evaluation': 'evaluate', 'reverify': 'decide', 'conclusion': 'finish'}
+
+# Kernel graph node (mars/graph.py build) -> the chart step it runs. step1 and rework span several cards: no single one.
+PHASE_STEP = {'contract': 'start', 'refine': 'refine', 'approve': 'approval', 'evolve': 'coder', 'recode': 'coder',
+              'verify': 'evaluate', 'evaluation': 'evaluate', 'summary': 'distill', 'restart': 'analyze', 'finish': 'finish'}
+
+
 def chart_node(node_id: str) -> str:
     """The chart card a kernel node id belongs to ('' when the chart has no card for it)."""
     if node_id == 'orchestrator.approval':
         return 'approval'
     if node_id.startswith('step1.research'):
         return 'research'
+    if node_id.startswith('gate.'):  # a gate waits at the step whose product it reviews
+        return GATE_STEP.get(node_id[5:], '')
+    if node_id == 'director':
+        return 'discuss'
+    if node_id.startswith('orchestrator.'):  # a graph node running with no finer activity yet
+        return PHASE_STEP.get(node_id[13:], '')
     node = trace.node_of(node_id)[0]
     return '' if node == 'other' else node
 

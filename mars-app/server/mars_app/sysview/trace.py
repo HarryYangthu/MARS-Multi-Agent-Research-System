@@ -20,6 +20,12 @@ NODE = [
     ('step1.pretest', 'pretest', None),
     ('insights.distill', 'distill', None),
     ('context.summary', 'ctxsum', None),
+    # 主控：运行中的把关调用归主控横栏；研究前的对话、纪要、画图归研究前讨论
+    ('director.gate.', 'director', None), ('director.', 'discuss', None),
+    # 纪要里的联合提案、实测后的第二代提案，都是提案环节交出的方案
+    ('step1.joint_proposal', 'propose', None), ('step1.generation.', 'propose', None),
+    # 外部调研里程序做的检索、抓取，以及只用本地已有证据的那一步
+    ('step1.sources', 'rtools', None), ('step1.fetch', 'rtools', None), ('step1.research', 'research', None),
 ]
 # 渲染角色说明时嵌进去的来源（按模板）
 RENDER_SOURCES = {
@@ -37,12 +43,13 @@ RENDER_SOURCES = {
 _cache = {}
 
 
-def node_of(tag):
+def node_of(tag, role=''):
+    """The chart card of a call. Mirrors mars.observability.node_id: a coder-role call is coding whatever its tag."""
     tag = tag or ''
     for prefix, node, tpl in NODE:
         if tag.startswith(prefix):
             return node, tpl
-    return 'other', None
+    return ('coder', None) if role == 'coder' else ('other', None)
 
 
 def source_of(e, context_files=()):
@@ -229,7 +236,7 @@ def in_pretest(wins, ts):
 
 
 def _summary(project, n, c, nxt, wins=()):
-    node, tpl = node_of(c.get('tag'))
+    node, tpl = node_of(c.get('tag'), c.get('role'))
     coder = is_coder(c.get('tag'))
     if coder and in_pretest(wins, _ts(c.get('ts'))):
         node = 'pretest'
@@ -381,7 +388,7 @@ def call_view(project, n, c, man=None):
         man = json.load(open(project / m, encoding='utf-8')) if m and (project / m).exists() else {}
     entries = [_entry(e) for e in man.get('entries', [])] + [_entry(e, True) for e in man.get('dropped', [])]
     texts = [_text(x) for x in c.get('prompt') or []]
-    node, tpl = node_of(c.get('tag'))
+    node, tpl = node_of(c.get('tag'), c.get('role'))
     if is_coder(c.get('tag')):
         node = 'coder'
     _, received = composition(texts, [x.get('role') for x in c.get('prompt') or []], node)

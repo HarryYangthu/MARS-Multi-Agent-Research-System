@@ -91,3 +91,49 @@ def test_calls_in_flight_and_the_stop_position_come_from_the_kernel(tmp_path):
     assert shown['live'] and shown['messages'][1]['text'] == 'role'
     assert shown['segments'][0]['summarizer'] == 'model:fast/m' and shown['segments'][0]['original_chars'] == 900
     assert c.get('/api/sysview/callx', params={'run': 'r1', 'act': 'other'}).status_code == 404
+
+
+CORE = Path(__file__).resolve().parents[2] / 'mars-core/mars'
+
+
+def test_every_kernel_call_tag_has_a_chart_card():
+    """A tag the kernel can send to a model must land on a card; otherwise that call is invisible in the system view."""
+    import re
+
+    from mars_app.sysview import trace
+
+    tags = set()
+    for file in CORE.glob('*.py'):
+        tags.update(re.findall(r"""tag=f?['"]([a-z0-9_.]+)""", file.read_text(encoding='utf-8')))
+    # Not research-run calls: project onboarding, and an activity label that is no model call.
+    tags = {t for t in tags if not t.startswith(('onboarding.', 'external_research.')) and t not in ('step1.', 'step2.')}
+    assert {'step1.analyze', 'step1.joint_proposal', 'step2.decide', 'director.ask', 'context.summary'} <= tags
+    assert sorted(t for t in tags if trace.node_of(t)[0] == 'other') == []
+    assert trace.node_of('director.gate.ranking')[0] == 'director'
+    assert trace.node_of('', 'coder')[0] == 'coder' and trace.node_of('', 'strong')[0] == 'other'
+
+
+def test_every_kernel_graph_node_and_gate_has_a_place_on_the_chart():
+    import re
+
+    from mars import gates
+
+    graph = (CORE / 'graph.py').read_text(encoding='utf-8')
+    nodes = set(re.findall(r"""\(\s*['"](\w+)['"], node_\w+\)""", graph))
+    assert {'contract', 'step1', 'evolve', 'evaluation', 'rework', 'recode', 'finish'} <= nodes
+    # step1 runs analyze..approve and rework only routes; wait is idle. Every other graph node is one chart step.
+    assert nodes - set(sysview.PHASE_STEP) == {'step1', 'rework', 'wait'}
+    assert set(sysview.GATE_STEP) == set(gates.DEFAULTS)
+    page = (Path(sysview.__file__).parent / 'flow.html').read_text(encoding='utf-8')
+    steps = set(re.findall(r"\['(\w+)','[^']+','[^']+',\[", page))
+    assert set(sysview.PHASE_STEP.values()) | set(sysview.GATE_STEP.values()) <= steps
+    # The chart's own gate table names the same kernel gates, return targets included.
+    assert set(re.search(r'GATE_ID=\{([^}]+)\}', page).group(1).replace("'", '').split(',')) and all(
+        f":'{gate}'" in page for gate in gates.DEFAULTS
+    )
+    targets = {(gate, target) for gate, values in gates.TARGETS.items() for target in values}
+    chart = {'analysis': 'analysis', 'ranking': 'ranking', 'diff': 'code', 'readings': 'evaluation', 'report': 'conclusion'}
+    back = {'analyze': 'analysis', 'propose': 'proposal', 'coder': 'code'}
+    rework = re.search(r'const REWORK=(\[\[.*?\]\]);', page).group(1)
+    drawn = {(chart[a], back[b]) for a, b in re.findall(r"\['(\w+)','(\w+)'\]", rework)}
+    assert drawn == targets
