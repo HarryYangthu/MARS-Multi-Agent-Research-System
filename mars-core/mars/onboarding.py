@@ -235,10 +235,10 @@ def readiness(root):
     item('evaluate', '评测脚本', 'Evaluation script', implemented, '评测脚本仍待实现', action='onboard')
     item(
         'metrics',
-        '指标与研究目标',
-        'Metrics and research objective',
+        '指标与项目描述',
+        'Metrics and project description',
         fields and spec.get('metrics', {}).get('primary') in fields and spec.get('objective'),
-        '请填写指标、方向和研究目标',
+        '请填写指标、方向和项目描述',
         action='onboard',
     )
     item(

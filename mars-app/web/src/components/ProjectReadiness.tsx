@@ -35,7 +35,7 @@ export function SetupConfirmation({
         </span>
       ))}
       <label>
-        {t('研究目标')}
+        {t('项目描述')}
         <textarea
           value={spec.objective ?? ''}
           onChange={(e) => patch({ objective: e.target.value })}

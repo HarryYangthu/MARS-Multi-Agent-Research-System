@@ -133,7 +133,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           <label>{t('保存位置')}<div className="path-bar"><input value={path} disabled={editing && current?.builtin} onChange={(e) => setPath(e.target.value)} />
             {!(editing && current?.builtin) && <button type="button" onClick={() => choosePath((parent) => setPath(`${parent}/${config.name || 'my-research'}`))}>{t('浏览…')}</button>}</div></label>
           {editing && !current?.builtin && path.trim() !== current?.path && <span className="small tone-warn-text">{t('项目将移动')}</span>}
-          <label>{t('项目目标')}<textarea rows={4} value={config.objective ?? ''} onChange={(e) => patch({ objective: e.target.value })} /></label>
+          <label>{t('项目描述')}<textarea rows={4} value={config.objective ?? ''} onChange={(e) => patch({ objective: e.target.value })} /></label>
           {editing && current?.builtin && <span className="tag">{t('默认工作区')}</span>}
         </>}
         {step === 1 && <>
