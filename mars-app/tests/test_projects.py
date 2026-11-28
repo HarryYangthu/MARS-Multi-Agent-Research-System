@@ -92,6 +92,36 @@ def test_references_are_archived_with_original_names(tmp_path: Path):
     assert source.read_text() == "reference material"
 
 
+def test_a_memory_library_picked_as_material_is_connected_not_copied(tmp_path: Path):
+    store = ProjectStore(tmp_path / "app", tmp_path / "engine")
+    library_root = tmp_path / "记忆库"
+    (library_root / "export/packs").mkdir(parents=True)
+    (library_root / "export/cards.jsonl").write_text("")
+    (library_root / "export/core.md").write_text("core")
+    (library_root / "01/entry.md").parent.mkdir()
+    (library_root / "01/entry.md").write_text("an entry")
+    note = tmp_path / "note.md"
+    note.write_text("a note")
+    root = tmp_path / "research"
+    config = {"name": "课题", "context_sources": [str(library_root), str(note)]}
+    assert [c["title"] for c in store.preflight(str(root), config) if c["key"].startswith("source-")] == ["记忆库", "背景资料"]
+    project = store.create(str(root), config)
+    saved = project["config"]
+    assert saved["memory_library"] == {"path": str((library_root / "export").resolve())}
+    assert saved["context_sources"] == ["context/note.md"]
+    assert sorted(p.name for p in (root / "context").iterdir()) == ["note.md"]  # the library is referenced in place
+    # Picking the export directory itself works too, saving again keeps the connection, and null disconnects it.
+    again = store.update(project["id"], {**saved, "context_sources": [*saved["context_sources"], str(library_root / "export")]})
+    assert again["config"]["memory_library"]["path"] == saved["memory_library"]["path"]
+    assert store.update(project["id"], again["config"])["config"]["memory_library"] == saved["memory_library"]
+    assert "memory_library" not in store.update(project["id"], {**again["config"], "memory_library": None})["config"]
+    with pytest.raises(ValueError, match="只能接入一个记忆库"):
+        other = tmp_path / "other"
+        (other / "packs").mkdir(parents=True)
+        (other / "cards.jsonl").write_text("")
+        store.update(project["id"], {**saved, "context_sources": [str(library_root), str(other)]})
+
+
 def test_reference_archive_refuses_external_directory_links(tmp_path: Path):
     core = tmp_path / "engine"
     core.mkdir()

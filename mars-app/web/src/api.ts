@@ -334,6 +334,7 @@ export interface ProjectConfig {
   default_datasets?: string[];
   datasets?: import('./projectSetup').Dataset[];
   context_sources?: string[];
+  memory_library?: { path: string; library_root?: string } | null;  // set by the server when a picked folder is a memory library
   storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
   copy_repo?: boolean;  // new project only: clone the repository into code/ (default) instead of referencing it

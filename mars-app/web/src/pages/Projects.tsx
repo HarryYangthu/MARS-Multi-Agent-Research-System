@@ -172,8 +172,11 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           <h3>{t('背景资料')}</h3>
           {(config.context_sources ?? []).map((source, i) => <div className="path-bar" key={`${i}:${source}`}><span className="mono grow">{source}</span>
             <button type="button" aria-label={t('移除资料')} onClick={() => patch({ context_sources: config.context_sources?.filter((_, n) => n !== i) })}>×</button></div>)}
+          {config.memory_library?.path && <div className="path-bar"><span className="badge tone-good">{t({ zh: '记忆库', en: 'Memory' })}</span><span className="mono grow">{config.memory_library.path}</span>
+            <button type="button" aria-label={t('移除资料')} onClick={() => patch({ memory_library: null })}>×</button></div>}
           <div className="actions"><button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }), true)}>{t('添加文件')}</button>
             <button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }))}>{t('添加文件夹')}</button></div>
+          <span className="small muted">{t('选到记忆库文件夹时，会自动按记忆库接入：按研究阶段取用，不整份塞给模型。')}</span>
         </>}
         {step === 4 && <>
           {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}

@@ -226,10 +226,13 @@ class ProjectStore:
             "dataset_rules",
             "default_datasets",
             "context_sources",
+            "memory_library",
             "remote",
             "storage",
         )
         result = {k: config[k] for k in allowed if k in config}
+        if "memory_library" in result and not (result["memory_library"] is None or isinstance(result["memory_library"], dict)):
+            raise ValueError("记忆库声明必须是映射")
         result["schema_version"] = 2
         storage = result.get('storage')
         if storage is not None:
@@ -279,6 +282,37 @@ class ProjectStore:
         if not isinstance(result.get("context_sources", []), list):
             raise ValueError("背景资料必须是文件或文件夹列表")
         result["context_sources"] = [str(p) for p in result.get("context_sources", [])]
+        return result
+
+    @staticmethod
+    def memory_export(folder: Path) -> Path | None:
+        """The export directory when a folder is an external memory library (itself, or its export/)."""
+        for candidate in (folder / "export", folder):
+            if (candidate / "cards.jsonl").is_file() and ((candidate / "core.md").is_file() or (candidate / "packs").is_dir()):
+                return candidate
+        return None
+
+    @classmethod
+    def connect_memory(cls, root: Path, config: dict[str, Any]) -> dict[str, Any]:
+        """A memory library picked as background material is connected as the project's memory library: the kernel
+        reads its export by stage instead of chunking its files. It stays where it is, shared between projects."""
+        sources, found = [], []
+        for value in config.get("context_sources") or []:
+            source = Path(value).expanduser()
+            source = (source if source.is_absolute() else root / source).resolve()
+            export = cls.memory_export(source) if source.is_dir() else None
+            (found if export else sources).append(export or value)
+        if len(found) > 1:
+            raise ValueError("一个项目只能接入一个记忆库")
+        result = {**config, "context_sources": sources}
+        if found:
+            previous = config.get("memory_library") if isinstance(config.get("memory_library"), dict) else {}
+            keep = {k: v for k, v in previous.items() if k not in ("path", "library_root", "inbox")}
+            result["memory_library"] = {**keep, "path": str(found[0])}
+            if found[0].name != "export":
+                result["memory_library"]["library_root"] = str(found[0])
+        if result.get("memory_library") is None:
+            result.pop("memory_library", None)
         return result
 
     @staticmethod
@@ -356,6 +390,7 @@ class ProjectStore:
                     if not opening:
                         cleaned = scaffold.bring_in(root, cleaned, copy_repo, copy_data)
                     cleaned = scaffold.skeleton(root, cleaned)
+                    cleaned = self.connect_memory(root, cleaned)
                     cleaned["context_sources"] = self.materialize(root, cleaned.get("context_sources", []))
                     manifest.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
                 except Exception:
@@ -389,6 +424,7 @@ class ProjectStore:
                 old_repo = (project["config"] or {}).get("repo") or {}
                 cleaned["repo"] = {**{k: v for k, v in old_repo.items() if k not in cleaned["repo"]}, **cleaned["repo"]}
                 cleaned = {**kept, **cleaned}
+                cleaned = self.connect_memory(Path(project["path"]), cleaned)
                 cleaned["context_sources"] = self.materialize(Path(project["path"]), cleaned.get("context_sources", []))
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -529,7 +565,8 @@ class ProjectStore:
             target = Path(source).expanduser()
             if not target.is_absolute():
                 target = Path(path).expanduser() / target
-            check(f"source-{i}", "背景资料", "pass" if target.exists() else "error", str(target))
+            library = self.memory_export(target) if target.is_dir() else None
+            check(f"source-{i}", "记忆库" if library else "背景资料", "pass" if target.exists() else "error", str(library or target))
         check(
             "engine",
             "研究执行连接",

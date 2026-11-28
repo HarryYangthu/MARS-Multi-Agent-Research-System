@@ -210,6 +210,14 @@ def readiness(root):
     from mars.materials import listing
 
     background = [item for item in listing(root, spec) if item['enabled'] and not item.get('error')]
+    if not background:  # a connected memory library is the project's background too
+        from mars import memory_library
+
+        try:
+            library = memory_library.project_summary(root)
+            background = library.get('configured') and not library.get('errors')
+        except (OSError, ValueError):
+            background = False
     checks = []
 
     def item(key, zh, en, ok, reason, href='#/project/settings', action=None):
