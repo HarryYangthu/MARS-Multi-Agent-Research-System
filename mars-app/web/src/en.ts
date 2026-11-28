@@ -805,7 +805,7 @@ export const EN: Record<string, string> = {
   "项目文件夹": "Project folder",
   "项目描述": "Project description",
   "选择文件…": "Choose files…",
-  "必填。每行一个仓内相对路径，可用通配符，如 src/*.py": "Required. One repository-relative path per line; wildcards such as src/*.py work",
+  "留空表示仓内文件都可以改。要限定范围时每行填一个仓内相对路径，可用通配符，如 src/*.py": "Leave empty to let the agent edit any repository file. To limit it, list one repository-relative path per line; wildcards such as src/*.py work",
   "已连接研究内核": "Research engine connected",
   "最近打开": "Recently opened",
   "打开已有文件夹": "Open an existing folder",

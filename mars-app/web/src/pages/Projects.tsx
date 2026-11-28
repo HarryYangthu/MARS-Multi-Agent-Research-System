@@ -168,7 +168,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
           <label>{t('编码 Agent 可以修改的文件')}<textarea rows={4} className="mono" value={Array.isArray(repo.editable_files) ? repo.editable_files.join('\n') : repo.editable_files}
             onChange={(e) => patch({ repo: { ...repo, editable_files: e.target.value.split('\n') } })} placeholder="src/model.py" /></label>
           <div className="actions"><button type="button" disabled={!repo.path.trim()} onClick={() => setPicker({ files: true, initial: repo.path, choose: (p) => addEditable([p]), many: addEditable })}>{t('选择文件…')}</button>
-            <span className="small muted">{t('必填。每行一个仓内相对路径，可用通配符，如 src/*.py')}</span></div>
+            <span className="small muted">{t('留空表示仓内文件都可以改。要限定范围时每行填一个仓内相对路径，可用通配符，如 src/*.py')}</span></div>
           <h3>{t('背景资料')}</h3>
           {(config.context_sources ?? []).map((source, i) => <div className="path-bar" key={`${i}:${source}`}><span className="mono grow">{source}</span>
             <button type="button" aria-label={t('移除资料')} onClick={() => patch({ context_sources: config.context_sources?.filter((_, n) => n !== i) })}>×</button></div>)}

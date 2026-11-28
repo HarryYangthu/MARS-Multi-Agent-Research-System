@@ -197,6 +197,9 @@ def git_read(repo: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+ALL_FILES = ('**',)  # repo.editable_files left empty; matches every path for fnmatch and for git's :(glob)
+
+
 def resolve_path(value: str | Path, root: Path) -> Path:
     path = Path(value).expanduser()
     return (path if path.is_absolute() else root / path).resolve()
@@ -485,6 +488,10 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         patterns = repo.get("editable_files")
         if isinstance(patterns, str):
             patterns = [x.strip() for x in re.split(r"[,\n]", patterns) if x.strip()]
+        if isinstance(patterns, list):
+            patterns = [p for p in patterns if not isinstance(p, str) or p.strip()]
+        if not patterns:
+            patterns = list(ALL_FILES)  # nothing listed: the coding agent may edit any file of the repository
         require(
             "repo.editable_files",
             isinstance(patterns, list)
@@ -497,7 +504,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
                 and not p.startswith(".git")
                 for p in patterns
             ),
-            "repo.editable_files 必须是非空的仓内相对路径或 glob 列表",
+            "repo.editable_files 必须是仓内相对路径或 glob 列表（留空表示仓内文件都可改）",
         )
         context_files = repo.get("context_files") or []
         require(

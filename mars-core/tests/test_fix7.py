@@ -36,7 +36,10 @@ def test_readiness_detects_the_skeleton_and_reports_all_items(toy, tmp_path, mon
         'models',
         'baseline',
     }
-    assert {row['key'] for row in result['checks'] if not row['ok']} >= {'code', 'metrics', 'evaluate', 'baseline'}
+    failing = {row['key'] for row in result['checks'] if not row['ok']}
+    # An empty editable list means every repository file may be edited, so the code item is ready.
+    assert failing >= {'metrics', 'evaluate', 'baseline'} and 'code' not in failing
+    assert result['editable']['editable_files'] == []
     with pytest.raises(ValueError, match='项目尚未就绪'):
         api._preflight(toy)
 
@@ -725,3 +728,15 @@ def test_model_readiness_accepts_a_successful_connection_test(toy, tmp_path, mon
     assert not models()['ok'] and 'coder' in models()['reason']
     profiles['coder'] = {'ping': {'ok': True}}
     assert models()['ok']
+
+
+def test_empty_editable_files_lets_the_coding_agent_edit_any_repository_file(toy):
+    from mars.workspace import Workspace
+
+    spec = materials.declaration(toy)
+    spec['repo']['editable_files'] = ['', '  ']
+    materials.write(toy, spec)
+    api.prepare_project(toy)
+    kernel = Workspace(project.resolve(toy))
+    assert kernel.cfg['editable_files'] == ['**']
+    assert kernel.editable('model.py') and kernel.editable('deep/inner/file.py')

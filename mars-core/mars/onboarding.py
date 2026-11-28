@@ -131,7 +131,19 @@ def readiness(root):
     source = resolve_path(repo.get('path') or 'code', scope.root)
     patterns = repo.get('editable_files') or []
     patterns = patterns.splitlines() if isinstance(patterns, str) else patterns
-    editable = [p for pattern in patterns for p in source.glob(pattern) if p.is_file() and not p.is_symlink()]
+    patterns = listed = [p for p in patterns if isinstance(p, str) and p.strip()]
+    if patterns:
+        editable = [p for pattern in patterns for p in source.glob(pattern) if p.is_file() and not p.is_symlink()]
+    else:  # nothing listed: every file of the repository may be edited
+        from mars.project import ALL_FILES
+
+        patterns = list(ALL_FILES)
+        first = (
+            next((p for p in source.rglob('*') if p.is_file() and '.git' not in p.parts), None)
+            if source.is_dir()
+            else None
+        )
+        editable = [first] if first else []
     patch = (
         resolve_path(repo['setup_patch'], scope.root) if repo.get('setup_patch') else None
     )  # files the adapter patch adds count too
@@ -283,7 +295,7 @@ def readiness(root):
         'model_profile_warnings': model_profile_warnings,
         'editable': {
             'repo': str(source),
-            'editable_files': list(patterns),
+            'editable_files': list(listed),  # empty = every repository file
             'domain': '' if '写给研究模型看的问题背景' in domain else domain,
         },
         'problems': [
