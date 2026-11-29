@@ -25,7 +25,7 @@ export function NewRun({ scenario = 'refine' }: { scenario?: Scenario }) {
       <strong>{t(item.name)}</strong>
     </a>)}</div>
     {current?.demo ? <div className="note note-warn">{t('演示项目（只读）')}</div> : !current?.connected && <div className="note note-warn">{t('执行环境未连接')} <a href="#/project/settings">{t('项目设置')} →</a></div>}
-    {!current?.demo && <ProjectReadiness onReady={setReady} />}
+    {!current?.demo && <ProjectReadiness compact onReady={setReady} />}
     {ready && (current?.connected || (scenario === 'rsi' && !current?.demo)) && <div className="scenario-form" key={scenario}>{scenario === 'rsi' ? <ResearchForm key={current?.id} /> : scenario === 'refine' ? <Refine /> : scenario === 'verify' ? <VerifyNew /> : <HpoNew />}</div>}
   </section>;
 }

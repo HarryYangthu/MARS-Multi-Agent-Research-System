@@ -1,3 +1,4 @@
+import { ProjectReadiness } from './components/ProjectReadiness';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api, type RunSummary } from './api';
@@ -141,7 +142,7 @@ function Workspace() {
             {route.page === 'files' && <Files readOnly={current?.demo} />}
             {route.page === 'projects' && <ProjectSwitch />}
             {route.page === 'project-new' && <NewProject key="new" />}
-            {route.page === 'project-settings' && <NewProject key={current?.id} editing />}
+            {route.page === 'project-settings' && <>{!current?.demo && <ProjectReadiness key={`ready-${current?.id}`} />}<NewProject key={current?.id} editing /></>}
             {route.page === 'settings' && <SettingsHome />}
             {route.page === 'models' && <Models />}
             {route.page === 'compute' && <Compute />}

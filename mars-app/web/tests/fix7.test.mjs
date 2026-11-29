@@ -66,14 +66,22 @@ test('command focus gives short page-specific examples that fill the input', asy
   assert.equal(nodes(view.tree).find((n) => n.type === 'input' && n.props['aria-label'] === '输入指令').props.value, '目前调研了哪些内容');
 });
 
-test('an incomplete project replaces empty overview charts with the checklist', async () => {
+test('an incomplete project shows one line naming what is not ready instead of the checklist or empty charts', async () => {
+  const readiness = { ready: false, checks: [{ key: 'datasets', label: { zh: '数据集', en: 'Datasets' }, ok: false, reason: 'Missing data', href: '#/files' }, { key: 'models', label: { zh: '模型', en: 'Models' }, ok: true, reason: '', href: '#/models' }], baseline: [], problems: [] };
   const h = harness({ api: {
-    request: async (path) => path === '/api/project/readiness' ? { ready: false, checks: [], baseline: [], problems: [] } : { active: [], recent: [], baseline_progress: [] },
+    request: async (path) => path === '/api/project/readiness' ? readiness : { active: [], recent: [], baseline_progress: [] },
     jobs: async () => ({ tasks: [] }), declaration: async () => ({ metrics: { primary: 'score', fields: {} } }),
   }, workbench: { experiments: async () => [] } });
-  const view = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
-  assert.match(view.html(), /项目就绪清单/);
-  assert.doesNotMatch(view.html(), /暂无数据/);
+  const page = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
+  assert.doesNotMatch(page.html(), /暂无数据|项目就绪清单/);
+  const line = await h.mount(h.load('components/ProjectReadiness.tsx').ProjectReadiness, { compact: true });
+  assert.match(line.html(), /1 项未就绪/);
+  assert.match(line.html(), /数据集 · Missing data/);
+  assert.match(line.html(), /#\/project\/settings/);
+  assert.doesNotMatch(line.html(), /项目就绪清单|模型/);
+  const done = harness({ api: { request: async () => ({ ...readiness, ready: true, checks: readiness.checks.map((item) => ({ ...item, ok: true })) }) } });
+  const ready = await done.mount(done.load('components/ProjectReadiness.tsx').ProjectReadiness, { compact: true });
+  assert.equal(ready.html(), '', 'nothing is shown once every item is ready');
 });
 
 test('budget controls stop the selected research and resume its requested finalization', async () => {

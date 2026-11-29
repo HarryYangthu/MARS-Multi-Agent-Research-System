@@ -1105,6 +1105,8 @@ export const EN: Record<string, string> = {
   "acceptable": "Acceptable",
   "超时": "Timed out",
   "项目就绪清单": "Project readiness",
+  "项未就绪": "not ready",
+  "查看清单": "See the list",
   "智能接入": "Set up with AI",
   "补齐": "Complete",
   "跑一次基线评测": "Run a baseline evaluation",

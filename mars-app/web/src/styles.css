@@ -702,6 +702,9 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .command-collapsed { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; border: 0; border-bottom: 1px solid var(--border-soft); border-radius: 0; background: none; padding: 8px 14px; text-align: left; }
 .command-collapsed > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.readiness-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--wait-bg); font-size: 13px; }
+.readiness-line .readiness-open { display: inline-flex; align-items: center; gap: 8px; }
+.readiness-line button { padding: 2px 10px; }
 .readiness-item { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(120px, 2fr) auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .activity-row { border-bottom: 1px solid var(--border); padding: 10px 0; }
 .activity-row > summary { display: flex; justify-content: space-between; gap: 16px; cursor: pointer; }
