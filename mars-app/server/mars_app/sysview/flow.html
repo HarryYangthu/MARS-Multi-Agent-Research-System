@@ -439,7 +439,7 @@ const NODE_EXTRA={discuss:['开跑前，你在工作台和主控（Director Agen
  ctools:['编码工具在隔离的代码副本里读文件、改文件、跑命令。只允许改项目声明的可改文件，命令有白名单。','每次工具结果都接回编码工具的对话里，再请求模型；旧的工具输出换成路径指针。'],
  finish:['运行结束时系统停下来等你确认结论。','只记录同意与否，不进提示词。'],
  orchestrator:['程序，不调用模型。按状态机推进：研究目标与约束 → Step 1 或细化 → 审批 → 进化 → 复验 → 总结 → 结束；决定下一步叫谁、开几个并行、何时停下等人。','不进提示词。'],
- director:['Agent。研究前在工作台里和你多轮对话：起草研究目标与约束、回答问题、画图。运行中在带「控」标记的把关点检查产物；AI 接管时代替你做决定并写下理由。它不能改约束，默认也不能淘汰路线。','研究前：你的问题、项目实验记录摘要和工具清单。把关时：研究目标与约束，加上被检查的产物。']};
+ director:['Agent。研究前在工作台里和你多轮对话：起草研究目标与约束、回答问题、画图。运行中在带「控」标记的把关点检查产物；AI 接管时代替你做决定并写下理由。它不能改约束，默认也不能淘汰路线。','对话时：你这句话；本次会话最近 8 轮（回答各留前 1,500 字，点“新对话”后之前的不再带入）；项目设置与现状；记忆库核心卡全文，加按问题检索到的 6 张条目卡片（检索用这句话和你的前两句话）；工具清单。卡片不够时它按名称打开记忆库条目正文，实验记忆也是按需查。把关时：研究目标与约束，加上被检查的产物。']};
 async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
  if(B&&B.length>1){const tb=el('div','chips');tb.append(el('span','mut',`同时在跑的 ${B.length} 个调用：`));B.forEach(k=>{const y=VIEW[k];const c=el('span',null,`${y.family||y.tag.replace(/^step[12]\./,'')}${y.tag.includes('peer')?' 同行':y.tag.includes('reviewer')?' 审稿人':''}`);
   if(y===x){c.style.borderColor='var(--ins)';c.style.color='var(--ins)'}c.onclick=()=>detailCall(y,B);tb.append(c)});L.append(tb)}

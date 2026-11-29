@@ -15,6 +15,7 @@ import re
 import yaml
 
 STAGES = ('analysis', 'proposal', 'critique', 'review', 'coding', 'summary')
+DIALOGUE = 'dialogue'  # the director talking with the user: core card plus the cards nearest the question
 STATUSES = ('有效', '已否定', '待复核', '过时', '已合并')
 CONFIDENCES = ('用户确认', '实测', '估算', '文献', '推断')
 ID = r'[a-z]+(?:-[a-z0-9]+)+'
@@ -308,7 +309,7 @@ def stage_for(tag, role=''):
     from mars_memory.assembly import stage_for as working_stage
 
     if tag.startswith('director.'):
-        return None
+        return DIALOGUE
     stage = working_stage(tag, role)
     # The explicit names also occur in third-party call tags.
     if any(word in tag for word in ('review', 'validat', 'screen')):
@@ -385,6 +386,8 @@ def entries(data, stage, query):
                 },
             )
         )
+    if stage == DIALOGUE:
+        return [*result, *_dialogue_cards(data, query)]
     if stage not in STAGES:
         return result
     cards = data['cards']
@@ -456,6 +459,65 @@ def entries(data, stage, query):
             )
         )
     return result
+
+
+def _usable(data):
+    return [r for r in data['cards'].values() if r['tier'] != 'archive' and r['status'] not in ('过时', '已合并')]
+
+
+def _dialogue_cards(data, query):
+    """One-line cards only: the director opens an entry's body by name when a card is not enough."""
+    from mars.context import Entry
+    from mars.knowledge import KnowledgeBase
+
+    pool = {r['id']: r for r in _usable(data)}
+    kb = KnowledgeBase([], [{'source': r['id'], 'title': r['title'], 'text': r['card']} for r in pool.values()])
+    return [
+        Entry(
+            'memlib:card:' + row['id'],
+            'memory_library_card',
+            row['card'],
+            card=row['card'],
+            index=row['card'].split(' — ', 1)[0],
+            source=row['path'],
+            priority='should',
+            metadata=_meta(row),
+            precision='card',
+            label='记忆库' + _flags(row),
+        )
+        for row in (pool[hit['source']] for hit in kb.search(query, k=data['settings']['retrieval_limit']))
+    ]
+
+
+def read_entry(root, name, *, max_chars=20000):
+    """An entry's body by id or title, read from the library as it is now; unknown names get the nearest entries."""
+    from mars.knowledge import KnowledgeBase
+
+    config, errors = project_settings(root)
+    if not config:
+        return {'configured': False, 'errors': errors}
+    data = load_export(Path(root), config)
+    pool = {r['id']: r for r in _usable(data)}
+    wanted = _normalized(name)
+    row = pool.get(str(name).strip().strip('[]')) or next(
+        (r for r in pool.values() if wanted and wanted in (_normalized(r['id']), _normalized(r['title']))), None
+    )
+    if row is None:
+        kb = KnowledgeBase([], [{'source': r['id'], 'title': r['title'], 'text': r['card']} for r in pool.values()])
+        return {
+            'missing': True,
+            'nearest': [{'id': h['source'], 'card': pool[h['source']]['card']} for h in kb.search(str(name), k=6)],
+        }
+    body = row['body'] or row['card']
+    return {
+        'id': row['id'],
+        'title': row['title'],
+        'status': row['status'],
+        'confidence': row['confidence'],
+        'path': row['path'],
+        'body': body[:max_chars],
+        'truncated': len(body) > max_chars,
+    }
 
 
 def _normalized(text):

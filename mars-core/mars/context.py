@@ -703,7 +703,7 @@ def prepare_call(
     library_info = memory_library.call_metadata(library, library_stage)
     library_info['snapshot_path'] = str((library_directory / 'memory_library/snapshot.json').relative_to(root))
     library_info['manifest'] = library.get('manifest')
-    library_entries = memory_library.entries(library, library_stage, query)
+    library_entries = memory_library.entries(library, library_stage, request.get('library_query') or query)
     original_entries = entries
     entries = [*entries, *library_entries]
     budget = llm.context_budget(role)

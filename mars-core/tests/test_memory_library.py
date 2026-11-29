@@ -183,7 +183,7 @@ def test_subtask_without_core_uses_only_own_export_and_parent_log(exported):
 @pytest.mark.parametrize(
     'tag,role,expected',
     [
-        ('director.ask', 'strong', None),
+        ('director.ask', 'strong', 'dialogue'),
         ('step1.analyze', 'strong', 'analysis'),
         ('step1.propose', 'strong', 'proposal'),
         ('step1.critique', 'strong', 'critique'),
@@ -344,7 +344,8 @@ def test_director_coder_draft_and_budget_failure_all_record_core(exported, monke
         assert any(e.get('entry_id') == 'core' for e in receipt['entries'])
         if tag.startswith('director.'):
             assert receipt['memory_library']['pack'] is None
-            assert [e['kind'] for e in receipt['entries']][1:] == ['memory_library_core']
+            kinds = [e['kind'] for e in receipt['entries']][1:]
+            assert kinds[0] == 'memory_library_core' and set(kinds[1:]) == {'memory_library_card'}
     llm.context_budget = lambda role: 1
     with pytest.raises(ContextBudgetExceeded):
         prepare_call(llm, 'strong', [], 'analysis', {})
@@ -801,3 +802,28 @@ def test_export_time_prefers_first_log_line_then_mtime(exported):
     assert manifest['exported_at_basis'] == 'export.log 首行导出时间'
     log.write_text(original)
     assert data(exported)['manifest']['exported_at_basis'] == 'export.log mtime UTC'
+
+
+def test_dialogue_gets_the_core_card_and_one_line_cards_nearest_the_question(exported):
+    assert library.stage_for('director.ask', 'strong') == library.DIALOGUE
+    parsed = data(exported)
+    entries = library.entries(parsed, library.DIALOGUE, 'cache refresh')
+    assert entries[0].kind == 'memory_library_core'
+    cards = entries[1:]
+    ids = [e.metadata['entry_id'] for e in cards]
+    assert ids[0] == 'exp-query' and 'exp-part' in ids, 'stage and on-demand entries are both searched'
+    assert not {'exp-old', 'exp-merged'} & set(ids)
+    assert all(e.precision == 'card' and e.full == parsed['cards'][e.metadata['entry_id']]['card'] for e in cards)
+    assert len(library.entries(data(exported, retrieval_limit=1), library.DIALOGUE, 'cache')) == 2
+
+
+def test_an_entry_is_opened_by_id_or_title_and_unknown_names_get_the_nearest(exported):
+    found = library.read_entry(exported.root, '[exp-query]')
+    assert found['id'] == 'exp-query' and 'cache refresh speeds' in found['body'] and not found['truncated']
+    assert library.read_entry(exported.root, 'Queue')['id'] == 'exp-unrelated'
+    assert library.read_entry(exported.root, 'exp-query', max_chars=10)['truncated']
+    missing = library.read_entry(exported.root, 'transport connection')
+    assert missing['missing'] and missing['nearest'][0]['id'] == 'exp-unrelated'
+    assert library.read_entry(exported.root, 'exp-old')['missing'], 'archived entries are not offered'
+    (exported.root / '.mars/project.yaml').write_text('{}')
+    assert library.read_entry(exported.root, 'exp-query')['configured'] is False

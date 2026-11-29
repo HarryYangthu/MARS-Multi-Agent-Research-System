@@ -543,6 +543,12 @@ def read(
             ],
             'remaining_requests': max(0, len(queries) - 12),
         }
+    if topic == 'memory_library':
+        from mars.memory_library import read_entry
+
+        return read_entry(
+            root, options.get('object_id') or options.get('query', ''), max_chars=options.get('max_chars', 20000)
+        )
     if topic in {'memory_query', 'memory_objects', 'memory_artifact', 'efficiency', 'literature', 'evidence_table'}:
         from mars import api
 

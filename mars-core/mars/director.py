@@ -541,14 +541,18 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     from mars.inspection import index as research_index, read as inspect_read, compact
     from mars.store import records
 
+    limits, since = dialogue_settings(root), conversation_start(root)
     conversation = [
         {
             'text': row['text'],
             'action': row.get('result', {}).get('action'),
-            'reply': str((row.get('result', {}).get('args') or {}).get('text') or '')[:400],
+            'reply': str((row.get('result', {}).get('args') or {}).get('text') or '')[: limits['reply_chars']],
         }
         for _, row in records(root / 'runs/director.jsonl')
-    ][-6:]
+        if row.get('ts', 0) >= since
+    ][-limits['turns'] :]
+    # A follow-up such as "I meant the structure" names nothing; the two turns before it say what it is about.
+    library_query = ' '.join([*(turn['text'] for turn in conversation[-2:]), text])
     from mars_memory.integration import stage_material
 
     context['memory_index'] = stage_material(root, 'director')['text']
@@ -619,7 +623,11 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "可以选多个。只有问题需要分析原文、机制或上述事实项以外的信息时才补充 read 并用 text 回答。流式输出时 action 必须在 args 前面。"
         "路线达标只能引用 reached，标题用 proposals 的最终 title；exceptions 才是降级/跳过/未修订/提前收尾，retries 仅是重试，成功重试不叫降级。"
         "用时只取 elapsed_seconds/budget 的字段，篇数只取 counts，禁止从长文推断。摘要未给出的内容才补充读取。"
-        "记忆正文按需读取。read 的 topic=memory_query 时传 filters={component,dataset,hypothesis_id,change_signature,condition_fingerprint,conclusion_category,text}，limit<=100，offset 可翻页。"
+        "记忆库是项目的知识条目，和实验记忆是两套。上下文里的记忆库卡片（方括号里是条目名）不够回答时，"
+        "read topic=memory_library、object_id=条目名 打开该条目正文；没有对应条目会返回最接近的几条。"
+        "依据记忆库作答时在 answer 的 text 里写出条目标题；正文里也没有的内容，明确说记忆库没有写。"
+        "memory_query 与 memory_objects 只查本项目跑过的实验，不含记忆库。"
+        "实验记忆正文按需读取。read 的 topic=memory_query 时传 filters={component,dataset,hypothesis_id,change_signature,condition_fingerprint,conclusion_category,text}，limit<=100，offset 可翻页。"
         "topic=memory_objects 查询假设与否定，filters={kind,source,status,component,text}。topic=memory_artifact 用 object_id 读取引用。"
         "topic=efficiency 用 object_id 读取运行效率；topic=literature 用 query 查文献；topic=evidence_table 用 proposal 生成有出处的依据表。"
         "read: args={topic:project/experiments/research/materials/tasks/environment/conversation/artifact/memory,object_id:可选对象,"
@@ -804,7 +812,12 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     reference_context = context
     try:
         if local is not None:
-            local.context_request = {'query': text, 'entries': entries, 'answer_blocks': blocks}
+            local.context_request = {
+                'query': text,
+                'library_query': library_query,
+                'entries': entries,
+                'answer_blocks': blocks,
+            }
         failures, reads = 0, int(bool(summary))
         for attempt in range(4):
             value = None
@@ -979,7 +992,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
 
 def _salvage_answer(content: str) -> str | None:
     """Recover the answer text when the model wrapped a good answer in malformed JSON (e.g. unescaped quotes)."""
-    if not re.search(r'"action"\s*:\s*"answer"', content or ''):
+    content = content or ''
+    if '"action"' not in content and len(content.strip()) >= 20 and content.lstrip()[:1] not in '{[':
+        return content.strip()  # the model wrote the answer itself and left out the envelope
+    if not re.search(r'"action"\s*:\s*"answer"', content):
         return None
     match = re.search(
         r'"text"\s*:\s*"(.*)"\s*(?:,\s*"experiments"\s*:\s*\[[^\]]*\]\s*)?\}\s*\}\s*(?:```)?\s*$', content, re.S
@@ -988,6 +1004,40 @@ def _salvage_answer(content: str) -> str | None:
         return None
     text = re.sub(r'\\(["\\/nt])', lambda m: {'n': '\n', 't': '\t'}.get(m.group(1), m.group(1)), match.group(1)).strip()
     return text or None
+
+
+def dialogue_settings(root) -> dict:
+    """How much of the conversation the director is given; project.yaml `dialogue` may change the two numbers."""
+    result = {'turns': 8, 'reply_chars': 1500}
+    try:
+        spec = yaml.safe_load((Path(root) / '.mars/project.yaml').read_text(encoding='utf-8')) or {}
+        chosen = spec.get('dialogue') or {}
+        for key in result:
+            if type(chosen.get(key)) is int and chosen[key] >= 0:
+                result[key] = chosen[key]
+    except (OSError, AttributeError, yaml.YAMLError):
+        pass
+    return result
+
+
+def conversation_start(root) -> float:
+    """When the user last started a new conversation; earlier turns stay on record but are not sent to the model."""
+    from mars.store import records
+
+    return max((row.get('ts', 0) for _, row in records(Path(root) / 'runs/director_sessions.jsonl')), default=0)
+
+
+def new_conversation(root) -> dict:
+    path = Path(root) / 'runs/director_sessions.jsonl'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    with path.open('a+', encoding='utf-8') as handle:
+        lock(handle, blocking=True)
+        try:
+            handle.write(json.dumps({'ts': started}) + '\n')
+        finally:
+            unlock(handle)
+    return {'started': started}
 
 
 def _history(root, text, context, result):

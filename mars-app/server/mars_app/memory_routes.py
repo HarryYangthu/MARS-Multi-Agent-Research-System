@@ -84,6 +84,14 @@ def routes(api: Callable) -> APIRouter:
     def resolve_command(id: str, selections: list[dict[str, Any]]):
         return output(api().resolve_command(id, selections))
 
+    @router.get('/api/conversation')
+    def conversation():
+        return api().conversation()
+
+    @router.post('/api/conversation')
+    def new_conversation():
+        return api().conversation(new=True)
+
     @router.get('/api/commands')
     def commands():
         records = [job for job in api().list() if job.get('command')]

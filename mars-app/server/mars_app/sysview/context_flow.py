@@ -221,7 +221,10 @@ EXTRA = {
     'pretrain': [('快模型检查', 'mars/pretrain.py', 'fast_check', ''), ('描述检查', 'mars/pretrain.py', '', "'step2.pretrain.description'"),
                  ('一致性检查', 'mars/pretrain.py', '', "'step2.pretrain.consistency'"), ('训练前修复', 'mars/step2.py', 'Evolver._prepare', 'corrected = structured(')],
     'orchestrator': [('状态机', 'mars/graph.py', 'build', '')],
-    'director': [('Director', 'mars/director.py', '', 'def ask')],
+    'director': [('Director', 'mars/director.py', '', 'def ask'),
+                 ('会话上下文：轮数、字数、新对话', 'mars/director.py', '', 'def dialogue_settings'),
+                 ('按问题带记忆库卡片', 'mars/memory_library.py', '', 'def _dialogue_cards'),
+                 ('按名称打开记忆库条目正文', 'mars/memory_library.py', '', 'def read_entry')],
 }
 
 _SRC = {}

@@ -155,6 +155,16 @@ def command(text: str, context: dict | None = None, *, background: bool = False,
     return issue(_scope(project_root).root, text, context, background=background)
 
 
+def conversation(*, new: bool = False, project_root=None) -> dict:
+    """The current conversation with the director; `new` starts one, keeping earlier turns on record."""
+    from mars.director import conversation_start, dialogue_settings, new_conversation
+
+    root = _scope(project_root).root
+    if new:
+        new_conversation(root)
+    return {'started': conversation_start(root), **dialogue_settings(root)}
+
+
 def confirm_command(job_id: str, *, contract=None, name=None, environment=None, project_root=None) -> dict:
     from mars.commands import confirm
 

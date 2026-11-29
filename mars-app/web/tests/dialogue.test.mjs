@@ -77,3 +77,19 @@ test('a stop instruction shows what, which research and the consequence, and run
   assert.equal(JSON.stringify(confirmedJobs), JSON.stringify([['job-9', {}]]));
   assert.ok(visibleText(view.html()).includes('已执行') && !card());
 });
+
+test('a new conversation draws a divider at the point where earlier turns stop being sent', async () => {
+  const turn = (id, at) => ({ id, created_at: at, state: 'completed', kind: 'tool', params: {}, error: null, completed_steps: [], current_step: null,
+    command: { text: `Question ${id}`, confirmed: true }, result: { action: 'answer', args: { text: `Answer ${id}`, experiments: [] } } });
+  let started = 20; let fresh = 0;
+  const h = harness({ api: { commands: { history: async () => [turn('b', 30), turn('a', 10)], conversation: async () => ({ started }), newConversation: async () => { fresh += 1; started = 40; return { started }; } } } });
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list' });
+  button(view, '讨论新研究').props.onClick(); await view.update(); await view.update(); // opens the dialogue
+  const order = () => { const text = visibleText(view.html()); return ['Answer a', '以上内容不再带给主控', 'Answer b'].map((part) => text.indexOf(part)); };
+  let [a, line, b] = order();
+  assert.ok(a >= 0 && a < line && line < b, 'the divider sits between the two conversations');
+  button(view, '新对话').props.onClick(); await view.update(); await view.update();
+  [a, line, b] = order();
+  assert.equal(fresh, 1);
+  assert.ok(b < line, 'after starting again both earlier turns are above the divider');
+});

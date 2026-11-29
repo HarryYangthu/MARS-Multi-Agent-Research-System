@@ -5,7 +5,7 @@ import { publicText } from '../vocabulary';
 import type { RunSummary } from '../api';
 import { ActivityStream } from './ActivityStream';
 import { OnboardingTask } from './ProjectReadiness';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { commands, reports, type CommandRecord, type CommandResult, type ControlPlan, type Estimate, type TaskPlan } from '../commandClient';
@@ -200,6 +200,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const [focused, setFocused] = useState(false);
   const [result, setResult] = useState<CommandResult | null>(null);
   const [history, setHistory] = useState<CommandRecord[]>([]);
+  const [started, setStarted] = useState(0);
   const [panel, setPanel] = useState<Panel>('collapsed');
   const expanded = panel !== 'collapsed';
   const open = () => setPanel((old) => old === 'collapsed' ? 'open' : old);
@@ -245,6 +246,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     if (!expanded) return;
     let live = true;
     const load = () => Promise.resolve().then(() => commands.history()).then((rows) => { if (live) setHistory(rows); }, () => {});
+    Promise.resolve().then(() => commands.conversation()).then((value) => { if (live) setStarted(value.started); }, () => {});
     load(); const timer = setInterval(load, 5000);
     return () => { live = false; clearInterval(timer); };
   }, [expanded, result?.job_id, confirmed, reloads, current?.id]);
@@ -319,10 +321,14 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}>
     {expanded && <><div className="dialogue-grip" onPointerDown={drag('size')} title={t('拖动调整高度')} />
       <div className="dialogue-head" onPointerDown={drag('move')}><strong>{t('与主控对话')}</strong><span className="small muted">{t('按住这里可拖动位置')}</span>
+        <button type="button" className="link-button" disabled={busy} title={t('另起一段对话：之前的内容留在这里，但不再带给主控')} onClick={() => act(async () => { const value = await commands.newConversation(); if (alive.current) { setStarted(value.started); setResult(null); setInstruction(''); setReloads((n) => n + 1); } })}>{t('新对话')}</button>
         <button type="button" className="link-button" onClick={() => setPanel(panel === 'full' ? 'open' : 'full')}>{t(panel === 'full' ? '还原' : '全屏')}</button>
         <button type="button" className="link-button" title="Esc" onClick={() => setPanel('collapsed')}>{t('收起')} ↓</button></div></>}
     {(expanded || error || pending) && <div className="command-output stack" ref={stream} aria-live="polite">
-      {expanded && past.map((record) => <PastTurn key={record.id} record={record} reload={() => setReloads((n) => n + 1)} />)}
+      {expanded && past.map((record, index) => <Fragment key={record.id}>
+        {started > 0 && (record.created_at ?? 0) >= started && (index === 0 || (past[index - 1].created_at ?? 0) < started) && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
+        <PastTurn record={record} reload={() => setReloads((n) => n + 1)} /></Fragment>)}
+      {expanded && started > 0 && past.length > 0 && (past[past.length - 1].created_at ?? 0) < started && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
       {expanded && !pending && instruction && <p className="dialogue-me">{instruction}</p>}
       {expanded && result && <div className="dialogue-reply stack">
         <div className="section-head"><a className="small" href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')}</a></div>

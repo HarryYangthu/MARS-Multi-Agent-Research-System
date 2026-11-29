@@ -14,7 +14,7 @@ export interface CommandResult {
   args: ResearchContract & { text?: string; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
   confirmation?: TaskPlan; figure_id?: string; data?: ChartData; output?: Record<string, unknown>;
 }
-export interface CommandRecord extends Task { command: { text: string; confirmed: boolean }; result?: CommandResult }
+export interface CommandRecord extends Task { created_at?: number; command: { text: string; confirmed: boolean }; result?: CommandResult }
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export async function issueCommand(text: string, context: Record<string, unknown>, progress?: { onTask: (task: CommandRecord) => void; cancelled: () => boolean }): Promise<CommandResult> {
   const path = projectUrl('/api/commands');
@@ -34,6 +34,8 @@ export const commands = {
   confirm: (id: string, body: { contract?: ResearchContract; name?: string; environment?: string } = {}) => post<CommandRecord>(`/api/commands/${encodeURIComponent(id)}/confirm`, body),
   resolve: (id: string, choices: { path: (string | number)[]; value: string }[]) => post<CommandResult>(`/api/commands/${encodeURIComponent(id)}/resolve`, choices),
   history: () => request<CommandRecord[]>('/api/commands'),
+  conversation: () => request<{ started: number }>('/api/conversation'),
+  newConversation: () => post<{ started: number }>('/api/conversation', {}),
 };
 export interface Estimate { basis: string; assumptions: string[]; range: unknown; [key: string]: unknown }
 export interface ReportSource { experiment: string; config: string; external_import: number }
