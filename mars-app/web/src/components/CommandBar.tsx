@@ -260,13 +260,15 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const issue = (original = text, extra: Record<string, unknown> = {}, adjust: (value: CommandResult) => CommandResult = (value) => value) => act(async () => {
     cancelled.current = false;
     setPending({ text: original, started: Date.now() }); setInstruction(original); setResult(null); open();
+    const typed = text; if (original === text) setText('');
     try {
       const value = await commands.issue(original, { page: onRun && !scoped ? 'list' : page, selected, ...(datasetNames.length ? { datasets: datasetNames } : {}), ...(objectId && (scoped || !onRun) ? { object: objectId } : {}), ...extra }, {
         onTask: (task) => { if (alive.current) setPending((old) => old ? { ...old, task } : old); },
         cancelled: () => !alive.current || cancelled.current,
       });
       if (alive.current) { setResult(adjust(value)); open(); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
-    } finally { if (alive.current) setPending(null); }
+    } catch (e) { if (alive.current && original === typed) setText(typed); throw e; }
+    finally { if (alive.current) setPending(null); }
   });
   const cancel = async () => {
     if (!pending?.task) return;
@@ -356,7 +358,8 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       </div>}
       {expanded && waiting.map((item) => <div className="dialogue-reply dialogue-notice" key={item.id}><span>{t('研究等你审批')} · {item.title || item.id}</span><a href={`#/runs/${encodeURIComponent(item.id)}`}>{t('去运行页审批')} →</a></div>)}
       {error && <ErrorNote error={error} />}
-      {pending && <OperationProgress title={pending.text} started={pending.started} stage={pending.task?.state === 'waiting_model' ? '等待模型' : taskStepLabel(pending.task?.current_step || 'interpret', t)} onCancel={pending.task ? () => void cancel() : undefined} />}
+      {pending && expanded && <p className="dialogue-me">{pending.text}</p>}
+      {pending && <OperationProgress title={expanded ? '' : pending.text} started={pending.started} stage={pending.task?.state === 'waiting_model' ? '等待模型' : taskStepLabel(pending.task?.current_step || 'interpret', t)} onCancel={pending.task ? () => void cancel() : undefined} />}
       {pending?.task && <ActivityStream objectId={pending.task.id} active compact />}
     </div>}
     {!expanded && (result || waiting.length > 0) && <button className="command-collapsed" type="button" onClick={() => setPanel('open')}>

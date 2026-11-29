@@ -10,5 +10,5 @@ export function OperationProgress({ title, stage, started, onCancel }: { title: 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(timer); }, []);
   const seconds = Math.floor((now - begin) / 1000);
   if (seconds < 1) return null;
-  return <article className="card operation-progress" role="status"><strong>{title}</strong><div className="actions"><span>{publicText(t(stage))}</span><span>{t('已用时')} {formatDuration(seconds, t)}</span>{onCancel && <button type="button" onClick={onCancel}>{t('取消')}</button>}</div></article>;
+  return <article className="card operation-progress" role="status">{title && <strong>{title}</strong>}<div className="actions"><span>{publicText(t(stage))}</span><span>{t('已用时')} {formatDuration(seconds, t)}</span>{onCancel && <button type="button" onClick={onCancel}>{t('取消')}</button>}</div></article>;
 }
