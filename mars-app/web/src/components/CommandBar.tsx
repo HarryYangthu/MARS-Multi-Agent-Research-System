@@ -346,7 +346,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         <div className="section-head"><strong>{t('研究前讨论')}</strong>{talking && <button type="button" className="link-button" disabled={busy} onClick={leaveDiscussion}>{t('放弃这次讨论')}</button>}</div>
         {discussion?.turns.map((turn, index) => <div className="dialogue-turn stack" key={index}><p className="dialogue-me">{turn.text}</p>
           {turn.response && <div className="dialogue-reply"><AnswerText text={String(turn.response.args?.text ?? turn.response.args?.objective ?? '')} /></div>}</div>)}
-        {saying && <><p className="dialogue-me">{saying}</p><ActivityStream objectId="director" active /></>}
+        {saying && <><p className="dialogue-me">{saying}</p><ActivityStream objectId="director" active compact /></>}
         {discussion?.minutes && <div className="card stack"><strong>{t('讨论纪要')}</strong>{Object.entries(MINUTE_SECTIONS).map(([key, label]) => <div key={key}>
           <label><input type="checkbox" checked={checked.includes(key) || discussion.status === 'confirmed'} disabled={busy || discussion.status === 'confirmed'} onChange={(e) => setChecked((items) => e.target.checked ? [...items, key] : items.filter((item) => item !== key))} />{t(label)}</label>
           <ul>{(discussion.minutes?.[key] ?? []).map((item, i) => <li key={i}>{minuteText(item)}</li>)}</ul></div>)}
@@ -357,7 +357,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       {expanded && waiting.map((item) => <div className="dialogue-reply dialogue-notice" key={item.id}><span>{t('研究等你审批')} · {item.title || item.id}</span><a href={`#/runs/${encodeURIComponent(item.id)}`}>{t('去运行页审批')} →</a></div>)}
       {error && <ErrorNote error={error} />}
       {pending && <OperationProgress title={pending.text} started={pending.started} stage={pending.task?.state === 'waiting_model' ? '等待模型' : taskStepLabel(pending.task?.current_step || 'interpret', t)} onCancel={pending.task ? () => void cancel() : undefined} />}
-      {pending?.task && <ActivityStream objectId={pending.task.id} active onStop={() => void cancel()} />}
+      {pending?.task && <ActivityStream objectId={pending.task.id} active compact />}
     </div>}
     {!expanded && (result || waiting.length > 0) && <button className="command-collapsed" type="button" onClick={() => setPanel('open')}>
       {waiting.length > 0 && <span className="dialogue-count">{waiting.length} {t('件待你处理')}</span>}

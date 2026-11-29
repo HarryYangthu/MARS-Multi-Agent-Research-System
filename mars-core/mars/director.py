@@ -499,7 +499,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                 return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
             return Result(
                 action='answer',
-                args={'text': '本次意图解析未完成，请明确研究目标或要查看的结果后重试。', 'experiments': []},
+                args={'text': '模型这次没有给出完整的回答，请再发一次；连续出现时把问题说得更具体些。', 'experiments': []},
             )
 
     llm.project_root, llm.task_id = root, "director"

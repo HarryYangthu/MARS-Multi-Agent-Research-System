@@ -95,7 +95,8 @@ function ActionRow({ object, item, now }: { object: string; item: ActivityRecord
   </details>;
 }
 
-export function ActivityStream({ objectId, active = false, onStop, onRetry }: { objectId: string; active?: boolean; onStop?: () => void; onRetry?: () => void }) {
+/** `compact` keeps the step list folded while work is in progress: a conversation shows the status line, not every step. */
+export function ActivityStream({ objectId, active = false, compact = false, onStop, onRetry }: { objectId: string; active?: boolean; compact?: boolean; onStop?: () => void; onRetry?: () => void }) {
   const t = useT();
   const { datasets } = useProjects();
   const [items, setItems] = useState<ActivityRecord[]>([]);
@@ -125,7 +126,7 @@ export function ActivityStream({ objectId, active = false, onStop, onRetry }: { 
     {active && <div role="status" className="section-head"><strong>◌ {current ? datasetText(activityTitle(current, publicText(t(current.label))), datasets, t) : t('正在准备')}</strong>{onStop && <button onClick={() => perform(onStop)}>{t('停止')}</button>}</div>}
     {error && <ErrorNote error={error} />}
     {delayed && !waiting && <div className="note note-warn">{t('等待时间较长，可能卡住')}<div className="actions"><button onClick={() => setWaiting(true)}>{t('继续等')}</button>{onRetry && <button onClick={() => perform(onRetry)}>{t('重试这一步')}</button>}{onStop && <button onClick={() => perform(onStop)}>{t('停止')}</button>}</div></div>}
-    <details open={active}><summary>{t('已完成 {n} 个动作', { n: completed })}</summary><div className="stack">
+    <details open={active && !compact}><summary>{t('已完成 {n} 个动作', { n: completed })}</summary><div className="stack">
       {phaseGroups(items).map((phase) => {
         return <details key={phase.key} className="activity-phase" open={active && phase.items.some((item) => ['running', 'degraded', 'unmodified', 'skipped'].includes(item.status))}>
           <summary>{t(phase.label)}{phase.round ? ` · ${t('第 {n} 轮', { n: Number(phase.round.slice(1)) + 1 })}` : ''}{phase.family ? ` ${phase.family}` : ''}{phase.iteration ? ` · ${t('第 {n} 轮', { n: phase.iteration })}` : ''} · {t('{n} 个动作', { n: phase.items.length })} · {formatDuration(activitySeconds(phase.items, now, active), t)}</summary>

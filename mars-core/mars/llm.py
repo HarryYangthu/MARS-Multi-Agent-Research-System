@@ -859,6 +859,10 @@ class LLM:
         if tag.startswith(("step1.", "onboarding.", "director.")):
             stage = tag.split(".")[1].split(":")[0]
             limit = {"propose": 6144, "analyze": 4096, "design": 4096, "evaluate": 6144}.get(stage, 2048)
+            if tag.startswith('director.'):
+                # A reply to the user: a contract draft or a table, plus the reasoning of models that always think,
+                # does not fit the short stage default and came back cut off with nothing to show.
+                limit = 6144
             if stage == 'revise':
                 # The structured caller sizes revisions from the actual proposal and model capability.
                 limit = self.revision_limit(role, messages)

@@ -489,6 +489,12 @@ def test_reviewer_disagreement_keeps_individual_criteria_without_affecting_order
     assert ranking[0]['reviewer_scores'][0]['raw']['innovation'] == 9
 
 
+def test_director_replies_get_room_for_a_contract_and_reasoning(run):
+    assert run.llm._call_params('strong', 'director.ask', {})['max_tokens'] == 6144
+    assert run.llm._call_params('strong', 'director.retry', {'max_tokens': 48000})['max_tokens'] == 6144
+    assert run.llm._call_params('strong', 'step1.sources', {})['max_tokens'] == 2048
+
+
 def test_revision_output_budget_uses_model_capacity_and_input_size(run):
     small = run.llm._call_params('strong', 'step1.revise', {'max_tokens': 24000})
     # Direct callers still use the same model-derived output envelope.
