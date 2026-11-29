@@ -114,3 +114,33 @@ def test_an_answer_written_without_the_envelope_is_still_shown():
     assert _salvage_answer(prose) == prose
     assert _salvage_answer('{"action": "research", "args": {"objective": "cut') is None
     assert _salvage_answer('好的') is None
+
+
+def test_a_research_idea_raised_in_the_dialogue_opens_a_discussion_instead_of_a_contract(study, monkeypatch):
+    from mars import discussions
+
+    opening = {'action': 'answer', 'args': {'text': '这个方向目前两条路都没验证。这次想做到哪一步？', 'discuss': True}}
+    model = Model([opening])
+    assert ask(study, '继续优化合路那个方向', {'page': 'list'}, llm=model) == opening
+    prompt = model.calls[-1][1][0]['content']
+    assert 'discuss:true' in prompt and '明确说直接开始或不用讨论时才输出 research' in prompt
+    monkeypatch.setattr(api, 'ask', lambda *a, **k: {'action': 'answer', 'args': dict(opening['args'])})
+    issued = api.command('继续优化合路那个方向', {'page': 'list'}, project_root=study)
+    saved = discussions.read(study, issued['args']['discussion_id'])
+    assert saved['status'] == 'open' and [turn['text'] for turn in saved['turns']] == ['继续优化合路那个方向']
+    assert saved['turns'][0]['response']['args']['text'] == opening['args']['text']
+    inside = api.command('再想想', {'page': 'discussion', 'discussion': saved['id']}, project_root=study)
+    assert 'discussion_id' not in inside['args'], 'a turn inside a discussion does not open another one'
+
+
+def test_an_answer_with_unescaped_quotes_keeps_its_text_and_discussion_flag(study):
+    from mars.llm import StructuredOutputError
+
+    raw = '```json\n{"action": "answer", "args": {"text": "先走"只换一层"还是"分组"？", "discuss": true}}\n```'
+
+    class Broken(Model):
+        def structured(self, role, messages, schema, *, tag):
+            raise StructuredOutputError(tag, 'invalid JSON', raw)
+
+    result = ask(study, '继续优化合路那个方向', {'page': 'list'}, llm=Broken([]))
+    assert result['args']['text'] == '先走"只换一层"还是"分组"？' and result['args']['discuss'] is True

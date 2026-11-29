@@ -15,7 +15,7 @@ import { ChartView } from './ChartView';
 import { ContractCard, ResearchAccess } from './ResearchContract';
 import { ErrorNote, errorText } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
-import { api, type Artifact, type Task, type DiscussionState } from '../api';
+import { api, type Artifact, type Task, type DiscussionState, type ResearchContract } from '../api';
 import { MINUTE_SECTIONS } from './Discussion';
 import { workbench } from '../workbench';
 import { TaskBadge, TaskIdentity, TaskFailure } from './TaskBadge';
@@ -167,6 +167,21 @@ const minuteText = (value: unknown): string => {
 };
 
 /** One earlier exchange with the director, read from the project's saved instruction records. */
+/** What the director drafted, in a few lines; the full form opens only when the user wants to change something. */
+function ContractSummary({ contract }: { contract: ResearchContract }) {
+  const t = useT();
+  const gates = (contract.targets?.gates ?? []).map((gate) => {
+    const name = gate.metric ?? gate.check ?? gate.field ?? '';
+    const limit = gate.max_worse !== undefined ? `${t('最多允许劣化')} ${gate.max_worse}` : gate.max !== undefined ? `≤ ${gate.max}` : gate.min !== undefined ? `≥ ${gate.min}` : '';
+    return [name, limit].filter(Boolean).join(' ');
+  }).filter(Boolean);
+  return <div className="contract-summary stack">
+    <strong>{contract.title || t('研究约定')}</strong>
+    <p>{contract.objective}</p>
+    <div className="small muted">{gates.length > 0 && <span>{t('验收')}：{gates.join('；')}　</span>}<span>{contract.targets?.datasets?.length ?? 0} {t('份数据')}</span>　<span>{t('外部调研')}：{t(contract.external_research === false ? '关闭' : '开启')}</span></div>
+  </div>;
+}
+
 function PastTurn({ record, reload }: { record: CommandRecord; reload: () => void }) {
   const t = useT();
   const result = record.result ? { ...record.result, job_id: record.id } : null;
@@ -201,6 +216,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const [result, setResult] = useState<CommandResult | null>(null);
   const [history, setHistory] = useState<CommandRecord[]>([]);
   const [started, setStarted] = useState(0);
+  const [editing, setEditing] = useState(false);
   const [panel, setPanel] = useState<Panel>('collapsed');
   const expanded = panel !== 'collapsed';
   const open = () => setPanel((old) => old === 'collapsed' ? 'open' : old);
@@ -268,7 +284,11 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         onTask: (task) => { if (alive.current) setPending((old) => old ? { ...old, task } : old); },
         cancelled: () => !alive.current || cancelled.current,
       });
-      if (alive.current) { setResult(adjust(value)); open(); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
+      if (alive.current && value.action === 'answer' && value.args.discussion_id) {
+        // A research idea: the director's reply opened a discussion, and the following turns continue it.
+        setDiscussion(await api.discussionRead(value.args.discussion_id)); writeLocal(discussionKey, value.args.discussion_id);
+        setDiscussing(true); setChecked([]); setInstruction(''); setText(''); setDatasetNames([]); open();
+      } else if (alive.current) { setResult(adjust(value)); setEditing(false); open(); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
     } catch (e) { if (alive.current && original === typed) setText(typed); throw e; }
     finally { if (alive.current) setPending(null); }
   });
@@ -287,7 +307,11 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const talk = () => act(async () => {
     const original = text;
     setSaying(original); setText(''); open();
-    try { keep(await api.discussionTurn(original, discussion?.id ?? '')); setChecked([]); }
+    try {
+      let next = await api.discussionTurn(original, discussion?.id ?? '');
+      keep(next); setChecked([]);
+      if (next.turns[next.turns.length - 1]?.response?.args?.ready && !next.minutes) { next = await api.draftMinutes(next.id); if (alive.current) keep(next); }
+    }
     catch (e) { if (alive.current) setText(original); throw e; }
     finally { if (alive.current) setSaying(''); }
   });
@@ -310,7 +334,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); event.preventDefault();
   };
-  const past = history.filter((record) => record.id !== result?.job_id && record.id !== pending?.task?.id).slice(0, 30).reverse();
+  const past = history.filter((record) => record.id !== result?.job_id && record.id !== pending?.task?.id && !(discussion && record.result?.args?.discussion_id === discussion.id)).slice(0, 30).reverse();
   const waiting = (runs ?? []).filter((item) => item.state === 'waiting_approval');
   const talking = discussing && discussion?.status !== 'confirmed';
   useEffect(() => { if (expanded && stream.current) stream.current.scrollTop = stream.current.scrollHeight; }, [expanded, past.length, result, pending, discussion, saying, waiting.length]);
@@ -333,7 +357,8 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       {expanded && result && <div className="dialogue-reply stack">
         <div className="section-head"><a className="small" href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')}</a></div>
         {result.action === 'onboard' && <OnboardingTask id={result.job_id} />}
-        {result.action === 'research' && !confirmed && <><ContractCard contract={result.args} onChange={(args) => setResult({ ...result, args })} disabled={busy} />
+        {result.action === 'research' && !confirmed && <>{editing ? <ContractCard contract={result.args} onChange={(args) => setResult({ ...result, args })} disabled={busy} /> : <ContractSummary contract={result.args} />}
+          <button type="button" className="link-button" onClick={() => setEditing(!editing)}>{t(editing ? '收起修改' : '修改约定')}</button>
           <label>{t('运行 id')}<input value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
           <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>{t('确认开始')}</button></>}
         {result.action === 'task' && result.confirmation?.consumes_compute && !confirmed && <TaskConfirmation plan={result.confirmation} onConfirm={confirm} disabled={busy} />}
@@ -375,9 +400,9 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     {datasetOpen && <div className="command-extra stack"><DatasetPicker factor={null} names={datasetRows.map((r) => r.name)} metadata={datasetRows} value={datasetNames} onChange={setDatasetNames} /><button type="button" onClick={() => { setText((old) => `${old} ${datasetNames.join(', ')}`.trim()); setDatasetOpen(false); input.current?.focus(); }}>{t('插入数据集')}</button></div>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy && !current?.demo) void (talking ? talk() : issue()); }}>
       <button type="button" className="dialogue-target" disabled={!onRun} title={t('这句话是对谁说的')} onClick={() => setScoped(!scoped)}>{target}</button>
-      <button type="button" aria-pressed={talking} disabled={busy || current?.demo} title={t('先和主控把目标、约束和方向聊清楚，再生成研究约定')} onClick={() => { if (talking) setDiscussing(false); else { setDiscussing(true); open(); input.current?.focus(); } }}>{t('讨论新研究')}</button>
+      {!expanded && <button type="button" onClick={() => setPanel('open')}>{t('对话记录')}</button>}
       <button type="button" aria-pressed={datasetOpen} onClick={() => setDatasetOpen(!datasetOpen)}>{t('数据集')}</button>
-      <input ref={input} onFocus={() => setFocused(true)} aria-label={t('输入指令')} placeholder={t(talking ? '和主控讨论这次研究' : '问进展、下指令，或点“讨论新研究”')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} readOnly={current?.demo} />
+      <input ref={input} onFocus={() => setFocused(true)} aria-label={t('输入指令')} placeholder={t(talking ? '和主控讨论这次研究' : '问进展、下指令，或说说想做的研究')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} readOnly={current?.demo} />
       <button type="submit" className="primary" disabled={busy || !text.trim() || current?.demo}>{t(busy ? '正在生成…' : '发送')}</button>
     </form>
   </section>;

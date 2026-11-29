@@ -6,34 +6,41 @@ const button = (view, label) => nodes(view.tree).find((n) => n.type === 'button'
 const input = (view) => nodes(view.tree).find((n) => n.type === 'input' && n.props['aria-label'] === '输入指令');
 const submit = (view) => nodes(view.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} });
 
-test('a pre-research discussion runs in the dialogue and its confirmed minutes draft a contract carrying the discussion', async () => {
+test('a research idea opens a discussion in the dialogue and its confirmed minutes draft a contract carrying the discussion', async () => {
   const calls = [];
   const state = (extra = {}) => ({ id: 'discussion-1', status: 'open', turns: [{ text: 'Reduce cost', response: { action: 'answer', args: { text: 'Which limit applies?' } } }], ...extra });
   const minutes = { goals_constraints: ['Regression within 1 dB'], hypotheses: [], directions: [], refuted_directions: [], search_space: [], ablation_plan: [], open_questions: [] };
   const contract = { job_id: 'job-1', action: 'research', args: { objective: 'Reduce cost', targets: { gates: [] } } };
   const h = harness({ api: {
-    discussionTurn: async (text, id) => { calls.push(['turn', text, id]); return state(); },
+    discussionRead: async (id) => { calls.push(['read', id]); return state(); },
+    discussionTurn: async (text, id) => { calls.push(['turn', text, id]); return state({ turns: [...state().turns, { text, response: { action: 'answer', args: { text: 'Understood.', ready: true } } }] }); },
     draftMinutes: async (id) => { calls.push(['draft', id]); return state({ minutes }); },
     confirmMinutes: async (id, value, sections) => { calls.push(['confirm', id, sections.length]); return state({ minutes: value, status: 'confirmed' }); },
-    commands: { issue: async (text, context) => { calls.push(['issue', text, context.page, context.discussion_id]); return contract; }, history: async () => [] },
+    commands: { issue: async (text, context) => { calls.push(['issue', text, context.page, context.discussion_id]);
+      return context.page === 'new-research' ? contract : { job_id: 'job-0', action: 'answer', args: { text: 'Which limit applies?', discuss: true, discussion_id: 'discussion-1' } }; }, history: async () => [] },
   }, workbench: { job: async () => ({ id: 'job-1', state: 'awaiting_approval', kind: 'tool', params: {}, completed_steps: [], current_step: 'confirm', error: null }) } });
   const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list' });
-  button(view, '讨论新研究').props.onClick(); await view.update();
-  assert.equal(input(view).props.placeholder, '和主控讨论这次研究');
-  input(view).props.onChange({ target: { value: 'Reduce cost' } }); await view.update();
-  await submit(view); await view.update(); await view.update();
-  assert.deepEqual(calls, [['turn', 'Reduce cost', '']]);
+  assert.equal(button(view, '讨论新研究'), undefined, 'there is no mode to choose first');
+  const say = async (text) => { input(view).props.onChange({ target: { value: text } }); await view.update(); await submit(view); await view.update(); await view.update(); };
+  await say('Reduce cost');
+  assert.deepEqual(calls, [['issue', 'Reduce cost', 'list', undefined], ['read', 'discussion-1']]);
   assert.ok(visibleText(view.html()).includes('Which limit applies?'));
-  await button(view, '起草纪要').props.onClick(); await view.update(); await view.update();
+  assert.equal(input(view).props.placeholder, '和主控讨论这次研究');
+  await say('Within 1 dB, go ahead');
+  assert.deepEqual(calls.slice(2), [['turn', 'Within 1 dB, go ahead', 'discussion-1'], ['draft', 'discussion-1']], 'saying it is clear drafts the minutes');
+  calls.length = 1;
   assert.ok(visibleText(view.html()).includes('Regression within 1 dB'));
   const confirmButton = () => button(view, '确认纪要，生成研究约定');
   assert.equal(confirmButton().props.disabled, true, 'every section must be ticked first');
   button(view, '全选').props.onClick(); await view.update();
   await confirmButton().props.onClick(); await view.update(); await view.update();
-  assert.deepEqual(calls.slice(1), [['draft', 'discussion-1'], ['confirm', 'discussion-1', 7], ['issue', 'Reduce cost', 'new-research', 'discussion-1']]);
-  const card = nodes(view.tree).find((n) => n.type?.name === 'ContractCard');
-  assert.equal(card.props.contract.discussion_id, 'discussion-1');
-  assert.equal(input(view).props.placeholder, '问进展、下指令，或点“讨论新研究”');
+  assert.deepEqual(calls.slice(1), [['confirm', 'discussion-1', 7], ['issue', 'Reduce cost', 'new-research', 'discussion-1']]);
+  const summary = () => nodes(view.tree).find((n) => n.type?.name === 'ContractSummary');
+  assert.equal(summary().props.contract.discussion_id, 'discussion-1');
+  assert.equal(nodes(view.tree).find((n) => n.type?.name === 'ContractCard'), undefined, 'the draft is a summary until the user asks to edit');
+  button(view, '修改约定').props.onClick(); await view.update();
+  assert.equal(nodes(view.tree).find((n) => n.type?.name === 'ContractCard').props.contract.discussion_id, 'discussion-1');
+  assert.equal(input(view).props.placeholder, '问进展、下指令，或说说想做的研究');
 });
 
 test('research awaiting approval shows as a count while collapsed and as a linked notice in the dialogue', async () => {
@@ -84,7 +91,7 @@ test('a new conversation draws a divider at the point where earlier turns stop b
   let started = 20; let fresh = 0;
   const h = harness({ api: { commands: { history: async () => [turn('b', 30), turn('a', 10)], conversation: async () => ({ started }), newConversation: async () => { fresh += 1; started = 40; return { started }; } } } });
   const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list' });
-  button(view, '讨论新研究').props.onClick(); await view.update(); await view.update(); // opens the dialogue
+  button(view, '对话记录').props.onClick(); await view.update(); await view.update();
   const order = () => { const text = visibleText(view.html()); return ['Answer a', '以上内容不再带给主控', 'Answer b'].map((part) => text.indexOf(part)); };
   let [a, line, b] = order();
   assert.ok(a >= 0 && a < line && line < b, 'the divider sits between the two conversations');

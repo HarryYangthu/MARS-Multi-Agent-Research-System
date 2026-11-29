@@ -665,6 +665,8 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .dialogue-reply .task-identity > strong { display: none; }
 .dialogue-reply .task-identity { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
 .dialogue-discussion { border-top: 1px solid var(--border-soft); padding-top: 12px; }
+.contract-summary { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.contract-summary p { margin: 0; }
 .dialogue-divider { display: flex; align-items: center; gap: 10px; margin: 6px 0; color: var(--muted); font-size: 12px; }
 .dialogue-divider::before, .dialogue-divider::after { content: ''; flex: 1; border-top: 1px dashed var(--border); }
 .dialogue-notice { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--wait-bg); color: var(--wait); }

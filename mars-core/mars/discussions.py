@@ -57,6 +57,15 @@ def create(root):
     return read(root, id)
 
 
+def begin(root, text, response):
+    """A discussion opened by the director's own reply when a research idea is raised in the dialogue."""
+    id = create(root)['id']
+    row = {'request_id': uuid.uuid4().hex, 'text': text, 'created': time.time(), 'response': response}
+    with (directory(root, id) / 'turns.jsonl').open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+    return read(root, id)
+
+
 def turn(root, text, *, id='', request_id='', llm=None):
     from mars.director import ask
 

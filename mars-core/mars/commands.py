@@ -245,6 +245,10 @@ def issue(
             else:
                 with jobs.edit(path) as data:
                     data['elapsed_seconds'] = data.get('elapsed_seconds', 0) + time.monotonic() - started
+        if response['action'] == 'answer' and response['args'].get('discuss') and not command['context'].get('discussion'):
+            from mars.discussions import begin
+
+            response['args']['discussion_id'] = begin(root, text, copy.deepcopy(response))['id']
         if response['action'] == 'control':
             response['control'] = control_card(root, response['args'])
             command['response'] = copy.deepcopy(response)

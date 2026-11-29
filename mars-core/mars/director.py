@@ -139,6 +139,8 @@ RESULT_SHAPES = {
                         'type': 'object',
                         'properties': {
                             'text': {'type': 'string'},
+                            'discuss': {'type': 'boolean'},
+                            'ready': {'type': 'boolean'},
                             'experiments': {'type': 'array', 'items': {'type': 'string'}},
                             'facts': {
                                 'type': 'array',
@@ -494,7 +496,12 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         except StructuredOutputError as error:
             salvaged = _salvage_answer(error.content)
             if salvaged and 'option' not in schema.model_fields:
-                return Result(action='answer', args={'text': salvaged, 'experiments': []})
+                flags = {
+                    key: True
+                    for key in ('discuss', 'ready')
+                    if re.search(rf'"{key}"\s*:\s*true\s*[,}}]', (error.content or '')[-80:])
+                }
+                return Result(action='answer', args={'text': salvaged, 'experiments': [], **flags})
             if 'option' in schema.model_fields:
                 return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
             return Result(
@@ -687,6 +694,11 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "信息不足时追问必要字段。超出工具和项目能力的要求，明确说明无法执行。回答实验结论时必须引用已有实验 id，不能编造实测。"
         "只说优化、效果不好或再跑一下，且没有明确对象或优化方法时，先追问。"
         "绘图请求返回 figure 或工具任务，报告请求返回 report 工具任务。程序会执行并展示产物，已有图表也用 figure 返回以便展示。"
+        "页面不是 new-research 时，用户提出想做的研究方向或研究目标，但没有明确说直接开始、不用讨论或起草约定，不输出 research："
+        "用 answer 开始讨论，args 加 discuss:true。讨论的回答先依据记忆库和项目记录说清这个方向现在的结论和未决点，"
+        "再问一到三个决定研究范围的问题（这次要做到哪一步和怎么验收、约束有没有变化、先走哪条路）。"
+        "页面 discussion 是讨论进行中：继续用 answer 讨论并保持 discuss:true；用户表示聊清楚了、可以起草时，"
+        "answer 加 ready:true，用一两句话复述要点。用户明确说直接开始或不用讨论时才输出 research。"
         "页面 new-research 的目标输入产出研究约定草稿。\n"
         + json.dumps(
             {
@@ -998,7 +1010,9 @@ def _salvage_answer(content: str) -> str | None:
     if not re.search(r'"action"\s*:\s*"answer"', content):
         return None
     match = re.search(
-        r'"text"\s*:\s*"(.*)"\s*(?:,\s*"experiments"\s*:\s*\[[^\]]*\]\s*)?\}\s*\}\s*(?:```)?\s*$', content, re.S
+        r'"text"\s*:\s*"(.*)"\s*(?:,\s*"(?:experiments|discuss|ready)"\s*:\s*(?:\[[^\]]*\]|true|false)\s*)*\}\s*\}\s*(?:```)?\s*$',
+        content,
+        re.S,
     )
     if not match:
         return None

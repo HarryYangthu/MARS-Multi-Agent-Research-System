@@ -11,7 +11,7 @@ export interface Resolution { path: (string | number)[]; name: string; choices: 
 export interface CommandResult {
   action: 'research' | 'task' | 'figure' | 'answer' | 'onboard' | 'control'; job_id: string;
   control?: ControlPlan;
-  args: ResearchContract & { text?: string; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
+  args: ResearchContract & { text?: string; discuss?: boolean; ready?: boolean; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
   confirmation?: TaskPlan; figure_id?: string; data?: ChartData; output?: Record<string, unknown>;
 }
 export interface CommandRecord extends Task { created_at?: number; command: { text: string; confirmed: boolean }; result?: CommandResult }
