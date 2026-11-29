@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { harness, nodes, visibleText } from './renderHarness.mjs';
+
+const button = (view, label) => nodes(view.tree).find((n) => n.type === 'button' && [n.props.children].flat().includes(label));
+const input = (view) => nodes(view.tree).find((n) => n.type === 'input' && n.props['aria-label'] === '输入指令');
+const submit = (view) => nodes(view.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} });
+
+test('a pre-research discussion runs in the dialogue and its confirmed minutes draft a contract carrying the discussion', async () => {
+  const calls = [];
+  const state = (extra = {}) => ({ id: 'discussion-1', status: 'open', turns: [{ text: 'Reduce cost', response: { action: 'answer', args: { text: 'Which limit applies?' } } }], ...extra });
+  const minutes = { goals_constraints: ['Regression within 1 dB'], hypotheses: [], directions: [], refuted_directions: [], search_space: [], ablation_plan: [], open_questions: [] };
+  const contract = { job_id: 'job-1', action: 'research', args: { objective: 'Reduce cost', targets: { gates: [] } } };
+  const h = harness({ api: {
+    discussionTurn: async (text, id) => { calls.push(['turn', text, id]); return state(); },
+    draftMinutes: async (id) => { calls.push(['draft', id]); return state({ minutes }); },
+    confirmMinutes: async (id, value, sections) => { calls.push(['confirm', id, sections.length]); return state({ minutes: value, status: 'confirmed' }); },
+    commands: { issue: async (text, context) => { calls.push(['issue', text, context.page, context.discussion_id]); return contract; }, history: async () => [] },
+  }, workbench: { job: async () => ({ id: 'job-1', state: 'awaiting_approval', kind: 'tool', params: {}, completed_steps: [], current_step: 'confirm', error: null }) } });
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list' });
+  button(view, '讨论新研究').props.onClick(); await view.update();
+  assert.equal(input(view).props.placeholder, '和主控讨论这次研究');
+  input(view).props.onChange({ target: { value: 'Reduce cost' } }); await view.update();
+  await submit(view); await view.update(); await view.update();
+  assert.deepEqual(calls, [['turn', 'Reduce cost', '']]);
+  assert.ok(visibleText(view.html()).includes('Which limit applies?'));
+  await button(view, '起草纪要').props.onClick(); await view.update(); await view.update();
+  assert.ok(visibleText(view.html()).includes('Regression within 1 dB'));
+  const confirmButton = () => button(view, '确认纪要，生成研究约定');
+  assert.equal(confirmButton().props.disabled, true, 'every section must be ticked first');
+  button(view, '全选').props.onClick(); await view.update();
+  await confirmButton().props.onClick(); await view.update(); await view.update();
+  assert.deepEqual(calls.slice(1), [['draft', 'discussion-1'], ['confirm', 'discussion-1', 7], ['issue', 'Reduce cost', 'new-research', 'discussion-1']]);
+  const card = nodes(view.tree).find((n) => n.type?.name === 'ContractCard');
+  assert.equal(card.props.contract.discussion_id, 'discussion-1');
+  assert.equal(input(view).props.placeholder, '问进展、下指令，或点“讨论新研究”');
+});
+
+test('research awaiting approval shows as a count while collapsed and as a linked notice in the dialogue', async () => {
+  const runs = [{ id: 'study-1', title: 'Study one', state: 'waiting_approval' }, { id: 'study-2', title: 'Study two', state: 'running' }];
+  const h = harness({ api: { commands: { history: async () => [] } } });
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list', runs });
+  assert.ok(visibleText(view.html()).includes('1 件待你处理') && !view.html().includes('command-output'));
+  nodes(view.tree).find((n) => n.props?.className === 'command-collapsed').props.onClick(); await view.update();
+  assert.ok(view.html().includes('#/runs/study-1') && visibleText(view.html()).includes('Study one') && !view.html().includes('#/runs/study-2'));
+});
+
+test('earlier instructions are shown as a conversation and the target follows the page until switched to the project', async () => {
+  const contexts = [];
+  const earlier = { id: 'job-0', state: 'completed', kind: 'tool', params: {}, error: null, completed_steps: [], current_step: null,
+    command: { text: 'Earlier question', confirmed: true }, result: { action: 'answer', args: { text: 'Earlier answer', experiments: [] } } };
+  const h = harness({ api: { commands: { history: async () => [earlier], issue: async (_text, context) => { contexts.push(context); return { job_id: 'job-1', action: 'answer', args: { text: 'Now', experiments: [] } }; } } },
+    workbench: { job: async () => ({ id: 'job-1', state: 'completed', kind: 'tool', params: {}, completed_steps: [], current_step: null, error: null }) } });
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'run', objectId: 'study-1' });
+  const ask = async () => { input(view).props.onChange({ target: { value: 'Where is it' } }); await view.update(); await submit(view); await view.update(); await view.update(); };
+  await ask();
+  const text = visibleText(view.html());
+  assert.ok(text.indexOf('Earlier question') < text.indexOf('Earlier answer') && text.indexOf('Earlier answer') < text.indexOf('Now'));
+  nodes(view.tree).find((n) => n.props?.className === 'dialogue-target').props.onClick(); await view.update();
+  await ask();
+  assert.deepEqual(contexts.map((c) => [c.page, c.object]), [['run', 'study-1'], ['list', undefined]]);
+});
+
+test('a stop instruction shows what, which research and the consequence, and runs only on confirmation', async () => {
+  const confirmedJobs = [];
+  const control = { job_id: 'job-9', action: 'control', args: { operation: 'pause_route', run_id: 'study-1', route: 'B' },
+    control: { operation: 'pause_route', run_id: 'study-1', run_title: 'Study one', route: 'B' } };
+  const h = harness({ api: { commands: { history: async () => [], issue: async () => control, confirm: async (id, body) => { confirmedJobs.push([id, body]); return {}; } } },
+    workbench: { job: async () => ({ id: 'job-9', state: 'awaiting_approval', kind: 'tool', params: {}, completed_steps: [], current_step: 'confirm', error: null }) } });
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'run', objectId: 'study-1' });
+  input(view).props.onChange({ target: { value: 'Pause route B' } }); await view.update(); await submit(view); await view.update(); await view.update();
+  const text = visibleText(view.html());
+  assert.ok(text.includes('暂停路线 B') && text.includes('Study one') && text.includes('其他路线继续'));
+  assert.deepEqual(confirmedJobs, []);
+  const card = () => nodes(view.tree).find((n) => n.type?.name === 'ControlConfirmation');
+  await card().props.onConfirm(); await view.update(); await view.update();
+  assert.equal(JSON.stringify(confirmedJobs), JSON.stringify([['job-9', {}]]));
+  assert.ok(visibleText(view.html()).includes('已执行') && !card());
+});

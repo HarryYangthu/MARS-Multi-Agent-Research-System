@@ -25,7 +25,8 @@ from mars.store import Store
 from mars.tools import arguments, catalog, schema as object_schema
 from mars.recovery import RETRY_DEFAULTS
 
-ACTIONS = ("research", "task", "figure", "answer", "read", "onboard")
+ACTIONS = ("research", "task", "figure", "answer", "read", "onboard", "control")
+CONTROL_OPERATIONS = ("stop_research", "interrupt_research", "pause_route", "resume_route", "set_approval")
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
@@ -115,8 +116,19 @@ CONTRACT_SCHEMA = {
 }
 TASK_RESULT_SCHEMA = object_schema({'kind': {'enum': sorted(KINDS)}, 'params': {'type': 'object'}}, ('kind', 'params'))
 TASK_SHAPE = {'if': {'properties': {'action': {'const': 'task'}}}, 'then': {'properties': {'args': TASK_RESULT_SCHEMA}}}
+CONTROL_SCHEMA = object_schema(
+    {
+        'operation': {'enum': list(CONTROL_OPERATIONS)},
+        'run_id': {'type': 'string', 'minLength': 1},
+        'route': {'type': 'string'},
+        'mode': {'enum': ['key_nodes', 'stepwise', 'ai_takeover']},
+        'reason': {'type': 'string'},
+    },
+    ('operation',),
+)
 RESULT_SHAPES = {
     'allOf': [
+        {'if': {'properties': {'action': {'const': 'control'}}}, 'then': {'properties': {'args': CONTROL_SCHEMA}}},
         {'if': {'properties': {'action': {'const': 'research'}}}, 'then': {'properties': {'args': CONTRACT_SCHEMA}}},
         TASK_SHAPE,
         {
@@ -156,7 +168,7 @@ RESULT_SHAPES = {
 
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=RESULT_SHAPES)
-    action: Literal["research", "task", "figure", "answer", "read", "onboard"]
+    action: Literal["research", "task", "figure", "answer", "read", "onboard", "control"]
     args: dict[str, Any]
 
 
@@ -297,10 +309,27 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
     return spec
 
 
+def control_request(root: Path, args: dict) -> dict:
+    """A run-control request the user must confirm: the run, the route and the approval mode have to exist."""
+    args = arguments(CONTROL_SCHEMA, args)
+    run = Scope(root).run(args['run_id']) if RUN_ID.fullmatch(args.get('run_id', '')) else None
+    if run is None or not (run / 'contract.yaml').is_file():
+        raise ValueError('没有这次研究的记录，请说明要控制哪一次研究')
+    if args['operation'] in ('pause_route', 'resume_route'):
+        routes = sorted(path.name for path in (run / 'step2').glob('[A-Z]*') if path.is_dir())
+        if args.get('route') not in routes:
+            raise ValueError('这次研究没有这条路线，现有路线：' + ('、'.join(routes) or '尚无'))
+    if args['operation'] == 'set_approval' and not args.get('mode'):
+        raise ValueError('切换审批方式需要 mode')
+    return {key: args[key] for key in ('operation', 'run_id', 'route', 'mode', 'reason') if args.get(key)}
+
+
 def validate_result(root: Path, value: Result, registry=None) -> dict:
     args = value.args
     if value.action == "research":
         args = contract_draft(root, args)
+    elif value.action == "control":
+        args = control_request(root, args)
     elif value.action == "task":
         arguments(TASK_RESULT_SCHEMA, args)
         from mars.task_schema import parse
@@ -513,7 +542,11 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     from mars.store import records
 
     conversation = [
-        {'text': row['text'], 'action': row.get('result', {}).get('action')}
+        {
+            'text': row['text'],
+            'action': row.get('result', {}).get('action'),
+            'reply': str((row.get('result', {}).get('args') or {}).get('text') or '')[:400],
+        }
         for _, row in records(root / 'runs/director.jsonl')
     ][-6:]
     from mars_memory.integration import stage_material
@@ -521,7 +554,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     context['memory_index'] = stage_material(root, 'director')['text']
     context['research'] = research_index(root)
     context['conversation'] = conversation
-    context['task_overview'] = dict(Counter(row['state'] for row in inspect_read(root, 'tasks')))
+    own = jobs.current_directory()  # this instruction's own job is not a task the user is asking about
+    context['task_overview'] = dict(
+        Counter(row['state'] for row in inspect_read(root, 'tasks') if own is None or row.get('id') != own.name)
+    )
     summary = {}
     if context.get('page') == 'run' and context.get('object'):
         from mars.activity import action, current
@@ -536,6 +572,9 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         context['selected_research'] = {
             key: summary.get(key) for key in ('title', 'state', 'current_step', 'error', 'result_level', 'stop_reason')
         }
+        context['selected_research']['routes'] = sorted(
+            path.name for path in (Scope(root).run(context['object']) / 'step2').glob('[A-Z]*') if path.is_dir()
+        )
         digest = dump(compact(summary, location='summary'))
         entries.append(
             Entry('director:research-summary', 'current_evidence', digest, card=digest, strength=10, required=True)
@@ -592,6 +631,13 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "此前对话只用于理解指代，数值、完成状态与文献核验必须以本次读取的原始记录为准。"
         "没有必要回答的实验数字不要附带。任何数值都必须能在本次提供的实测记录中逐项找到，禁止估算或补全。"
         "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
+        "control: args={operation:stop_research/interrupt_research/pause_route/resume_route/set_approval,run_id,route,mode,reason}。"
+        "用户要求停止或中断研究、暂停或恢复某条路线、切换审批方式时使用；只生成确认卡，用户确认后才执行。"
+        "stop_research 是提前收尾并出报告，interrupt_research 是立即中断当前步骤且可恢复；用户只说停而分不清时用 answer 问一句要哪种。"
+        "run_id 取页面 object；页面没有选中研究且 research 列表不能唯一确定时用 answer 追问。"
+        "route 取 selected_research.routes 里的路线编号；mode 为 key_nodes/stepwise/ai_takeover。"
+        "只有 research 列表里确有对应研究时才生成 control；项目没有研究或没有进行中的研究时，直接回答没有可操作的研究。"
+        "追问时用中文说法（提前收尾并出报告、立即中断可恢复），不输出 operation 的英文名。\n"
         "onboard: args={}，用户要求接入项目时选择此动作，接下来生成可编辑确认卡。"
         "所有算力操作都经过确认。\n"
         "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
@@ -677,6 +723,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                                         "直接回答",
                                         "按需查阅只读信息",
                                         "智能接入项目",
+                                        "停止、中断、暂停路线或切换审批方式的确认卡",
                                     ),
                                 )
                             ),
@@ -727,6 +774,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             'task': [('task: args', 'figure: args'), ('描述表达不了', 'answer: args')],
             'figure': [('figure: args', '描述表达不了')],
             'answer': [('answer: args', None)],
+            'control': [('control: args', 'onboard: args')],
         }
         instructions = ''.join(
             head[head.index(start) : head.index(end) if end else None] for start, end in spans.get(picked.option, [])

@@ -153,7 +153,7 @@ function Workspace() {
             {route.page === 'hpo-view' && <TaskFrame id={route.id}><HpoView id={route.id} /></TaskFrame>}
           </div>
         )}
-      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}><CommandBar page={route.page} objectId={'id' in route ? route.id : undefined} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} /></ErrorBoundary>
+      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}><CommandBar page={route.page} objectId={'id' in route ? route.id : undefined} runs={runs} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} /></ErrorBoundary>
       </main>
     </div>
   );

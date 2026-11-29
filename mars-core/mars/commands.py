@@ -177,6 +177,31 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
     }
 
 
+def control_card(root, args: dict) -> dict:
+    """What the user confirms before a run-control request takes effect."""
+    contract = yaml.safe_load((Scope(root).run(args['run_id']) / 'contract.yaml').read_text(encoding='utf-8')) or {}
+    return {**args, 'run_title': contract.get('title') or args['run_id']}
+
+
+def control_execute(root, args: dict) -> dict:
+    from mars import api
+
+    run_id, operation = args['run_id'], args['operation']
+    if operation == 'stop_research':
+        api.stop_research(run_id, project_root=root)
+    elif operation == 'interrupt_research':
+        api.interrupt_research(run_id, project_root=root)
+    elif operation == 'pause_route':
+        api.stop_route(run_id, args['route'], args.get('reason', ''), project_root=root)
+    elif operation == 'resume_route':
+        api.pause_family(run_id, args['route'], False, project_root=root)
+    elif operation == 'set_approval':
+        api.set_approval(run_id, args['mode'], project_root=root)
+    else:
+        raise ValueError('无效的运行控制操作')
+    return {'ok': True}
+
+
 def _record(root, job_id, **fields):
     with jobs.edit(jobs.directory(job_id, root)) as data:
         data.update(fields)
@@ -220,6 +245,19 @@ def issue(
             else:
                 with jobs.edit(path) as data:
                     data['elapsed_seconds'] = data.get('elapsed_seconds', 0) + time.monotonic() - started
+        if response['action'] == 'control':
+            response['control'] = control_card(root, response['args'])
+            command['response'] = copy.deepcopy(response)
+            _record(
+                root,
+                job_id,
+                command=command,
+                result=response,
+                completed_steps=['interpret'],
+                current_step='confirm',
+                state='awaiting_approval',
+            )
+            return {**response, 'job_id': job_id}
         if response['action'] == 'onboard':
             params = {'operation': 'draft', 'title': text}
             command['confirmed'] = True
@@ -339,6 +377,15 @@ def confirm(
         if data['state'] not in {'awaiting_approval', 'interrupted'}:
             raise ValueError('指令未在等待确认')
         response = data['result']
+        if response['action'] == 'control':
+            from mars.director import control_request
+
+            control_execute(root, control_request(root, response['args']))
+            with jobs.edit(path) as current:
+                current['command']['confirmed'] = True
+                current['completed_steps'] = [*current.get('completed_steps', []), 'confirm', 'execute']
+                current.update(state='completed', current_step='finish')
+            return jobs.status(job_id, project_root=root)
         if response['action'] == 'research':
             saved = api.confirm_contract(
                 name or f'research-{job_id[4:]}', contract or response['args'], project_root=root

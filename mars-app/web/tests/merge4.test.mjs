@@ -30,7 +30,7 @@ test('command bar, compute confirmation and estimates have both languages and pr
     preferences = { 'mars.lang': lang };
     const bar = ui.bar();
     assert.ok(bar.includes(lang === 'zh' ? '输入指令' : 'Enter a command'));
-    assert.ok(bar.includes(lang === 'zh' ? '指令记录' : 'Command history'));
+    assert.ok(bar.includes(lang === 'zh' ? '讨论新研究' : 'Discuss new research'));
     const task = ui.task({ kind: 'batch', operation: 'batch', params: {}, consumes_compute: true, evaluations: 6, datasets: ['80M', 'set-a', 'c-3'], estimated_seconds: null });
     assert.ok(task.includes('>6<') && task.includes('80M') && task.includes('>—<'));
     assert.ok(task.includes(lang === 'zh' ? '确认并运行' : 'Confirm and run'));

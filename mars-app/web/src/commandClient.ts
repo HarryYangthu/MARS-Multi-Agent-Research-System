@@ -6,9 +6,11 @@ export interface TaskPlan {
   kind: string; operation: string; params: Record<string, unknown>; consumes_compute: boolean;
   evaluations: number | null; datasets: string[]; estimated_seconds: number | null; median_seconds: number | null;
 }
+export interface ControlPlan { operation: string; run_id: string; run_title: string; route?: string; mode?: string; reason?: string }
 export interface Resolution { path: (string | number)[]; name: string; choices: { name: string; value: string; source: unknown }[] }
 export interface CommandResult {
-  action: 'research' | 'task' | 'figure' | 'answer' | 'onboard'; job_id: string;
+  action: 'research' | 'task' | 'figure' | 'answer' | 'onboard' | 'control'; job_id: string;
+  control?: ControlPlan;
   args: ResearchContract & { text?: string; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
   confirmation?: TaskPlan; figure_id?: string; data?: ChartData; output?: Record<string, unknown>;
 }

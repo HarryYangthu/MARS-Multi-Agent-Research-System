@@ -51,13 +51,14 @@ test('correlation output has one formatted summary and saved figures without raw
   const text=visibleText(mounted.html());assert.ok(text.includes('Pearson 1.000')&&text.includes('Spearman 1.000')&&text.includes('×'));assert.doesNotMatch(text,/statistics|saved_figures|0\.999999/);
  }
 });
-test('command result collapses on navigation and can reopen',async()=>{
+test('the dialogue stays open across navigation, collapses on request and can reopen',async()=>{
  const command={job_id:jobId,action:'answer',args:{text:'Measured answer',experiments:[eid]}},c=clients(fixture);c.api.commands={issue:async()=>command};
  const h=harness(c),mounted=await h.mount(h.load('components/CommandBar.tsx').CommandBar,{page:'experiments'});
  nodes(mounted.tree).find(n=>n.type==='input').props.onChange({target:{value:'Read evidence'}});await mounted.update();
  await nodes(mounted.tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await mounted.update();assert.ok(visibleText(mounted.html()).includes('Measured answer'));
  assert.ok(visibleText(mounted.html()).includes(eid.slice(0,8)));assert.ok(!visibleText(mounted.html()).includes(eid));
- await mounted.update({page:'figures'});assert.ok(!mounted.html().includes('command-output')&&mounted.html().includes('command-collapsed'));
+ await mounted.update({page:'figures'});assert.ok(mounted.html().includes('command-output')&&visibleText(mounted.html()).includes('Measured answer'));
+ nodes(mounted.tree).find(n=>n.type==='button'&&n.props.title==='Esc').props.onClick();await mounted.update();assert.ok(!mounted.html().includes('command-output')&&mounted.html().includes('command-collapsed'));
  nodes(mounted.tree).find(n=>n.props?.className==='command-collapsed').props.onClick();await mounted.update();assert.ok(visibleText(mounted.html()).includes('Measured answer'));
 });
 test('estimate values and bounds use labels and four significant figures',async()=>{
