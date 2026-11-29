@@ -823,6 +823,11 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                     local.context_request['facts_only'] = bool(summary and reads == 1)
                 with llm.output_repair('strong') if attempt and hasattr(llm, 'output_repair') else nullcontext():
                     value = parsed("strong", messages, schema, tag="director.ask" if attempt == 0 else "director.retry")
+                    lookup = value.args.get('params') if value.action == 'task' else None
+                    if isinstance(lookup, dict) and lookup.get('name') in ('memory_query', 'memory_objects'):
+                        # A memory lookup is a way to answer the question, not a task whose raw table is the reply.
+                        chosen = lookup.get('args') if isinstance(lookup.get('args'), dict) else {}
+                        value = Result(action='read', args={'topic': lookup['name'], **chosen})
                     if value.action == 'read':
                         from mars.inspection import read, references as saved_references
                         from mars.activity import action, current

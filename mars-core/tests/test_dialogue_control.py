@@ -58,3 +58,12 @@ def test_control_runs_only_after_the_user_confirms(study, monkeypatch):
     assert done['completed_steps'] == ['interpret', 'confirm', 'execute']
     api.confirm_command(issued['job_id'], project_root=study)
     assert calls == [('stop', 'study')], 'confirming twice does not repeat the operation'
+
+
+def test_a_memory_lookup_chosen_as_a_task_is_read_and_answered(study):
+    lookup = {'kind': 'tool', 'params': {'name': 'memory_query', 'args': {'filters': {'text': 'route'}, 'limit': 50}}}
+    answer = {'action': 'answer', 'args': {'text': '记忆里没有这一项的记录。'}}
+    model = Model([{'action': 'task', 'args': lookup}, answer])
+    result = ask(study, '两种结构有什么区别', {'page': 'list'}, llm=model)
+    assert result['action'] == 'answer' and result['args']['text'] == answer['args']['text']
+    assert len(model.calls) == 2, 'the lookup result goes back to the model instead of to the user'
