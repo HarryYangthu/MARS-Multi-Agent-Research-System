@@ -362,7 +362,7 @@ def test_director_format_failure_returns_a_safe_clarifying_answer(memory_run, mo
     monkeypatch.setattr(run.llm, 'structured', broken)
     result = ask(run.kernel.scope.root, 'Please start a research task', llm=run.llm)
     assert result['action'] == 'answer' and result['args']['experiments'] == []
-    assert '解析未完成' in result['args']['text']
+    assert '没有给出完整的回答' in result['args']['text']
 
 
 def test_revision_cannot_replace_valid_evidence_with_invented_references(memory_run, monkeypatch):
