@@ -462,7 +462,18 @@ def memory_library_of(run):
     try:
         snap = json.load(open(snap_path, encoding='utf-8'))
     except (OSError, ValueError):
-        return dict(run=run.name, configured=False, snapshot=None)
+        snap = None
+        # 主控对话没有整次运行的冻结记录，每次调用的上下文文件里各带一份：取最近一次的。
+        for f in sorted((run / 'context').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                snap = json.load(open(f, encoding='utf-8')).get('memory_library')
+            except (OSError, ValueError):
+                continue
+            if isinstance(snap, dict):
+                snap_path = f
+                break
+        if not isinstance(snap, dict):
+            return dict(run=run.name, configured=False, snapshot=None)
     man = snap.get('manifest') if isinstance(snap.get('manifest'), dict) else snap
     used = {}
     for f in (run / 'context').glob('*.json'):

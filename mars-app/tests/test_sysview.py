@@ -137,3 +137,26 @@ def test_every_kernel_graph_node_and_gate_has_a_place_on_the_chart():
     rework = re.search(r'const REWORK=(\[\[.*?\]\]);', page).group(1)
     drawn = {(chart[a], back[b]) for a, b in re.findall(r"\['(\w+)','(\w+)'\]", rework)}
     assert drawn == targets
+
+
+def test_director_dialogue_sources_and_memory_library(tmp_path):
+    from mars_app.sysview import context_flow, trace
+
+    assert trace.source_of({'kind': 'project_material', 'id': 'director:project'}) == 'project'
+    assert trace.source_of({'kind': 'project_material', 'id': 'director:tool:plot'}) == 'tools'
+    assert trace.source_of({'kind': 'project_material', 'id': 'director:task:batch'}) == 'tools'
+    assert trace.source_of({'kind': 'project_material', 'id': 'doc'}) == 'material'
+    run = tmp_path / 'runs' / 'director'
+    (run / 'context').mkdir(parents=True)
+    assert context_flow.memory_library_of(run)['configured'] is False
+    entry = {'kind': 'memory_library_card', 'entry_id': 'a', 'title': 'A', 'precision': 'card'}
+    library = {'configured': True, 'manifest': {'counts': {'core': 1, 'ondemand': 3}}, 'errors': []}
+    (run / 'context' / 'one.json').write_text(json.dumps({'entries': [entry], 'memory_library': library}), encoding='utf-8')
+    found = context_flow.memory_library_of(run)
+    assert found['configured'] is True
+    assert found['counts'] == {'core': 1, 'ondemand': 3}
+    assert [row['id'] for row in found['used']] == ['a']
+    first = '[记忆库 memlib:core]\n核心\n[记忆库【待复核】 memlib:card:a]\n卡片\n[project_material director:project]\n设置\n[project_material director:tool:plot]\n画图\n'
+    parts, _ = trace.composition([first, '角色', '只输出一个 JSON'], ['user', 'user', 'user'], 'discuss')
+    assert set(parts) == {'记忆库', '项目设置与说明', '工具与任务说明', '角色说明', '产物格式'}
+    assert sum(parts.values()) == len(first) + len('角色') + len('只输出一个 JSON')

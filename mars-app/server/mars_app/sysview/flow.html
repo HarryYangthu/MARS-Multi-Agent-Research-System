@@ -305,8 +305,8 @@ function pulse(k){const p=POS[k];sv('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:
 const API=location.pathname.startsWith('/api/sysview')?'/api/sysview':'/api',EMBED=API!=='/api';   // 嵌在工作台里时走工作台的接口
 if(EMBED)document.body.classList.add('embed');
 let PID='fxp',RUN='',T=null,ITEMS=[],VIEW=[],CUR=-1,PLAY=null,FOLLOW=null,STAT={},FLOW=null,SEQ=0;
-const NODE_NAME=Object.fromEntries(ALLSTEPS.concat(CHIPS.map(c=>[c[0],c[1]])));NODE_NAME.director='主控 Director Agent';NODE_NAME.ctxsum='写摘要';
-const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',literature:'文献',current_evidence:'本步证据',gate_feedback:'把关意见'};
+const NODE_NAME=Object.fromEntries(ALLSTEPS.concat(CHIPS.map(c=>[c[0],c[1]])));NODE_NAME.director='主控 Director Agent';NODE_NAME.tools='工具与任务说明';NODE_NAME.ctxsum='写摘要';
+const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',project:'项目设置与说明',tools:'工具与任务说明',memory_library_core:'记忆库核心卡',memory_library_stage:'记忆库阶段包',memory_library_card:'记忆库条目卡片',literature:'文献',current_evidence:'本步证据',gate_feedback:'把关意见'};
 async function j(u){if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?')+'project='+encodeURIComponent(PID);const r=await fetch(u);return r.ok?r.json():null}
 async function loadProject(){FLOW=await j(API+'/flow?project='+PID);CORE=(FLOW&&FLOW.core)||'';const rs=await j(API+'/runs?project='+PID)||[];
  const s=$('#run');s.innerHTML='';rs.forEach(r=>{const o=el('option',null,r.name);o.value=r.name;s.append(o)});
@@ -326,7 +326,7 @@ async function loadRun(keep){
   if(ho&&!ITEMS.some(x=>x.kind==='human'&&x.node==='approval'))STAT.approval='AI 接管 · '+ho.text.replace(/[\[\]']/g,'').replace('交接包：','交接 ');
   if(en&&!ITEMS.some(x=>x.kind==='human'&&x.node==='finish'))STAT.finish='自动'+en.text}
  SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();gateMarks();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:'未接记忆库';libCap()});
- if(!keep)discussOf().then(d=>{STAT.discuss=!d||!d.id?'这次运行没有讨论':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
+ if(!keep)discussOf().then(d=>{STAT.discuss=RUN==='director'?STAT.discuss:!d||!d.id?'这次运行没有讨论':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
 let SUMN=0;
 // 真实的把关记录：产物旁标次数；发生过的退回把对应的红线画实
 function gateMarks(){let g=$('#gateg');if(g)g.remove();g=sv('g',{id:'gateg','pointer-events':'none'},$('#fx').parentNode);const c=css('--bad');
@@ -433,13 +433,13 @@ function detailAct(x){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerH
   else Rr.append(el('p','mut','这一步由人决定，不调用模型。'));return}
  const kv=el('div','kv');[['标签',x.tag],['内容',x.label||'—'],['路线',x.family||'—'],['耗时',x.secs?Number(x.secs).toFixed(1)+' s':'—'],['结果',x.ok?'完成':'失败']].forEach(([a,b])=>kv.append(el('b',null,a),el('span',null,b)));L.append(kv);
  Rr.append(el('p','mut',x.kind==='fail'?'失败的调用只记了错误，没有记录上下文。':'这一步不调用模型，没有上下文。'))}
-const NODE_EXTRA={discuss:['开跑前，你在工作台和主控（Director Agent）多轮讨论想法，每一轮都是主控在回答。讨论完由主控起草七部分纪要（目标与约束、假设、候选方向、已否定方向、搜索空间、消融计划、未决问题），你逐项确认。研究目标与约束也由主控根据你的话起草，你修改并确认后才开跑。主控只起草，不执行。这一步可以跳过，直接写任务文件开跑。','确认后的纪要编号写进研究目标与约束（discussion_id）。纪要本身不进每次调用的上下文：Step 1 把纪要里的候选方向做成联合提案（编号 J 开头），和 Proposer 的独立提案一起进辩论；纪要里的假设写进记忆。'],
+const NODE_EXTRA={discuss:['开跑前，你在对话栏里说出想做的研究，主控先讲已知的现状，再问范围，多轮讨论，每一轮都是主控在回答。你说可以起草了，或主控判断已经清楚，由主控起草七部分纪要（目标与约束、假设、候选方向、已否定方向、搜索空间、消融计划、未决问题），你逐项确认。研究目标与约束也由主控根据你的话起草，你修改并确认后才开跑。主控只起草，不执行。你明确说直接开始时跳过讨论，主控直接起草研究目标与约束；也可以直接写任务文件开跑。','确认后的纪要编号写进研究目标与约束（discussion_id）。纪要本身不进每次调用的上下文：Step 1 把纪要里的候选方向做成联合提案（编号 J 开头），和 Proposer 的独立提案一起进辩论；纪要里的假设写进记忆。'],
  start:['你在工作台写好研究目标与约束（目标、约束、门限、预算），确认后系统开跑。','研究目标与约束冻结成 runs/<运行>/contract.yaml，作为 [contract] 进之后每次调用。'],
  rtools:['外部调研里不用模型的部分：按分析给出的检索词查 arXiv、OpenAlex、Crossref 和网页，抓原文，核验证据卡里的引用是否真在原文里。','检索结果的摘要和抓下的原文作为条目进"筛选""做卡"两次调用；核验过的卡以后作为 [literature] 进每次调用。'],
  ctools:['编码工具在隔离的代码副本里读文件、改文件、跑命令。只允许改项目声明的可改文件，命令有白名单。','每次工具结果都接回编码工具的对话里，再请求模型；旧的工具输出换成路径指针。'],
  finish:['运行结束时系统停下来等你确认结论。','只记录同意与否，不进提示词。'],
  orchestrator:['程序，不调用模型。按状态机推进：研究目标与约束 → Step 1 或细化 → 审批 → 进化 → 复验 → 总结 → 结束；决定下一步叫谁、开几个并行、何时停下等人。','不进提示词。'],
- director:['Agent。研究前在工作台里和你多轮对话：起草研究目标与约束、回答问题、画图。运行中在带「控」标记的把关点检查产物；AI 接管时代替你做决定并写下理由。它不能改约束，默认也不能淘汰路线。','对话时：你这句话；本次会话最近 8 轮（回答各留前 1,500 字，点“新对话”后之前的不再带入）；项目设置与现状；记忆库核心卡全文，加按问题检索到的 6 张条目卡片（检索用这句话和你的前两句话）；工具清单。卡片不够时它按名称打开记忆库条目正文，实验记忆也是按需查。把关时：研究目标与约束，加上被检查的产物。']};
+ director:['Agent。研究前在工作台里和你多轮对话：起草研究目标与约束、回答问题、画图。运行中在带「控」标记的把关点检查产物；AI 接管时代替你做决定并写下理由。它不能改约束，默认也不能淘汰路线。','对话时：你这句话；本次会话最近 8 轮（回答各留前 1,500 字，点“新对话”后之前的不再带入）；项目设置与现状；记忆库核心卡全文，加按问题检索到的 6 张条目卡片（检索用这句话和你的前两句话）；工具与任务说明（主控能发起的工具和任务种类，每轮都带）。卡片不够时它按名称打开记忆库条目正文，实验记忆也是按需查。把关时：研究目标与约束，加上被检查的产物。']};
 async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
  if(B&&B.length>1){const tb=el('div','chips');tb.append(el('span','mut',`同时在跑的 ${B.length} 个调用：`));B.forEach(k=>{const y=VIEW[k];const c=el('span',null,`${y.family||y.tag.replace(/^step[12]\./,'')}${y.tag.includes('peer')?' 同行':y.tag.includes('reviewer')?' 审稿人':''}`);
   if(y===x){c.style.borderColor='var(--ins)';c.style.color='var(--ins)'}c.onclick=()=>detailCall(y,B);tb.append(c)});L.append(tb)}
@@ -463,7 +463,7 @@ async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';
  row('调用模型',`${x.model}（${x.role}），上下文 ${fmt(x.tin)}、产物 ${fmt(x.tout)} tokens，首字 ${x.first?x.first.toFixed(1):'?'} s，共 ${x.secs?x.secs.toFixed(1):'?'} s`);
  row('校验产物',x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'按 JSON Schema 校验通过':'—'));L.append(g);
  L.append(el('h4',null,'用到的来源（点开看说明和源文件）'));const ch=el('div','chips'),srcs=nsrc(P.srcs);(R.sources||[]).map(AL).forEach(s=>{if(srcs[s]==null)srcs[s]='填进角色模板'});
- Object.entries(srcs).forEach(([k,v])=>{const s=el('span',null,`${NODE_NAME[k]||k} · ${v}`);s.onclick=()=>info('src',AL(k),'c:'+AL(k));ch.append(s)});L.append(ch);
+ Object.entries(srcs).forEach(([k,v])=>{const s=el('span',null,`${NODE_NAME[k]||k} · ${v}`);if(NODES['c:'+AL(k)])s.onclick=()=>info('src',AL(k),'c:'+AL(k));ch.append(s)});L.append(ch);
  const d=await j(callUrl(x));Rr.innerHTML='';if(!d){Rr.append(el('p','mut','取不到这次调用的记录。'));return}if(VIEW[CUR]===x){asmDraw(x,d);pipeFocus(x,d)}
  if(d.received&&d.received.length){L.append(el('h4',null,`收到的产物（${(msgIn(x)&&SENDER[msgIn(x)[0]])||'其他节点'} 发来，${d.received.length} 条，作为必带条目放进上下文包）`));d.received.forEach(r=>{const dt=el('details');dt.append(el('summary',null,`${r.id} · ${fmt(r.chars)} 字`));const pr=el('pre');pr.textContent=r.text;dt.append(pr);L.append(dt)})}
  else{const mi=msgIn(x);if(mi&&mi[2]==='render')L.append(el('h4',null,'收到的产物'),el('p',null,`来自 ${SENDER[mi[0]]||NODE_NAME[mi[0]]}：${mi[1]}。这条消息直接嵌在角色说明里（右侧第 2 条），不经过上下文包。`))}
@@ -483,7 +483,7 @@ const precName=e=>{const p={full:'全文',summary:'摘要',card:'卡片',index:'
  return `${p==='全文'?'':p+' · '}${who}${e.original_chars?` · 原文 ${fmt(e.original_chars)} 字`+(e.summary_chars?` → ${fmt(e.summary_chars)} 字`:''):''}${e.summary_cached?' · 用的是存下的摘要':''}${e.summary_error?' · 未写成摘要：'+e.summary_error:''}`};
 const sumTxt=m=>m&&(m.model||m.program)?`；模型摘要 ${m.model} 条${m.cached?`（${m.cached} 条用的是存下的）`:''}${m.program?`、程序取开头 ${m.program} 条`:''}`:'';
 const callUrl=x=>`${API}/callx?project=${PID}&run=${encodeURIComponent(RUN)}&`+(x.live?'act='+encodeURIComponent(x.act):'i='+x.i);
-const SRC_NAME=id=>(CHIPS.find(c=>c[0]===AL(id))||[])[1]||id||'';
+const SRC_NAME=id=>(CHIPS.find(c=>c[0]===AL(id))||[])[1]||NODE_NAME[id]||id||'';
 const short=p=>String(p||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,'');
 function nvStop(){asmClear();NV=null;if(NVT){clearInterval(NVT);NVT=null}}
 async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)return false;
@@ -728,6 +728,7 @@ async function rqView(){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.inne
    el('b',null,'得到的证据卡'),el('span',null,q.cards.length?q.cards.map(c=>`${c.id}${c.reused?'（复用）':''} ${c.title||''}`).join('；'):'没有'));b.append(kv);Rr.append(b)})}
 async function discussOf(){return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':discuss')}`)}
 async function discussView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const d=await discussOf();Rr.innerHTML='';
+ if(RUN==='director'){Rr.append(el('h3',null,'和主控的对话'),el('p','mut','这里记的是对话栏里主控的每一次调用，问答和研究前讨论都在内。点上方时间条的一格，看那一轮实际收到的上下文。'));return}
  if(!d||!d.id){Rr.append(el('h3',null,'这次运行没有经过研究前讨论'),el('p','mut','冻结的研究目标与约束里没有讨论编号（discussion_id），是直接从任务文件开跑的。'));return}
  if(d.missing){Rr.append(el('h3',null,'讨论记录找不到'),el('p','mut',`研究目标与约束里的讨论编号是 ${d.id}，但 runs/discussions/ 下没有这份记录。`));return}
  Rr.append(el('h3',null,`这次运行前的讨论 · ${d.total} 轮 · ${({open:'进行中',draft:'纪要待确认',confirmed:'纪要已确认'})[d.status]||d.status}`),el('div','path',short(d.folder)));
@@ -741,7 +742,7 @@ async function view(path,line){const Rr=$('#right');Rr.innerHTML='<p class="mut"
  const pre=el('pre');Object.assign(pre.style,{maxHeight:'620px',marginTop:'8px',border:'1px solid var(--line)',borderRadius:'8px'});pre.innerHTML=hl(r.content,line);Rr.append(pre);
  if(line){const at=pre.querySelector('.at');if(at)pre.scrollTop=at.offsetTop-pre.offsetTop-80}}
 
-const KCAT=[['研究目标与约束','--k-contract'],['记忆库','--k-lib'],['实验记忆','--k-mem'],['收到的产物','--k-msg'],['备注','--k-note'],['技能','--k-skill'],['背景资料','--k-mat'],['证据卡','--k-lit'],['文献原文','--k-lit'],
+const KCAT=[['研究目标与约束','--k-contract'],['记忆库','--k-lib'],['实验记忆','--k-mem'],['收到的产物','--k-msg'],['备注','--k-note'],['技能','--k-skill'],['背景资料','--k-mat'],['项目设置与说明','--k-skill'],['工具与任务说明','--k-role'],['证据卡','--k-lit'],['文献原文','--k-lit'],
  ['角色说明','--k-role'],['编码工具系统提示','--k-role'],['编码任务','--k-code'],['工具往返','--k-code'],['日期提醒','--k-schema'],['修复与重试','--k-fix'],['产物格式','--k-schema'],['其他','--k-schema']];
 function setBar(k,comp){const g=BARS[k];if(!g)return;g.innerHTML='';if(!comp)return;const p=POS[k],tot=Object.values(comp).reduce((a,b)=>a+b,0);if(!tot)return;let x0=p.x+10;const W0=p.w-20,MIN=5;
  const parts=KCAT.map(([c,v])=>[c,v,comp[c]||0]).filter(z=>z[2]);const small=parts.filter(z=>W0*z[2]/tot<MIN),bigTot=parts.filter(z=>W0*z[2]/tot>=MIN).reduce((a,z)=>a+z[2],0),rest=W0-MIN*small.length;
@@ -808,7 +809,7 @@ const I18N={'MARS 系统视图':'MARS System View','项目':'Project','运行':'
  '分析的产物 · 含检索词':'from Analyze · with search terms','Analyze Agent · 你给方案时':'Analyze Agent · when you give a proposal','Coder Agent · 多轮，自己用工具':'Coder Agent · multi-turn, own tools',
  '程序工具 · Coder 自主调用':'program tools · called by Coder','程序工具 · scope / resource':'program tool · scope / resource','核对改动与方案是否一致':'checks the change matches the proposal',
  '程序工具 · 预筛 / 筛选 / 确认 / 复验':'program tool · prescreen / screen / confirm / verify','程序 · 旧运行为 LLM 提炼':'program · LLM distillation in old runs','你':'You',
- 'Orchestrator · 程序 · 按状态机推进各阶段':'Orchestrator · program · state machine drives the phases','主控 Director Agent':'Director Agent',
+ 'Orchestrator · 程序 · 按状态机推进各阶段':'Orchestrator · program · state machine drives the phases','主控 Director Agent':'Director Agent','工具与任务说明':'Tool & task specs','和主控的对话':'Dialogue with the Director',
  '研究前：和你讨论，起草目标与纪要。　运行中：在带「控」标记的把关点检查产物，AI 接管时代替你做决定并写下理由':'Before the run: discusses with you, drafts the goal and minutes.　During the run: reviews products at gates marked D; under AI takeover decides for you and writes its reasons',
  '未接记忆库':'No memory library','这次运行没有讨论':'No discussion in this run','讨论记录找不到':'Discussion record missing','这次运行没开小测':'Pretest off in this run','未联网':'offline','复用证据卡，未联网':'reused evidence cards, offline','不调用模型':'no model call',
  '草稿 · 收集到的候选':'Draft · collected candidates','空 · 还没选调用':'Empty · no call selected','成稿 · 这次调用的上下文':'Final · context of this call',

@@ -66,6 +66,10 @@ def source_of(e, context_files=()):
         return 'skills'
     if k == 'literature':
         return 'literature'
+    if i.startswith('director:project'):
+        return 'project'
+    if i.startswith(('director:tool:', 'director:task:')):
+        return 'tools'
     if k == 'project_material':
         return 'material'
     if i == 'current_call':
@@ -77,14 +81,18 @@ def source_of(e, context_files=()):
     return 'artifacts'
 
 
-HEAD = re.compile(r'(?m)^\[([a-z_]+) ([^\]\n]+)\]$')
+HEAD = re.compile(r'(?m)^\[([a-z_]+|记忆库[^\s\]]*) ([^\]\n]+)\]$')  # 记忆库条目的标题是中文，后面可带状态标记
 
 
 def _cat(kind, ident):
     if kind == 'contract':
         return '研究目标与约束'
-    if kind.startswith('memory_library'):
+    if kind.startswith(('memory_library', '记忆库')):
         return '记忆库'
+    if ident.startswith('director:project'):
+        return '项目设置与说明'
+    if ident.startswith(('director:tool:', 'director:task:')):
+        return '工具与任务说明'
     if kind in ('frontier', 'parent_card', 'family_history', 'failed_attempt', 'insight', 'pending_insight') or ident.startswith('memory:'):
         return '实验记忆'
     if kind == 'user_note':
@@ -262,7 +270,8 @@ def _summary(project, n, c, nxt, wins=()):
                 srcs[s] = srcs.get(s, 0) + 1
             if e.get('id') == 'current_call':
                 continue
-            kinds[e['kind']] = kinds.get(e['kind'], 0) + 1
+            kind = s if s in ('project', 'tools') and str(e.get('id', '')).startswith('director:') else e['kind']
+            kinds[kind] = kinds.get(kind, 0) + 1
             if e.get('kind') == 'current_evidence' and not str(e.get('id', '')).startswith('memory'):
                 step_own += 1
         for e in ents:
