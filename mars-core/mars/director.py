@@ -567,7 +567,12 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     context['conversation'] = conversation
     own = jobs.current_directory()  # this instruction's own job is not a task the user is asking about
     context['task_overview'] = dict(
-        Counter(row['state'] for row in inspect_read(root, 'tasks') if own is None or row.get('id') != own.name)
+        Counter(
+            row['state']
+            for row in inspect_read(root, 'tasks')
+            # a long list ends with a "more follow" row that is not a task
+            if row.get('state') and (own is None or row.get('id') != own.name)
+        )
     )
     summary = {}
     if context.get('page') == 'run' and context.get('object'):
