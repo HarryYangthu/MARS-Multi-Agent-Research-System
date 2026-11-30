@@ -16,7 +16,7 @@ import { ContractCard, ResearchAccess } from './ResearchContract';
 import { ErrorNote, errorText } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
 import { api, type Artifact, type Task, type DiscussionState, type ResearchContract } from '../api';
-import { MINUTE_SECTIONS } from './Discussion';
+import { MinutesReview, useMinutes } from './Discussion';
 import { workbench } from '../workbench';
 import { TaskBadge, TaskIdentity, TaskFailure } from './TaskBadge';
 import { usePreparedChart } from '../usePreparedChart';
@@ -160,11 +160,6 @@ export function commandExamples(page: string, state?: string): string[] {
 type Panel = 'collapsed' | 'open' | 'full';
 interface Place { dx: number; dy: number; h: number }
 const PLACE = 'mars.dialogue.place';
-const minuteText = (value: unknown): string => {
-  if (typeof value === 'string') return value;
-  const row = value as Record<string, unknown>;
-  return [row?.content, row?.basis, (row?.proposal as Record<string, unknown> | undefined)?.title].filter(Boolean).join(' · ');
-};
 
 /** One earlier exchange with the director, read from the project's saved instruction records. */
 /** What the director drafted, in a few lines; the full form opens only when the user wants to change something. */
@@ -235,7 +230,6 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const [discussing, setDiscussing] = useState(false);
   const [discussion, setDiscussion] = useState<DiscussionState | null>(null);
   const [saying, setSaying] = useState('');
-  const [checked, setChecked] = useState<string[]>([]);
   const cancelled = useRef(false);
   const alive = useRef(true);
   const stream = useRef<HTMLDivElement>(null);
@@ -287,7 +281,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       if (alive.current && value.action === 'answer' && value.args.discussion_id) {
         // A research idea: the director's reply opened a discussion, and the following turns continue it.
         setDiscussion(await api.discussionRead(value.args.discussion_id)); writeLocal(discussionKey, value.args.discussion_id);
-        setDiscussing(true); setChecked([]); setInstruction(''); setText(''); setDatasetNames([]); open();
+        setDiscussing(true); setInstruction(''); setText(''); setDatasetNames([]); open();
       } else if (alive.current) { setResult(adjust(value)); setEditing(false); open(); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
     } catch (e) { if (alive.current && original === typed) setText(typed); throw e; }
     finally { if (alive.current) setPending(null); }
@@ -309,22 +303,23 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     setSaying(original); setText(''); open();
     try {
       let next = await api.discussionTurn(original, discussion?.id ?? '');
-      keep(next); setChecked([]);
+      keep(next);
       if (next.turns[next.turns.length - 1]?.response?.args?.ready && !next.minutes) { next = await api.draftMinutes(next.id); if (alive.current) keep(next); }
     }
     catch (e) { if (alive.current) setText(original); throw e; }
     finally { if (alive.current) setSaying(''); }
   });
-  const draftMinutes = () => act(async () => { keep(await api.draftMinutes(discussion!.id)); setChecked([]); });
+  const review = useMinutes(discussion?.minutes);
+  const draftMinutes = () => act(async () => { keep(await api.draftMinutes(discussion!.id)); });
   const confirmMinutes = async () => {
     let done: DiscussionState | null = null;
-    await act(async () => { done = await api.confirmMinutes(discussion!.id, discussion!.minutes!, checked); keep(done); });
+    await act(async () => { done = await api.confirmMinutes(discussion!.id, review.cleaned(), review.sections); keep(done); });
     if (!done || !alive.current) return;
     const said = discussion!.turns.map((turn) => turn.text).join('\n');
     setDiscussing(false);
     await issue(said, { page: 'new-research', discussion_id: discussion!.id }, (value) => value.action === 'research' ? { ...value, args: { ...value.args, discussion_id: discussion!.id } } : value);
   };
-  const leaveDiscussion = () => { setDiscussing(false); setDiscussion(null); setChecked([]); writeLocal(discussionKey, ''); };
+  const leaveDiscussion = () => { setDiscussing(false); setDiscussion(null); writeLocal(discussionKey, ''); };
   const drag = (kind: 'move' | 'size') => (event: ReactPointerEvent) => {
     if ((event.target as HTMLElement).closest('button') || panel === 'full') return;
     const x = event.clientX, y = event.clientY, start = place, height = start.h || stream.current?.getBoundingClientRect().height || 320;
@@ -380,12 +375,11 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         {discussion?.turns.map((turn, index) => <div className="dialogue-turn stack" key={index}><p className="dialogue-me">{turn.text}</p>
           {turn.response && <div className="dialogue-reply"><AnswerText text={String(turn.response.args?.text ?? turn.response.args?.objective ?? '')} /></div>}</div>)}
         {saying && <><p className="dialogue-me">{saying}</p><ActivityStream objectId="director" active compact /></>}
-        {discussion?.minutes && <div className="card stack"><strong>{t('讨论纪要')}</strong>{Object.entries(MINUTE_SECTIONS).map(([key, label]) => <div key={key}>
-          <label><input type="checkbox" checked={checked.includes(key) || discussion.status === 'confirmed'} disabled={busy || discussion.status === 'confirmed'} onChange={(e) => setChecked((items) => e.target.checked ? [...items, key] : items.filter((item) => item !== key))} />{t(label)}</label>
-          <ul>{(discussion.minutes?.[key] ?? []).map((item, i) => <li key={i}>{minuteText(item)}</li>)}</ul></div>)}
-          {discussion.status !== 'confirmed' && <div className="actions"><button type="button" disabled={busy} onClick={() => setChecked(Object.keys(MINUTE_SECTIONS))}>{t('全选')}</button>
-            <button type="button" className="primary" disabled={busy || checked.length !== Object.keys(MINUTE_SECTIONS).length} onClick={() => void confirmMinutes()}>{t('确认纪要，生成研究约定')}</button></div>}</div>}
-        {talking && !discussion?.minutes && <div className="actions"><button type="button" disabled={busy || !discussion?.turns.length} onClick={draftMinutes}>{t('起草纪要')}</button><span className="small muted">{t('聊清楚后起草纪要，逐项确认后生成研究约定')}</span></div>}
+        {discussion?.minutes && review.value && <MinutesReview minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={review.setValue} busy={busy} confirmed={discussion.status === 'confirmed'}>
+          {discussion.status !== 'confirmed' && <div className="actions"><button type="button" className="primary" disabled={busy || discussion.status === 'open'} onClick={() => void confirmMinutes()}>{t('确认纪要，生成研究约定')}</button>
+            <button type="button" disabled={busy} onClick={draftMinutes}>{t('重新起草')}</button>
+            {discussion.status === 'open' && <span className="small muted">{t('起草之后又聊了新内容，需要重新起草才能确认')}</span>}</div>}</MinutesReview>}
+        {talking && !discussion?.minutes && <div className="actions"><button type="button" disabled={busy || !discussion?.turns.length} onClick={draftMinutes}>{t('起草纪要')}</button><span className="small muted">{t('聊清楚后起草纪要，确认后生成研究约定')}</span></div>}
       </div>}
       {expanded && waiting.map((item) => <div className="dialogue-reply dialogue-notice" key={item.id}><span>{t('研究等你审批')} · {item.title || item.id}</span><a href={`#/runs/${encodeURIComponent(item.id)}`}>{t('去运行页审批')} →</a></div>)}
       {error && <ErrorNote error={error} />}

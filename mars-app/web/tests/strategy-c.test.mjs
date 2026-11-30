@@ -31,7 +31,7 @@ test('evidence preserves traceable revision controls and absent history', async 
   }
 });
 
-test('minutes require all seven explicit confirmations and retain the discussion', async () => {
+test('minutes show every part without tick boxes and retain the discussion', async () => {
   const sections = ['goals_constraints', 'hypotheses', 'directions', 'refuted_directions', 'search_space', 'ablation_plan', 'open_questions'];
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang, api: { discussionRead: async () => ({ id: 'discussion-test', status: 'draft', turns: [{ text: 'First question', response: { args: { text: 'Evidence response' } } }],
@@ -39,8 +39,9 @@ test('minutes require all seven explicit confirmations and retain the discussion
     const view = await h.mount(h.load('components/Discussion.tsx').Discussion, { id: 'discussion-test', onConfirmed() {} });
     const text = visibleText(view.html());
     assert.ok(text.includes('First question') && text.includes('Evidence response'));
-    assert.equal((view.html().match(/type="checkbox"/g) ?? []).length, 7);
-    assert.match(view.html(), /<button[^>]*disabled[^>]*>[^<]*(?:确认纪要|Confirm minutes)/);
+    assert.equal((view.html().match(/type="checkbox"/g) ?? []).length, 0);
+    for (const name of sections) assert.ok(view.html().includes('Synthetic ' + name));
+    assert.match(view.html(), /<button(?![^>]*disabled)[^>]*>[^<]*(?:确认纪要|Confirm minutes)/);
   }
 });
 

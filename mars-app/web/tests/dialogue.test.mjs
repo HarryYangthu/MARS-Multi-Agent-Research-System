@@ -14,7 +14,7 @@ test('a research idea opens a discussion in the dialogue and its confirmed minut
   const h = harness({ api: {
     discussionRead: async (id) => { calls.push(['read', id]); return state(); },
     discussionTurn: async (text, id) => { calls.push(['turn', text, id]); return state({ turns: [...state().turns, { text, response: { action: 'answer', args: { text: 'Understood.', ready: true } } }] }); },
-    draftMinutes: async (id) => { calls.push(['draft', id]); return state({ minutes }); },
+    draftMinutes: async (id) => { calls.push(['draft', id]); return state({ minutes, status: 'draft' }); },
     confirmMinutes: async (id, value, sections) => { calls.push(['confirm', id, sections.length]); return state({ minutes: value, status: 'confirmed' }); },
     commands: { issue: async (text, context) => { calls.push(['issue', text, context.page, context.discussion_id]);
       return context.page === 'new-research' ? contract : { job_id: 'job-0', action: 'answer', args: { text: 'Which limit applies?', discuss: true, discussion_id: 'discussion-1' } }; }, history: async () => [] },
@@ -31,8 +31,8 @@ test('a research idea opens a discussion in the dialogue and its confirmed minut
   calls.length = 1;
   assert.ok(visibleText(view.html()).includes('Regression within 1 dB'));
   const confirmButton = () => button(view, '确认纪要，生成研究约定');
-  assert.equal(confirmButton().props.disabled, true, 'every section must be ticked first');
-  button(view, '全选').props.onClick(); await view.update();
+  assert.equal(button(view, '全选'), undefined, 'there is nothing to tick');
+  assert.equal(confirmButton().props.disabled, false);
   await confirmButton().props.onClick(); await view.update(); await view.update();
   assert.deepEqual(calls.slice(1), [['confirm', 'discussion-1', 7], ['issue', 'Reduce cost', 'new-research', 'discussion-1']]);
   const summary = () => nodes(view.tree).find((n) => n.type?.name === 'ContractSummary');
@@ -99,4 +99,24 @@ test('a new conversation draws a divider at the point where earlier turns stop b
   [a, line, b] = order();
   assert.equal(fresh, 1);
   assert.ok(b < line, 'after starting again both earlier turns are above the divider');
+});
+
+test('drafted minutes can be changed and trimmed line by line before one confirmation', async () => {
+  const h = harness({});
+  const { MinutesReview, useMinutes } = h.load('components/Discussion.tsx');
+  const source = { goals_constraints: ['Within 1 dB'], hypotheses: [{ content: 'Two paths add up', basis: 'measured' }], directions: [{ content: 'Search P and J', basis: 'P=2 passed' }, { content: 'Drop me', basis: '' }], refuted_directions: [], search_space: [], ablation_plan: [], open_questions: [] };
+  let review;
+  const Host = () => { review = useMinutes(source); return MinutesReview({ minutes: review.value, editing: review.editing, onEditing: review.setEditing, onChange: review.setValue, busy: false, confirmed: false }); };
+  const view = await h.mount(Host, {});
+  const text = () => visibleText(view.html());
+  assert.ok(text().includes('确认后作为提案进入辩论') && text().includes('确认后写进实验记忆'));
+  assert.equal(nodes(view.tree).filter((n) => n.type === 'input' && n.props.type === 'checkbox').length, 0);
+  const row = (label) => nodes(view.tree).filter((n) => n.type === 'button' && [n.props.children].flat().includes(label));
+  row('删')[2].props.onClick(); await view.update();
+  assert.ok(!text().includes('Drop me'));
+  row('改')[1].props.onClick(); await view.update();
+  nodes(view.tree).find((n) => n.type === 'textarea').props.onChange({ target: { value: 'Search P only' } }); await view.update();
+  assert.equal(JSON.stringify(review.cleaned().directions), JSON.stringify([{ content: 'Search P only', basis: 'P=2 passed' }]));
+  assert.equal(JSON.stringify(review.cleaned().hypotheses), JSON.stringify(source.hypotheses));
+  assert.equal(review.sections.length, 7);
 });

@@ -667,6 +667,12 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .dialogue-discussion { border-top: 1px solid var(--border-soft); padding-top: 12px; }
 .contract-summary { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .contract-summary p { margin: 0; }
+.minutes-review .minutes-section > summary { cursor: pointer; font-weight: 600; }
+.minutes-items { margin: 4px 0 0; padding-left: 18px; }
+.minutes-items li { margin: 4px 0; }
+.minutes-items textarea, .minutes-items input { width: 100%; }
+.minutes-item-actions { margin-left: 8px; white-space: nowrap; opacity: .7; }
+.minutes-item-actions .link-button { margin-left: 6px; }
 .dialogue-divider { display: flex; align-items: center; gap: 10px; margin: 6px 0; color: var(--muted); font-size: 12px; }
 .dialogue-divider::before, .dialogue-divider::after { content: ''; flex: 1; border-top: 1px dashed var(--border); }
 .dialogue-notice { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--wait-bg); color: var(--wait); }
