@@ -52,6 +52,28 @@ def read(root, id):
     return {**saved, 'turns': turns}
 
 
+def current(root):
+    """The discussion still in progress: the most recently touched one, unless it was confirmed or left."""
+    base = Scope(root).path('runs/discussions')
+    paths = list(base.glob('discussion-*/state.json')) if base.is_dir() else []
+    if not paths:
+        return None
+    touched = lambda file: max(p.stat().st_mtime for p in (file, file.with_name('turns.jsonl')) if p.exists())
+    saved = read(root, max(paths, key=touched).parent.name)
+    return saved if saved['status'] in ('open', 'draft') and saved['turns'] else None
+
+
+def leave(root, id):
+    """Give a discussion up: its records stay, it is no longer offered as the one in progress."""
+    path = directory(root, id)
+    with jobs.control(path):
+        saved = read(root, id)
+        if saved['status'] in ('open', 'draft'):
+            saved['status'] = 'left'
+            jobs.atomic_json(path / 'state.json', {key: value for key, value in saved.items() if key != 'turns'})
+        return read(root, id)
+
+
 def create(root):
     id = 'discussion-' + uuid.uuid4().hex
     path = Scope(root).path('runs/discussions/' + id)
@@ -81,6 +103,8 @@ def turn(root, text, *, id='', request_id='', llm=None):
         saved = read(root, id)
         if saved['status'] == 'confirmed':
             raise ValueError('纪要已确认，请新建讨论')
+        if saved['status'] == 'left':
+            raise ValueError('这次讨论已放弃，请新建讨论')
         pending = next((row for row in saved['turns'] if not row.get('response') and row['text'] == text), None)
         identity = request_id or (pending or {}).get('request_id') or uuid.uuid4().hex
         if not RUN_ID.fullmatch(identity):
@@ -125,7 +149,7 @@ def draft(root, id, *, llm=None):
     path = directory(root, id)
     with jobs.control(path):
         saved = read(root, id)
-        if saved['status'] == 'confirmed':
+        if saved['status'] in ('confirmed', 'left'):
             return saved
         saved['turns'] = [row for row in saved['turns'] if row.get('response')]  # a message still waiting is not content
         if not saved['turns']:

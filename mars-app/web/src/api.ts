@@ -708,6 +708,8 @@ export interface DiscussionState {
 export const api = {
   beginDiscussion: () => post<DiscussionState>('/api/discussions', {}),
   discussionTurn: (text: string, id = '') => post<DiscussionState>('/api/discussions', { text, id }),
+  discussionCurrent: () => request<DiscussionState | null>('/api/discussions/current'),
+  leaveDiscussion: (id: string) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/leave`),
   discussionRead: (id: string) => request<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}`),
   draftMinutes: (id: string) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/minutes`),
   confirmMinutes: (id: string, minutes: Record<string, unknown[]>, sections: string[]) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/confirm`, { minutes, sections }),

@@ -226,7 +226,6 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const [task, setTask] = useState<Task | null>(null);
   const [instruction, setInstruction] = useState('');
   const [pending, setPending] = useState<{ text: string; started: number; task?: CommandRecord } | null>(null);
-  const discussionKey = `mars.dialogue.discussion.${current?.id}`;
   const [discussing, setDiscussing] = useState(false);
   const [discussion, setDiscussion] = useState<DiscussionState | null>(null);
   const [saying, setSaying] = useState('');
@@ -236,13 +235,13 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   useEffect(() => { setError(''); setScoped(true); }, [page, objectId]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
-    const saved = readLocal<string>(discussionKey, '');
+    // The discussion in progress is kept by the project, so any browser picks it up again.
     setDiscussion(null); setDiscussing(false);
-    if (!saved) return;
+    if (!current?.id) return;
     let active = true;
-    api.discussionRead(saved).then((value) => { if (active && value.status !== 'confirmed') { setDiscussion(value); setDiscussing(true); } }, () => writeLocal(discussionKey, ''));
+    api.discussionCurrent().then((value) => { if (active && value) { setDiscussion(value); setDiscussing(true); } }, () => {});
     return () => { active = false; };
-  }, [discussionKey]);
+  }, [current?.id]);
   useEffect(() => {
     setTask(null);
     if (!result?.job_id) return;
@@ -280,7 +279,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       });
       if (alive.current && value.action === 'answer' && value.args.discussion_id) {
         // A research idea: the director's reply opened a discussion, and the following turns continue it.
-        setDiscussion(await api.discussionRead(value.args.discussion_id)); writeLocal(discussionKey, value.args.discussion_id);
+        setDiscussion(await api.discussionRead(value.args.discussion_id));
         setDiscussing(true); setInstruction(''); setText(''); setDatasetNames([]); open();
       } else if (alive.current) { setResult(adjust(value)); setEditing(false); open(); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
     } catch (e) { if (alive.current && original === typed) setText(typed); throw e; }
@@ -297,7 +296,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     if (alive.current) setConfirmed(true);
   });
   // The pre-research discussion uses the same input; its turns, minutes and confirmation go through the discussion interface.
-  const keep = (value: DiscussionState) => { setDiscussion(value); writeLocal(discussionKey, value.status === 'confirmed' ? '' : value.id); };
+  const keep = (value: DiscussionState) => { setDiscussion(value); };
   const talk = () => act(async () => {
     const original = text;
     setSaying(original); setText(''); open();
@@ -319,7 +318,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     setDiscussing(false);
     await issue(said, { page: 'new-research', discussion_id: discussion!.id }, (value) => value.action === 'research' ? { ...value, args: { ...value.args, discussion_id: discussion!.id } } : value);
   };
-  const leaveDiscussion = () => { setDiscussing(false); setDiscussion(null); writeLocal(discussionKey, ''); };
+  const leaveDiscussion = () => { const id = discussion?.id; setDiscussing(false); setDiscussion(null); if (id) void api.leaveDiscussion(id).catch(() => {}); };
   const drag = (kind: 'move' | 'size') => (event: ReactPointerEvent) => {
     if ((event.target as HTMLElement).closest('button') || panel === 'full') return;
     const x = event.clientX, y = event.clientY, start = place, height = start.h || stream.current?.getBoundingClientRect().height || 320;
@@ -333,9 +332,18 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const waiting = (runs ?? []).filter((item) => item.state === 'waiting_approval');
   const talking = discussing && discussion?.status !== 'confirmed';
   useEffect(() => { if (expanded && stream.current) stream.current.scrollTop = stream.current.scrollHeight; }, [expanded, past.length, result, pending, discussion, saying, waiting.length]);
+  const bar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Leave room under the page for the open dialogue, so nothing at the page's bottom stays hidden behind it.
+    const element = bar.current, host = element?.parentElement;
+    if (!element || !host?.style || typeof ResizeObserver === 'undefined') return;
+    const set = () => host.style.setProperty('--dialogue-space', panel === 'full' ? '0px' : `${Math.round(element.getBoundingClientRect().height)}px`);
+    const observer = new ResizeObserver(set); observer.observe(element); set();
+    return () => { observer.disconnect(); host.style.removeProperty('--dialogue-space'); };
+  }, [panel]);
   const target = onRun && scoped ? `${t('对话对象：运行')} ${objectId}` : `${t('对话对象：项目')} ${current?.name ?? ''}`;
   const style = { '--dx': `${place.dx}px`, '--dy': `${place.dy}px`, ...(place.h ? { '--h': `${place.h}px` } : {}) } as React.CSSProperties;
-  return <section className="command-bar" data-panel={panel} style={style} aria-label={t('指令栏')}
+  return <section className="command-bar" ref={bar} data-panel={panel} style={style} aria-label={t('指令栏')}
     onKeyDown={(event) => { if (event.key === 'Escape' && expanded) setPanel('collapsed'); }}
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}>
     {expanded && <><div className="dialogue-grip" onPointerDown={drag('size')} title={t('拖动调整高度')} />

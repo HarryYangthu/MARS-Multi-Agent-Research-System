@@ -137,6 +137,14 @@ def routes(api: Callable) -> APIRouter:
     def discussion(body: DiscussionTurn):
         return api().discussion(**body.model_dump())
 
+    @router.get('/api/discussions/current')
+    def current_discussion():
+        return api().discussion_current()
+
+    @router.post('/api/discussions/{id}/leave')
+    def leave_discussion(id: str):
+        return api().leave_discussion(id)
+
     @router.get('/api/discussions/{id}')
     def read_discussion(id: str):
         return api().discussion(id=id)

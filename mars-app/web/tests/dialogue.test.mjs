@@ -12,6 +12,8 @@ test('a research idea opens a discussion in the dialogue and its confirmed minut
   const minutes = { goals_constraints: ['Regression within 1 dB'], hypotheses: [], directions: [], refuted_directions: [], search_space: [], ablation_plan: [], open_questions: [] };
   const contract = { job_id: 'job-1', action: 'research', args: { objective: 'Reduce cost', targets: { gates: [] } } };
   const h = harness({ api: {
+    discussionCurrent: async () => null,
+    leaveDiscussion: async (id) => { calls.push(['leave', id]); return state(); },
     discussionRead: async (id) => { calls.push(['read', id]); return state(); },
     discussionTurn: async (text, id) => { calls.push(['turn', text, id]); return state({ turns: [...state().turns, { text, response: { action: 'answer', args: { text: 'Understood.', ready: true } } }] }); },
     draftMinutes: async (id) => { calls.push(['draft', id]); return state({ minutes, status: 'draft' }); },

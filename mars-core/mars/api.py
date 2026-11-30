@@ -1880,6 +1880,18 @@ def discussion(text: str = '', *, id='', request_id='', project_root=None) -> di
     return turn(root, text, id=id, request_id=request_id) if text else read(root, id) if id else create(root)
 
 
+def discussion_current(*, project_root=None) -> dict | None:
+    from mars.discussions import current
+
+    return current(_scope(project_root).root)
+
+
+def leave_discussion(id: str, *, project_root=None) -> dict:
+    from mars.discussions import leave
+
+    return leave(_scope(project_root).root, id)
+
+
 def draft_minutes(id: str, *, project_root=None) -> dict:
     from mars.discussions import draft
 

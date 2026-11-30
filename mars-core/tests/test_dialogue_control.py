@@ -175,3 +175,16 @@ def test_an_answer_with_unescaped_quotes_keeps_its_text_and_discussion_flag(stud
 
     result = ask(study, '继续优化合路那个方向', {'page': 'list'}, llm=Broken([]))
     assert result['args']['text'] == '先走"只换一层"还是"分组"？' and result['args']['discuss'] is True
+
+
+def test_the_discussion_in_progress_is_found_by_the_project_until_left(study):
+    from mars import discussions
+
+    assert discussions.current(study) is None
+    saved = discussions.begin(study, '想做合路', {'action': 'answer', 'args': {'text': '做到哪一步？', 'discuss': True}})
+    assert discussions.current(study)['id'] == saved['id'], 'any browser can pick the discussion up again'
+    assert discussions.leave(study, saved['id'])['status'] == 'left'
+    assert discussions.current(study) is None
+    assert (discussions.directory(study, saved['id']) / 'turns.jsonl').is_file(), 'leaving keeps the records'
+    with pytest.raises(ValueError, match='已放弃'):
+        discussions.turn(study, '继续', id=saved['id'])
