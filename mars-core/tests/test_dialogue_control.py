@@ -133,6 +133,37 @@ def test_a_research_idea_raised_in_the_dialogue_opens_a_discussion_instead_of_a_
     assert 'discussion_id' not in inside['args'], 'a turn inside a discussion does not open another one'
 
 
+def test_a_message_that_failed_does_not_block_the_minutes(study, monkeypatch):
+    from mars import director, discussions
+
+    saved = discussions.begin(study, '想做合路', {'action': 'answer', 'args': {'text': '做到哪一步？', 'discuss': True}})
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('模型账户余额不足')
+
+    monkeypatch.setattr(director, 'ask', broken)
+    with pytest.raises(RuntimeError):
+        discussions.turn(study, '开始研究', id=saved['id'])
+    waiting = discussions.read(study, saved['id'])['turns']
+    assert [turn['text'] for turn in waiting] == ['想做合路', '开始研究'], 'the unanswered message can still be resent'
+    # Once a later message is answered, the unanswered one is abandoned: it is not shown and does not block the minutes.
+    draft = {'action': 'research', 'args': {'title': '合路', 'objective': '找到不回退的配置'}}
+    monkeypatch.setattr(director, 'ask', lambda *args, **kwargs: draft)
+    after = discussions.turn(study, '重试', id=saved['id'])
+    assert [turn['text'] for turn in after['turns']] == ['想做合路', '重试']
+    reply = after['turns'][-1]['response']
+    assert reply['action'] == 'answer' and reply['args']['ready'] is True and '找到不回退的配置' in reply['args']['text']
+    seen = {}
+
+    def minutes(context, role, messages, schema, *, tag, entries):
+        seen['content'] = entries[0].full
+        return schema()
+
+    monkeypatch.setattr('mars.context.structured', minutes)
+    assert discussions.draft(study, saved['id'], llm=Model([]))['status'] == 'draft'
+    assert '开始研究' not in seen['content'] and '重试' in seen['content']
+
+
 def test_an_answer_with_unescaped_quotes_keeps_its_text_and_discussion_flag(study):
     from mars.llm import StructuredOutputError
 

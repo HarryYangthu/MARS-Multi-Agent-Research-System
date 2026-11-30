@@ -45,7 +45,10 @@ def read(root, id):
     turns = [row for _, row in records(path / 'turns.jsonl')]
     complete = {row['request_id'] for row in turns}
     pending = [json.loads(file.read_text(encoding='utf-8')) for file in (path / 'requests').glob('*.json')]
-    turns.extend(sorted((row for row in pending if row['request_id'] not in complete), key=lambda row: row['created']))
+    # Turns are serialized, so a request older than the last answered turn was abandoned: it is not shown again.
+    latest = max((row.get('created', 0) for row in turns), default=0)
+    waiting = (row for row in pending if row['request_id'] not in complete and row['created'] > latest)
+    turns.extend(sorted(waiting, key=lambda row: row['created']))
     return {**saved, 'turns': turns}
 
 
@@ -102,6 +105,10 @@ def turn(root, text, *, id='', request_id='', llm=None):
             },
             llm=llm,
         )
+        if response.get('action') == 'research':
+            # The contract comes from the confirmed minutes; inside a discussion a draft only means "clear enough".
+            goal = str((response.get('args') or {}).get('objective') or (response.get('args') or {}).get('title') or '')
+            response = {'action': 'answer', 'args': {'text': '我理解的研究目标：' + goal + '\n\n可以起草纪要了。', 'discuss': True, 'ready': True}}
         row['response'] = response
         with (path / 'turns.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + '\n')
@@ -120,7 +127,8 @@ def draft(root, id, *, llm=None):
         saved = read(root, id)
         if saved['status'] == 'confirmed':
             return saved
-        if not saved['turns'] or any(not row.get('response') for row in saved['turns']):
+        saved['turns'] = [row for row in saved['turns'] if row.get('response')]  # a message still waiting is not content
+        if not saved['turns']:
             raise ValueError('讨论没有内容')
         llm = llm or LLM(log_path=path / 'llm_calls.jsonl')
         llm.project_root = str(root)
