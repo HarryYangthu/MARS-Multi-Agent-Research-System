@@ -61,6 +61,7 @@ def transport_failure(error):
 def explain(error, step='') -> str:
     if configuration_failure(error):
         return str(error)
+    step = step or ''
     stage = (
         '提案调研'
         if 'step1' in step

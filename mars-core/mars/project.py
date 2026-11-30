@@ -534,8 +534,8 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             name = str(row["name"])
             require(
                 f"datasets[{i}].name",
-                re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", name) and name not in datasets,
-                "datasets[].name 只能用字母、数字、._-，且不重复",
+                re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name) and name not in datasets,
+                "datasets[].name 只能用字母、数字、._-，最长 80 个字符，且不重复",
             )
             row = effective(spec, row)
             require(

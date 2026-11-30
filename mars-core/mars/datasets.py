@@ -244,7 +244,7 @@ def manage(root, action='list', **values):
             seen = set()
             for row in rows:
                 name = row.get('name', '')
-                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,40}', name) or name in seen:
+                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', name) or name in seen:
                     raise ValueError('数据集名称只能用字母、数字、._-，且不重复')
                 seen.add(name)
                 if row.get('location') == 'remote':
