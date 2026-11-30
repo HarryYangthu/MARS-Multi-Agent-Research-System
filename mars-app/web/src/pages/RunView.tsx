@@ -1,19 +1,18 @@
 import { useDatasetName, useDatasetNames } from '../useDatasetName';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { normalizeRun, normalizeRound } from '../payload';
-import { stageLabel, stageStatus, publicText } from '../vocabulary';
+import { stageLabel, stageStatus } from '../vocabulary';
 import { formatDuration } from '../format';
 import { ActivityStream } from '../components/ActivityStream';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  api, type CodingSummary, type EventItem, type IterationDiff, type IterationRow, type Route,
+  api, type CodingSummary, type IterationDiff, type IterationRow, type Route,
   type RunDetail, type RouteNote, type Step1Round,
 } from '../api';
 import {
-  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, routeLabel, scoreText, useSplit,
-  eventText } from '../components/ui';
+  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, routeLabel, scoreText, useSplit } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
 import { TaskBadge } from '../components/TaskBadge';
@@ -29,8 +28,8 @@ import { markSeen } from '../activity';
 import { MetricTable, BaselineDelta } from '../components/Metrics';
 import { checkLines, failedChecks, metricLabel, verifyGap, relativeText, relativePair } from '../metrics';
 
-type Tab = 'progress' | 'replay' | 'followups' | 'events' | 'report' | 'contract' | 'log';
-const TABS: [Tab, string][] = [['progress', '进展'], ['replay', '进化回放'], ['followups', '补充实验'], ['events', '事件'], ['report', '报告'], ['contract', '研究约定'], ['log', '运行日志']];
+type Tab = 'progress' | 'replay' | 'followups' | 'report' | 'contract' | 'log';
+const TABS: [Tab, string][] = [['progress', '进展'], ['replay', '进化回放'], ['followups', '补充实验'], ['report', '报告'], ['contract', '研究约定'], ['log', '运行日志']];
 type ViewerTab = 'eval' | 'code' | 'coding' | 'record';
 const VIEWER_TABS: [ViewerTab, string][] = [['eval', '评测对比'], ['code', '代码改动'], ['coding', '编码过程'], ['record', '判断与记录']];
 const VERDICT: Record<string, string> = { continue: '继续', promote: '晋级完整验收', refuted: '机制被否定', stop: '停止' };
@@ -43,7 +42,6 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   const t = useT();
   const { current } = useProjects();
   const [run, setRun] = useState<RunDetail | null>(null);
-  const [events, setEvents] = useState<EventItem[]>([]);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<Tab>('progress');
   const [busy, setBusy] = useState(false);
@@ -63,7 +61,6 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
 
   useEffect(() => {
     setRun(null);
-    setEvents([]);
     setError(''); setProposalRound(null);
     const params = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
     const previous = readLocal<Visit | null>(visitKey(current?.id ?? 'current'), null);
@@ -74,10 +71,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
     if (VIEWER_TABS.some(([key]) => key === nextViewer)) setViewerTab(nextViewer as ViewerTab);
     refresh();
     const source = new EventSource(api.streamUrl(id));
-    source.onmessage = (message) => {
-      let event: EventItem;
-      try { event = JSON.parse(message.data) as EventItem; } catch { return; }
-      setEvents((items) => (items.some((e) => e.index === event.index) ? items : [...items, event].slice(-5000)));
+    source.onmessage = () => {
       window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(refresh, 800); // a burst of events → one detail reload
     };
@@ -138,7 +132,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
         <div>
           <div className="wb-meta">
             <KindBadge kind={run.kind} /> {run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}{!current?.connected && <span className="tag">{t('只读')}</span>}
-            <span>{t('开始于 {ts}', { ts: run.started ?? '—' })} · {t('{n} 条事件', { n: run.events })}</span>
+            <span>{t('开始于 {ts}', { ts: run.started ?? '—' })}</span>
           </div>
           <h1 className="wb-title">{run.title}</h1>
         </div>
@@ -172,7 +166,6 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       {tab === 'followups' && <FollowupExperiments experiments={run.followups ?? []} onSelect={(route, iteration) => {
         setFocus({ route, iteration }); setStage('verify'); setTab('progress');
       }} />}
-      {tab === 'events' && <Events events={events} />}
       {tab === 'report' && <Report id={id} available={run.has_report} />}
       {tab === 'contract' && <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>}
       {tab === 'log' && <Log id={id} />}
@@ -746,23 +739,6 @@ function ReplayTab({ runId, focus, onFocus, onStep1 }: { runId: string; focus: F
     <EvolutionStory data={data} t={t} onStep1={onStep1} focus={focus?.route === data.route ? focus.iteration : null}
       onRound={(k) => { if (data.route && (focus?.route !== data.route || focus.iteration !== k)) onFocus({ route: data.route, iteration: k }); }} />
   </div>;
-}
-
-function Events({ events }: { events: EventItem[] }) {
-  const t = useT();
-  const sorted = [...events].reverse();
-  return (
-    <div className="card events">
-      {sorted.length === 0 && <p className="muted">{t('暂无事件。')}</p>}
-      {sorted.map((e) => (
-        <div key={e.index} className="event-row">
-          <span className="mono muted">{e.ts}</span>
-          <span className="badge tone-muted">{publicText(e.stage)}</span>
-          <span>{eventText(e.message)}</span>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 function Report({ id, available }: { id: string; available: boolean }) {

@@ -3,21 +3,6 @@ import test from 'node:test';
 import { harness, nodes, visibleText } from './renderHarness.mjs';
 const expanded = (view) => visibleText(view.html().replaceAll('<details', '<details open'));
 
-test('efficiency shows counts and missing measurements in both languages', async () => {
-  for (const lang of ['zh', 'en']) {
-    const h = harness({ lang });
-    const view = await h.mount(h.load('components/EfficiencyView.tsx').EfficiencyView, { value: {
-      first_target_seconds: null, target_candidates: 2, full_trainings: 8, full_trainings_per_target: 4,
-      gpu_idle_ratio: null, model_calls_per_target: 3, tokens_per_target: null,
-      round_waste: { numerator: 1, denominator: 4, ratio: .25 }, duplicates: { numerator: 0, denominator: 4, ratio: 0 },
-      time_composition: { training: { seconds: 30, wall_ratio: .5 } },
-    } });
-    const text = expanded(view);
-    assert.ok(text.includes(h.t('首次达标时间')) && text.includes(h.t('显卡空闲比例')));
-    assert.ok(text.includes('—') && text.includes('25%') && text.includes('1 / 4'));
-  }
-});
-
 test('evidence preserves traceable revision controls and absent history', async () => {
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang });

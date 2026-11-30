@@ -1,4 +1,3 @@
-import { EfficiencyView } from './EfficiencyView';
 import { normalizeRun, reviewContract } from '../payload';
 import { ProposalExceptions } from './ProposalExceptions';
 import { useDatasetName } from '../useDatasetName';
@@ -59,13 +58,12 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
     {error && <ErrorNote error={error} />}
     <ResearchAccess review={run.contract_review ?? reviewContract(run.contract)} />
     {run.step1.map((round) => <ProposalExceptions key={round.round} items={round.proposal_exceptions} />)}
-    <EfficiencyView value={run.efficiency} />
     {!!run.pipeline?.length && <details><summary>{t('流水线候选')}</summary>{run.pipeline.map((item) => <div key={`${item.route.id}:${item.iteration}`}>{item.route.id} · {item.iteration} · {t(({ queued: '排队中', preparing: '准备中', ready: '已准备', consuming: '评测中', consumed: '已使用', failed: '失败' } as Record<string, string>)[item.state] ?? item.state)}{item.reason && <span>{item.reason}</span>}</div>)}</details>}
     {!!run.block_ledger?.length && <details><summary>{t('分块账本')}</summary><table><thead><tr>
       {['主块', '成本账', '剩余量', '尝试', '胜出', '成功率', '建议顺序'].map((label) => <th key={label}>{t(label)}</th>)}
     </tr></thead><tbody>{run.block_ledger.map((row) => <tr key={row.name}><th>{row.name}</th>
       <td>{JSON.stringify(row.cost_account)}</td><td>{row.remaining}</td><td>{row.attempts}</td><td>{row.wins}</td><td>{row.success_rate}</td><td>{row.priority}</td>
-    </tr>)}</tbody></table><pre>{JSON.stringify(run.block_ledger, null, 2)}</pre></details>}
+    </tr>)}</tbody></table></details>}
     <div className="section-head">
       <strong>{run.result_level && run.state === 'finished' && !run.task_error ? t(levels[run.result_level]) : t('研究')}</strong>
       {current?.connected && run.state !== 'finished' && run.task_state !== 'completed' && <div className="actions">
@@ -116,7 +114,6 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
       <tbody>{frontier?.map((c) => <tr key={c.id} title={c.card}><td><strong>{t({ zh: c.display?.label ?? c.family, en: c.display?.label_en ?? c.family })}</strong><Identifier value={c.id} /></td><td>{t(({ screen: '筛选', verify: '复验', confirm: '确认' } as Record<string, string>)[c.stage] ?? c.stage)}</td>
         <td>{c.display?.objectives?.map((g) => <div key={`${g.key}:${g.dataset}`}>{g.label} ({datasetName(g.dataset_label || g.dataset)}) · {formatMetric(g.value, g.label)}{g.change_percent != null && <span className="metric-change"> · {g.change_percent < 0 ? '↓' : '↑'}{formatPercent(Math.abs(g.change_percent)).replace('%', '')}%</span>}</div>)}</td>
         <td>{c.display?.constraints?.map((g) => <div key={g.key}>{g.label} {(g.values ?? []).map((v) => formatNumber(v)).join(' / ')}{g.max != null && ` ≤ ${formatNumber(g.max)}`}{g.min != null && ` ≥ ${formatNumber(g.min)}`}</div>)}</td></tr>)}</tbody></table></div>}
-    {run.review_correlation && <span>Spearman {formatNumber(run.review_correlation.spearman)} · n={run.review_correlation.samples}</span>}
     {run.controls?.suggestions?.map((s, i) => <div className="note" key={i}>{t(s.text)}</div>)}
     {current?.connected && run.state !== 'finished' && <details><summary>{t('介入')}</summary><div className="form">
       <label>{t('操作')}<select value={action} onChange={(e) => setAction(e.target.value)}>

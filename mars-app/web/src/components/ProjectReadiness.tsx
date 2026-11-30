@@ -350,18 +350,19 @@ export function ProjectReadiness({
     }
   };
   if (compact) {
-    const open = state?.checks?.filter((item) => !item.ok) ?? [];
-    if (!open.length && !job) return error ? <ErrorNote error={error} /> : null;
+    // Only what blocks a research is worth a line here; optional items and warnings stay in project settings.
+    const open = state?.checks?.filter((item) => !item.ok && !item.optional && !item.warning) ?? [];
+    if (!open.length) return null;
     return (
       <section className="readiness-line">
-        {open.length > 0 && <strong>{open.length} {t('项未就绪')}</strong>}
+        <strong>{open.length} {t('项未就绪')}</strong>
         {open.map((item) => (
           <span className="readiness-open" key={item.key}>
             {t(item.label)}{item.reason ? ` · ${t(item.reason)}` : ''}
             {item.action === 'baseline' && <button type="button" disabled={busy} onClick={() => start('baseline')}>{t('跑一次基线评测')}</button>}
           </span>
         ))}
-        {open.length > 0 && <a href="#/project/settings">{t('查看清单')} →</a>}
+        <a href="#/project/settings">{t('查看清单')} →</a>
         {error && <ErrorNote error={error} />}
         {job && <OnboardingTask id={job} onDone={load} />}
       </section>
