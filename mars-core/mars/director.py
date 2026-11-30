@@ -259,12 +259,13 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
         if gate.get("goal", default_goals or "acceptable" in gate):
             if gate.get("acceptable") in (None, ''):
                 if key == "max_worse":
-                    baseline = 0.0
+                    # A required improvement (negative) accepts 80% of it; an allowed regression is already the floor.
+                    gate["acceptable"] = 0.8 * gate[key] if gate[key] < 0 else gate[key]
                 else:
                     baseline = gate.get("baseline")
-                if not finite(baseline):
-                    raise ValueError("绝对目标缺少实测基线，无法计算可接受值")
-                gate["acceptable"] = baseline + 0.8 * (gate[key] - baseline)
+                    if not finite(baseline):
+                        raise ValueError("绝对目标缺少实测基线，无法计算可接受值")
+                    gate["acceptable"] = baseline + 0.8 * (gate[key] - baseline)
             if not finite(gate["acceptable"]):
                 raise ValueError("可接受值必须是有限数")
             if (key in ("max_worse", "max") and gate["acceptable"] < gate[key]) or (
