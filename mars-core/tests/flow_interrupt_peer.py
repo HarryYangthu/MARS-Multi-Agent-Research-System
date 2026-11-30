@@ -82,7 +82,8 @@ def execute(data):
         result = engine.invoke(payload, config)
         if engine.get_state(config).next:
             jobs.set_state('awaiting_approval')
-        return result
+        # The graph's own interrupt objects are not part of a task result and cannot be saved as JSON.
+        return {key: value for key, value in result.items() if key != '__interrupt__'}
 
 
 worker.execute = execute
