@@ -219,3 +219,18 @@ def test_director_dialogue_sources_and_memory_library(tmp_path):
     parts, _ = trace.composition([first, '角色', '只输出一个 JSON'], ['user', 'user', 'user'], 'discuss')
     assert set(parts) == {'记忆库', '项目设置与说明', '工具与任务说明', '角色说明', '产物格式'}
     assert sum(parts.values()) == len(first) + len('角色') + len('只输出一个 JSON')
+
+
+def test_technical_points_keep_proposal_evidence_separate_from_measurement(tmp_path):
+    import json
+    from mars_app.artifacts import technical_points
+
+    rd = tmp_path / 'step1/r0'
+    rd.mkdir(parents=True)
+    (rd / 'proposals.json').write_text(json.dumps([{'id':'A', 'title':'Shared component', 'implementation_spec':'```mermaid\ngraph LR; X-->Y\n```'}, {'id':'B','title':'Second component'}]))
+    rows = technical_points(tmp_path, [{'id':'A','title':'Shared component','status':'done','iterations':[
+        {'iteration':1,'summary':'intent only'}, {'iteration':2,'verify':{'sample':{'metrics':{'a':1}}}, 'assessment':'measured conclusion'}]}])
+    assert [r['title'] for r in rows] == ['Shared component','Second component']
+    assert rows[0]['iteration'] == 2 and rows[0]['iterations'] == 1
+    assert rows[0]['diagram'] == 'graph LR; X-->Y' and rows[0]['conclusion'] == 'measured conclusion'
+    assert rows[1]['iterations'] == 0 and 'conclusion' not in rows[1]

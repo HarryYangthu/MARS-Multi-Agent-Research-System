@@ -6,7 +6,7 @@ export interface TaskPlan {
   kind: string; operation: string; params: Record<string, unknown>; consumes_compute: boolean;
   evaluations: number | null; datasets: string[]; estimated_seconds: number | null; median_seconds: number | null;
 }
-export interface ControlPlan { operation: string; run_id: string; run_title: string; route?: string; mode?: string; reason?: string }
+export interface ControlPlan { target?: string; budget?: Record<string, number>; operation: string; run_id: string; run_title: string; route?: string; mode?: string; reason?: string }
 export interface Resolution { path: (string | number)[]; name: string; choices: { name: string; value: string; source: unknown }[] }
 export interface CommandResult {
   action: 'research' | 'task' | 'figure' | 'answer' | 'onboard' | 'control'; job_id: string;
@@ -33,9 +33,9 @@ export const commands = {
   issue: issueCommand,
   confirm: (id: string, body: { contract?: ResearchContract; name?: string; environment?: string } = {}) => post<CommandRecord>(`/api/commands/${encodeURIComponent(id)}/confirm`, body),
   resolve: (id: string, choices: { path: (string | number)[]; value: string }[]) => post<CommandResult>(`/api/commands/${encodeURIComponent(id)}/resolve`, choices),
-  history: () => request<CommandRecord[]>('/api/commands'),
-  conversation: () => request<{ started: number }>('/api/conversation'),
-  newConversation: () => post<{ started: number }>('/api/conversation', {}),
+  history: (scope = '') => request<CommandRecord[]>(`/api/commands?scope=${encodeURIComponent(scope)}`),
+  conversation: (scope = '') => request<{ started: number }>(`/api/conversation?scope=${encodeURIComponent(scope)}`),
+  newConversation: (scope = '') => post<{ started: number }>(`/api/conversation?scope=${encodeURIComponent(scope)}`, {}),
 };
 export interface Estimate { basis: string; assumptions: string[]; range: unknown; [key: string]: unknown }
 export interface ReportSource { experiment: string; config: string; external_import: number }

@@ -178,9 +178,11 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
       <input type="number" min={1} value={contract.budget[key] ?? ''} onChange={(e) => patch({ budget: { ...contract.budget, [key]: e.target.value ? Number(e.target.value) : undefined } })} /></label>)}</div>
     <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['step1_minutes', '调研时限（分钟）'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={key === 'research_sources' ? 0 : 1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
     <label>Skill<input value={(contract.skills ?? []).join(', ')} onChange={(e) => patch({ skills: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} /></label>
-    <label>{t('审批方式')}<select value={({ key: 'key_nodes', step: 'stepwise', ai: 'ai_takeover' } as Record<string, string>)[contract.approval_mode] ?? contract.approval_mode} onChange={(e) => patch({ approval_mode: e.target.value as ResearchContract['approval_mode'] })}>
-      <option value="key_nodes">{t('关键节点审批')}</option><option value="stepwise">{t('逐步审批')}</option><option value="ai_takeover">{t('AI 接管')}</option>
-    </select></label>
+    <label><input type="checkbox" value="ai_takeover" checked={['ai', 'ai_takeover'].includes(contract.approval_mode)}
+      onChange={event => patch({ approval_mode: event.target.checked ? 'ai_takeover' : 'key_nodes' })} />{t('全托管模式')}</label>
+    {!['ai', 'ai_takeover'].includes(contract.approval_mode) && <label>{t('审批方式')}<select value={({ key: 'key_nodes', step: 'stepwise', ai: 'ai_takeover' } as Record<string, string>)[contract.approval_mode] ?? contract.approval_mode} onChange={(e) => patch({ approval_mode: e.target.value as ResearchContract['approval_mode'] })}>
+      <option value="key_nodes">{t('关键节点审批')}</option><option value="stepwise">{t('逐步审批')}</option>
+    </select></label>}
     {['key', 'key_nodes'].includes(contract.approval_mode) && <label>{t('自动决定时限（小时）')}<input type="number" min={0} step="any" value={contract.approval_timeout_hours ?? ''} onChange={(e) => patch({ approval_timeout_hours: e.target.value ? Number(e.target.value) : undefined })} /></label>}
   </fieldset>;
 }

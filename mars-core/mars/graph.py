@@ -24,6 +24,7 @@ from mars.strategy import task_type, policy
 
 
 class State(TypedDict, total=False):
+    continuation_id: str
     round: int
     evolution_round: int
     scheduling_round: int
@@ -735,6 +736,68 @@ def node_finish(state, config, run):
         'stop_reason': state.get('stop_reason', ''),
         'routes': routes,
     }
+
+
+def resume_study(graph, config, run, request):
+    """Re-enter a completed checkpoint using the existing rework path, under the run lock."""
+    from mars import jobs
+    from mars.control import edit
+
+    snapshot = graph.get_state(config)
+    job = request['id']
+    directory = run.run_dir
+    link = directory / 'job_id'
+    previous = link.read_text().strip() if link.exists() else ''
+    if previous not in (job, request['previous_job']):
+        raise ValueError('研究已有较新的任务，请重新生成继续建议')
+    archive = directory / 'continuations' / job
+    if snapshot.values.get('continuation_id') != job:
+        if snapshot.next or not snapshot.values.get('result_level') or not (directory / 'report.md').is_file():
+            raise ValueError('研究已变更，无法从此完成记录继续')
+        family = request.get('route', '')
+        if request['target'] == 'code' and not any(r['id'] == family for r in snapshot.values.get('routes', [])):
+            raise ValueError('当前检查点没有建议中的编码路线')
+        archive.mkdir(parents=True, exist_ok=True)
+        for name in ('report.md', 'result.json', 'timing.json', 'budget_status.json', 'step2/routes_final.json'):
+            path = directory / name
+            if path.is_file():
+                shutil.copy2(path, archive / path.name)
+        receipt = gates.record(
+            directory,
+            'conclusion',
+            'human',
+            'return',
+            request['reason'],
+            key='continue:' + job,
+            family=family,
+            target=request['target'],
+            source='continued_study',
+            artifacts=[str((archive / 'report.md').relative_to(directory))],
+        )
+        action = {
+            'decision': 'return',
+            'target': request['target'],
+            'family': family,
+            '_gate_record_id': receipt['id'],
+            'comment': request['reason'],
+        }
+        graph.update_state(
+            config,
+            {'continuation_id': job, 'gate_action': action, 'result_level': '', 'stop_reason': '', 'outcome': ''},
+            as_node='finish',
+        )
+    if not (archive / 'started.json').exists():
+        for name in ('report.md', 'result.json', 'step2/routes_final.json'):
+            (directory / name).unlink(missing_ok=True)
+        with edit(directory) as controls:
+            controls.pop('stop', None)
+        with edit(directory, 'timing.json') as timing:
+            timing.pop('finished_at', None)
+        from mars.control import clear_stop
+
+        clear_stop(directory)
+        jobs.atomic_text(link, job)
+        jobs.atomic_json(archive / 'started.json', request)
 
 
 def after_finish(state):

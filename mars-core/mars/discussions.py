@@ -52,10 +52,11 @@ def read(root, id):
     return {**saved, 'turns': turns}
 
 
-def current(root):
+def current(root, scope=''):
     """The discussion still in progress: the most recently touched one, unless it was confirmed or left."""
     base = Scope(root).path('runs/discussions')
     paths = list(base.glob('discussion-*/state.json')) if base.is_dir() else []
+    paths = [p for p in paths if json.loads(p.read_text(encoding='utf-8')).get('scope', '') == scope]
     if not paths:
         return None
     touched = lambda file: max(p.stat().st_mtime for p in (file, file.with_name('turns.jsonl')) if p.exists())
@@ -74,17 +75,17 @@ def leave(root, id):
         return read(root, id)
 
 
-def create(root):
+def create(root, scope=''):
     id = 'discussion-' + uuid.uuid4().hex
     path = Scope(root).path('runs/discussions/' + id)
     path.mkdir(parents=True)
-    jobs.atomic_json(path / 'state.json', {'id': id, 'status': 'open', 'created': time.time()})
+    jobs.atomic_json(path / 'state.json', {'id': id, 'scope': scope, 'status': 'open', 'created': time.time()})
     return read(root, id)
 
 
-def begin(root, text, response):
+def begin(root, text, response, scope=''):
     """A discussion opened by the director's own reply when a research idea is raised in the dialogue."""
-    id = create(root)['id']
+    id = create(root, scope)['id']
     row = {'request_id': uuid.uuid4().hex, 'text': text, 'created': time.time(), 'response': response}
     with (directory(root, id) / 'turns.jsonl').open('a', encoding='utf-8') as stream:
         stream.write(json.dumps(row, ensure_ascii=False) + '\n')
@@ -121,7 +122,8 @@ def turn(root, text, *, id='', request_id='', llm=None):
             root,
             text,
             {
-                'page': 'discussion',
+                'page': 'run' if saved.get('scope') else 'discussion',
+                'object': saved.get('scope', ''),
                 'discussion': id,
                 'discussion_transcript': str(path / 'turns.jsonl'),
                 'discussion_recent': saved['turns'][-6:],
@@ -132,7 +134,10 @@ def turn(root, text, *, id='', request_id='', llm=None):
         if response.get('action') == 'research':
             # The contract comes from the confirmed minutes; inside a discussion a draft only means "clear enough".
             goal = str((response.get('args') or {}).get('objective') or (response.get('args') or {}).get('title') or '')
-            response = {'action': 'answer', 'args': {'text': '我理解的研究目标：' + goal + '\n\n可以起草纪要了。', 'discuss': True, 'ready': True}}
+            response = {
+                'action': 'answer',
+                'args': {'text': '我理解的研究目标：' + goal + '\n\n可以起草纪要了。', 'discuss': True, 'ready': True},
+            }
         row['response'] = response
         with (path / 'turns.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + '\n')
@@ -151,7 +156,9 @@ def draft(root, id, *, llm=None):
         saved = read(root, id)
         if saved['status'] in ('confirmed', 'left'):
             return saved
-        saved['turns'] = [row for row in saved['turns'] if row.get('response')]  # a message still waiting is not content
+        saved['turns'] = [
+            row for row in saved['turns'] if row.get('response')
+        ]  # a message still waiting is not content
         if not saved['turns']:
             raise ValueError('讨论没有内容')
         llm = llm or LLM(log_path=path / 'llm_calls.jsonl')
@@ -185,7 +192,7 @@ def draft(root, id, *, llm=None):
         return read(root, id)
 
 
-def confirm(root, id, minutes, sections, *, actor='human'):
+def confirm(root, id, minutes, sections, *, actor='human', expected_digest=None):
     from mars_memory.decisions import record
     from mars_memory.entities import put
 
@@ -195,6 +202,8 @@ def confirm(root, id, minutes, sections, *, actor='human'):
     value = Minutes.model_validate(minutes).model_dump()
     with jobs.control(path):
         saved = read(root, id)
+        if expected_digest is not None and expected_digest != digest(saved['turns']):
+            raise ValueError('讨论已更新，请根据最新纪要重新生成建议')
         if saved['status'] == 'confirmed':
             if saved['minutes'] != value:
                 raise ValueError('已确认纪要的更正须追加记忆修订')

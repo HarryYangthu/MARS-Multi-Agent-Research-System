@@ -26,7 +26,17 @@ from mars.tools import arguments, catalog, schema as object_schema
 from mars.recovery import RETRY_DEFAULTS
 
 ACTIONS = ("research", "task", "figure", "answer", "read", "onboard", "control")
-CONTROL_OPERATIONS = ("stop_research", "interrupt_research", "pause_route", "resume_route", "set_approval")
+CONTROL_OPERATIONS = (
+    "stop_research",
+    "interrupt_research",
+    "pause_route",
+    "resume_route",
+    "set_approval",
+    "resume_research",
+    "rework",
+    "continue_study",
+    "adjust_budget",
+)
 APPROVAL_MODES = ("key_nodes", "stepwise", "ai_takeover", "key", "step", "ai")
 CHARTS = {"line", "scatter", "bar", "heatmap", "box", "lineage"}
 TRANSFORMS = {"select", "filter", "diff", "smooth", "psd", "xcorr", "coherence", "corr", "corr_matrix", "aggregate"}
@@ -123,6 +133,9 @@ CONTROL_SCHEMA = object_schema(
         'route': {'type': 'string'},
         'mode': {'enum': ['key_nodes', 'stepwise', 'ai_takeover']},
         'reason': {'type': 'string'},
+        'gate': {'type': 'string'},
+        'target': {'enum': ['analysis', 'proposal', 'code']},
+        'budget': {'type': 'object', 'additionalProperties': {'type': 'number', 'exclusiveMinimum': 0}},
     },
     ('operation',),
 )
@@ -324,7 +337,35 @@ def control_request(root: Path, args: dict) -> dict:
             raise ValueError('这次研究没有这条路线，现有路线：' + ('、'.join(routes) or '尚无'))
     if args['operation'] == 'set_approval' and not args.get('mode'):
         raise ValueError('切换审批方式需要 mode')
-    return {key: args[key] for key in ('operation', 'run_id', 'route', 'mode', 'reason') if args.get(key)}
+    if args['operation'] == 'continue_study':
+        if not (run / 'checkpoint.sqlite').is_file() or not (run / 'report.md').is_file():
+            raise ValueError('只有带完成记录和检查点的研究可以开始下一轮')
+        if not args.get('reason') or not args.get('target'):
+            raise ValueError('继续研究需要给出起点和修改意见')
+        if args['target'] == 'code' and not args.get('route'):
+            raise ValueError('直接编码需要指定已有路线')
+    if args['operation'] == 'rework':
+        from mars.control import read
+        from mars.gates import LEGACY, validate_decision
+
+        pending = read(run, 'pending.json')
+        gate = pending.get('gate') or LEGACY.get(pending.get('kind'))
+        if not gate or args.get('gate') != gate:
+            raise ValueError('当前待审点已变化，请重新生成主控建议')
+        validate_decision(
+            run,
+            gate,
+            {
+                'decision': 'return',
+                'comment': args.get('reason'),
+                'target': args.get('target'),
+                'family': args.get('route'),
+            },
+            pending.get('payload', {}),
+        )
+    if args['operation'] == 'adjust_budget' and not args.get('budget'):
+        raise ValueError('请给出修改后的预算')
+    return args
 
 
 def validate_result(root: Path, value: Result, registry=None) -> dict:
@@ -507,7 +548,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                 return schema.model_validate({'option': 'answer', 'reason': '意图解析未完成，先澄清需求'})
             return Result(
                 action='answer',
-                args={'text': '模型这次没有给出完整的回答，请再发一次；连续出现时把问题说得更具体些。', 'experiments': []},
+                args={
+                    'text': '模型这次没有给出完整的回答，请再发一次；连续出现时把问题说得更具体些。',
+                    'experiments': [],
+                },
             )
 
     llm.project_root, llm.task_id = root, "director"
@@ -549,16 +593,20 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
     from mars.inspection import index as research_index, read as inspect_read, compact
     from mars.store import records
 
-    limits, since = dialogue_settings(root), conversation_start(root)
-    conversation = [
-        {
-            'text': row['text'],
-            'action': row.get('result', {}).get('action'),
-            'reply': str((row.get('result', {}).get('args') or {}).get('text') or '')[: limits['reply_chars']],
-        }
-        for _, row in records(root / 'runs/director.jsonl')
-        if row.get('ts', 0) >= since
-    ][-limits['turns'] :]
+    limits, since = dialogue_settings(root), conversation_start(root, conversation_scope(context))
+    conversation = (
+        [
+            {
+                'text': row['text'],
+                'action': row.get('result', {}).get('action'),
+                'reply': str((row.get('result', {}).get('args') or {}).get('text') or '')[: limits['reply_chars']],
+            }
+            for _, row in records(root / 'runs/director.jsonl')
+            if row.get('ts', 0) >= since and conversation_scope(row.get('context') or {}) == conversation_scope(context)
+        ][-limits['turns'] :]
+        if limits['turns']
+        else []
+    )
     # A follow-up such as "I meant the structure" names nothing; the two turns before it say what it is about.
     library_query = ' '.join([*(turn['text'] for turn in conversation[-2:]), text])
     from mars_memory.integration import stage_material
@@ -652,6 +700,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "此前对话只用于理解指代，数值、完成状态与文献核验必须以本次读取的原始记录为准。"
         "没有必要回答的实验数字不要附带。任何数值都必须能在本次提供的实测记录中逐项找到，禁止估算或补全。"
         "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
+        "默认只用本次研究的对话。用户询问其他会话或比较结果时，按需用 read 的 object_id 查同项目的 research 或 conversation，标明来源。named_projects 是用户点名的跨项目只读证据，引用时标出项目、研究和来源。只对当前项目提出操作。"
+        "Start 前给建议并说明理由；用户回复意见时根据 previous_suggestion 和纪要修订。收到 minutes_preview 时以其中的最终纪要生成可执行的 research/control/task 建议，不再开启讨论。"
+        "独立问题建议 research 新建。已完成研究的后续优化建议 continue_study，target=analysis/proposal/code，编码需给 route；reason 写入新一轮。中断后 resume_research；退回当前待审点 rework 需 gate、target、可选 route、reason；"
+        "预算变更 adjust_budget 需 budget。已有实现单独仿真时选 task 及已有候选和数据集。控制建议都由用户确认后执行。"
         "control: args={operation:stop_research/interrupt_research/pause_route/resume_route/set_approval,run_id,route,mode,reason}。"
         "用户要求停止或中断研究、暂停或恢复某条路线、切换审批方式时使用；只生成确认卡，用户确认后才执行。"
         "stop_research 是提前收尾并出报告，interrupt_research 是立即中断当前步骤且可恢复；用户只说停而分不清时用 answer 问一句要哪种。"
@@ -1040,21 +1092,34 @@ def dialogue_settings(root) -> dict:
     return result
 
 
-def conversation_start(root) -> float:
+def conversation_scope(context):
+    if context.get('discussion'):
+        return context['discussion']
+    return context.get('object', '') if context.get('page') == 'run' else ''
+
+
+def conversation_start(root, scope='') -> float:
     """When the user last started a new conversation; earlier turns stay on record but are not sent to the model."""
     from mars.store import records
 
-    return max((row.get('ts', 0) for _, row in records(Path(root) / 'runs/director_sessions.jsonl')), default=0)
+    return max(
+        (
+            row.get('ts', 0)
+            for _, row in records(Path(root) / 'runs/director_sessions.jsonl')
+            if row.get('scope', '') == scope
+        ),
+        default=0,
+    )
 
 
-def new_conversation(root) -> dict:
+def new_conversation(root, scope='') -> dict:
     path = Path(root) / 'runs/director_sessions.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     started = time.time()
     with path.open('a+', encoding='utf-8') as handle:
         lock(handle, blocking=True)
         try:
-            handle.write(json.dumps({'ts': started}) + '\n')
+            handle.write(json.dumps({'ts': started, 'scope': scope}) + '\n')
         finally:
             unlock(handle)
     return {'started': started}

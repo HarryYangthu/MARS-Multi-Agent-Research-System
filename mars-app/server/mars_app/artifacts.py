@@ -619,6 +619,46 @@ def _routes_for_state(run_dir: Path, events: list[dict[str, Any]], state: str) -
     return found
 
 
+def technical_points(run_dir, routes):
+    """Keep proposal identity scoped to the run and round (P01 may be reused)."""
+    points = []
+    folders = (p for p in (run_dir / 'step1').glob('r*') if p.name[1:].isdigit())
+    for folder in sorted(folders, key=lambda p: int(p.name[1:])):
+        items = _proposal_items(folder) or _json(folder / 'proposals.json', [])
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            proposal = item.get('proposal') or item
+            if proposal.get('title') and proposal.get('id'):
+                diagram = re.search(r'```mermaid\s*\n(.*?)```', str(proposal.get('implementation_spec', '')), re.S | re.I)
+                points.append(
+                    {
+                        'title': proposal['title'],
+                        'id': proposal['id'],
+                        'round': folder.name,
+                        'description': proposal.get('one_sentence') or '',
+                        'iterations': 0,
+                        'diagram': diagram.group(1).strip() if diagram else '',
+                    }
+                )
+    for route in routes:
+        point = next((p for p in reversed(points) if p['id'] == route['id'] and p['title'] == route['title']), None)
+        if point is None:
+            point = {'title': route['title'] or route['id'], 'id': route['id'], 'round': ''}
+            points.append(point)
+        iterations = route['iterations']
+        measured = [r for r in iterations if r.get('screen') or r.get('verify')]
+        last = measured[-1] if measured else {}
+        point.update(
+            route=route['id'],
+            iterations=len(measured),
+            iteration=last.get('iteration'),
+            conclusion=last.get('assessment') or '',
+            status=route['status'],
+        )
+    return points
+
+
 def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
     """`status` is api.status(run_id); `events` is api.events(run_id) with line indices."""
     spec = contract(run_dir)
@@ -639,6 +679,7 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
         and (run_dir / 'result.json').is_file()
     ):
         state = 'finished'
+    found = _routes_for_state(run_dir, events, state)
     level = status.get('result_level') if state == 'finished' and not status.get('task_error') else None
     return {
         "id": run_dir.name,
@@ -658,10 +699,8 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
         "last_event": {"ts": last["ts"], "stage": last["stage"], "message": last["message"]} if last else None,
         "events": len(events),
         "has_report": (run_dir / "report.md").exists(),
-        "routes": [
-            {"id": r["id"], "status": r["status"], "iterations": len(r["iterations"])}
-            for r in _routes_for_state(run_dir, events, state)
-        ],
+        "technical_points": technical_points(run_dir, found),
+        "routes": [{"id": r["id"], "status": r["status"], "iterations": len(r["iterations"])} for r in found],
     }
 
 

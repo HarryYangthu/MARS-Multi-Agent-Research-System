@@ -232,17 +232,20 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
     from mars.activity import interrupt
 
     interrupt(path)
-    if data.get('params', {}).get('run_id'):
-        interrupt(Scope(data['project_root']).run(data['params']['run_id']))
+    params = data.get('params', {})
+    research = params.get('run_id')
     heartbeat = path / "heartbeat"
     from mars.control import clear_stop, read
 
     clear_stop(path, locked=True)
-    research = data.get('params', {}).get('run_id')
     resumed_interruption = read(path, 'interruption.json')
     if research:
         run_dir = Scope(data['project_root']).run(research)
-        if run_dir.exists():
+        link = run_dir / 'job_id'
+        # A fresh continuation takes ownership under the graph lock after validating the previous job.
+        owns_run = not params.get('continuation') or link.is_file() and link.read_text().strip() == path.name
+        if run_dir.exists() and owns_run:
+            interrupt(run_dir)
             clear_stop(run_dir)
             resumed_interruption = read(run_dir, 'interruption.json')
     _account_time(data, heartbeat.stat().st_mtime if heartbeat.exists() else time.time())

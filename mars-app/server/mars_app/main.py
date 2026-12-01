@@ -211,7 +211,43 @@ def _core_supports_projects() -> bool:
 
 
 app.include_router(job_routes.routes(_api, settings.data_dir / "job-settings.json"))
-app.include_router(memory_routes.routes(_api))
+def named_project_evidence(text):
+    import re
+
+    selected = projects.selected.get() or {}
+    if '项目' not in text and 'project' not in text.lower():
+        return []
+    matches = []
+    for project in project_store.list():
+        if project.get('missing'):
+            continue
+        for label in (project['name'], project['id']):
+            name = re.escape(label)
+            if re.search(rf'(?:项目|project)\s*[「“"]?{name}(?![a-zA-Z0-9])|{name}[」”"]?\s*(?:项目|project)', text, re.I):
+                matches.append(project)
+                break
+    references = []
+    for project in matches:
+        if project['id'] == selected.get('id'):
+            continue
+        source = {'project': project['name'], 'project_id': project['id']}
+        if sum(p['name'] == project['name'] for p in matches) > 1 and project['id'] not in text:
+            references.append({**source, 'clarification': '项目同名，请指定项目编号'})
+            continue
+        scoped = _api_for(project['path'])
+        folder = Path(project['runs_dir'])
+        runs = sorted((p for p in folder.glob('*/contract.yaml') if p.parent.name not in project.get('hidden_runs', [])),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+        titles = {p: artifacts.contract(p.parent).get('title', '') for p in runs}
+        named = [p for p in runs if p.parent.name in text or titles[p] and titles[p] in text]
+        references.append({**source, 'research': [{'id': p.parent.name, 'title': titles[p]} for p in runs]})
+        for path in named or runs[:3]:
+            references.append({**source, 'run': path.parent.name, 'source': str(path.parent),
+                               'summary': scoped.read_information('research', object_id=path.parent.name, section='summary')})
+    return references
+
+
+app.include_router(memory_routes.routes(_api, named_project_evidence))
 app.include_router(sysview.routes(
     _runs_root,
     lambda: Path(_project_root() or settings.core_root),

@@ -54,7 +54,7 @@ test('correlation output has one formatted summary and saved figures without raw
 test('the dialogue stays open across navigation, collapses on request and can reopen',async()=>{
  const command={job_id:jobId,action:'answer',args:{text:'Measured answer',experiments:[eid]}},c=clients(fixture);c.api.commands={issue:async()=>command};
  const h=harness(c),mounted=await h.mount(h.load('components/CommandBar.tsx').CommandBar,{page:'experiments'});
- nodes(mounted.tree).find(n=>n.type==='input').props.onChange({target:{value:'Read evidence'}});await mounted.update();
+ nodes(mounted.tree).find(n=>n.type==='input' && n.props.type !== 'range').props.onChange({target:{value:'Read evidence'}});await mounted.update();
  await nodes(mounted.tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await mounted.update();assert.ok(visibleText(mounted.html()).includes('Measured answer'));
  assert.ok(visibleText(mounted.html()).includes(eid.slice(0,8)));assert.ok(!visibleText(mounted.html()).includes(eid));
  await mounted.update({page:'figures'});assert.ok(mounted.html().includes('command-output')&&visibleText(mounted.html()).includes('Measured answer'));

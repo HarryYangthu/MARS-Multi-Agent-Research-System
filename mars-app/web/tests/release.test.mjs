@@ -21,7 +21,7 @@ test('a fresh installation can open model settings before creating its first pro
     require(name) {
       if (!name.startsWith('.')) return require(name);
       if (name === './prefs') return { useT: () => (key) => key, useSplit: () => ({ width: 248 }) };
-      if (name === './projects') return { useProjects: () => ({ current: null, projects: [], loading: false }) };
+      if (name === './projects') return { readLocal: (_key, fallback) => fallback, useProjects: () => ({ current: null, projects: [], loading: false }) };
       if (name.endsWith('/Models')) return { Models: () => React.createElement('div', null, 'MODEL_SETTINGS') };
       return new Proxy({}, { get: () => passthrough });
     },

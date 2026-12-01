@@ -73,7 +73,7 @@ test('an incomplete project shows one line naming what is not ready instead of t
     jobs: async () => ({ tasks: [] }), declaration: async () => ({ metrics: { primary: 'score', fields: {} } }),
   }, workbench: { experiments: async () => [] } });
   const page = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
-  assert.equal(page.tree.props.children.find(Boolean).type.name, 'SystemView');
+  assert.equal(page.tree.props.children.find(Boolean).type.name, 'TechnicalOverview');
   assert.doesNotMatch(page.html(), /暂无数据|项目就绪清单|正在运行的任务|等你处理的事/);
   const line = await h.mount(h.load('components/ProjectReadiness.tsx').ProjectReadiness, { compact: true });
   assert.match(line.html(), /1 项未就绪/);
@@ -85,7 +85,7 @@ test('an incomplete project shows one line naming what is not ready instead of t
   assert.equal(ready.html(), '', 'nothing is shown once every item is ready');
 });
 
-test('the overview starts with the system view even with active and pending tasks', async () => {
+test('the overview starts with technical points even with active and pending tasks', async () => {
   const active = { id: 'running-task', kind: 'tool', state: 'running', title: '当前评测' };
   const approval = { id: 'approval-task', kind: 'tool', state: 'awaiting_approval', title: '路线确认' };
   const h = harness({ api: {
@@ -93,15 +93,15 @@ test('the overview starts with the system view even with active and pending task
     jobs: async () => ({ tasks: [active, approval] }),
   } });
   const page = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
-  assert.equal(page.tree.props.children.find(Boolean).type.name, 'SystemView');
+  assert.equal(page.tree.props.children.find(Boolean).type.name, 'TechnicalOverview');
   assert.doesNotMatch(page.html(), /正在运行的任务|等你处理的事|路线确认|当前评测/);
 });
 
 test('the structure remains visible while the run list loads and inbox titles omit the contract payload', async () => {
   const h = harness();
-  const view = await h.mount(h.load('components/SystemView.tsx').SystemView, { runs: null });
+  const view = await h.mount(h.load('components/SystemView.tsx').SystemView, { id: 'selected-study' });
   assert.match(view.html(), /iframe/);
-  assert.match(view.html(), /正在读取/);
+  assert.match(view.html(), /run=selected-study/);
   assert.doesNotMatch(view.html(), /还没有研究运行/);
   const instruction = '按约定起草研究 ' + JSON.stringify({ title: '示例研究', constraints: ['x'.repeat(120)] });
   const task = { id: 'tool', kind: 'tool', state: 'interrupted', params: {}, title: instruction };

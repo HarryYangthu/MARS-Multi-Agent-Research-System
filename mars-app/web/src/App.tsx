@@ -5,6 +5,7 @@ import { api, type Project, type RunSummary } from './api';
 import { RemoveDialog } from './components/RemoveDialog';
 import { RenameDialog } from './components/RenameDialog';
 import { RunList, ResearchList } from './pages/RunList';
+import { SystemView } from './components/SystemView';
 import { RunView } from './pages/RunView';
 import { NewRun } from './pages/NewRun';
 import { HpoList, HpoView } from './pages/Hpo';
@@ -14,7 +15,7 @@ import { Doctor } from './components/Doctor';
 import { Compute } from './pages/Compute';
 import { Files } from './pages/Files';
 import { NewProject, ProjectSwitch } from './pages/Projects';
-import { projectIdentity, useProjects } from './projects';
+import { projectIdentity, readLocal, writeLocal, useProjects } from './projects';
 import { needsAttention, useInbox } from './activity';
 import { ErrorNote, Splitter, useSplit, eventText, errorText, PopupMenu } from './components/ui';
 import { useAlertNotifications, useNotificationPermission } from './notify';
@@ -103,6 +104,8 @@ function Workspace() {
     setRevision(value => value + 1);
   };
   const { current, error } = useProjects();
+  const [collapsed, setCollapsed] = useState(() => readLocal('mars.sidebar.collapsed', false));
+  const toggleSidebar = () => { writeLocal('mars.sidebar.collapsed', !collapsed); setCollapsed(!collapsed); };
   const sidebar = useSplit('mars.sidebar', 248, 190, () => Math.min(420, window.innerWidth - 640), 'before');
 
   useEffect(() => {
@@ -136,12 +139,12 @@ function Workspace() {
   </main>;
 
   return (
-    <div className={sidebar.dragging ? 'app dragging' : 'app'} style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
-      <ErrorBoundary resetKey={current.id}><Sidebar route={route} runs={runs} refresh={refreshRuns} /></ErrorBoundary>
-      <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />
-      <main className="content" style={{ '--sidebar-width': `${sidebar.width}px` } as CSSProperties}>
+    <div className={sidebar.dragging ? 'app dragging' : 'app'} style={{ gridTemplateColumns: `${collapsed ? 42 : sidebar.width}px ${collapsed ? 0 : 6}px minmax(0, 1fr)` }}>
+      <ErrorBoundary resetKey={current.id}><Sidebar collapsed={collapsed} toggle={toggleSidebar} route={route} runs={runs} refresh={refreshRuns} /></ErrorBoundary>
+      {collapsed ? <span /> : <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />}
+      <main className="content" style={{ '--sidebar-width': `${collapsed ? 42 : sidebar.width}px` } as CSSProperties}>
         <div className="workspace-body"><ErrorBoundary resetKey={JSON.stringify(route)}>{route.page === 'run' ? (
-          <RunView id={route.id} sidebarWidth={sidebar.width} />
+          <Study key={route.id} id={route.id} run={runs?.find(item => item.id === route.id)} width={collapsed ? 42 : sidebar.width} />
         ) : (
           <div className="page">
             <BackLink route={route} />
@@ -176,7 +179,17 @@ function Workspace() {
   );
 }
 
-export function Sidebar({ route, runs, refresh }: {
+function Study({ id, run, width }: { id: string; run?: RunSummary; width: number }) {
+  const [system, setSystem] = useState(false);
+  const t = useT();
+  return <><div className="tabs study-tabs">
+    <button aria-pressed={!system} onClick={() => setSystem(false)}>{t('详情')}</button>
+    <button aria-pressed={system} onClick={() => setSystem(true)}>{t('系统视图')}</button>
+  </div>{system ? <SystemView id={id} run={run} /> : <RunView id={id} sidebarWidth={width} />}</>;
+}
+
+export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
+  collapsed?: boolean; toggle?: () => void;
   route: Route; runs: RunSummary[] | null; refresh: (removed?: string, renamed?: { id: string; name: string }) => void;
 }) {
   const t = useT();
@@ -187,16 +200,18 @@ export function Sidebar({ route, runs, refresh }: {
   const inbox = useInbox(runs);
   const creating = route.page === 'project-new';
   const flagged = new Set(inbox.items.map((item) => item.run.id));
-  const attention = runs?.filter((r) => flagged.has(r.id)) ?? [];
-  const running = runs?.filter((r) => !flagged.has(r.id) && r.state === 'running') ?? [];
-  const ended = runs?.filter((r) => !flagged.has(r.id) && r.state !== 'running') ?? [];
+  const pinKey = 'mars.pins.' + current?.id;
+  const [pins, setPins] = useState<string[]>(() => readLocal(pinKey, []));
+  const pinned = runs?.filter(r => pins.includes(r.id)) ?? [];
+  const unpinned = runs?.filter(r => !pins.includes(r.id));
+  const attention = unpinned?.filter((r) => flagged.has(r.id)) ?? [];
+  const running = unpinned?.filter((r) => !flagged.has(r.id) && r.state === 'running') ?? [];
+  const ended = unpinned?.filter((r) => !flagged.has(r.id) && r.state !== 'running') ?? [];
   const currentRun = route.page === 'run' ? route.id : null;
   const nav: [string, string, boolean][] = [
     ['#/', '概览', route.page === 'list'],
     ['#/research', '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
-    ['#/experiments', '实验', ['experiments', 'verify', 'verify-view', 'hpo', 'hpo-view', 'batch-new', 'job'].includes(route.page)],
-    ['#/files', '资料', route.page === 'files'],
-    ['#/figures', '图表与报告', ['figures', 'reports'].includes(route.page)],
+    ['#/files', 'Momery', route.page === 'files'],
     ['#/settings', '设置', ['settings', 'models', 'project-settings', 'compute'].includes(route.page)],
   ];
   const themes: [Theme, string][] = [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']];
@@ -206,6 +221,10 @@ export function Sidebar({ route, runs, refresh }: {
     const renameLabel = `${t(run ? '重命名研究' : '重命名项目')} · ${name}`;
     const removeLabel = `${t(run ? '删除研究' : '删除项目')} · ${name}`;
     return <span className="side-actions">
+      {run && <button type="button" aria-label={t(pins.includes(run.id) ? '取消置顶' : '置顶研究')} aria-pressed={pins.includes(run.id)} onClick={() => {
+        const next = pins.includes(run.id) ? pins.filter(id => id !== run.id) : [...pins, run.id];
+        writeLocal(pinKey, next); setPins(next);
+      }}>⤒</button>}
       <button type="button" aria-label={renameLabel} title={renameLabel} onClick={() => setAction({ kind: 'rename', project, run })}>✎</button>
       <button type="button" aria-label={removeLabel} title={removeLabel} onClick={() => setAction({ kind: 'remove', project, run })}>×</button>
     </span>;
@@ -222,9 +241,10 @@ export function Sidebar({ route, runs, refresh }: {
   const attentionNote = (run: RunSummary) =>
     run.state === 'waiting_approval' ? `◆ ${t('等待确认')}` : !needsAttention(run) ? `● ${t('新结果')}` : run.alerts[0] ? `△ ${t(run.alerts[0].code === 'stopped' ? '进程已退出' : run.alerts[0].code === 'stalled' ? '可能停滞' : '模型服务异常')}` : '';
 
+  if (collapsed) return <aside className="sidebar collapsed-side"><button onClick={toggle} aria-label={t('展开侧边栏')}>»</button></aside>;
   return (
     <aside className="sidebar" aria-label={t('导航')}>
-      <a className="brand" href="#/">MARS <span className="small muted">RESEARCH</span></a>
+      <div className="section-head"><a className="brand" href="#/">MARS <span className="small muted">RESEARCH</span></a><button onClick={toggle} aria-label={t('收起侧边栏')}>«</button></div>
       {creating ? <div className="project-creating"><span className="small muted">{t('项目')}</span><strong>{t('新项目 · 设置中')}</strong></div> : <PopupMenu className="project-menu" key={current?.id}>
         <summary title={current?.path} aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{current?.name}</strong>{current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
         <div className="project-popover">
@@ -248,6 +268,8 @@ export function Sidebar({ route, runs, refresh }: {
       <div className="side-runs">
         {creating ? <span className="side-group">{t('暂无运行')}</span> : <>
         {runs === null && <span className="side-group">{t('正在读取…')}</span>}
+        {pinned.length > 0 && <span className="side-group">{t('已置顶')}</span>}
+        {pinned.map(r => runLink(r, ''))}
         {attention.length > 0 && <span className="side-group attention">{t('待处理')} · {attention.length}</span>}
         {attention.map((r) => runLink(r, attentionNote(r)))}
         {running.length > 0 && <span className="side-group">{t('进行中')} · {running.length}</span>}

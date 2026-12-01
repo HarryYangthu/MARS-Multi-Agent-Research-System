@@ -56,7 +56,10 @@ export interface RunAlert {
   params?: Record<string, string | number | null>;
 }
 
+export interface TechnicalPoint { title: string; id: string; round: string; description?: string; diagram?: string; route?: string; iterations: number; iteration?: number; conclusion?: string; status?: string }
+
 export interface RunSummary {
+  technical_points?: TechnicalPoint[];
   frontier_view?: Candidate[];
   goal_progress?: GoalProgress[]; result_summary?: string;
   frontier?: Candidate[];
@@ -703,6 +706,7 @@ export interface Skill {
 }
 
 export interface DiscussionState {
+  transcript_digest?: string;
   id: string; status: string; decision_id?: string;
   turns: { text: string; response: { action: string; args?: Record<string, unknown> } }[];
   minutes?: Record<string, unknown[]>;
@@ -710,7 +714,7 @@ export interface DiscussionState {
 export const api = {
   beginDiscussion: () => post<DiscussionState>('/api/discussions', {}),
   discussionTurn: (text: string, id = '') => post<DiscussionState>('/api/discussions', { text, id }),
-  discussionCurrent: () => request<DiscussionState | null>('/api/discussions/current'),
+  discussionCurrent: (scope = '') => request<DiscussionState | null>(`/api/discussions/current?scope=${encodeURIComponent(scope)}`),
   leaveDiscussion: (id: string) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/leave`),
   discussionRead: (id: string) => request<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}`),
   draftMinutes: (id: string) => post<DiscussionState>(`/api/discussions/${encodeURIComponent(id)}/minutes`),

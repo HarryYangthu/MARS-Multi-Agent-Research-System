@@ -77,7 +77,7 @@ test('question renders actual Markdown and citations in command output and task 
     const c = clients([question]); c.api.commands = { issue: async () => answer };
     const h = harness({ lang, ...c, markdown: ReactMarkdown, remark: remarkGfm });
     const mounted = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'experiments' });
-    nodes(mounted.tree).find((n) => n.type === 'input').props.onChange({ target: { value: 'Read evidence' } });
+    nodes(mounted.tree).find((n) => n.type === 'input' && n.props.type !== 'range').props.onChange({ target: { value: 'Read evidence' } });
     await mounted.update();
     await nodes(mounted.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} });
     await mounted.update();

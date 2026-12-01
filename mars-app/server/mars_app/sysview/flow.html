@@ -451,7 +451,17 @@ const NODE_EXTRA={discuss:['开跑前，你在对话栏里说出想做的研究�
  finish:['运行结束时系统停下来等你确认结论。','只记录同意与否，不进提示词。'],
  orchestrator:['程序，不调用模型。按状态机推进：研究目标与约束 → Step 1 或细化 → 审批 → 进化 → 复验 → 总结 → 结束；决定下一步叫谁、开几个并行、何时停下等人。','不进提示词。'],
  director:['Agent。研究前在工作台里和你多轮对话：起草研究目标与约束、回答问题、画图。运行中在带「控」标记的把关点检查产物；AI 接管时代替你做决定并写下理由。它不能改约束，默认也不能淘汰路线。','对话时：你这句话；本次会话最近 8 轮（回答各留前 1,500 字，点“新对话”后之前的不再带入）；项目设置与现状；记忆库核心卡全文，加按问题检索到的 6 张条目卡片（检索用这句话和你的前两句话）；工具与任务说明（主控能发起的工具和任务种类，每轮都带）。卡片不够时它按名称打开记忆库条目正文，实验记忆也是按需查。把关时：研究目标与约束，加上被检查的产物。']};
+const DEBUG=new URLSearchParams(location.search).get('debug')==='1';
+function actualCall(x,d){
+ const left=$('#left'),right=$('#right');left.replaceChildren();right.replaceChildren();
+ left.append(el('h3',null,NODE_NAME[x.node]||x.node),el('p',null,[x.role,x.model].filter(Boolean).join(' · ')));
+ if(!d){right.append(el('p','mut','没有这次调用的记录'));return}
+ right.append(el('h4',null,'最终上下文'));
+ for(const m of d.messages||[])right.append(el('strong',null,m.role),el('pre',null,m.text));
+ right.append(el('h4',null,'最终产物'),el('pre',null,d.output||'尚无产物记录'));
+}
 async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
+ if(!DEBUG){const seq=SEQ,d=await j(callUrl(x));if(seq===SEQ&&!NV)actualCall(x,d);return}
  if(B&&B.length>1){const tb=el('div','chips');tb.append(el('span','mut',`同时在跑的 ${B.length} 个调用：`));B.forEach(k=>{const y=VIEW[k];const c=el('span',null,`${y.family||y.tag.replace(/^step[12]\./,'')}${y.tag.includes('peer')?' 同行':y.tag.includes('reviewer')?' 审稿人':''}`);
   if(y===x){c.style.borderColor='var(--ins)';c.style.color='var(--ins)'}c.onclick=()=>detailCall(y,B);tb.append(c)});L.append(tb)}
  const stp=ALLSTEPS.find(z=>z[0]===x.node);
@@ -496,10 +506,19 @@ const callUrl=x=>`${API}/callx?project=${PID}&run=${encodeURIComponent(RUN)}&`+(
 const SRC_NAME=id=>(CHIPS.find(c=>c[0]===AL(id))||[])[1]||NODE_NAME[id]||id||'';
 const short=p=>String(p||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,'');
 function nvStop(){asmClear();NV=null;if(NVT){clearInterval(NVT);NVT=null}}
+function watchNode(){
+ if(!NVT)NVT=setInterval(async()=>{
+   const selected=NV;if(!selected)return;
+   await loadRun(true);
+   if(selected!==NV)return;
+   if(nodeCalls(selected.id).length!==selected.n)nodeView(selected.id,selected.pick);
+ },3000);
+}
 async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)return false;
  const ok=calls.filter(x=>x.kind==='llm');const latest=ok.filter(x=>x.live&&!x.cut).pop()||ok[ok.length-1]||calls[calls.length-1];
  const x=pick==null?latest:(calls.find(c=>c.i===pick)||latest);NV={id,pick,shown:x.i,n:calls.length};pipeFocus(x.kind==='llm'?x:null);
  const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
+ if(!DEBUG){const selection=NV,d=await j(callUrl(x));if(NV===selection){actualCall(x,d);watchNode()}return true}
  const stp=ALLSTEPS.find(z=>z[0]===id);
  const head=el('div');head.append(el('h3',null,bi(NODE_NAME[id]||id,id)),el('div','mut',`${stp?stp[2]:''} · ${calls.length} 次调用`));
  const live=el('span','mut');live.id='nvlive';live.innerHTML=(pick==null?'<span class="dot live" style="display:inline-block;margin-right:6px"></span>显示最新一次，运行有新调用时自动更新':'固定在所选的一次');head.append(live);L.append(head);
@@ -549,8 +568,7 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
   d.messages.slice(2).forEach((m,k)=>{const s=sec(`${k===0?'③ 产物格式':'第 '+(k+3)+' 条 · 修复与重试'} · ${fmt(m.text.length)} 字`);const p=el('pre');p.textContent=m.text;s.append(p)});
  }
  const o=sec(`产物 · ${fmt(d.output.length)} 字`);const po=el('pre');po.textContent=d.output;o.append(po);
- if(!NVT)NVT=setInterval(async()=>{if(!NV)return;await loadRun(true);const c=nodeCalls(NV.id);if(c.length!==NV.n){const ok2=c.filter(z=>z.kind==='llm');const nl=(ok2[ok2.length-1]||c[c.length-1]).i;
-   if(NV.pick==null&&nl!==NV.shown)nodeView(NV.id,null);else nodeView(NV.id,NV.pick==null?null:NV.pick)}},3000);
+ watchNode();
  return true}
 // ---------- 流程图下方：这次调用发给模型的内容是怎么拼起来的（发送顺序，宽度按字数） ----------
 function asmClear(){const g=document.getElementById('asmg');if(g)g.remove();asmEmpty()}
@@ -617,6 +635,11 @@ async function actView(x){const Rr=$('#right');Rr.innerHTML='<p class="mut">载�
  if(!x.act){Rr.innerHTML='';Rr.append(el('p','mut','这个动作没有留下单独的记录文件。'));return}
  const d=await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('act:'+RUN+':'+x.act)}`);Rr.innerHTML='';
  if(!d){Rr.append(el('p','mut','取不到这个动作的记录（activity 文件不存在）。'));return}
+ if(!DEBUG){
+   $('#left').replaceChildren(el('h3',null,NODE_NAME[x.node]||x.label||x.node),el('p',null,'程序'));
+   for(const [label,value] of [['输入',d.inputs],['产物',d.output],['错误',d.error]])if(value!=null)Rr.append(el('h4',null,label),el('pre',null,typeof value==='string'?value:JSON.stringify(value,null,2)));
+   return
+ }
  const sec=(t,open)=>{const s=el('details');s.open=!!open;s.append(el('summary',null,t));Rr.append(s);return s};
  const pre=(box,v)=>{const p=el('pre');p.textContent=pj(v);box.append(p)};
  const file=el('div','path',short(d.file));file.onclick=()=>view(d.file);
@@ -658,6 +681,7 @@ const STAGE_INFO={collect:['程序从各来源取条目，不调模型。研究�
  check:['按 Schema 校验产物；不合格就把原产物和报错接在后面重试，标签加 :repair。']};
 function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-real]'))return;
  SEQ++;resetFx();light(k,true,true);nvStop();if(kind==='src')PRODS.filter(z=>z[3]===id).forEach(z=>light('o:'+z[0],true,true));if(kind==='prod'){prodView(id);return}if(id==='rq'){rqView();return}if(kind==='step'&&nodeCalls(id).length){nodeView(id);return}if(kind==='step'&&progActs(id).length){progView(id);return}const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='';
+ if(!DEBUG&&kind==='step'){const spec=ALLSTEPS.find(row=>row[0]===id);L.append(el('h3',null,NODE_NAME[id]||id),el('p',null,spec?.[2]||''));Rr.append(el('p','mut','本次研究尚无此步骤的调用或产物记录'));return}
  const codeList=how=>{const h=el('div','list');how.forEach(([a,f,l,sym])=>{const full=f.startsWith('/')?f:CORE+f;const d=el('div');d.append(a+' ',el('span','path',full.replace(CORE,'')+(l?':'+l:'（当前代码里没找到）')+(sym?' '+sym:'')));d.onclick=()=>view(full,l);h.append(d)});const box=el('details');box.append(el('summary',null,`内核里读取和使用它的代码（${how.length} 处，维护内核时用）`),h);return box};
  if(kind==='stage'){const parts={collect:['collect','memory','own'],render:['render','assemble']}[id]||[id],what=parts.map(k=>STAGE_INFO[k][0]).join(' '),how=parts.flatMap(k=>(FLOW.extra||{})[k]||[]);L.append(el('h3',null,bi(STAGES.find(s=>s[0]===id)[1],id)),el('div','mut','上下文拼接'),el('h4',null,'做什么'),el('p',null,what),codeList(how));
   Rr.append(el('p','mut','在下方时间线选一次调用，能看到这一步在那次调用里的具体数字。'));

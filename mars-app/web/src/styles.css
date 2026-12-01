@@ -768,3 +768,13 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .page:has(> .overview-page) { max-width: none; }
 .overview-page > :not(.system-view) { width: 100%; max-width: 1184px; margin-inline: auto; box-sizing: border-box; }
 .system-view iframe { width: 100%; height: calc(100vh - 140px); min-height: 640px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, transparent); }
+
+.study-tabs { padding: 8px 20px; }
+.study-tabs button[aria-pressed="true"] { color: var(--accent); font-weight: 650; }
+.collapsed-side { min-width: 0; padding: 8px 3px; }
+.study-tabs ~ .workbench { height: calc(100% - 52px); }
+.director-tools { padding: 4px 12px; touch-action: none; }
+.director-tools label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.director-tools input { width: 65px; }
+.dialogue-actions { justify-content: flex-end; padding: 2px 12px; }
+.system-view { min-height: 65vh; }

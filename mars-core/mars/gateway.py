@@ -18,6 +18,8 @@ class LocalGateway:
     def __init__(self, llm: LLM, role: str, root: Path) -> None:
         self.llm, self.role, self.root = llm, role, root
         self.token = "sk-mars-" + secrets.token_urlsafe(24)
+        self.schema_message = None
+        self.tag = "coder.gateway"
         self.port = 0
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
@@ -77,6 +79,11 @@ class LocalGateway:
                 try:
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                     messages = body.pop("messages")
+                    if gateway.schema_message:
+                        messages = [*messages, gateway.schema_message]
+                        for key in ("tools", "tool_choice", "parallel_tool_calls"):
+                            body.pop(key, None)
+                        body["response_format"] = {"type": "json_object"}
                     streaming = body.pop("stream", False)
                     model = body.pop("model", gateway.model)
                     if (
@@ -118,7 +125,7 @@ class LocalGateway:
                         if hasattr(gateway.llm, '_local'):
                             gateway.llm._local.context_request = request
                         result = gateway.llm.chat(
-                            gateway.role, messages, tag="coder.gateway", cancel_event=cancelled, **body
+                            gateway.role, messages, tag=gateway.tag, cancel_event=cancelled, **body
                         )
                         gateway.usage_records.append(token_usage(result.get('usage')))
                         results.put(result)

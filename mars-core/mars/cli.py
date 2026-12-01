@@ -638,6 +638,7 @@ def _invoke(
     project_root: Path | None = None,
     environment: str | None = None,
     initial: dict | None = None,
+    continuation: dict | None = None,
 ) -> dict:
     if os.name == "nt":  # keep Windows awake during multi-hour runs (bin/mars uses caffeinate on macOS)
         import ctypes
@@ -672,6 +673,9 @@ def _invoke(
             },
             "recursion_limit": 500,
         }
+        if continuation:
+            from mars.graph import resume_study
+            resume_study(graph, config, run, continuation)
         if payload is None and not graph.get_state(config).values:
             payload = initial or {"round": 0}
         from mars import jobs

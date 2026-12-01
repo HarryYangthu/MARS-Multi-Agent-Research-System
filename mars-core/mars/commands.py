@@ -180,7 +180,11 @@ def _figure(spec: dict, root: Path, selections: list[dict] | None = None) -> dic
 def control_card(root, args: dict) -> dict:
     """What the user confirms before a run-control request takes effect."""
     contract = yaml.safe_load((Scope(root).run(args['run_id']) / 'contract.yaml').read_text(encoding='utf-8')) or {}
-    return {**args, 'run_title': contract.get('title') or args['run_id']}
+    card = {**args, 'run_title': contract.get('title') or args['run_id']}
+    if args['operation'] == 'continue_study':
+        path = Scope(root).run(args['run_id']) / 'job_id'
+        card['previous_job'] = path.read_text().strip() if path.is_file() else ''
+    return card
 
 
 def control_execute(root, args: dict) -> dict:
@@ -195,6 +199,14 @@ def control_execute(root, args: dict) -> dict:
         api.stop_route(run_id, args['route'], args.get('reason', ''), project_root=root)
     elif operation == 'resume_route':
         api.pause_family(run_id, args['route'], False, project_root=root)
+    elif operation == 'resume_research':
+        api.resume(run_id, project_root=root)
+    elif operation == 'rework':
+        api.gate_decide(
+            run_id, args['gate'], 'return', args['reason'], args['target'], args.get('route'), project_root=root
+        )
+    elif operation == 'adjust_budget':
+        api.adjust_budget(run_id, args['budget'], project_root=root)
     elif operation == 'set_approval':
         api.set_approval(run_id, args['mode'], project_root=root)
     else:
@@ -235,6 +247,18 @@ def issue(
         started = time.monotonic()
         try:
             response = api.ask(root, text, context)
+            preview = command['context'].get('minutes_preview')
+            if preview:
+                if response['action'] == 'research':
+                    response['args']['discussion_id'] = preview['id']
+                elif response['action'] not in ('answer', 'control', 'task'):
+                    raise ValueError('研究建议应给出起点和依据，请主控重新起草')
+                elif (
+                    response['action'] == 'task'
+                    and not plan(response['args']['kind'], response['args']['params'], root)['consumes_compute']
+                ):
+                    raise ValueError('这项建议没有需要启动的研究步骤')
+
             if response['action'] == 'figure' or response['action'] == 'answer' and response['args'].get('figure'):
                 response = _figure(
                     response['args'] if response['action'] == 'figure' else response['args']['figure'], root
@@ -245,10 +269,20 @@ def issue(
             else:
                 with jobs.edit(path) as data:
                     data['elapsed_seconds'] = data.get('elapsed_seconds', 0) + time.monotonic() - started
-        if response['action'] == 'answer' and response['args'].get('discuss') and not command['context'].get('discussion'):
+        if (
+            response['action'] == 'answer'
+            and response['args'].get('discuss')
+            and not command['context'].get('discussion')
+            and not command['context'].get('minutes_preview')
+        ):
             from mars.discussions import begin
 
-            response['args']['discussion_id'] = begin(root, text, copy.deepcopy(response))['id']
+            response['args']['discussion_id'] = begin(
+                root,
+                text,
+                copy.deepcopy(response),
+                command['context'].get('object', '') if command['context'].get('page') == 'run' else '',
+            )['id']
         if response['action'] == 'control':
             response['control'] = control_card(root, response['args'])
             command['response'] = copy.deepcopy(response)
@@ -381,7 +415,23 @@ def confirm(
         if data['state'] not in {'awaiting_approval', 'interrupted'}:
             raise ValueError('指令未在等待确认')
         response = data['result']
-        if response['action'] == 'control':
+        preview = data['command'].get('context', {}).get('minutes_preview')
+        if preview:
+            from mars.discussions import confirm as confirm_minutes, SECTIONS
+
+            confirm_minutes(root, preview['id'], preview['minutes'], SECTIONS, expected_digest=preview['digest'])
+        if response['action'] == 'control' and response['args']['operation'] == 'continue_study':
+            from mars.director import control_request
+
+            args = control_request(root, response['args'])
+            data.update(
+                kind='research',
+                params={
+                    'run_id': args['run_id'],
+                    'continuation': {**args, 'previous_job': response['control']['previous_job'], 'id': job_id},
+                },
+            )
+        elif response['action'] == 'control':
             from mars.director import control_request
 
             control_execute(root, control_request(root, response['args']))
@@ -390,7 +440,7 @@ def confirm(
                 current['completed_steps'] = [*current.get('completed_steps', []), 'confirm', 'execute']
                 current.update(state='completed', current_step='finish')
             return jobs.status(job_id, project_root=root)
-        if response['action'] == 'research':
+        elif response['action'] == 'research':
             saved = api.confirm_contract(
                 name or f'research-{job_id[4:]}', contract or response['args'], project_root=root
             )

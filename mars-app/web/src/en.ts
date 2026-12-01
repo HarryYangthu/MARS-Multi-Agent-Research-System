@@ -1,5 +1,23 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '建议新建研究': 'Start a new study',
+  '生成启动建议': 'Suggest a starting point',
+  '置顶研究': 'Pin study',
+  '取消置顶': 'Unpin study',
+  '已置顶': 'Pinned',
+  '展开侧边栏': 'Expand sidebar',
+  '收起侧边栏': 'Collapse sidebar',
+  '全托管模式': 'Fully managed mode',
+  '透明度': 'Opacity',
+  '技术点': 'Research topics',
+  '仿真轮次': 'Simulation rounds',
+  '暂无提案或仿真记录': 'No proposals or simulations recorded',
+  '起始步骤': 'Starting step',
+  '在当前研究中修改': 'Revise this study',
+  '从已保存的检查点继续。': 'Resume from the saved checkpoint.',
+  '保留已有产物，从建议的步骤重新执行。': 'Keep prior results and restart from the proposed step.',
+  '将所列预算应用到当前研究。': 'Apply this budget to the current study.',
+
   '对话对象': 'Conversation target',
   '重命名研究': 'Rename research', '重命名项目': 'Rename project', '显示名称': 'Display name',
   '项目管理': 'Manage projects', '删除项目': 'Remove project', '删除研究': 'Remove research',

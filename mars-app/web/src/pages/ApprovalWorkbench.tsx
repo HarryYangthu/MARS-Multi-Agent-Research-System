@@ -89,7 +89,7 @@ export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { 
       </div>
       {/* the page is for choosing: how the candidates came about stays folded below the decision */}
       {story && <details className="card"><summary>{t('调研过程')} · {storyRound && <span>{t('第 {n} 轮', { n: Number(storyRound.replace('r', '')) + 1 })}</span>}</summary><Step1StoryView story={story} t={t} /></details>}
-      {round && <button type="button" onClick={onDone}>{t('返回运行进展')}</button>}
+      <button type="button" onClick={onDone}>{t('返回运行进展')}</button>
     </div>
     <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
     <aside className="viewer" aria-label={t('提案查看器')}><div className="tabs" role="tablist">

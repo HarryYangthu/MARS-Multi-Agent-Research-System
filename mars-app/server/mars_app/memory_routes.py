@@ -60,7 +60,7 @@ class MinutesConfirmation(BaseModel):
     actor: str = 'human'
 
 
-def routes(api: Callable) -> APIRouter:
+def routes(api: Callable, named_evidence=None) -> APIRouter:
     router = APIRouter()
 
     def output(value):
@@ -74,7 +74,12 @@ def routes(api: Callable) -> APIRouter:
     @router.post('/api/commands')
     def command(body: AskRequest):
         options = {'background': True} if body.background else {}
-        return output(api().command(body.text, body.context, **options))
+        context = dict(body.context or {})
+        if named_evidence:
+            references = named_evidence(body.text)
+            if references:
+                context['named_projects'] = references
+        return output(api().command(body.text, context, **options))
 
     @router.post('/api/commands/{id}/confirm')
     def confirm_command(id: str, body: CommandConfirm):
@@ -85,16 +90,23 @@ def routes(api: Callable) -> APIRouter:
         return output(api().resolve_command(id, selections))
 
     @router.get('/api/conversation')
-    def conversation():
-        return api().conversation()
+    def conversation(scope: str = ''):
+        return api().conversation(scope=scope)
 
     @router.post('/api/conversation')
-    def new_conversation():
-        return api().conversation(new=True)
+    def new_conversation(scope: str = ''):
+        return api().conversation(new=True, scope=scope)
 
     @router.get('/api/commands')
-    def commands():
+    def commands(scope: str | None = None):
         records = [job for job in api().list() if job.get('command')]
+        if scope is not None:
+
+            def target(job):
+                ctx = job['command'].get('context') or {}
+                return ctx.get('object', '') if ctx.get('page') == 'run' else ''
+
+            records = [job for job in records if target(job) == scope]
         for job in records:
             response = job['command'].get('response')
             result = job.get('result')
@@ -138,8 +150,8 @@ def routes(api: Callable) -> APIRouter:
         return api().discussion(**body.model_dump())
 
     @router.get('/api/discussions/current')
-    def current_discussion():
-        return api().discussion_current()
+    def current_discussion(scope: str = ''):
+        return api().discussion_current(scope=scope)
 
     @router.post('/api/discussions/{id}/leave')
     def leave_discussion(id: str):

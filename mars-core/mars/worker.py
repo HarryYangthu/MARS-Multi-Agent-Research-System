@@ -137,7 +137,9 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         api._prepare_task(
             params["task"], params["run_id"], project, params.get("environment"), params.get("auto_approve", False)
         )
-    jobs.atomic_text(run_dir / "job_id", jobs.current_directory().name)
+    continuation = params.get('continuation')
+    if not continuation:
+        jobs.atomic_text(run_dir / "job_id", jobs.current_directory().name)
     if kind == "refine":
         proposal = run_dir / "step1/r0/user_proposal.md"
         proposal.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +157,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         cards = jobs.step("survey", lambda: step1.research(run, 0, ProblemAnalysis.model_validate(analysis)))
         return {"cards": cards}
     data = api.status(params["run_id"], project_root=project)
-    if data["phase"] == "finished":
+    if data["phase"] == "finished" and not continuation:
         return {"run_id": params["run_id"], "result_level": data.get("result_level")}
     job = jobs.status(jobs.current_directory().name, project_root=project)
     initial = {
@@ -176,7 +178,13 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     def invoke(value, initial=None):
         while True:
             try:
-                return _invoke(run_dir, value, Path(project), initial=initial)
+                return _invoke(
+                    run_dir,
+                    value,
+                    Path(project),
+                    initial=initial,
+                    **({'continuation': continuation} if continuation else {}),
+                )
             except Exception as error:
                 controls = read(run_dir)
                 unattended = mode(contract, controls, params.get('auto_approve', False)) == 'ai' or bool(

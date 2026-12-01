@@ -626,9 +626,21 @@ def _read(root, topic, *, object_id='', section='progress', path='', query='', c
             raise ValueError('资料未选中，请先在项目资料中启用')
         return preview(root, object_id)
     if topic == 'conversation':
-        return [
-            {'text': row['text'], 'result': row.get('result')} for _, row in records(scope.runs / 'director.jsonl')
-        ][-20:]
+        from mars.director import conversation_scope
+        from mars.project import RUN_ID
+        target = object_id or conversation_scope(context)
+        history = []
+        if target and RUN_ID.fullmatch(target):
+            path = scope.run(target) / 'contract.yaml'
+            contract = (load(path) or {}) if path.is_file() else {}
+            if contract.get('discussion_id'):
+                from mars.discussions import read as read_discussion
+                history.extend({'text': turn['text'], 'result': turn.get('response')} for turn in
+                               read_discussion(root, contract['discussion_id'])['turns'])
+        history.extend({'text': row['text'], 'result': row.get('result')}
+                       for _, row in records(scope.runs / 'director.jsonl')
+                       if conversation_scope(row.get('context') or {}) == target)
+        return history
     if topic == 'tasks':
         if object_id:
             return load(jobs.directory(object_id, root) / 'job.json')

@@ -1,0 +1,106 @@
+from types import SimpleNamespace
+
+import pytest
+
+from mars import director, gates, graph
+from mars.run import Run
+
+
+def test_finished_study_reenters_the_saved_graph_once(toy):
+    run = Run.open(toy / 'runs/study', toy / 'tasks/research.yaml', project_root=toy)
+    path = run.run_dir
+    (path / 'report.md').write_text('Original report')
+    (path / 'job_id').write_text('job-initial')
+    config = {'configurable': {'thread_id': 'study', 'run_dir': str(path), 'project_root': str(toy)}}
+    request = {
+        'id': 'job-next',
+        'previous_job': 'job-initial',
+        'target': 'proposal',
+        'reason': 'Use the verified mechanism',
+    }
+    engine, db = graph.build(path)
+    try:
+        engine.update_state(config, {'round': 1, 'result_level': 'expected', 'routes': []}, as_node='finish')
+        graph.resume_study(engine, config, run, request)
+        graph.resume_study(engine, config, run, request)
+        assert engine.get_state(config).next == ('rework',)
+        assert (path / 'continuations/job-next/report.md').read_text() == 'Original report'
+        assert not (path / 'report.md').exists()
+        assert len(gates.records(path)) == 1
+        with pytest.raises(ValueError, match='较新的任务'):
+            graph.resume_study(engine, config, run, {**request, 'id': 'job-stale'})
+    finally:
+        db.close()
+
+
+def test_director_histories_and_new_conversation_boundaries_are_scoped(toy):
+    from mars.inspection import read
+
+    study = {'page': 'run', 'object': 'alpha'}
+    for scope, text in [(study, 'in alpha'), ({'page': 'run', 'object': 'beta'}, 'in beta'), ({}, 'project')]:
+        director._history(toy, text, scope, {'action': 'answer', 'args': {}})
+    assert [r['text'] for r in read(toy, 'conversation', context=study)] == ['in alpha']
+    assert [r['text'] for r in read(toy, 'conversation', context=study, object_id='beta')] == ['in beta']
+    director.new_conversation(toy, 'alpha')
+    assert director.conversation_start(toy, 'alpha') > 0
+    assert director.conversation_start(toy, 'beta') == 0
+
+
+def test_director_validates_zcode_output(monkeypatch):
+    from pydantic import BaseModel
+    from mars import director_agent
+    from mars.llm import StructuredOutputError
+    from contextlib import nullcontext
+
+    class Answer(BaseModel):
+        text: str
+
+    received = []
+
+    class Session:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def start(self):
+            pass
+
+        async def send(self, prompt, timeout):
+            received.append(prompt)
+            return SimpleNamespace(status='completed', final_text='{}')
+
+        async def close(self):
+            received.append('closed')
+
+    gateway = SimpleNamespace(endpoint='http://127.0.0.1', model='fixture', token='fixture')
+    monkeypatch.setattr(director_agent, 'LocalGateway', lambda *args: nullcontext(gateway))
+    monkeypatch.setattr(director_agent, 'CodingAgentSession', Session)
+    llm = SimpleNamespace(_local=SimpleNamespace(), profile=lambda role: {})
+    with pytest.raises(StructuredOutputError):
+        director_agent.structured(llm, 'strong', [{'role': 'user', 'content': 'test'}], Answer, tag='director.test')
+    assert 'test' in received[0] and received[-1] == 'closed'
+    assert 'JSON Schema' in gateway.schema_message['content']
+
+
+def test_start_rejects_a_suggestion_after_the_user_changes_the_discussion(toy):
+    from mars import discussions, jobs
+    from mars_memory.decisions import SECTIONS
+    from mars_memory.model import digest
+
+    draft = discussions.begin(toy, 'first direction', {'action': 'answer', 'args': {'text': 'first suggestion'}})
+    path = discussions.directory(toy, draft['id'])
+    minutes = discussions.Minutes(goals_constraints=['first direction']).model_dump()
+    old_digest = digest(draft['turns'])
+    state = {k: v for k, v in draft.items() if k != 'turns'}
+    jobs.atomic_json(
+        path / 'state.json', {**state, 'status': 'draft', 'minutes': minutes, 'transcript_digest': old_digest}
+    )
+    import json
+
+    with (path / 'turns.jsonl').open('a') as stream:
+        stream.write(
+            json.dumps({'request_id': 'revision', 'text': 'change the objective', 'response': {'action': 'answer'}})
+            + '\n'
+        )
+    with pytest.raises(ValueError, match='最新纪要'):
+        discussions.confirm(toy, draft['id'], minutes, SECTIONS, expected_digest=old_digest)
+    assert discussions.read(toy, draft['id'])['status'] == 'draft'

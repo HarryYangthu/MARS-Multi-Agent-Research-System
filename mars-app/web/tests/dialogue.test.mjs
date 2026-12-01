@@ -6,7 +6,7 @@ const button = (view, label) => nodes(view.tree).find((n) => n.type === 'button'
 const input = (view) => nodes(view.tree).find((n) => n.type === 'input' && n.props['aria-label'] === '输入指令');
 const submit = (view) => nodes(view.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} });
 
-test('a research idea opens a discussion in the dialogue and its confirmed minutes draft a contract carrying the discussion', async () => {
+test('a research idea opens a discussion in the dialogue and its editable minutes request a start suggestion without confirmation', async () => {
   const calls = [];
   const state = (extra = {}) => ({ id: 'discussion-1', status: 'open', turns: [{ text: 'Reduce cost', response: { action: 'answer', args: { text: 'Which limit applies?' } } }], ...extra });
   const minutes = { goals_constraints: ['Regression within 1 dB'], hypotheses: [], directions: [], refuted_directions: [], search_space: [], ablation_plan: [], open_questions: [] };
@@ -18,8 +18,8 @@ test('a research idea opens a discussion in the dialogue and its confirmed minut
     discussionTurn: async (text, id) => { calls.push(['turn', text, id]); return state({ turns: [...state().turns, { text, response: { action: 'answer', args: { text: 'Understood.', ready: true } } }] }); },
     draftMinutes: async (id) => { calls.push(['draft', id]); return state({ minutes, status: 'draft' }); },
     confirmMinutes: async (id, value, sections) => { calls.push(['confirm', id, sections.length]); return state({ minutes: value, status: 'confirmed' }); },
-    commands: { issue: async (text, context) => { calls.push(['issue', text, context.page, context.discussion_id]);
-      return context.page === 'new-research' ? contract : { job_id: 'job-0', action: 'answer', args: { text: 'Which limit applies?', discuss: true, discussion_id: 'discussion-1' } }; }, history: async () => [] },
+    commands: { issue: async (text, context) => { calls.push(['issue', text, context.page, context.minutes_preview?.id]);
+      return context.page === 'new-research' ? { ...contract, args: { ...contract.args, discussion_id: context.minutes_preview.id } } : { job_id: 'job-0', action: 'answer', args: { text: 'Which limit applies?', discuss: true, discussion_id: 'discussion-1' } }; }, history: async () => [] },
   }, workbench: { job: async () => ({ id: 'job-1', state: 'awaiting_approval', kind: 'tool', params: {}, completed_steps: [], current_step: 'confirm', error: null }) } });
   const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list' });
   assert.equal(button(view, '讨论新研究'), undefined, 'there is no mode to choose first');
@@ -32,17 +32,18 @@ test('a research idea opens a discussion in the dialogue and its confirmed minut
   assert.deepEqual(calls.slice(2), [['turn', 'Within 1 dB, go ahead', 'discussion-1'], ['draft', 'discussion-1']], 'saying it is clear drafts the minutes');
   calls.length = 1;
   assert.ok(visibleText(view.html()).includes('Regression within 1 dB'));
-  const confirmButton = () => button(view, '确认纪要，生成研究约定');
+  const confirmButton = () => button(view, '生成启动建议');
   assert.equal(button(view, '全选'), undefined, 'there is nothing to tick');
   assert.equal(confirmButton().props.disabled, false);
   await confirmButton().props.onClick(); await view.update(); await view.update();
-  assert.deepEqual(calls.slice(1), [['confirm', 'discussion-1', 7], ['issue', 'Reduce cost', 'new-research', 'discussion-1']]);
+  assert.deepEqual(calls.slice(1), [['issue', '根据当前纪要建议研究起点和理由，等我点 Start。', 'new-research', 'discussion-1']]);
   const summary = () => nodes(view.tree).find((n) => n.type?.name === 'ContractSummary');
   assert.equal(summary().props.contract.discussion_id, 'discussion-1');
   assert.equal(nodes(view.tree).find((n) => n.type?.name === 'ContractCard'), undefined, 'the draft is a summary until the user asks to edit');
   button(view, '修改约定').props.onClick(); await view.update();
   assert.equal(nodes(view.tree).find((n) => n.type?.name === 'ContractCard').props.contract.discussion_id, 'discussion-1');
-  assert.equal(input(view).props.placeholder, '问进展、下指令，或说说想做的研究');
+  assert.equal(input(view).props.placeholder, '和主控讨论这次研究');
+  assert.ok(button(view, 'Start'));
 });
 
 test('overview commands default to research and can switch research without a pending-task banner', async () => {

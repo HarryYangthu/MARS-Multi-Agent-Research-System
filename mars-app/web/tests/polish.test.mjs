@@ -203,7 +203,7 @@ test('focusing and choosing examples in a read-only demo cannot submit a command
   let issued = 0;
   const h = harness({ current: { demo: true }, api: { commands: { issue: async () => { issued++; return {}; } } } });
   const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list' });
-  nodes(view.tree).find((n) => n.type === 'input').props.onFocus(); await view.update();
+  nodes(view.tree).find((n) => n.type === 'input' && n.props.type !== 'range').props.onFocus(); await view.update();
   const examples = nodes(view.tree).find((n) => n.props.className === 'command-examples actions');
   nodes(examples).find((n) => n.type === 'button').props.onClick(); await view.update();
   nodes(view.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} });

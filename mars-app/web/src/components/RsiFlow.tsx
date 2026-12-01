@@ -35,8 +35,8 @@ export function currentStep(run: RunDetail): { kind: 'rsi' | 'refine'; index: nu
  * "Model RSI": the steps a run goes through. Without `current` it explains what will happen (new-run page); with
  * it, the step the run is on is highlighted and earlier ones are ticked (workbench).
  */
-export function RsiFlow({ kind, current, active = false, humanApproval = true }: {
-  kind: 'rsi' | 'refine'; current?: number; active?: boolean; humanApproval?: boolean;
+export function RsiFlow({ kind, current, active = false, humanApproval = true, onSelect }: {
+  kind: 'rsi' | 'refine'; current?: number; active?: boolean; humanApproval?: boolean; onSelect?: (step: string) => void;
 }) {
   const t = useT();
   return <ol className="rsi-flow">
@@ -45,22 +45,21 @@ export function RsiFlow({ kind, current, active = false, humanApproval = true }:
       const approval = i === APPROVAL[kind];
       return <li key={text} className={state} aria-current={state === 'now' || state === 'paused' ? 'step' : undefined}>
         <span className="rsi-mark" aria-hidden="true">{state === 'done' ? '✓' : i + 1}</span>
-        <span>{t(approval && !humanApproval ? '自动选择方案' : text)}
-          </span>
+        {onSelect ? <button className="link-button" onClick={() => onSelect(text)}>{t(approval && !humanApproval ? '自动选择方案' : text)}</button> : <span>{t(approval && !humanApproval ? '自动选择方案' : text)}</span>}
       </li>;
     })}
   </ol>;
 }
 
 /** Where the run is in the Model RSI loop; collapsed once it has finished. */
-export function RunFlow({ run }: { run: RunDetail }) {
+export function RunFlow({ run, onSelect }: { run: RunDetail; onSelect?: (step: string) => void }) {
   const t = useT();
   const { kind, index, finished } = currentStep(run);
   const humanApproval = run.approval_mode ? run.approval_mode !== 'ai' : run.contract?.human_approval !== false;
-  return <details className="card run-flow" open={!finished}>
+  return <details className="card run-flow" open>
     <summary>{t('研究进展')} · {finished ? t('已完成') : run.state === 'running' ? t('步骤 {n}', { n: index + 1 })
       : run.state === 'waiting_approval' ? t('步骤 {n} · 等你确认', { n: index + 1 }) : t('步骤 {n}', { n: index + 1 })}</summary>
-    <RsiFlow kind={kind} current={index} active={run.state === 'running'} humanApproval={humanApproval} />
+    <RsiFlow kind={kind} current={index} onSelect={onSelect} active={run.state === 'running'} humanApproval={humanApproval} />
   </details>;
 }
 

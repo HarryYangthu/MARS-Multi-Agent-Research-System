@@ -130,7 +130,7 @@ def routes(api):
             or stage not in {'analysis', 'sources', 'cards', 'proposals', 'critiques', 'debate', 'ranking', 'handoff'}
         ):
             raise ValueError('未知研究步骤')
-        return api().read_information('artifact', path=f'runs/{run_id}/step1/{round}/{stage}.json')
+        return api().read_information('artifact', path=f'runs/{run_id}/step1/{round}/{stage}.json', compact_output=False)
 
     @router.get('/activity/{object_id}')
     def activity(object_id: str):

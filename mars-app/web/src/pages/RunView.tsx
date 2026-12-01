@@ -12,10 +12,9 @@ import {
   type RunDetail, type RouteNote, type Step1Round,
 } from '../api';
 import {
-  AlertList, ErrorNote, KindBadge, RouteBadge, Splitter, StateBadge, num, routeLabel, scoreText, useSplit } from '../components/ui';
+  AlertList, ErrorNote, RouteBadge, Splitter, num, routeLabel, scoreText, useSplit } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
-import { TaskBadge } from '../components/TaskBadge';
 import { PretestResult } from '../components/PretestResult';
 import { ContextManifest } from '../components/ContextManifest';
 import { useConfirm } from '../components/Confirm';
@@ -28,8 +27,8 @@ import { markSeen } from '../activity';
 import { MetricTable, BaselineDelta } from '../components/Metrics';
 import { checkLines, failedChecks, metricLabel, verifyGap, relativeText, relativePair } from '../metrics';
 
-type Tab = 'progress' | 'replay' | 'followups' | 'report' | 'contract' | 'log';
-const TABS: [Tab, string][] = [['progress', '进展'], ['replay', '进化回放'], ['followups', '补充实验'], ['report', '报告'], ['contract', '研究约定'], ['log', '运行日志']];
+type Tab = 'progress' | 'replay' | 'followups' | 'contract' | 'log';
+const TABS: [Tab, string][] = [['progress', '进展'], ['followups', '补充实验'], ['contract', '研究约定'], ['log', '轨迹'], ['replay', '进化回放']];
 type ViewerTab = 'eval' | 'code' | 'coding' | 'record';
 const VIEWER_TABS: [ViewerTab, string][] = [['eval', '评测对比'], ['code', '代码改动'], ['coding', '编码过程'], ['record', '判断与记录']];
 const VERDICT: Record<string, string> = { continue: '继续', promote: '晋级完整验收', refuted: '机制被否定', stop: '停止' };
@@ -44,6 +43,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   const [run, setRun] = useState<RunDetail | null>(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<Tab>('progress');
+  const [step, setStep] = useState('');
   const [busy, setBusy] = useState(false);
   const [proposalRound, setProposalRound] = useState<string | null>(null);
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -104,7 +104,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
     if (!(await confirm(prompt))) return;
     setBusy(true);
     try {
-      await (action === 'stop' ? (run?.kind === 'implement' ? api.stop(id) : api.researchControl(id, { action: 'stop' })) : api.resume(id));
+      await (action === 'stop' ? (api.stop(id)) : api.resume(id));
       window.setTimeout(refresh, 1500);
     } catch (e) {
       setError((e as Error).message);
@@ -114,61 +114,43 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   };
 
   if (!run) return <div className="page">{error ? <ErrorNote error={error} /> : <p className="muted">{t('正在读取 {id}…', { id })}</p>}</div>;
-  if ((run.state === 'waiting_approval' && (!run.pending_node || run.pending_node.kind === 'proposals')) || proposalRound) return <ApprovalWorkbench key={`${run.id}:${proposalRound ?? 'pending'}`} run={run} sidebarWidth={sidebarWidth} round={proposalRound ?? undefined} onDone={() => { setProposalRound(null); refresh(); }} />;
+  if (proposalRound) return <ApprovalWorkbench key={`${run.id}:${proposalRound ?? 'pending'}`} run={run} sidebarWidth={sidebarWidth} round={proposalRound === 'pending' ? undefined : proposalRound ?? undefined} onDone={() => { setProposalRound(null); refresh(); }} />;
 
   const route = run.routes.find((r) => r.id === focus?.route) ?? null;
   const it = route?.iterations.find((x) => x.iteration === focus?.iteration) ?? null;
-  const showViewer = run.kind !== 'implement' && run.routes.length > 0;
+  const showViewer = Boolean(step) || run.kind !== 'implement' && run.routes.length > 0;
   const pick = (next: ViewerTab, nextStage?: 'verify' | 'screen') => {
-    setViewerTab(next);
+    setStep(''); setViewerTab(next);
     if (nextStage) setStage(nextStage);
   };
 
   const main = (
     <div className="wb-main">
-      <a className="back-link" href="#/">← {t('返回首页')}</a>
       {run.task_error && <ErrorNote error={run.task_error} />}
-      <div className="wb-head">
-        <div>
-          <div className="wb-meta">
-            <KindBadge kind={run.kind} /> {run.task_state ? <TaskBadge state={run.task_state} /> : <StateBadge state={run.state} />}{!current?.connected && <span className="tag">{t('只读')}</span>}
-            <span>{t('开始于 {ts}', { ts: run.started ?? '—' })}</span>
-          </div>
-          <h1 className="wb-title">{run.title}</h1>
-        </div>
-        <div className="actions">
-          {(current?.connected || current?.demo) && <div className="export-group" role="group" aria-label={t('导出')}>
-            <span className="muted small">{t('导出')}</span>
-            <a className="button" href={api.exportUrl(id, 'docx')} download>Word</a>
-            <a className="button" href={api.exportUrl(id, 'pptx')} download>PPT</a>
-            <a className="button" href={api.exportUrl(id, 'md')} download>Markdown</a>
-            <a className="button" href={api.exportUrl(id, 'xlsx')} download>Excel</a>
-          </div>}
+      <div className="actions">
+          {run.state === 'waiting_approval' && (!run.pending_node || run.pending_node.kind === 'proposals') && <button className="primary" onClick={() => setProposalRound('pending')}>{t('选择方案')}</button>}
           {current?.connected && run.state === 'running' && <button disabled={busy} onClick={() => act('stop')}>{t('停止')}</button>}
           {current?.connected && run.state === 'stopped' && <button className="primary" disabled={busy} onClick={() => act('resume')}>{t('从检查点续跑')}</button>}
-        </div>
       </div>
       {error && <ErrorNote error={error} />}
       <AlertList alerts={run.alerts} />
-      {run.kind !== 'implement' && <ErrorBoundary resetKey={id}><ResearchPanel run={run} refresh={refresh} /></ErrorBoundary>}
       <div className="tabs" role="tablist">
         {TABS.filter(([key]) => key !== 'followups' || Boolean(run.followups?.length)).map(([key, label]) => (
-          <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'tab active' : 'tab'} onClick={() => setTab(key)}>
+          <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'tab active' : 'tab'} onClick={() => { setTab(key); setStep(''); }}>
             {t(label)}
           </button>
         ))}
       </div>
       <ErrorBoundary resetKey={`${id}:${tab}`}>
       {tab === 'progress' && (
-        <Progress run={run} goal={goal} focus={focus} setFocus={setFocus} route={route} it={it} viewerTab={viewerTab} stage={stage} pick={pick} onProposal={setProposalRound} onRefresh={refresh} />
+        <Progress run={run} goal={goal} focus={focus} setFocus={setFocus} route={route} it={it} viewerTab={viewerTab} stage={stage} pick={pick} onSelect={value => { if (value === '进化' || value === '复验') { pick(value === '进化' ? 'code' : 'eval', 'verify'); } else setStep(value); }} onProposal={setProposalRound} onRefresh={refresh} />
       )}
       {tab === 'replay' && <ReplayTab runId={id} focus={focus} onFocus={setFocus} onStep1={setStep1Shown} />}
       {tab === 'followups' && <FollowupExperiments experiments={run.followups ?? []} onSelect={(route, iteration) => {
         setFocus({ route, iteration }); setStage('verify'); setTab('progress');
       }} />}
-      {tab === 'report' && <Report id={id} available={run.has_report} />}
-      {tab === 'contract' && <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>}
-      {tab === 'log' && <Log id={id} />}
+      {tab === 'contract' && <ResearchPanel run={run} refresh={refresh} />}
+      {tab === 'log' && <><ActivityStream objectId={id} active={run.state === 'running'} /><Log id={id} /></>}
       </ErrorBoundary>
     </div>
   );
@@ -179,7 +161,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       {main}
       <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
       <section className="viewer" aria-label={t('查看器')}><ErrorBoundary resetKey={`${id}:${viewerTab}:${focus?.route}:${focus?.iteration}`}>
-        <div className="tabs" role="tablist">
+        {step ? <div className="viewer-body"><StepEvidence run={run} step={step} /></div> : <><div className="tabs" role="tablist">
           {VIEWER_TABS.map(([key, label]) => (
             <button key={key} role="tab" aria-selected={viewerTab === key} className={viewerTab === key ? 'tab active' : 'tab'} onClick={() => setViewerTab(key)}>
               {t(label)}
@@ -201,7 +183,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
             </>
           )}
         </div>
-      </ErrorBoundary></section>
+      </>}</ErrorBoundary></section>
     </div>
   );
 }
@@ -210,7 +192,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
 function Progress(props: {
   run: RunDetail; goal: Focus | null; focus: Focus | null; setFocus: (f: Focus) => void; route: Route | null; it: IterationRow | null;
   viewerTab: ViewerTab; stage: 'verify' | 'screen' | null; pick: (tab: ViewerTab, stage?: 'verify' | 'screen') => void;
-  onProposal: (round: string) => void; onRefresh: () => void;
+  onSelect: (step: string) => void; onProposal: (round: string) => void; onRefresh: () => void;
 }) {
   const { run, goal, focus, setFocus, route, it } = props;
   const t = useT();
@@ -227,8 +209,7 @@ function Progress(props: {
   if (run.kind === 'implement') return <ImplementationCard run={run} />;
   return (
     <div className="stack">
-      <RunFlow run={run} />
-      <ErrorBoundary resetKey={run.id}><ActivityStream objectId={run.id} active={run.state === 'running'} onStop={() => api.researchControl(run.id, { action: 'stop' }).then(props.onRefresh)} onRetry={() => api.stop(run.id).then(() => api.resume(run.id)).then(props.onRefresh)} /></ErrorBoundary>
+      <RunFlow run={run} onSelect={props.onSelect} />
       {run.routes.filter((route) => route.running_iteration && !route.iterations.some((it) => it.iteration === route.running_iteration)).map((route) => <section className="card stack" key={route.id}><strong>{route.id} · {t('第 {k} 轮', { k: route.running_iteration! })}</strong><div className="actions">{ORDER.map((key) => <span className="tag" key={key}>{t(stageLabel(key === 'implementation' ? 'implement' : key === 'decision' ? 'decide' : key))} · {t(stageStatus(route.step_status?.[key]))}</span>)}</div></section>)}
       {run.routes.length > 0 && !run.result_level && <Narrative run={run} goal={goal} />}
       {run.routes.length > 0 && (
@@ -462,6 +443,28 @@ function ImplementationCard({ run }: { run: RunDetail }) {
   );
 }
 
+
+function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
+  const t = useT();
+  const [chosenRound, setRound] = useState('');
+  const round = run.step1.some(r => r.round === chosenRound) ? chosenRound : run.step1.at(-1)?.round ?? 'r0';
+  const stage = ({ '调研': 'sources', '分析': 'analysis', '提案与评审': 'debate', '结构化方案': 'proposals', '方案选定': 'ranking', '预检': 'proposals' } as Record<string,string>)[step];
+  const available = run.step1.find(r => r.round === round)?.stages ?? [];
+  const artifact = stage === 'debate' && !available.some(s => s.key === 'debate' && s.done) ? 'proposals' : stage;
+  const evidence = useFetch(async () => artifact && available.some(s => s.key === artifact && s.done) ? api.stageOutput(run.id, round, artifact) : null, [run.id, round, artifact, run.events]);
+  if (step === '最终结论确认') return <Report id={run.id} available={run.has_report} />;
+  if (step === '研究约定确认') return <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>;
+  const data = evidence.data as { content?: unknown } | null;
+  return <section className="stack"><div className="section-head"><h2>{t(step)}</h2>{run.step1.length > 1 && <select value={round} onChange={e => setRound(e.target.value)}>{run.step1.map(r => <option key={r.round}>{r.round}</option>)}</select>}</div>{evidence.error && <ErrorNote error={evidence.error} />}
+    {step === '调研' && Array.isArray(data?.content) ? data.content.map((paper,i) => <article className="card" key={i}>
+      {typeof paper.url === 'string' && /^https?:\/\//i.test(paper.url) ? <a target="_blank" rel="noreferrer" href={paper.url}>{paper.title || paper.url}</a> : paper.title}
+      <p>{paper.abstract}</p></article>)  : Array.isArray(data?.content) && ['proposals','debate','ranking'].includes(artifact) ? data.content.map((entry, index) => {
+      const proposal = entry.proposal ?? entry;
+      return <article className="card stack" key={proposal.id ?? index}><h3>{proposal.title || proposal.id}</h3>
+        {proposal.one_sentence && <p>{proposal.one_sentence}</p>}{proposal.mechanism_hypothesis && <p>{proposal.mechanism_hypothesis}</p>}
+        <details><summary>{t('详情')}</summary><pre className="code-block">{JSON.stringify(entry, null, 2)}</pre></details></article>;
+    }) : <pre className="code-block">{data?.content ? JSON.stringify(data.content,null,2) : t('尚未产出')}</pre>}</section>;
+}
 
 function StageOutput({ runId, round, stage, label }: { runId: string; round: string; stage: string; label: import('../prefs').Label }) {
   const t = useT();
@@ -750,7 +753,7 @@ function Report({ id, available }: { id: string; available: boolean }) {
   }, [id, available]);
   if (!available) return <p className="muted">{t('暂无报告')}</p>;
   if (error) return <ErrorNote error={error} />;
-  return <article className="card markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text ?? t('正在读取…')}</ReactMarkdown></article>;
+  return <article className="card markdown"><div className="actions">{(['docx','pptx','md','xlsx'] as const).map(format => <a key={format} href={api.exportUrl(id, format)} download>{format.toUpperCase()}</a>)}</div><ReactMarkdown remarkPlugins={[remarkGfm]}>{text ?? t('正在读取…')}</ReactMarkdown></article>;
 }
 
 function Log({ id }: { id: string }) {

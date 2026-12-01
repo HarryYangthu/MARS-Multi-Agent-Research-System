@@ -23,7 +23,7 @@ globalThis.localStorage = { getItem: (key) => preferences[key] ?? null, setItem:
 globalThis.window = { localStorage: globalThis.localStorage, innerWidth: 1440 };
 
 test('merged materials page retains skills and insight navigation in both languages', () => {
-  for (const [lang, labels] of [['zh', ['项目资料', '经验', 'Skill']], ['en', ['Project materials', 'Insights', 'Skills']]]) {
+  for (const [lang, labels] of [['zh', ['Momery', '项目资料', '经验']], ['en', ['Momery', 'Project materials', 'Insights']]]) {
     preferences = { 'mars.lang': lang };
     const html = ui.files();
     for (const label of labels) assert.ok(html.includes(label), label);

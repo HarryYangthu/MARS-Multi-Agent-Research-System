@@ -113,6 +113,11 @@ def without_disabled_thinking(params: dict) -> dict:
     return params
 
 
+def schema_message(schema):
+    instruction = "只输出一个 JSON 对象，不要输出其他文字。思考与字段表述保持简洁，优先完成所有必填字段。JSON 必须符合下面的 JSON Schema：\n"
+    return {"role": "user", "content": instruction + json.dumps(schema.model_json_schema(), ensure_ascii=False)}
+
+
 def extract_json(text: str) -> Any:
     """Read fenced/prose-wrapped JSON, Python-style quotes and trailing commas, without eval."""
     decoder = json.JSONDecoder()
@@ -1121,6 +1126,10 @@ class LLM:
         if tag.startswith('director.') and not getattr(self._local, 'interactive', False):
             with self.interactive(time.monotonic() + 180, 60):
                 return self.structured(role, messages, schema, tag=tag, repairs=repairs)
+        if tag.startswith('director.'):
+            from mars.director_agent import structured
+
+            return structured(self, role, messages, schema, tag=tag)
         if tag.startswith('step2.decide') and not getattr(self._local, 'decision_active', False):
             with self.decision_scope():
                 return self.structured(role, messages, schema, tag=tag, repairs=repairs)
@@ -1163,11 +1172,7 @@ class LLM:
     def _structured(
         self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str, repairs: int
     ) -> Schema:
-        instruction = (
-            "只输出一个 JSON 对象，不要输出其他文字。思考与字段表述保持简洁，优先完成所有必填字段。JSON 必须符合下面的 JSON Schema：\n"
-            + json.dumps(schema.model_json_schema(), ensure_ascii=False)
-        )
-        messages = [*messages, {"role": "user", "content": instruction}]
+        messages = [*messages, schema_message(schema)]
         output_limit = (
             self.revision_limit(role, messages)
             if tag.startswith('step1.revise')

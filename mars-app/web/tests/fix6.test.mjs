@@ -17,7 +17,7 @@ test('a slow instruction shows its text, real stage, elapsed time and cancellati
       progress = update; update.onTask(running); return new Promise((resolve) => { finish = resolve; });
     } } }, workbench: { job: async () => ({ ...running, state: 'completed', result: final }) } });
     const mounted = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'experiments' });
-    nodes(mounted.tree).find((n) => n.type === 'input').props.onChange({ target: { value: 'Plot observations' } });
+    nodes(mounted.tree).find((n) => n.type === 'input' && n.props.type !== 'range').props.onChange({ target: { value: 'Plot observations' } });
     await mounted.update();
     nodes(mounted.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} });
     await mounted.update();
@@ -38,7 +38,7 @@ test('cancel in the result panel stops its own background job', async () => {
     update.onTask(running); return new Promise((_resolve, fail) => { reject = fail; });
   } } }, workbench: { stop: async (job) => { stopped.push(job); reject(new Error('已取消')); } } });
   const mounted = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'experiments' });
-  nodes(mounted.tree).find((n) => n.type === 'input').props.onChange({ target: { value: 'Plot observations' } }); await mounted.update();
+  nodes(mounted.tree).find((n) => n.type === 'input' && n.props.type !== 'range').props.onChange({ target: { value: 'Plot observations' } }); await mounted.update();
   nodes(mounted.tree).find((n) => n.type === 'form').props.onSubmit({ preventDefault() {} }); await mounted.update();
   const progress = nodes(mounted.tree).find((n) => n.type?.name === 'OperationProgress');
   await progress.props.onCancel(); await mounted.update();
