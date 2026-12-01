@@ -200,7 +200,7 @@ function Study({ id, run, width, draft }: { id: string; run?: RunSummary; width:
   return <><div className="tabs study-tabs">
     <button aria-pressed={!system} onClick={() => setSystem(false)}>{t('详情')}</button>
     <button aria-pressed={system} onClick={() => setSystem(true)}>{t('系统视图')}</button>
-  </div>{system ? <SystemView id={draft ? '' : id} run={run} /> : draft ?
+  </div>{system ? <SystemView id={id} draft={draft} run={run} /> : draft ?
     <DraftDetails id={id} /> : <RunView id={id} sidebarWidth={width} />}</>;
 }
 

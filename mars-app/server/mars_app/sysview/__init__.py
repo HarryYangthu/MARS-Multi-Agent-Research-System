@@ -122,6 +122,39 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
             rules = {}
         return {**data, 'run': run, 'projects': {}, 'gate_rules': rules}
 
+    @router.get('/state')
+    def live_state(run: str = '', draft: str = '') -> dict | None:
+        if not draft:
+            run_dir(run)
+            return state(run)
+        if api is None:
+            raise HTTPException(503, '研究内核不可用')
+        service = api()
+        discussion = service.discussion_current(scope=draft) or {}
+        turns = discussion.get('turns') or []
+        latest = turns[-1] if turns else {}
+        commands = [job for job in service.list()
+                    if (ctx := (job.get('command') or {}).get('context') or {}).get('page') == 'study-draft'
+                    and ctx.get('object') == draft]
+        if any(row.get('params', {}).get('run_id') == draft and row['command'].get('confirmed') for row in commands):
+            return {'current': 'start', 'label': '正在启动研究', 'run_id': draft}
+        job = max(commands, key=lambda row: row.get('created_at', 0), default={})
+        command = job.get('command') or {}
+        preview = (command.get('context') or {}).get('minutes_preview')
+        result = job.get('result') or {}
+        current_plan = not discussion and not preview
+        if preview and discussion.get('status') == 'draft':
+            current_plan = (preview.get('id') == discussion['id']
+                            and preview.get('digest') == discussion.get('transcript_digest'))
+        if (current_plan and job.get('state') == 'awaiting_approval' and not command.get('confirmed')
+                and result.get('action') == 'research' and job.get('created_at', 0) >= latest.get('created', 0)):
+            return {'current': 'start', 'label': '等待你确认启动', 'proposal': job['id']}
+        working = job.get('state') in ('running', 'waiting_model') and not command.get('confirmed')
+        label = ('主控处理中' if working else '等待主控回复' if turns and not latest.get('response')
+                 else '纪要已起草' if discussion.get('status') == 'draft'
+                 else '等待你的意见' if turns else '等待研究目标')
+        return {'current': 'discuss', 'label': label, 'rounds': len(turns)}
+
     @router.get('/trace')
     def run_trace(run: str, since: int = 0) -> dict:
         path = run_dir(run)

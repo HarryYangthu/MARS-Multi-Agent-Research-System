@@ -2,6 +2,10 @@
 export const EN: Record<string, string> = {
   '在下方对话栏输入研究目标，确认启动建议后点击 Start。': 'Describe your research goal in the dialogue below. Select Start when you agree with the plan.',
   '建议新建研究': 'Start a new study',
+  '查看启动建议': 'Review proposal',
+  '启动研究': 'Launch study',
+  '同意建议并启动研究': 'Approve the proposal and launch the study',
+  '请先输入研究目标': 'Enter a research goal first',
   '生成启动建议': 'Suggest a starting point',
   '置顶研究': 'Pin study',
   '取消置顶': 'Unpin study',

@@ -234,3 +234,37 @@ def test_technical_points_keep_proposal_evidence_separate_from_measurement(tmp_p
     assert rows[0]['iteration'] == 2 and rows[0]['iterations'] == 1
     assert rows[0]['diagram'] == 'graph LR; X-->Y' and rows[0]['conclusion'] == 'measured conclusion'
     assert rows[1]['iterations'] == 0 and 'conclusion' not in rows[1]
+
+
+def test_draft_highlight_tracks_only_the_current_proposal_and_discussion(tmp_path):
+    draft = 'research-one'
+    discussion = {'id': 'discussion-one', 'status': 'open', 'turns': [{'created': 1, 'response': {'action': 'answer'}}]}
+    preview = {'id': discussion['id'], 'digest': 'v1'}
+    job = {'id': 'job-one', 'created_at': 2, 'state': 'awaiting_approval', 'result': {'action': 'research'},
+           'command': {'context': {'page': 'study-draft', 'object': draft, 'minutes_preview': preview}}}
+
+    class DraftKernel:
+        def discussion_current(self, *, scope):
+            return discussion if scope == draft else None
+
+        def list(self):
+            return [job]
+
+    app = FastAPI()
+    app.include_router(sysview.routes(lambda: tmp_path, lambda: tmp_path, tmp_path, lambda: None, DraftKernel))
+    client = TestClient(app)
+
+    def state(scope=draft):
+        return client.get('/api/sysview/state', params={'draft': scope}).json()
+
+    assert state() == {'current': 'discuss', 'label': '等待你的意见', 'rounds': 1}
+    assert state('research-other')['label'] == '等待研究目标'
+    discussion.update(status='draft', transcript_digest='v1')
+    assert state()['proposal'] == job['id']
+    discussion['turns'].append({'created': 3})
+    assert state()['label'] == '等待主控回复'
+    job['state'] = 'running'
+    assert state()['label'] == '主控处理中'
+    job.update(params={'run_id': draft})
+    job['command']['confirmed'] = True
+    assert state()['run_id'] == draft

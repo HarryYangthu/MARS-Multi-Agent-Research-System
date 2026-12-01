@@ -295,6 +295,7 @@ function pulse(k){const p=POS[k];sv('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:
 const API=location.pathname.startsWith('/api/sysview')?'/api/sysview':'/api',EMBED=API!=='/api';   // 嵌在工作台里时走工作台的接口
 if(EMBED)document.body.classList.add('embed');
 let PID='',RUN='',T=null,ITEMS=[],VIEW=[],CUR=-1,PLAY=null,FOLLOW=null,STAT={},FLOW=null,SEQ=0;
+const DRAFT=EMBED?new URLSearchParams(location.search).get('draft'):'';
 const NODE_NAME=Object.fromEntries(ALLSTEPS.concat(CHIPS.map(c=>[c[0],c[1]])));NODE_NAME.director='主控 Director Agent';NODE_NAME.tools='工具与任务说明';NODE_NAME.ctxsum='写摘要';
 const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',project:'项目设置与说明',tools:'工具与任务说明',memory_library_core:'记忆库核心卡',memory_library_stage:'记忆库阶段包',memory_library_card:'记忆库条目卡片',literature:'文献',current_evidence:'本步证据',gate_feedback:'把关意见'};
 async function j(u){if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?')+'project='+encodeURIComponent(PID);const r=await fetch(u);return r.ok?r.json():null}
@@ -332,6 +333,25 @@ async function loadRun(keep){
  }
  SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();gateMarks();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:d?.snapshot?'未接记忆库':'没有记忆库快照';libCap()});
  if(!keep)discussOf().then(d=>{STAT.discuss=RUN==='director'?STAT.discuss:!d||!d.id?'没有关联的讨论记录':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
+// Live status is independent of the selected replay frame.
+async function refreshState(){
+ const subject=DRAFT||RUN;if(!subject||!T||document.hidden||FOLLOW||NVT)return;
+ try{
+  const active=s=>['running','waiting_model'].includes(s?.task_state);
+  if(RUN&&active(T.state)){await loadRun(true);return}
+  const state=await j(API+'/state?'+(DRAFT?'draft=':'run=')+encodeURIComponent(subject));
+  if(!state)throw new Error('实时状态暂时无法读取');
+  if(!T||subject!==(DRAFT||RUN))return;
+  if(DRAFT&&state.run_id===DRAFT){
+   const url=new URL(location.href);url.searchParams.delete('draft');url.searchParams.set('run',DRAFT);location.replace(url);return
+  }
+  if(RUN&&active(state))await loadRun(true);
+  else{T.state=state;runState()}
+ }catch(error){loadError(error)}
+}
+async function watchState(){
+ await refreshState();window.setTimeout(watchState,2000)
+}
 let SUMN=0;
 // 真实的把关记录：产物旁标次数；发生过的退回把对应的红线画实
 function gateMarks(){let g=$('#gateg');if(g)g.remove();g=sv('g',{id:'gateg','pointer-events':'none'},$('#fx').parentNode);const c=css('--bad');
@@ -341,7 +361,9 @@ function gateMarks(){let g=$('#gateg');if(g)g.remove();g=sv('g',{id:'gateg','poi
 function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g)g.remove();g=sv('g',{id:'liveg','pointer-events':'none'},$('#fx').parentNode);
  const names=a=>a.map(k=>NODE_NAME[k]||k).join('、'),mark=(k,col,txt)=>{const p=POS['n:'+k];if(!p)return;sv('rect',{x:p.x-3,y:p.y-3,width:p.w+6,height:p.h+6,rx:11,fill:'none',stroke:col,'stroke-width':2.5,...(txt?{}:{class:'pulse'})},g);
   if(txt){const t=sv('text',{x:p.x+p.w/2,y:p.y+p.h+17,'text-anchor':'middle','font-size':12,'font-weight':600,fill:col},g);t.textContent=txt}};
- box.innerHTML='';box.style.display='none';if(!s)return;const it=s.interruption,live=ITEMS.filter(x=>x.live&&!x.cut);
+ box.innerHTML='';box.style.display='none';if(!s)return;
+ if(DRAFT){mark(s.current,css('--m-human'),s.label);box.style.display='';box.append(el('b',null,NODE_NAME[s.current]),' · '+s.label+(s.rounds?' · '+s.rounds+' 轮讨论':''));return}
+ const it=s.interruption,live=ITEMS.filter(x=>x.live&&!x.cut);
  if(it&&it.state!=='resumed'){const who=/^(user|human)/.test(it.requested_by||'')?'你':(it.requested_by||'');
   if(it.node)mark(it.node,css('--bad'),it.state==='stopping'?'正在停下':'停在这里');
   (it.nodes||[]).filter(k=>k!==it.node).forEach(k=>mark(k,css('--bad'),'停在这里'));
@@ -352,7 +374,7 @@ function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g
   if(s.current)mark(s.current,css('--m-human'),'待审批');
   box.style.display='';box.append(el('b',null,'待审批'),s.current_id?' · '+(NODE_NAME[s.current]||s.current_id):'');return}
  if(!['running','waiting_model'].includes(s.task_state))return;
- const act=[...new Set([...(s.active||[]),...live.map(x=>x.node)])].filter(k=>POS['n:'+k]);act.forEach(k=>mark(k,css('--ok')));
+ const act=[...new Set([...(s.active||[]),s.current,...live.map(x=>x.node)])].filter(k=>POS['n:'+k]);act.forEach(k=>mark(k,css('--ok')));
  if(act.length||s.current_id){box.style.display='';const d=el('span','dot live');d.style.display='inline-block';box.append(d,el('b',null,act.length?`正在运行：${names(act)}`:`${s.current_id==='orchestrator.approval'?'等你审批':/^gate\./.test(s.current_id)?'等待把关：'+((PRODS.find(z=>GATE_ID[z[0]]===s.current_id.slice(5))||[])[2]||s.current_id):'正在运行：'+s.current_id}`),
   ' ',el('span','mut',live.length?`${live.length} 次模型调用还没返回，点对应的方块能看到已经发出的上下文`:''))}}
 function resetCaps(){for(const [id] of ALLSTEPS)if(!NODES['n:'+id].r.getAttribute('stroke-width').startsWith('2'))CAP['n:'+id][0].textContent=STAT[id]||''}
@@ -681,6 +703,7 @@ const STAGE_INFO={collect:['程序从各来源取条目，不调模型。研究�
  check:['按 Schema 校验产物；不合格就把原产物和报错接在后面重试，标签加 :repair。']};
 function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-real]'))return;
  SEQ++;resetFx();light(k,true,true);nvStop();if(kind==='src')PRODS.filter(z=>z[3]===id).forEach(z=>light('o:'+z[0],true,true));if(kind==='prod'){prodView(id);return}if(id==='rq'){rqView();return}if(kind==='step'&&nodeCalls(id).length){nodeView(id);return}if(kind==='step'&&progActs(id).length){progView(id);return}const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='';
+ if(kind==='step'&&id==='discuss'&&(DRAFT||RUN)){L.append(el('h3',null,NODE_NAME[id]));discussView();return}
  if(!DEBUG&&kind==='step'){const spec=ALLSTEPS.find(row=>row[0]===id);L.append(el('h3',null,NODE_NAME[id]||id),el('p',null,spec?.[2]||''));Rr.append(el('p','mut','本次研究尚无此步骤的调用或产物记录'));return}
  const codeList=how=>{const h=el('div','list');how.forEach(([a,f,l,sym])=>{const full=f.startsWith('/')?f:CORE+f;const d=el('div');d.append(a+' ',el('span','path',full.replace(CORE,'')+(l?':'+l:'（当前代码里没找到）')+(sym?' '+sym:'')));d.onclick=()=>view(full,l);h.append(d)});const box=el('details');box.append(el('summary',null,`内核里读取和使用它的代码（${how.length} 处，维护内核时用）`),h);return box};
  if(kind==='stage'){const parts={collect:['collect','memory','own'],render:['render','assemble']}[id]||[id],what=parts.map(k=>STAGE_INFO[k][0]).join(' '),how=parts.flatMap(k=>(FLOW.extra||{})[k]||[]);L.append(el('h3',null,bi(STAGES.find(s=>s[0]===id)[1],id)),el('div','mut','上下文拼接'),el('h4',null,'做什么'),el('p',null,what),codeList(how));
@@ -699,7 +722,6 @@ function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-r
  if(kind==='src'&&PARTNER[id]){const m=FLOW.nodes.find(x=>x.id===PARTNER[id]);if(m){L.append(el('h3',null,m.title),el('div','mut',m.sub||''));if(m.what)L.append(el('h4',null,'是什么'),el('p',null,m.what));if(m.where)L.append(el('h4',null,'怎么进上下文'),el('p',null,m.where));
    const hw=m.how&&m.how.length?m.how:(FLOW.extra||{})[PARTNER[id]]||[];if(hw.length)L.append(codeList(hw))}}
  if(id==='contract'&&RUN){contractView(n);return}
- if(id==='discuss'&&RUN){discussView();return}
  if(id==='memlib'&&RUN){memlibView();return}
  if(kind==='src'&&RUN){srcView(n,id);return}
  if(n.files&&n.files.length){Rr.append(el('h3',null,'源文件'),el('div','mut','点开看全文'));const fl=el('div','list');n.files.forEach(x=>{const d=el('div');d.append(x.path.split('/').slice(-2).join('/'));
@@ -768,15 +790,17 @@ async function rqView(){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.inne
  d.questions.forEach(q=>{const b=el('details');b.open=true;b.append(el('summary',null,`${q.id}　${q.question}`));if(q.why)b.append(el('p','mut','为什么查：'+q.why));
   const kv=el('div','kv');kv.style.gridTemplateColumns='96px 1fr';kv.append(el('b',null,'论文检索词'),el('span',null,q.paper_queries.join('；')||'—'),el('b',null,'网页检索词'),el('span',null,q.web_queries.join('；')||'—'),
    el('b',null,'得到的证据卡'),el('span',null,q.cards.length?q.cards.map(c=>`${c.id}${c.reused?'（复用）':''} ${c.title||''}`).join('；'):'没有'));b.append(kv);Rr.append(b)})}
-async function discussOf(){return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':discuss')}`)}
+async function discussOf(){if(DRAFT){const d=await j('/api/discussions/current?scope='+encodeURIComponent(DRAFT));return d&&{...d,total:d.turns.length}}
+ return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':discuss')}`)}
 async function discussView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const d=await discussOf();Rr.innerHTML='';
  if(RUN==='director'){Rr.append(el('h3',null,'和主控的对话'),el('p','mut','这里记的是对话栏里主控的每一次调用，问答和研究前讨论都在内。点上方时间条的一格，看那一轮实际收到的上下文。'));return}
+ if(DRAFT&&!d){Rr.append(el('p','mut','等待研究目标'));return}
  if(!d||!d.id){Rr.append(el('h3',null,'这次运行没有经过研究前讨论'),el('p','mut','冻结的研究目标与约束里没有讨论编号（discussion_id），是直接从任务文件开跑的。'));return}
  if(d.missing){Rr.append(el('h3',null,'讨论记录找不到'),el('p','mut',`研究目标与约束里的讨论编号是 ${d.id}，但 runs/discussions/ 下没有这份记录。`));return}
  Rr.append(el('h3',null,`这次运行前的讨论 · ${d.total} 轮 · ${({open:'进行中',draft:'纪要待确认',confirmed:'纪要已确认'})[d.status]||d.status}`),el('div','path',short(d.folder)));
  const sec=(t,open)=>{const s=el('details');s.open=!!open;s.append(el('summary',null,t));Rr.append(s);return s};
  if(d.minutes){const names={goals_constraints:'目标与约束',hypotheses:'假设',directions:'候选方向',refuted_directions:'已否定方向',search_space:'搜索空间',ablation_plan:'消融计划',open_questions:'未决问题'};
-  const m=sec('确认的纪要',true);for(const k in names){const v=d.minutes[k]||[];if(!v.length)continue;m.append(el('h4',null,`${names[k]}（${v.length}）`));const ul=el('ul');v.forEach(x=>ul.append(el('li',null,typeof x==='string'?x:(x.content||x.title||x.name||JSON.stringify(x)))));m.append(ul)}}
+  const m=sec(d.status==='confirmed'?'确认的纪要':'讨论纪要草稿',true);for(const k in names){const v=d.minutes[k]||[];if(!v.length)continue;m.append(el('h4',null,`${names[k]}（${v.length}）`));const ul=el('ul');v.forEach(x=>ul.append(el('li',null,typeof x==='string'?x:(x.content||x.title||x.name||JSON.stringify(x)))));m.append(ul)}}
  const t=sec(`讨论原文（${d.turns.length} 轮）`,!d.minutes);d.turns.forEach(x=>{const p=el('pre');p.textContent=pj(x);t.append(p)})}
 async function view(path,line){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const r=await j(API+'/file?path='+encodeURIComponent(path)+'&run='+encodeURIComponent(RUN));Rr.innerHTML='';
  Rr.append(el('h3',null,path.split('/').pop()),el('div','path',path));if(!r||r.error){Rr.append(el('p','mut',r?r.error:'取不到'));return}
@@ -822,7 +846,7 @@ function legendModels(){const m=$('#mlegend');m.innerHTML='';
 // ---------- 中英切换 ----------
 // 图、图例、按钮、状态行切成英文；运行里的真实内容（提示词、模型输出、事件原文）保持原样
 let LANG=(()=>{const q=new URLSearchParams(location.search).get('lang');if(q)return q==='en'?'en':'zh';try{return localStorage.getItem('mars.sysview.lang')==='en'?'en':'zh'}catch(e){return 'zh'}})();
-const I18N={'可退回至':'Return destinations','已请求 JSON Schema 输出':'JSON Schema output requested','没有可展示的运行文件记录':'No run files recorded for this product','没有模型摘要调用记录':'No model summarization calls recorded','没有关联的讨论记录':'No discussion linked','没有记忆库快照':'No memory-library snapshot','本次运行的把关者':'Reviewers for this run','内核默认把关者':'Kernel default reviewers','没有冻结的把关配置':'No frozen reviewer configuration','此把关点已跳过':'Gate skipped','按运行配置选路线':'Select routes per run settings','按运行配置确认结论':'Confirm per run settings','按预算与质询结果迭代':'Iterate within the debate budget','实色标题栏 = Agent':'Solid header = agent','所选运行的回放记录读取失败':'Cannot load the selected run trace','所选运行的系统视图读取失败':'Cannot load the selected run view','运行列表读取失败':'Cannot load the run list','MARS 系统视图':'MARS System View','项目':'Project','运行':'Run','⏮ 从头':'⏮ Restart','▶ 回放':'▶ Replay','⏸ 暂停':'⏸ Pause','▶ 继续':'▶ Resume',
+const I18N={'等待你确认启动':'Awaiting start approval','等待研究目标':'Awaiting research goal','等待你的意见':'Awaiting your feedback','主控处理中':'Director is working','等待主控回复':'Awaiting director reply','纪要已起草':'Minutes drafted','讨论纪要草稿':'Draft minutes','实时状态暂时无法读取':'Live status is unavailable','可退回至':'Return destinations','已请求 JSON Schema 输出':'JSON Schema output requested','没有可展示的运行文件记录':'No run files recorded for this product','没有模型摘要调用记录':'No model summarization calls recorded','没有关联的讨论记录':'No discussion linked','没有记忆库快照':'No memory-library snapshot','本次运行的把关者':'Reviewers for this run','内核默认把关者':'Kernel default reviewers','没有冻结的把关配置':'No frozen reviewer configuration','此把关点已跳过':'Gate skipped','按运行配置选路线':'Select routes per run settings','按运行配置确认结论':'Confirm per run settings','按预算与质询结果迭代':'Iterate within the debate budget','实色标题栏 = Agent':'Solid header = agent','所选运行的回放记录读取失败':'Cannot load the selected run trace','所选运行的系统视图读取失败':'Cannot load the selected run view','运行列表读取失败':'Cannot load the run list','MARS 系统视图':'MARS System View','项目':'Project','运行':'Run','⏮ 从头':'⏮ Restart','▶ 回放':'▶ Replay','⏸ 暂停':'⏸ Pause','▶ 继续':'▶ Resume',
  '只看模型调用':'Model calls only','全部动作':'All actions','跟随运行':'Follow run','提示词编辑器':'Prompt editor',
  '回到第一次调用重新播放':'Replay from the first call','上一个':'Previous','下一个':'Next','回放速度':'Replay speed','每 3 秒读一次运行记录，有新调用就播放':'Read the run every 3 s and play new calls',
  'MARS 上下文加载与智能体循环':'MARS context loading and agent loop',
@@ -948,6 +972,13 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>
  const q=new URLSearchParams(location.search);PID=q.get('project')||(EMBED?'':'fxp');
  const stage=$('#stage'),controls=document.querySelector('header');stage.inert=true;controls.inert=true;
  draw();$('#st').textContent=LANG==='en'?'Loading…':'正在读取…';
- await loadProject();stage.inert=false;controls.inert=false;$('#st').textContent='';if(LANG==='en')setLang('en')
+ async function openProject(){
+  try{await loadProject()}catch(error){
+   loadError(error);if(EMBED&&q.get('run'))window.setTimeout(openProject,3000);return
+  }
+  if(EMBED&&(RUN||DRAFT))void watchState();
+  stage.inert=false;controls.inert=false;$('#st').textContent='';if(LANG==='en')setLang('en')
+ }
+ await openProject()
 })().catch(loadError);
 </script></body></html>
