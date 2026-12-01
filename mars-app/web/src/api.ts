@@ -215,6 +215,7 @@ export interface Pretest {
 }
 
 export interface Step1Round {
+  partial_proposals?: { proposal: { id: string; title: string; one_sentence?: string; mechanism_hypothesis?: string } }[];
   proposal_exceptions?: ProposalException[];
   round: string;
   stages: { key: string; label: string; done: boolean; status?: string }[];

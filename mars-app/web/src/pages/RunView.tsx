@@ -15,6 +15,7 @@ import {
   AlertList, ErrorNote, Splitter, num, scoreText, useSplit } from '../components/ui';
 import { useT } from '../prefs';
 import { ResearchPanel } from '../components/ResearchPanel';
+import { ProposalExceptions } from '../components/ProposalExceptions';
 import { PretestResult } from '../components/PretestResult';
 import { ContextManifest } from '../components/ContextManifest';
 import { useConfirm } from '../components/Confirm';
@@ -220,28 +221,39 @@ function ImplementationCard({ run }: { run: RunDetail }) {
 
 
 type Source = { id: string; title: string; url?: string; pdf_url?: string };
-type ReadingCard = { source_id: string; error?: string; mechanism?: string; relevance_to_problem?: string; full_text?: boolean; quote?: string };
+type ReadingCard = Partial<Source> & {
+  source_id?: string; question_id?: string; question_ids?: string[]; reused?: boolean; error?: string;
+  mechanism?: string; relevance_to_problem?: string; limitations?: string; full_text?: boolean; quote?: string; verified?: boolean;
+};
 
 function SurveySources({ sources, cards }: { sources: Source[]; cards: ReadingCard[] }) {
   const t = useT();
-  const readings = new Map(cards.filter(card => card.source_id && !card.error).map(card => [card.source_id, card]));
-  const read = sources.filter(source => readings.has(source.id));
-  const others = sources.filter(source => !readings.has(source.id));
-  const title = (source: Source) => {
+  const byId = new Map(sources.map(source => [source.id, source]));
+  const successful = cards.filter(card => !card.error);
+  const fresh = successful.filter(card => !card.reused);
+  const reused = successful.filter(card => card.reused);
+  const readIds = new Set(fresh.map(card => card.source_id));
+  const others = sources.filter(source => !readIds.has(source.id));
+  const title = (source: Partial<Source>) => {
     const url = [source.pdf_url, source.url].find(link => link && /^https?:\/\//i.test(link));
-    return url ? <a href={url} target="_blank" rel="noreferrer">{source.title || url}</a> : source.title;
+    return url ? <a href={url} target="_blank" rel="noreferrer">{source.title || url}</a> : source.title || source.id;
   };
-  return <>
-    {read.length > 0 && <section className="stack"><h3>{t('精读')} · {read.length}</h3>{read.map(source => {
-      const card = readings.get(source.id)!;
-      return <article className="card" key={source.id}><strong>{title(source)}</strong>
-        {typeof card.full_text === 'boolean' && <div className="muted small">{t(card.full_text ? '基于全文' : '基于摘要')}</div>}
+  const group = (label: string, rows: ReadingCard[]) => rows.length > 0 && <section className="stack">
+    <h3>{t(label)} · {rows.length}</h3>{rows.map((card, index) => {
+      const source = !card.reused && card.source_id ? byId.get(card.source_id) : undefined;
+      return <article className="card" key={card.id ?? index}><strong>{title(source ?? card)}</strong>
+        <div className="muted small">{[card.id, ...(card.question_ids ?? [card.question_id]),
+          typeof card.full_text === 'boolean' && t(card.full_text ? '基于全文' : '基于摘要'),
+          card.verified && t('引文已核验')].filter(Boolean).join(' · ')}</div>
         {card.mechanism && <p>{card.mechanism}</p>}{card.relevance_to_problem && <p>{card.relevance_to_problem}</p>}
-        {card.quote && <blockquote>{card.quote}</blockquote>}</article>;
-    })}</section>}
+        {card.limitations && <p>{card.limitations}</p>}{card.quote && <blockquote>{card.quote}</blockquote>}</article>;
+    })}</section>;
+  return <>
+    {group('精读', fresh)}
+    {group('历史精读卡（本轮复用）', reused)}
     {others.length > 0 && <section><h3>{t('其他文献')} · {others.length}</h3>
       <ul>{others.map(source => <li key={source.id}>{title(source)}</li>)}</ul></section>}
-    {!sources.length && <p className="muted">{t('尚未产出')}</p>}
+    {!sources.length && !successful.length && <p className="muted">{t('暂无可展示的文献或精读卡')}</p>}
   </>;
 }
 
@@ -250,18 +262,24 @@ function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
   const [chosenRound, setRound] = useState('');
   const round = run.step1.some(r => r.round === chosenRound) ? chosenRound : run.step1.at(-1)?.round ?? 'r0';
   const stage = ({ '调研': 'sources', '分析': 'analysis', '提案与评审': 'debate', '结构化方案': 'proposals', '方案选定': 'ranking', '预检': 'proposals' } as Record<string,string>)[step];
-  const available = run.step1.find(r => r.round === round)?.stages ?? [];
+  const selected = run.step1.find(r => r.round === round);
+  const available = selected?.stages ?? [];
   const artifact = stage === 'debate' && !available.some(s => s.key === 'debate' && s.done) ? 'proposals' : stage;
-  const evidence = useFetch(async () => artifact && available.some(s => s.key === artifact && s.done) ? api.stageOutput(run.id, round, artifact) : null, [run.id, round, artifact, run.events]);
+  const hasArtifact = available.some(s => s.key === artifact && s.done);
+  const evidence = useFetch(async () => artifact && hasArtifact ? api.stageOutput(run.id, round, artifact) : null, [run.id, round, artifact, hasArtifact, run.events]);
   const hasCards = stage === 'sources' && available.some(s => s.key === 'cards' && s.done);
   const readings = useFetch(async () => hasCards ? api.stageOutput(run.id, round, 'cards') : null, [run.id, round, hasCards]);
   if (step === '最终结论确认') return <Report id={run.id} available={run.has_report} />;
   if (step === '研究约定确认') return <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>;
   const data = evidence.data as { content?: unknown } | null;
+  const partial = artifact === 'proposals' && !hasArtifact ? selected?.partial_proposals : undefined;
+  const entries = Array.isArray(data?.content) ? data.content : partial;
   return <section className="stack"><div className="section-head"><h2>{t(step)}</h2>{run.step1.length > 1 && <select value={round} onChange={e => setRound(e.target.value)}>{run.step1.map(r => <option key={r.round}>{r.round}</option>)}</select>}</div>{evidence.error && <ErrorNote error={evidence.error} />}
-    {step === '调研' && Array.isArray(data?.content) ? (readings.error ? <ErrorNote error={readings.error} /> :
-      hasCards && !readings.data ? <p>{t('正在读取…')}</p> :
-      <SurveySources sources={data.content} cards={(readings.data as { content?: ReadingCard[] } | null)?.content ?? []} />)  : Array.isArray(data?.content) && ['proposals','debate','ranking'].includes(artifact) ? data.content.map((entry, index) => {
+    {stage === 'debate' && <ProposalExceptions items={selected?.proposal_exceptions} />}
+    {!!partial?.length && <p>{t('已保存的独立提案，等待本轮汇总')}</p>}
+    {step === '调研' ? (readings.error ? <ErrorNote error={readings.error} /> :
+      (hasCards && !readings.data || hasArtifact && !data && !evidence.error) ? <p>{t('正在读取…')}</p> :
+      <SurveySources sources={Array.isArray(data?.content) ? data.content : []} cards={(readings.data as { content?: ReadingCard[] } | null)?.content ?? []} />)  : entries?.length && ['proposals','debate','ranking'].includes(artifact) ? entries.map((entry, index) => {
       const proposal = entry.proposal ?? entry;
       return <article className="card stack" key={proposal.id ?? index}><h3>{proposal.title || proposal.id}</h3>
         {proposal.one_sentence && <p>{proposal.one_sentence}</p>}{proposal.mechanism_hypothesis && <p>{proposal.mechanism_hypothesis}</p>}

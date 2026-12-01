@@ -241,13 +241,17 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
     reused, questions = {}, []
     if policy(run)['literature_memory']:
         for question in analysis.research_questions:
-            hits = library.lookup(run.kernel.scope.root, question.question)
+            hits = library.lookup(run.kernel.scope.root, question.question, same_question=True)
             for hit in hits:
+                if hit['object_id'] in reused:
+                    reused[hit['object_id']]['question_ids'].append(question.id)
+                    continue
                 reused[hit['object_id']] = {
                     **hit['card'],
                     'literature_ref': hit['object_id'],
                     'url': hit['url'],
                     'question_id': question.id,
+                    'question_ids': [question.id],
                     'reused': True,
                 }
             if len(hits) < 2:
@@ -484,7 +488,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
             {'local_only': True, 'reason': '外部资料没有可核验的证据卡，仅使用项目资料与本地知识库'},
         )
         run.event('step1', '外部资料没有可核验的证据卡，仅使用项目资料与本地知识库', status='degraded')
-    run.event("step1", f"精读 {len(cards)} 个来源，{verified} 张证据卡的原文引用核验通过")
+    run.event("step1", f"本轮完成 {sum(not c.get('reused') and not c.get('error') for c in cards)} 张精读卡，复用 {len(reused)} 张，合计 {verified} 张引用核验通过")
     return cards
 
 

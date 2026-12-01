@@ -542,9 +542,9 @@ def research_questions_of(run):
     status = load('research_status.json', {})
     by_q = {}
     for c in cards if isinstance(cards, list) else []:
-        by_q.setdefault(c.get('question_id'), []).append(
-            dict(id=c.get('id'), title=c.get('title'), url=c.get('url'), reused=bool(c.get('reused')),
-                 verified=c.get('verified')))
+        for qid in c.get('question_ids') or [c.get('question_id')]:
+            by_q.setdefault(qid, []).append(dict(id=c.get('id'), title=c.get('title'), url=c.get('url'),
+                                                 reused=bool(c.get('reused')), verified=c.get('verified')))
     qs = []
     for q in analysis.get('research_questions') or []:
         qs.append(dict(id=q.get('id'), question=q.get('question'), why=q.get('why'),

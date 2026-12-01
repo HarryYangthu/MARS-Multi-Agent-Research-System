@@ -76,10 +76,14 @@ def remember(root, source, card, question, *, retrieved_at=None, irrelevant=Fals
     )
 
 
-def lookup(root, question, mechanism=''):
+def lookup(root, question, mechanism='', *, same_question=False):
     from mars.knowledge import KnowledgeBase
 
     cards = [item for item in all_cards(root) if not item['reading']['irrelevant'] and item['card'].get('verified')]
+    if same_question:
+        # Related vocabulary can retrieve a useful lead without answering the new question.
+        normalized = ' '.join(question.casefold().split())
+        return [item for item in cards if any(' '.join(q.casefold().split()) == normalized for q in item['questions'])]
     by_id = {item['object_id']: item for item in cards}
     kb = KnowledgeBase(
         [],

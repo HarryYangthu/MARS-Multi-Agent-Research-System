@@ -781,13 +781,13 @@ async function prodView(id){const [, n, title, dest, use]=PRODS.find(z=>z[0]===i
 async function rqOf(){return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':rq')}`)}
 async function rqView(){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='<p class="mut">载入中…</p>';
  L.append(el('h3',null,bi('调研问题','rq')),el('div','mut','分析 Agent 的产物之一'),el('h4',null,'是什么'),el('p',null,'分析这一次调用除了给出方向，还写出一组调研问题。每个问题带：为什么要查、1 到 3 条英文论文检索词、最多 2 条网页检索词。没有单独的一次调用专门生成问题。'),
-  el('h4',null,'外部调研怎么用它'),el('p',null,'先拿问题本身去查以前存下的文献证据卡，命中 2 条以上就直接复用、不联网；没命中的问题才用它的检索词去搜论文和网页，搜到的来源由模型筛选、抓原文、做成证据卡并核验。'));
+  el('h4',null,'外部调研怎么用它'),el('p',null,'先核对同一问题已有的精读卡，至少有两张核验过引文的卡片时复用；不足两张的问题继续搜论文和网页，搜到的来源由模型筛选、抓原文、做成证据卡并核验。'));
  const d=await rqOf();Rr.innerHTML='';if(!d||!d.found){Rr.append(el('p','mut','这次运行还没有问题分析的记录。'));return}
  Rr.append(el('h3',null,`这次运行的 ${d.questions.length} 个调研问题`),el('div','path',short(d.file)));
- Rr.append(el('p','mut',d.local_only?('没有外部来源：'+d.reason):d.external_queries===0?`全部命中以前的证据卡：复用 ${d.reused} 张，没有联网`:`证据卡 ${d.cards} 张`+(d.reused!=null?`，其中复用 ${d.reused} 张`:'')+(d.searched?`；联网检索请求 ${d.searched} 次`:'')));
+ Rr.append(el('p','mut',d.local_only?('没有外部来源：'+d.reason):d.external_queries===0?`本轮复用 ${d.reused} 张，没有联网`:`证据卡 ${d.cards} 张`+(d.reused!=null?`，其中复用 ${d.reused} 张`:'')+(d.searched?`；联网检索请求 ${d.searched} 次`:'')));
  d.questions.forEach(q=>{const b=el('details');b.open=true;b.append(el('summary',null,`${q.id}　${q.question}`));if(q.why)b.append(el('p','mut','为什么查：'+q.why));
   const kv=el('div','kv');kv.style.gridTemplateColumns='96px 1fr';kv.append(el('b',null,'论文检索词'),el('span',null,q.paper_queries.join('；')||'—'),el('b',null,'网页检索词'),el('span',null,q.web_queries.join('；')||'—'),
-   el('b',null,'得到的证据卡'),el('span',null,q.cards.length?q.cards.map(c=>`${c.id}${c.reused?'（复用）':''} ${c.title||''}`).join('；'):'没有'));b.append(kv);Rr.append(b)})}
+   el('b',null,'得到的证据卡'),el('span',null,q.cards.length?q.cards.map(c=>`${c.id}${c.reused?'（复用）':''} ${c.title||''}`).join('；'):'没有记录到关联卡'));b.append(kv);Rr.append(b)})}
 async function discussOf(){if(DRAFT){const d=await j('/api/discussions/current?scope='+encodeURIComponent(DRAFT));return d&&{...d,total:d.turns.length}}
  return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':discuss')}`)}
 async function discussView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const d=await discussOf();Rr.innerHTML='';

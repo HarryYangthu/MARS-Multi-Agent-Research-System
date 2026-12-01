@@ -111,7 +111,12 @@ def test_literature_reuse_skips_external_calls_and_retains_source_time_and_settl
             ],
         }
     )
-    assert len(step1.research(run, 0, analysis)) == 2
+    from mars_memory.library import lookup
+    assert lookup(root, 'different synthetic mechanism', same_question=True) == []
+    analysis.research_questions.append(analysis.research_questions[0].model_copy(update={'id': 'Q2'}))
+    cards = step1.research(run, 0, analysis)
+    assert len(cards) == 2
+    assert all(card['question_ids'] == ['Q', 'Q2'] for card in cards)
     assert all(item['uses'][0]['outcome'] == 4 for item in all_cards(root))
     run.contract['external_research'] = False
     assert step1.research(run, 1, analysis) == []

@@ -24,11 +24,14 @@ export function currentStep(run: RunDetail): { kind: 'rsi' | 'refine'; index: nu
     const verifying = run.routes.some((r) => r.iterations.some((it) => it.screen_passed && it.verify_passed == null));
     return { kind, index: APPROVAL[kind] + (verifying ? 2 : 1), finished: false };
   }
-  const done = new Set((run.step1[run.step1.length - 1]?.stages ?? []).filter((s) => s.done).map((s) => s.key));
+  const round = run.step1.at(-1);
+  const stages = round?.stages ?? [];
+  const done = new Set(stages.filter(s => s.done).map(s => s.key));
   if (kind === 'refine') return { kind, index: done.has('proposals') || done.has('debate') ? 2 : 1, finished: false };
-  const index = done.has('proposals') || done.has('critiques') || done.has('debate') ? 2 : done.has('sources') || done.has('cards') ? 1
-    : done.has('analysis') ? 1 : 0;
-  return { kind, index: index + 1, finished: false };
+  const proposing = stages.some(s => ['proposals', 'critiques', 'debate', 'ranking'].includes(s.key)
+    && (s.done || (s.status && s.status !== 'not_started')));
+  if (proposing || round?.partial_proposals?.length || round?.proposal_exceptions?.length) return { kind, index: 3, finished: false };
+  return { kind, index: done.has('analysis') || done.has('sources') || done.has('cards') ? 2 : 1, finished: false };
 }
 
 /**

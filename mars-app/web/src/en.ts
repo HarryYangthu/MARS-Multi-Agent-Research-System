@@ -1,6 +1,10 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
   '新研究': 'New study',
+  '已保存的独立提案，等待本轮汇总': 'Saved individual proposals, pending round assembly',
+  '引文已核验': 'Quotation verified',
+  '历史精读卡（本轮复用）': 'Previous reading cards reused this round',
+  '暂无可展示的文献或精读卡': 'No sources or reading cards available',
   '精读': 'Close reading',
   '其他文献': 'Other sources',
   '基于全文': 'Full text',

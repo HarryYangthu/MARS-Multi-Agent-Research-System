@@ -230,6 +230,11 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
             {
                 "round": directory.name,
                 "stages": stages,
+                "partial_proposals": [] if (directory / "proposals.json").exists() else [
+                    item for path in sorted((directory / "parts").glob("proposal-*.json"))
+                    if path.resolve().is_relative_to(directory.resolve())
+                    and isinstance(item := _json(path, None), dict) and item.get("proposal")
+                ],
                 "directions": [
                     {"id": d.get("id"), "name": d.get("name"), "hypothesis": d.get("hypothesis_seed")}
                     for d in analysis.get("directions", [])

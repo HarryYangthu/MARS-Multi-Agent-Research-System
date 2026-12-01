@@ -200,3 +200,19 @@ def test_route_notes_show_the_decision_answer(tmp_path: Path) -> None:
         {"note": "不要改初始化", "adopted": False, "reason": "初始化是本轮的诊断对象"}]}})  # quoted loosely
     assert artifacts.route_notes(run, "U00")[1]["answer"]["iteration"] == 3
     assert artifacts.route_notes(run, "../x") == []
+
+
+def test_partial_proposals_are_visible_until_the_round_is_assembled(tmp_path):
+    from mars_app.artifacts import step1_rounds
+
+    directory = tmp_path / "step1/r0"
+    parts = directory / "parts"
+    parts.mkdir(parents=True)
+    (parts / "proposal-1.json").write_text('{"proposal":{"id":"P01","title":"First result"}}')
+    (directory / "cards.json").write_text('[{"id":"E00","reused":true,"verified":true}]')
+    row, = step1_rounds(tmp_path)
+    assert row["partial_proposals"][0]["proposal"]["title"] == "First result"
+    assert row["cards"] == {"total": 1, "verified": 1}
+    assert not next(stage for stage in row["stages"] if stage["key"] == "proposals")["done"]
+    (directory / "proposals.json").write_text("[]")
+    assert not step1_rounds(tmp_path)[0]["partial_proposals"]
