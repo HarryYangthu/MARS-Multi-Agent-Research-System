@@ -46,6 +46,29 @@ def test_director_histories_and_new_conversation_boundaries_are_scoped(toy):
     assert director.conversation_start(toy, 'beta') == 0
 
 
+def test_new_workspace_discusses_and_starts_with_one_identity(toy, monkeypatch):
+    from mars import api, discussions, jobs
+    import yaml
+
+    draft = {'page': 'study-draft', 'object': 'research-draft-test'}
+    monkeypatch.setattr(api, 'ask', lambda *_: {'action': 'answer', 'args': {'text': 'Which goal?', 'discuss': True}})
+    api.command('New idea', draft, project_root=toy)
+    assert discussions.current(toy, draft['object'])['turns'][0]['text'] == 'New idea'
+    assert discussions.current(toy, '') is None
+    assert director.conversation_scope(draft) == director.conversation_scope({**draft, 'page': 'run'})
+
+    contract = yaml.safe_load((toy / 'tasks/research.yaml').read_text())
+    monkeypatch.setattr(api, 'ask', lambda *_: {'action': 'research', 'args': contract})
+    proposal = api.command('Draft the plan', draft, project_root=toy)
+    assert not (toy / 'tasks/research-draft-test.yaml').exists()
+    assert not (toy / 'runs/research-draft-test').exists()
+    monkeypatch.setattr(api, '_preflight', lambda *_: None)
+    monkeypatch.setattr(jobs, '_launch', lambda *_: None)
+    started = api.confirm_command(proposal['job_id'], name='another-name', project_root=toy)
+    assert started['params']['run_id'] == draft['object']
+    assert (toy / 'tasks/research-draft-test.yaml').is_file()
+
+
 def test_director_validates_zcode_output(monkeypatch):
     from pydantic import BaseModel
     from mars import director_agent

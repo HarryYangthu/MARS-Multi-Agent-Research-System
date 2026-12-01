@@ -1,5 +1,6 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '在下方对话栏输入研究目标，确认启动建议后点击 Start。': 'Describe your research goal in the dialogue below. Select Start when you agree with the plan.',
   '建议新建研究': 'Start a new study',
   '生成启动建议': 'Suggest a starting point',
   '置顶研究': 'Pin study',

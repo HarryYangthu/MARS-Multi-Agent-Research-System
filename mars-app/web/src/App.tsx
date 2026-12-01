@@ -4,6 +4,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { api, type Project, type RunSummary } from './api';
 import { RemoveDialog } from './components/RemoveDialog';
 import { RenameDialog } from './components/RenameDialog';
+import { commands, type CommandRecord } from './commandClient';
 import { RunList, ResearchList } from './pages/RunList';
 import { SystemView } from './components/SystemView';
 import { RunView } from './pages/RunView';
@@ -34,7 +35,7 @@ type Route =
   | { page: 'run'; id: string }
   | { page: 'new' }
   | { page: 'research' }
-  | { page: 'research-new' }
+  | { page: 'research-new'; id: string }
   | { page: 'experiments' }
   | { page: 'batch-new' }
   | { page: 'job'; id: string }
@@ -71,7 +72,7 @@ function parse(hash: string): Route {
   if (parts[0] === 'jobs' && parts[1]) return { page: 'job', id: parts[1] };
   if (parts[0] === 'reports') return { page: 'reports', id: parts[1] };
   if (parts[0] === 'figures') return { page: 'figures', id: parts[1] };
-  if (parts[0] === 'research' && parts[1] === 'new') return { page: 'research-new' };
+  if (parts[0] === 'research' && parts[1] === 'new') return { page: 'research-new', id: parts[2] ?? '' };
   if (parts[0] === 'research') return { page: 'research' };
   if (parts[0] === 'refine') return { page: 'refine' };
   if (parts[0] === 'models') return { page: 'models' };
@@ -109,7 +110,15 @@ function Workspace() {
   const sidebar = useSplit('mars.sidebar', 248, 190, () => Math.min(420, window.innerWidth - 640), 'before');
 
   useEffect(() => {
-    const onChange = () => setRoute(parse(window.location.hash));
+    const onChange = () => {
+      let next = parse(window.location.hash);
+      if (next.page === 'research-new' && !next.id) {
+        next = { page: 'research-new', id: 'research-' + crypto.randomUUID() };
+        window.history.replaceState(null, '', '#/research/new/' + next.id);
+      }
+      setRoute(next);
+    };
+    onChange();
     window.addEventListener('hashchange', onChange);
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
@@ -132,6 +141,12 @@ function Workspace() {
     return () => { alive = false; window.clearTimeout(timer); };
   }, [current?.id, revision]);
 
+  useEffect(() => {
+    if (route.page === 'research-new' && runs?.some(run => run.id === route.id)) {
+      window.location.replace('#/runs/' + encodeURIComponent(route.id));
+    }
+  }, [route, runs]);
+
   if (!current) return <main className="page stack">
     <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a><a href="#/models">{t('模型连接')}</a></nav>
     {error && <ErrorNote error={error} />}
@@ -143,15 +158,15 @@ function Workspace() {
       <ErrorBoundary resetKey={current.id}><Sidebar collapsed={collapsed} toggle={toggleSidebar} route={route} runs={runs} refresh={refreshRuns} /></ErrorBoundary>
       {collapsed ? <span /> : <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />}
       <main className="content" style={{ '--sidebar-width': `${collapsed ? 42 : sidebar.width}px` } as CSSProperties}>
-        <div className="workspace-body"><ErrorBoundary resetKey={JSON.stringify(route)}>{route.page === 'run' ? (
-          <Study key={route.id} id={route.id} run={runs?.find(item => item.id === route.id)} width={collapsed ? 42 : sidebar.width} />
+        <div className="workspace-body"><ErrorBoundary resetKey={JSON.stringify(route)}>{(route.page === 'run' || route.page === 'research-new' && !current.demo) ? (
+          <Study key={route.id} id={route.id} draft={route.page === 'research-new'} run={runs?.find(item => item.id === route.id)} width={collapsed ? 42 : sidebar.width} />
         ) : (
           <div className="page">
             <BackLink route={route} />
             {route.page === 'list' && <RunList runs={runs} error={runsError} />}
             {route.page === 'new' && <NewRun />}
             {route.page === 'research' && <ResearchList runs={runs} error={runsError} refresh={refreshRuns} />}
-            {route.page === 'research-new' && <NewRun scenario="rsi" />}
+            {route.page === 'research-new' && <p>{t('演示项目（只读）')}</p>}
             {route.page === 'experiments' && <Experiments />}
             {route.page === 'batch-new' && <Batch />}
             {route.page === 'job' && <TaskFrame id={route.id} />}
@@ -173,19 +188,41 @@ function Workspace() {
             {route.page === 'hpo-view' && <TaskFrame id={route.id}><HpoView id={route.id} /></TaskFrame>}
           </div>
         )}
-      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}><CommandBar page={route.page} objectId={'id' in route ? route.id : undefined} runs={runs} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} /></ErrorBoundary>
+      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}><CommandBar key={route.page === 'research-new' ? route.id : 'workbench'} page={route.page} objectId={'id' in route ? route.id : undefined} runs={runs} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} /></ErrorBoundary>
       </main>
     </div>
   );
 }
 
-function Study({ id, run, width }: { id: string; run?: RunSummary; width: number }) {
-  const [system, setSystem] = useState(false);
+function Study({ id, run, width, draft }: { id: string; run?: RunSummary; width: number; draft: boolean }) {
+  const [system, setSystem] = useState(draft);
   const t = useT();
   return <><div className="tabs study-tabs">
     <button aria-pressed={!system} onClick={() => setSystem(false)}>{t('详情')}</button>
     <button aria-pressed={system} onClick={() => setSystem(true)}>{t('系统视图')}</button>
-  </div>{system ? <SystemView id={id} run={run} /> : <RunView id={id} sidebarWidth={width} />}</>;
+  </div>{system ? <SystemView id={draft ? '' : id} run={run} /> : draft ?
+    <DraftDetails id={id} /> : <RunView id={id} sidebarWidth={width} />}</>;
+}
+
+function DraftDetails({ id }: { id: string }) {
+  const t = useT();
+  const [history, setHistory] = useState<CommandRecord[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const load = () => commands.history(id).then(rows => { if (active) { setHistory(rows); setError(''); } },
+      e => { if (active) setError(e.message); });
+    void load();
+    const timer = window.setInterval(load, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [id]);
+  const plan = history.find(row => row.result?.action === 'research')?.result?.args;
+  const goal = plan?.objective || history.at(-1)?.command.text;
+  return <section className="page stack"><h1>{plan?.title || t('新建研究')}</h1>
+    {error && <ErrorNote error={error} />}
+    {goal && <div><h2>{t('研究目标')}</h2><p>{goal}</p></div>}
+    <p className="muted">{t('在下方对话栏输入研究目标，确认启动建议后点击 Start。')}</p>
+  </section>;
 }
 
 export function Sidebar({ route, runs, refresh, collapsed, toggle }: {

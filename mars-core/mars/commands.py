@@ -275,13 +275,14 @@ def issue(
             and not command['context'].get('discussion')
             and not command['context'].get('minutes_preview')
         ):
+            from mars.director import conversation_scope
             from mars.discussions import begin
 
             response['args']['discussion_id'] = begin(
                 root,
                 text,
                 copy.deepcopy(response),
-                command['context'].get('object', '') if command['context'].get('page') == 'run' else '',
+                conversation_scope(command['context']),
             )['id']
         if response['action'] == 'control':
             response['control'] = control_card(root, response['args'])
@@ -441,6 +442,9 @@ def confirm(
                 current.update(state='completed', current_step='finish')
             return jobs.status(job_id, project_root=root)
         elif response['action'] == 'research':
+            context = data['command'].get('context', {})
+            if context.get('page') == 'study-draft':
+                name = context['object']
             saved = api.confirm_contract(
                 name or f'research-{job_id[4:]}', contract or response['args'], project_root=root
             )

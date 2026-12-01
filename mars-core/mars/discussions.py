@@ -122,7 +122,7 @@ def turn(root, text, *, id='', request_id='', llm=None):
             root,
             text,
             {
-                'page': 'run' if saved.get('scope') else 'discussion',
+                'page': 'run' if saved.get('scope') and Scope(root).run(saved['scope']).is_dir() else 'discussion',
                 'object': saved.get('scope', ''),
                 'discussion': id,
                 'discussion_transcript': str(path / 'turns.jsonl'),

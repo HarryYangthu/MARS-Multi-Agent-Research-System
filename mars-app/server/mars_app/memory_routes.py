@@ -104,7 +104,7 @@ def routes(api: Callable, named_evidence=None) -> APIRouter:
 
             def target(job):
                 ctx = job['command'].get('context') or {}
-                return ctx.get('object', '') if ctx.get('page') == 'run' else ''
+                return ctx.get('object', '') if ctx.get('page') in {'run', 'study-draft'} else ''
 
             records = [job for job in records if target(job) == scope]
         for job in records:

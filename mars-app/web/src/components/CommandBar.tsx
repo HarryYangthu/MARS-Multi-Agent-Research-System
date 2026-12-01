@@ -95,17 +95,21 @@ function AnswerText({ text }: { text: string }) {
   return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{publicText(text)}</ReactMarkdown></div>;
 }
 
-export function CommandApproval({ id, result, onDone }: { id: string; result: CommandResult; onDone: () => void }) {
+export function CommandApproval({ id, result, studyId, onDone }: { id: string; result: CommandResult; studyId?: string; onDone: () => void }) {
   const t = useT();
   const [contract, setContract] = useState(result.args);
-  const [name, setName] = useState(`research-${id.replace('job-', '')}`);
+  const [name, setName] = useState(studyId || `research-${id.replace('job-', '')}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const execution = useExecutionEnvironment();
   const confirm = async () => {
     if (busy) return;
     setBusy(true); setError('');
-    try { await commands.confirm(id, result.action === 'research' ? { contract, name, environment: execution.environment } : {}); onDone(); }
+    try {
+      const started = await commands.confirm(id, result.action === 'research' ? { contract, name, environment: execution.environment } : {});
+      onDone();
+      if (result.action === 'research' && typeof started?.params?.run_id === 'string') window.location.hash = '#/runs/' + encodeURIComponent(started.params.run_id);
+    }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -113,7 +117,7 @@ export function CommandApproval({ id, result, onDone }: { id: string; result: Co
     {result.action === 'task' && result.confirmation && <TaskConfirmation plan={result.confirmation} disabled={busy} onConfirm={confirm} />}
     {result.action === 'control' && result.control && <ControlConfirmation plan={result.control} disabled={busy} onConfirm={confirm} />}
     {result.action === 'research' && <><ContractCard contract={contract} onChange={setContract} disabled={busy} />
-      <label>{t('运行 id')}<input value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
+      <label>{t('运行 id')}<input readOnly={Boolean(studyId)} value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
       <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>Start</button></>}
   </div>;
 }
@@ -183,7 +187,7 @@ function ContractSummary({ contract }: { contract: ResearchContract }) {
   </div>;
 }
 
-function PastTurn({ record, reload }: { record: CommandRecord; reload: () => void }) {
+function PastTurn({ record, reload, studyId }: { record: CommandRecord; studyId?: string; reload: () => void }) {
   const t = useT();
   const result = record.result ? { ...record.result, job_id: record.id } : null;
   const waiting = result && !record.command.confirmed && record.state === 'awaiting_approval'
@@ -193,7 +197,7 @@ function PastTurn({ record, reload }: { record: CommandRecord; reload: () => voi
     <div className="dialogue-reply stack">
       {result?.action === 'answer' && <><AnswerText text={result.args.text ?? ''} /><div className="actions">{result.args.experiments?.map((id) => <a key={id} href={`#/experiments?id=${encodeURIComponent(id)}`}>{id.slice(0, 8)}</a>)}</div></>}
       {result?.action === 'figure' && result.figure_id && <a href={`#/figures/${result.figure_id}`}>{t('图表')} →</a>}
-      {result && waiting && <CommandApproval id={record.id} result={result} onDone={reload} />}
+      {result && waiting && <CommandApproval id={record.id} studyId={studyId} result={result} onDone={reload} />}
       {result && !waiting && !['answer', 'figure'].includes(result.action) && <div className="actions"><a href={`#/jobs/${encodeURIComponent(record.id)}`}>{record.title || t('任务详情')} →</a><TaskBadge state={record.state} error={record.error} /></div>}
       <TaskFailure task={record} />
     </div>
@@ -229,10 +233,11 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const options = [...(runs ?? [])].sort((a, b) => String(b.started ?? '').localeCompare(String(a.started ?? '')));
   const active = options.find(item => item.state === 'running' || item.task_state === 'waiting_model' || item.task_state === 'running');
   const defaultId = onRun ? objectId : (active ?? options[0])?.id;
-  const targetId = chosenRun === '' ? '' : options.some(item => item.id === chosenRun) ? chosenRun : defaultId;
+  const draft = page === 'research-new';
+  const targetId = draft ? objectId : chosenRun === '' ? '' : options.some(item => item.id === chosenRun) ? chosenRun : defaultId;
   const targetRef = useRef(targetId);
   targetRef.current = targetId;
-  const loadingTarget = runs === null && !onRun && chosenRun === null;
+  const loadingTarget = runs === null && !draft && !onRun && chosenRun === null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -283,7 +288,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   };
   const examples = commandExamples(page, run?.state);
   const input = useRef<HTMLInputElement>(null);
-  const context = targetId ? { page: 'run', object: targetId } : chosenRun === '' || onRun ? { page: 'list' } : { page, ...(objectId ? { object: objectId } : {}) };
+  const context = draft ? { page: 'study-draft', object: targetId } : targetId ? { page: 'run', object: targetId } : chosenRun === '' || onRun ? { page: 'list' } : { page, ...(objectId ? { object: objectId } : {}) };
   const issue = (original = text, extra: Record<string, unknown> = {}, adjust: (value: CommandResult) => CommandResult = (value) => value) => act(async () => {
     cancelled.current = false;
     setPending({ text: original, started: Date.now() }); setInstruction(original); setResult(null); open();
@@ -301,7 +306,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         if (!alive.current || targetRef.current !== targetId) return;
         setDiscussion(next);
         setDiscussing(true); setInstruction(''); setText(''); setDatasetNames([]); open();
-      } else { setResult(adjust(value)); setEditing(false); open(); setConfirmed(false); setChoices({}); setName(`research-${Date.now()}`); setText(''); setDatasetNames([]); }
+      } else { setResult(adjust(value)); setEditing(false); open(); setConfirmed(false); setChoices({}); setName(draft && objectId ? objectId : `research-${Date.now()}`); setText(''); setDatasetNames([]); }
     } catch (e) { if (alive.current && original === typed) setText(typed); throw e; }
     finally { if (alive.current) setPending(null); }
   });
@@ -339,7 +344,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const suggestStart = () => {
     if (!discussion) return;
     const minutes_preview = { id: discussion.id, minutes: review.cleaned(), digest: discussion.transcript_digest };
-    return issue('根据当前纪要建议研究起点和理由，等我点 Start。', { page: targetId ? 'run' : 'new-research', object: targetId, minutes_preview });
+    return issue('根据当前纪要建议研究起点和理由，等我点 Start。', { page: draft ? 'study-draft' : targetId ? 'run' : 'new-research', object: targetId, minutes_preview });
   };
   const leaveDiscussion = () => { const id = discussion?.id; setDiscussing(false); setDiscussion(null); if (id) void api.leaveDiscussion(id).catch(() => {}); };
   const drag = (kind: 'move' | 'size') => (event: ReactPointerEvent) => {
@@ -409,7 +414,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       <div className="stack dialogue-messages">
       {expanded && past.map((record, index) => <Fragment key={record.id}>
         {started > 0 && (record.created_at ?? 0) >= started && (index === 0 || (past[index - 1].created_at ?? 0) < started) && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
-        <PastTurn record={record} reload={() => setReloads((n) => n + 1)} /></Fragment>)}
+        <PastTurn record={record} studyId={draft ? objectId : undefined} reload={() => setReloads((n) => n + 1)} /></Fragment>)}
       {expanded && started > 0 && past.length > 0 && (past[past.length - 1].created_at ?? 0) < started && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
       {expanded && !pending && instruction && <p className="dialogue-me">{instruction}</p>}
       {expanded && result && <div className="dialogue-reply stack">
@@ -417,7 +422,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         {result.action === 'onboard' && <OnboardingTask id={result.job_id} />}
         {result.action === 'research' && !confirmed && <><strong>{t('建议新建研究')}</strong>{editing ? <ContractCard contract={result.args} onChange={(args) => setResult({ ...result, args })} disabled={busy} /> : <ContractSummary contract={result.args} />}
           <button type="button" className="link-button" onClick={() => setEditing(!editing)}>{t(editing ? '收起修改' : '修改约定')}</button>
-          <label>{t('运行 id')}<input value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
+          <label>{t('运行 id')}<input readOnly={draft} value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
           <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>Start</button></>}
         {result.action === 'task' && result.confirmation?.consumes_compute && !confirmed && <TaskConfirmation plan={result.confirmation} onConfirm={confirm} disabled={busy} />}
         {result.action === 'control' && result.control && !confirmed && <ControlConfirmation plan={result.control} onConfirm={confirm} disabled={busy} />}
@@ -456,15 +461,16 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     {datasetOpen && <div className="command-extra stack"><DatasetPicker factor={null} names={datasetRows.map((r) => r.name)} metadata={datasetRows} value={datasetNames} onChange={setDatasetNames} /><button type="button" onClick={() => { setText((old) => `${old} ${datasetNames.join(', ')}`.trim()); setDatasetOpen(false); input.current?.focus(); }}>{t('插入数据集')}</button></div>}
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy && !loadingTarget && !current?.demo) void (talking ? talk() : issue()); }}>
       <select className="dialogue-target" aria-label={t('对话对象')} title={t('这句话是对谁说的')}
-        disabled={busy || Boolean(saying)} value={targetId || ''} onChange={e => setChosenRun(e.target.value)}>
+        disabled={draft || busy || Boolean(saying)} value={targetId || ''} onChange={e => setChosenRun(e.target.value)}>
+        {draft && <option value={objectId}>{t('新建研究')}</option>}
         {loadingTarget && <option value="" disabled>{t('正在读取…')}</option>}
         {onRun && objectId && !options.some(item => item.id === objectId) && <option value={objectId}>{t('研究')} · {run?.title || objectId}</option>}
-        {options.map(item => <option key={item.id} value={item.id}>{t('研究')} · {item.title || item.id} · {item.id}</option>)}
-        {!loadingTarget && <option value="">{t('项目')} · {current?.name}</option>}
+        {!draft && options.map(item => <option key={item.id} value={item.id}>{t('研究')} · {item.title || item.id} · {item.id}</option>)}
+        {!draft && !loadingTarget && <option value="">{t('项目')} · {current?.name}</option>}
       </select>
       {!expanded && <button type="button" onClick={() => setPanel('open')}>{t('对话记录')}</button>}
       <button type="button" aria-pressed={datasetOpen} onClick={() => setDatasetOpen(!datasetOpen)}>{t('数据集')}</button>
-      <input ref={input} onFocus={() => setFocused(true)} aria-label={t('输入指令')} placeholder={t(talking ? '和主控讨论这次研究' : '问进展、下指令，或说说想做的研究')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} readOnly={current?.demo} />
+      <input ref={input} onFocus={() => setFocused(true)} aria-label={t('输入指令')} placeholder={t(talking ? '和主控讨论这次研究' : draft ? '从研究目标、想法或方案开始' : '问进展、下指令，或说说想做的研究')} value={text} onChange={(e) => setText(e.target.value)} disabled={busy} readOnly={current?.demo} />
       <button type="submit" className="primary" disabled={busy || loadingTarget || !text.trim() || current?.demo}>{t(busy ? '正在生成…' : '发送')}</button>
     </form>
   </section>;

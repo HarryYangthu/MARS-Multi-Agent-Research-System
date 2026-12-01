@@ -757,6 +757,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "再问一到三个决定研究范围的问题（这次要做到哪一步和怎么验收、约束有没有变化、先走哪条路）。"
         "页面 discussion 是讨论进行中：继续用 answer 讨论并保持 discuss:true；用户表示聊清楚了、可以起草时，"
         "answer 加 ready:true，用一两句话复述要点。用户明确说直接开始或不用讨论时才输出 research。"
+        "页面 study-draft 是尚未启动的新研究：先讨论用户的想法，收到 minutes_preview 或用户要求起草时为这项新研究生成 research 建议。\n"
         "页面 new-research 的目标输入产出研究约定草稿。\n"
         + json.dumps(
             {
@@ -1095,7 +1096,7 @@ def dialogue_settings(root) -> dict:
 def conversation_scope(context):
     if context.get('discussion'):
         return context['discussion']
-    return context.get('object', '') if context.get('page') == 'run' else ''
+    return context.get('object', '') if context.get('page') in {'run', 'study-draft'} else ''
 
 
 def conversation_start(root, scope='') -> float:
