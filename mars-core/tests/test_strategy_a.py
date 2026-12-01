@@ -454,6 +454,39 @@ def test_pretrain_reviews_route_corrections_and_repairs_inherit_them(configured,
     assert seen[-1]['text'] == note and saved['task']['researcher_updates'] == seen
 
 
+def test_streamed_code_signature_matches_historical_evidence(configured):
+    import ast
+    from mars import pretrain
+    from mars.project import digest
+    from mars.strategy import protocol
+    from mars.workspace import git
+
+    run, *_ = configured
+    workdir = run.kernel.create_candidate('fingerprint')
+    (workdir / 'raw.bin').write_bytes(bytes(range(256)) * 4300)
+    (workdir / 'broken.py').write_bytes(b'\xff')
+    (workdir / 'sample.json').write_text('{"text":"测试","numbers":[1,2.0]}')
+    git(workdir, 'add', 'raw.bin', 'broken.py', 'sample.json')
+    rows = []
+    for name in filter(None, git(workdir, 'ls-files', '-z').split('\0')):
+        path = workdir / name
+        raw = path.read_bytes()
+        try:
+            text = raw.decode('utf-8')
+            if path.suffix == '.py':
+                value = ast.dump(ast.parse(text), include_attributes=False)
+            elif path.suffix.lower() in ('.yaml', '.yml', '.json'):
+                value = json.dumps(yaml.safe_load(text), sort_keys=True, default=str)
+            else:
+                value = raw.hex()
+        except (ValueError, TypeError, UnicodeError, SyntaxError, yaml.YAMLError):
+            value = raw.hex()
+        rows.append([name, value])
+    assert pretrain.code_signature(run, workdir, {}) == digest(
+        [run.kernel.context.binding['id'], protocol(run), {}, rows]
+    )
+
+
 def test_duplicate_code_reuses_readings_and_creates_no_new_memory_evidence(configured):
     run, evolver, first, _, _ = configured
     evolver.step(first, defer_verify=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from mars.model_errors import raise_configuration
 
 import ast
+import hashlib
 import json
 import time
 from contextlib import nullcontext
@@ -15,7 +16,6 @@ from pydantic import BaseModel, Field
 from mars.context import structured
 from mars.llm import ModelStopped
 from mars.objectives import check_gates, field, gates
-from mars.project import digest
 from mars.strategy import protocol
 from mars.workspace import git
 
@@ -107,27 +107,41 @@ def consistency(run, workdir, task, implementation, checks):
 
 
 def code_signature(run, workdir, task):
-    rows = []
-    for name in git(workdir, 'ls-files', '-z').split('\0'):
-        if not name:
-            continue
+    # Match the original JSON signature byte for byte, without accumulating the entire checkout in RAM.
+    hasher = hashlib.sha256()
+
+    def encoded(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
+
+    prefix = [run.kernel.context.binding['id'], protocol(run), task.get('training_overrides', {})]
+    hasher.update(encoded(prefix)[:-1] + b', [')
+    for index, name in enumerate(filter(None, git(workdir, 'ls-files', '-z').split('\0'))):
         path = workdir / name
+        hasher.update((b', [' if index else b'[') + encoded(name) + b', ')
+        value = None
         if path.is_symlink():
-            rows.append([name, path.readlink().as_posix()])
-            continue
-        raw = path.read_bytes()
-        try:
-            text = raw.decode('utf-8')
-            if path.suffix == '.py':
-                value = ast.dump(ast.parse(text), include_attributes=False)
-            elif path.suffix.lower() in ('.yaml', '.yml', '.json'):
-                value = json.dumps(yaml.safe_load(text), sort_keys=True, default=str)
-            else:
-                value = raw.hex()
-        except (ValueError, TypeError, UnicodeError, SyntaxError, yaml.YAMLError):
-            value = raw.hex()
-        rows.append([name, value])
-    return digest([run.kernel.context.binding['id'], protocol(run), task.get('training_overrides', {}), rows])
+            value = path.readlink().as_posix()
+        elif path.suffix == '.py' or path.suffix.lower() in ('.yaml', '.yml', '.json'):
+            try:
+                text = path.read_bytes().decode('utf-8')
+                if path.suffix == '.py':
+                    value = ast.dump(ast.parse(text), include_attributes=False)
+                else:
+                    data = yaml.load(text, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+                    value = json.dumps(data, sort_keys=True, default=str)
+            except (ValueError, TypeError, UnicodeError, SyntaxError, yaml.YAMLError):
+                pass
+        if value is None:
+            hasher.update(b'"')
+            with path.open('rb') as source:
+                while chunk := source.read(1024 * 1024):
+                    hasher.update(chunk.hex().encode('ascii'))
+            hasher.update(b'"')
+        else:
+            hasher.update(encoded(value))
+        hasher.update(b']')
+    hasher.update(b']]')
+    return hasher.hexdigest()
 
 
 def duplicate(run, signature, own_path, candidate=None):
