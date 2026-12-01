@@ -6,6 +6,7 @@ Missing or partial artifacts (a run in progress) are normal.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -551,7 +552,7 @@ def routes(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for directory in sorted(p for p in step2.glob("[A-Z]*") if p.is_dir()) if step2.exists() else []:
         records = []
         for item in directory.glob("i*/record.json"):
-            record = _json(item)
+            record = _iteration_record(item)
             if isinstance(record, dict):
                 records.append(iteration_row(record))
         records.sort(key=lambda r: r["iteration"] or 0)
@@ -584,11 +585,36 @@ def _title_from_handoff(run_dir: Path, route_id: str) -> str:
     return ""
 
 
+def _iteration_record(path: Path) -> dict[str, Any] | None:
+    derived = _json(path.with_name('derived-plots.json'))
+    if not isinstance(derived, dict) or not isinstance(derived.get('plots'), list):
+        return _json(path)
+    try:
+        raw = path.read_bytes()
+        row = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(row, dict) or derived.get('record_sha256') != hashlib.sha256(raw).hexdigest():
+        return row
+    evidence = row.get('evidence') or {}
+    images = evidence.get('plots') or {}
+    for name in derived['plots']:
+        if not isinstance(name, str) or '\\' in name:
+            continue
+        key = Path(name)
+        if len(key.parts) != 3 or key.parts[0] not in {'screen', 'verify'} or '..' in key.parts:
+            continue
+        if key.suffix.lower() in IMAGE_SUFFIXES:
+            images.setdefault(name, 'plots/' + name)
+    row['evidence'] = {**evidence, 'plots': images}
+    return row
+
+
 def record(run_dir: Path, route_id: str, iteration: int) -> dict[str, Any] | None:
     """Full iteration record; CodingAgent's per-turn final text is kept, raw session logs are not included."""
     if not RUN_ID.match(route_id):
         return None
-    return _json(run_dir / f"step2/{route_id}/i{iteration}/record.json")
+    return _iteration_record(run_dir / f"step2/{route_id}/i{iteration}/record.json")
 
 
 def add_lineage(found: list[dict[str, Any]], summaries: list[dict[str, Any]]) -> None:
@@ -761,3 +787,68 @@ def detail(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]]) 
         "user_proposal": proposal.read_text(encoding="utf-8", errors="replace") if proposal.exists() else None,
         "implementation": status.get("implementation"),
     }
+
+
+def training_curves(run_dir: Path, jobs: list[dict], experiment_data=None) -> list[dict]:
+    """Combine run-scoped live progress with archived evaluation data."""
+    rows = []
+
+    def append(key, meta, progress, live):
+        curve = progress.get('curve')
+        if not isinstance(curve, list):
+            return
+        points = [
+            p
+            for p in curve
+            if isinstance(p, list) and len(p) == 2 and all(type(v) in (float, int) and math.isfinite(v) for v in p)
+        ]
+        if points:
+            stride = max(1, math.ceil((len(points) - 1) / 1000))
+            rows.append(
+                dict(
+                    id=key,
+                    dataset=meta.get('dataset'),
+                    seed=meta.get('seed'),
+                    stage=meta.get('stage'),
+                    baseline=bool(meta.get('baseline')),
+                    route=meta.get('route') or meta.get('candidate_id'),
+                    iteration=meta.get('iteration'),
+                    metric=progress.get('metric') or 'Loss',
+                    points=points[:-1:stride] + points[-1:],
+                    live=live,
+                )
+            )
+
+    for job in jobs:
+        if job.get('run_id') == run_dir.name and job.get('stage') != 'holdout':
+            append(str(job.get('started')), job, job.get('progress') or {}, True)
+    archived = {}
+    for path in sorted((run_dir / 'evaluations').glob('*/result.json')):
+        key = path.parent.name
+        if re.fullmatch(r'[0-9a-f]{32}', key) and path.resolve().is_relative_to(run_dir.resolve()):
+            archived[key] = path
+    if experiment_data:
+        for stage in ('screen', 'verify'):
+            baseline = _json(run_dir / 'step2' / f'baseline_{stage}.json', {})
+            for dataset, reference in baseline.items() if isinstance(baseline, dict) else ():
+                for key in reference.get('evaluation_ids', []) if isinstance(reference, dict) else []:
+                    if not isinstance(key, str) or key in archived or not re.fullmatch(r'[0-9a-f]{32}', key):
+                        continue
+                    source = experiment_data(key, 'training-loss.json')
+                    if source:
+                        path = Path(source).parent.parent / 'result.json'
+                        meta = _json(path) or {}
+                        if meta.get('baseline') and meta.get('dataset') == dataset and meta.get('stage') != 'holdout':
+                            archived[key] = path
+    for key, path in archived.items():
+        meta = _json(path) or {}
+        if not isinstance(meta, dict) or meta.get('stage') == 'holdout':
+            continue
+        for name in ('training-loss-updates.json', 'training-loss.json'):
+            trace = path.parent / 'data' / name
+            data = _json(trace) if trace.resolve().is_relative_to(path.parent.resolve()) else None
+            if isinstance(data, dict):
+                append(key if name == 'training-loss.json' else key + '/updates', meta, data, False)
+            elif name == 'training-loss.json':
+                append(key, meta, meta, False)
+    return rows

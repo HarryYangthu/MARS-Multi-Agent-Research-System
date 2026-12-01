@@ -755,6 +755,8 @@ class LLM:
                     self._event('model_request', role=role, tag=tag)
                     result = self._adaptive(role, messages, timeout_seconds=remaining, **params)
                     self._sleep(0)
+                    if getattr(self, 'before_call', None):
+                        self.before_call()  # Recheck the protected inputs before using the reply.
                     return result
                 finally:
                     self._slots[role].release()
@@ -874,7 +876,14 @@ class LLM:
             if self.profile(role)['tier'] == 'weak':
                 if stage != 'revise':
                     limit = min(limit, 3072)
-            params['max_tokens'] = min(int(params.get('max_tokens') or limit), limit)
+            if tag.endswith(':repair') and params.get('max_tokens'):
+                # A structured repair sizes its own retry. Reapplying the first-turn cap can truncate it again.
+                profile = self.profile(role)
+                limit = profile['context_length'] - self.context_budget(role)
+                provider_limit = self.roles[role].get('max_output_tokens') or profile.get('max_output_tokens')
+                if provider_limit:
+                    limit = min(limit, int(provider_limit))
+            params['max_tokens'] = min(int(params.get('max_tokens') or limit), max(1, limit))
             if self.roles[role].get('reasoning_effort'):
                 params.setdefault('reasoning_effort', 'low')
             body = thinking_params(self.roles[role]).get('extra_body', {}).copy()

@@ -137,10 +137,12 @@ def _http_chunks(api_base, api_key, body, timeout, idle_timeout, activity, cance
 
     threading.Thread(target=receive, daemon=True).start()
     reading = False
+    next_cancel_poll = started
     try:
         while True:
-            if cancel_check:
+            if cancel_check and time.monotonic() >= next_cancel_poll:
                 cancel_check()
+                next_cancel_poll = time.monotonic() + 0.25
             idle = idle_timeout if reading else max(0.25, idle_timeout)
             remaining = min(
                 timeout - (time.monotonic() - started),

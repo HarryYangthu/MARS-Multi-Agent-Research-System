@@ -8,17 +8,12 @@ project's research repository. Implement exactly the task below.
 {{task}}
 
 ## Where to write
-- Only these paths may change: {{editable}}. Any other change is reverted automatically. Read the current files
-  first: they are the parent version you are evolving.
+- Only these paths may change: {{editable}}. Any other change is reverted automatically. Read the relevant definition and its immediate caller, then edit.
 - Allowed configuration keys for this project: {{config_keys}}.
 - Targets: {{targets}}. Hard constraints: {{constraints}}
 
 ## Project rules (from the project)
 {{domain_rules}}
 
-## Verify before finishing (the system re-runs every check itself afterwards)
-Run the project's checks and make each report `"ok": true`:
-{{checks}}
-Entries in the task's `diagnostics` are run by the system after you finish; do not run them yourself.
-Do not start long training or evaluation runs; the system evaluates the committed candidate on the project's data.
-Finish with a short summary: what you changed, the check results, and anything uncertain.
+Finish as soon as the change is implemented. MARS runs project checks, diagnostics and evaluation.
+Report the changed file and symbol, or the precise blocker if the task cannot be implemented within scope.

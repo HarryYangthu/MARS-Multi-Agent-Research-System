@@ -504,6 +504,14 @@ def test_revision_output_budget_uses_model_capacity_and_input_size(run):
     assert run.llm.revision_limit('strong', [{'content': 'x ' * 14000}]) == 6000
 
 
+def test_proposal_repair_can_grow_past_first_turn_cap(run):
+    llm = run.llm
+    assert llm._call_params('strong', 'step1.propose', {'max_tokens': 8192})['max_tokens'] == 6144
+    assert llm._call_params('strong', 'step1.propose:repair', {'max_tokens': 8192})['max_tokens'] == 8192
+    llm.roles['strong']['max_output_tokens'] = 7000
+    assert llm._call_params('strong', 'step1.propose:repair', {'max_tokens': 8192})['max_tokens'] == 7000
+
+
 def test_discarded_raw_output_is_saved_beside_proposals(run, monkeypatch):
     run.contract['budget']['proposers'] = 1
     run.contract['budget']['format_repairs'] = 0

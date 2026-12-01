@@ -340,6 +340,7 @@ def runtime_environment(root: Path, provider: dict[str, Any]) -> dict[str, str]:
     }
     return {
         **env,
+        "PYTHONDONTWRITEBYTECODE": "1",
         "HOME": str(home),
         "USERPROFILE": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
@@ -694,7 +695,9 @@ class CodingAgentSession:
             text = _text_of(params)
             if text and ("assistant" in kind or kind.startswith("message")):
                 last_text = text or last_text
-            if kind in {'tool_call', 'tool_result', 'tool_output', 'tool_error', 'tool.started', 'tool.completed'}:
+            if kind == 'tool.updated' and payload.get('kind') == 'started':
+                tools.append('tool.started:' + str(payload.get('toolName') or '')[:60])
+            elif kind in {'tool_call', 'tool_result', 'tool_output', 'tool_error', 'tool.started', 'tool.completed'}:
                 tools.append(kind + ":" + str(params.get("name") or params.get("toolName") or "")[:60])
             if kind in TERMINAL_EVENTS:
                 status = kind.split(".")[1]

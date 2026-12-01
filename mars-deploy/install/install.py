@@ -202,7 +202,7 @@ def main() -> int:
             CODE / 'mars-core',
         ]
     )
-    if WINDOWS and manifest.get("training") == "CPU":
+    if WINDOWS and (venv / "Lib/site-packages/torch").is_dir():
         # Reuse the app-local C++ runtime already authenticated inside the pinned NumPy wheel.
         runtime = next((venv / "Lib/site-packages/numpy.libs").glob("msvcp140-*.dll"))
         for directory in (python.parent, base.parent):
@@ -216,15 +216,13 @@ def main() -> int:
     place(templates / "sources.intranet.yaml", LOCAL / "sources.yaml")
     place(templates / "mars.env", LOCAL / "mars.env")
     place(templates / "machine.intranet.yaml", CODE / "mars-core/configs/machine.yaml")
+    # Older installers supplied this example path even when no project was bundled.
+    machine = CODE / "mars-core/configs/machine.yaml"
+    content = machine.read_text(encoding="utf-8")
+    if "python: D:/envs/project/python.exe" in content.splitlines():
+        content = content.replace("python: D:/envs/project/python.exe", "python: null")
+        machine.write_text(content, encoding="utf-8")
     if manifest.get("project"):
-        # A fresh project package uses its bundled training environment. Preserve existing user configuration.
-        machine = CODE / "mars-core/configs/machine.yaml"
-        content = machine.read_text(encoding="utf-8")
-        if "python: D:/envs/project/python.exe" in content:
-            content = content.replace(
-                "python: D:/envs/project/python.exe", "python: '" + str(python).replace("'", "''") + "'"
-            )
-            machine.write_text(content, encoding="utf-8")
         project = ROOT / manifest["project"]["path"]
         source, archive = project / "source", project / "source.bundle"
         git = str(git_cmd / "git.exe") if git_cmd else "git"

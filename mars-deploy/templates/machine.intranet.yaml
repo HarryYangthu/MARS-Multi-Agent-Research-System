@@ -1,7 +1,8 @@
 # 本机配置模板：安装脚本把它复制成 code/mars-core/configs/machine.yaml（文件已存在时不覆盖）。
 # 项目的 .mars/project.yaml 没有写 python 时，评测与检查命令用这里的 python。
 # Windows 路径请用正斜杠或单引号，例如 'D:/envs/project/python.exe'。
-python: D:/envs/project/python.exe
+# 留空时使用启动 MARS 的内置 Python。
+python: null
 
 # 远程 GPU（可选）：项目声明 remote: {enabled: true, name: intranet-gpu, data_path: ...} 时使用。
 # 代码经 git 推送到服务器上的裸仓库，在服务器上执行项目的评测命令，结果经 ssh + tar 取回。只用专用密钥登录。

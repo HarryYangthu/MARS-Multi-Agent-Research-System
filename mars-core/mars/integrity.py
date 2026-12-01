@@ -142,6 +142,10 @@ class ProtectedFiles:
                 if not Path(self.context.binding['config']['python']).is_file():
                     changed.append(self.context.binding['config']['python'])
             except (ValueError, OSError, SyntaxError) as error:
+                # Stopping the worker also ends its git subprocess. An interrupted read proves no file changed.
+                from mars.control import check_stop
+
+                check_stop(self.run.run_dir)
                 self.invalidate(
                     stage, [str(error.filename)] if getattr(error, 'filename', None) else sorted(previous), error
                 )

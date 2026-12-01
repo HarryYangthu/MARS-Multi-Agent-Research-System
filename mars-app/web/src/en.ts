@@ -1,5 +1,7 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '提案结构图': 'Proposed architecture',
+  '验证批次模型结构': 'Model architecture observed in validation',
   '外部论文全文精读': 'Verified full-text papers',
   '默认先查历史库，证据不足再外查': 'Search the library first. Search externally when evidence is insufficient.',
   '留空由模型决定，0 关闭外部调研': 'Leave blank for model selection, or enter 0 to disable external research.',
@@ -945,6 +947,10 @@ export const EN: Record<string, string> = {
   "约 10–40 分钟": "About 10–40 min",
   "每次试验一次训练": "One training per trial",
   "1 小时以上": "Over 1 hour",
+  "训练 Loss": "Training loss",
+  "等待训练上报 Loss": "Waiting for training loss",
+  "本次研究没有记录训练 Loss": "No training loss was recorded for this study",
+  "训练误差 RMS": "Training error RMS",
   "进化回放": "Evolution replay",
   "留言": "Notes",
   "已采纳": "Adopted",

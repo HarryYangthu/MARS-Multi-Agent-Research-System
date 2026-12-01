@@ -25,6 +25,8 @@ import { FollowupExperiments } from '../components/FollowupExperiments';
 import { ApprovalWorkbench } from './ApprovalWorkbench';
 import { readLocal, useProjects, visitKey, writeLocal, type Visit } from '../projects';
 import { markSeen } from '../activity';
+import { TrainingLoss } from '../components/TrainingLoss';
+import { MermaidView } from '../components/StructureView';
 import { MetricTable } from '../components/Metrics';
 import { checkLines, metricLabel } from '../metrics';
 
@@ -50,12 +52,20 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   const [viewerTab, setViewerTab] = useState<ViewerTab>('eval');
   const [stage, setStage] = useState<'verify' | 'screen' | null>(null);
   const refreshTimer = useRef<number | undefined>(undefined);
-  const requestVersion = useRef(0);
+  const pendingRequest = useRef<symbol | null>(null);
   const viewer = useSplit('mars.viewer', 520, 300, () => Math.max(300, window.innerWidth - sidebarWidth - 12 - (window.innerWidth < 1100 ? 300 : 420)), 'after');
 
   const refresh = useCallback(() => {
-    const version = ++requestVersion.current;
-    api.run(id).then((r) => { if (version === requestVersion.current) { setRun(normalizeRun(r)); setError(''); } }, (e: Error) => { if (version === requestVersion.current) setError(e.message); });
+    if (pendingRequest.current) return;
+    const request = Symbol();
+    pendingRequest.current = request;
+    api.run(id).then((r) => {
+      if (pendingRequest.current === request) { setRun(normalizeRun(r)); setError(''); }
+    }, (e: Error) => {
+      if (pendingRequest.current === request) setError(e.message);
+    }).finally(() => {
+      if (pendingRequest.current === request) pendingRequest.current = null;
+    });
   }, [id]);
 
   useEffect(() => {
@@ -79,7 +89,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       source.close();
       window.clearInterval(poll);
       window.clearTimeout(refreshTimer.current);
-      requestVersion.current++;
+      pendingRequest.current = null;
     };
   }, [id, refresh]);
 
@@ -144,7 +154,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       {tab === 'progress' && (
         run.kind === 'implement' ? <ImplementationCard run={run} /> :
           <div className="stack"><RunFlow run={run} onSelect={value => {
-            if (value === '进化' || value === '复验') pick(value === '进化' ? 'code' : 'eval', 'verify');
+            if (value === '复验') pick('eval', 'verify');
             else setStep(value);
           }} />
             {run.routes.filter(r => r.running_iteration && !r.iterations.some(it => it.iteration === r.running_iteration)).map(r =>
@@ -170,7 +180,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       {main}
       <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
       <section className="viewer" aria-label={t('查看器')}><ErrorBoundary resetKey={`${id}:${viewerTab}:${focus?.route}:${focus?.iteration}`}>
-        {step ? <div className="viewer-body"><StepEvidence run={run} step={step} /></div> : <><div className="tabs" role="tablist">
+        {step ? <div className="viewer-body">{step === '进化' ? <TrainingLoss key={id} runId={id} running={run.state === 'running'} /> : <StepEvidence run={run} step={step} />}</div> : <><div className="tabs" role="tablist">
           {VIEWER_TABS.map(([key, label]) => (
             <button key={key} role="tab" aria-selected={viewerTab === key} className={viewerTab === key ? 'tab active' : 'tab'} onClick={() => setViewerTab(key)}>
               {t(label)}
@@ -282,8 +292,10 @@ function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
       (hasCards && !readings.data || hasArtifact && !data && !evidence.error) ? <p>{t('正在读取…')}</p> :
       <SurveySources sources={Array.isArray(data?.content) ? data.content : []} cards={(readings.data as { content?: ReadingCard[] } | null)?.content ?? selected?.partial_cards ?? []} />)  : entries?.length && ['proposals','debate','ranking'].includes(artifact) ? entries.map((entry, index) => {
       const proposal = entry.proposal ?? entry;
+      const diagram = run.technical_points?.find(p => p.round === round && p.id === proposal.id)?.diagram;
       return <article className="card stack" key={proposal.id ?? index}><h3>{proposal.title || proposal.id}</h3>
         {proposal.one_sentence && <p>{proposal.one_sentence}</p>}{proposal.mechanism_hypothesis && <p>{proposal.mechanism_hypothesis}</p>}
+        {diagram && <details><summary>{t('提案结构图')}</summary><MermaidView text={diagram} /></details>}
         <details><summary>{t('详情')}</summary><pre className="code-block">{JSON.stringify(entry, null, 2)}</pre></details></article>;
     }) : <pre className="code-block">{data?.content ? JSON.stringify(data.content,null,2) : t('尚未产出')}</pre>}</section>;
 }
@@ -372,8 +384,10 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
       {images.map((name) => (
         <div key={name} className="plots side-by-side">
           <figure className="eval-figure">
-            <img src={api.runPlotUrl(runId, route, name, it.iteration)} alt={t('{route} 第 {k} 轮 {d} 候选', { route, k: it.iteration, d: dataset })} />
-            <figcaption>{t('候选')} · {name.slice(current.length + dataset.length + 2)}</figcaption>
+            <a href={api.runPlotUrl(runId, route, name, it.iteration)} target="_blank" rel="noreferrer">
+              <img src={api.runPlotUrl(runId, route, name, it.iteration)} alt={t('{route} 第 {k} 轮 {d} 候选', { route, k: it.iteration, d: dataset })} />
+            </a>
+            <figcaption>{t('候选')} · {name.endsWith('model-structure.svg') ? t('验证批次模型结构') : name.slice(current.length + dataset.length + 2)}</figcaption>
           </figure>
           <figure className="eval-figure">
             <img src={api.runPlotUrl(runId, 'baseline', name.startsWith(`${current}/`) ? `baseline/${name}` : `baseline_${name}`)} alt={t('{d} 基线', { d: dataset })}

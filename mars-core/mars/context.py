@@ -278,6 +278,7 @@ def collect(
     parent: str | list[str] = "",
     fixed_only: bool = False,
     query: str = "",
+    project_material_ids: set[str] | None = None,
 ) -> list[Entry]:
     if run and getattr(getattr(run, "kernel", None), "context", None):
         from mars.insights import refresh_conditions
@@ -500,9 +501,14 @@ def collect(
             )
         )
     if run:
+        # The stage has already retrieved relevant sources. Also keep materials explicitly cited by the user.
+        pinned = "\n".join(e.full for e in entries if e.required or e.kind in {'user_note', 'contract'})
         for c in run.kb.chunks:
             if c["kind"] == "mars_history":
                 continue
+            if project_material_ids is not None and c["id"] not in project_material_ids:
+                if c["id"] not in pinned and Path(c["source"]).name not in pinned:
+                    continue
             entries.append(
                 Entry(
                     c["id"],
@@ -601,19 +607,42 @@ def prepare_call(
 
         return prepare_summary_call(llm, role, messages, params, directory, root)
     messages = list(messages)
-    for index, message in enumerate(messages[:-1]):
-        if message.get("role") == "tool" and message.get("content"):
-            path = directory / "context/raw" / (digest(message) + ".json")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(dump(message), encoding="utf-8")
-            messages[index] = {**message, "content": "旧工具输出（按路径取回）: " + str(path.relative_to(root))}
     request = getattr(llm._local, "context_request", {})
+    coding = (requested_role or role) == "coder"
+    tool_dir = request.get("tool_output_dir") if coding else None
+    # Keep recent file reads available for the edit that follows them.
+    remaining_reads = min(8192, llm.context_budget(role) // 8) if coding else 0
+    for index in range(len(messages) - 2, -1, -1):
+        message = messages[index]
+        if message.get("role") == "tool" and message.get("content"):
+            if remaining_reads:
+                size = call_tokens(dump(message))
+                if size <= remaining_reads:
+                    remaining_reads -= size
+                    continue
+            if tool_dir:
+                # ZCode runs in the candidate checkout. Its own runtime directory is readable even in isolation.
+                content = message["content"]
+                raw = content if isinstance(content, str) else dump(content)
+                path = Path(tool_dir) / (digest(raw) + ".txt")
+                notice = f"完整工具输出共 {len(raw)} 字符，可用 Read 按行读取 {path}"
+                if remaining_reads >= 512:
+                    excerpt = raw[:min(remaining_reads // 2, 2000)]
+                    notice = excerpt + "\n…\n" + notice
+                    remaining_reads = max(0, remaining_reads - call_tokens(excerpt))
+            else:
+                path = directory / "context/raw" / (digest(message) + ".json")
+                raw = dump(message)
+                notice = "旧工具输出（按路径取回）: " + str(path.relative_to(root))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text(raw, encoding="utf-8")
+            messages[index] = {**message, "content": notice}
     query = request.get("query") or " ".join(str(m.get("content", "")) for m in messages)
     family, parent = request.get("family", ""), request.get("parent", "")
     if not parent and run and family:
         rows = Store(root).rows("candidates", family=family, limit=10000)
         parent = rows[-1]["id"] if rows else "mars/base"
-    coding = (requested_role or role) == "coder"
     from mars.skills import coding_entries
 
     if coding:
@@ -626,7 +655,13 @@ def prepare_call(
         entries = []
     else:
         entries = collect(
-            root, run=run, family=family, parent=parent, fixed_only=request.get("fixed_only", False), query=query
+            root,
+            run=run,
+            family=family,
+            parent=parent,
+            fixed_only=request.get("fixed_only", False),
+            query=query,
+            project_material_ids=request.get('project_material_ids'),
         )
     for index, entry in enumerate(entries):
         if entry.kind == 'frontier':
@@ -704,6 +739,12 @@ def prepare_call(
     library_info['snapshot_path'] = str((library_directory / 'memory_library/snapshot.json').relative_to(root))
     library_info['manifest'] = library.get('manifest')
     library_entries = memory_library.entries(library, library_stage, request.get('library_query') or query)
+    if coding:
+        # The task already carries the selected design. Supply optional background as its authored card.
+        library_entries = [
+            replace(e, full=e.card, precision='card') if e.kind == 'memory_library_card' and e.card else e
+            for e in library_entries
+        ]
     original_entries = entries
     entries = [*entries, *library_entries]
     budget = llm.context_budget(role)
@@ -882,6 +923,7 @@ def structured(
     entries=(),
     subject="",
     memory_options=None,
+    project_material_ids=None,
 ):
     """Attach task-local retrieval options; weak proposal/change calls expand a fixed-context draft first."""
     llm = run.llm
@@ -897,6 +939,7 @@ def structured(
         "entries": list(entries),
         "subject": subject,
         "memory_options": memory_options or {},
+        "project_material_ids": project_material_ids,
     }
     try:
         llm._local.context_request = request

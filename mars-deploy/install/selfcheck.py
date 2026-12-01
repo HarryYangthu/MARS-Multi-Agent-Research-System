@@ -232,11 +232,17 @@ def main() -> int:
     pytest = [PY, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]
     steps["core-tests"] = step("core-tests", [*pytest, f"--basetemp={scratch / 'core'}"], CORE)
     steps["app-tests"] = step("app-tests", [*pytest, f"--basetemp={scratch / 'app'}"], APP)
-    if os.name == "nt" and os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") != "unrestricted":
+    from mars.codingagent import execution_sandbox
+
+    sandbox_enabled = execution_sandbox()
+    if sandbox_enabled and os.name == "nt" and os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") != "unrestricted":
         steps["codingagent"] = step("codingagent", [PY, "-c", CODINGAGENT_RUNTIME], DEPLOY, 60)
     else:
         steps["codingagent"] = step("codingagent", [PY, str(checks / "check_codingagent.py")], DEPLOY, 300)
-    steps["sandbox"] = step("sandbox", [PY, str(DEPLOY / "sandbox/test_sandbox.py")], DEPLOY, 600)
+    if sandbox_enabled:
+        steps["sandbox"] = step("sandbox", [PY, str(DEPLOY / "sandbox/test_sandbox.py")], DEPLOY, 600)
+    else:
+        report["sandbox"] = "disabled"
     print("\n=== app: mars-app 后端与前端", flush=True)
     steps["app"] = serve_app()
     if args.live:

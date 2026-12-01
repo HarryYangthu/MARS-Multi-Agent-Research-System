@@ -173,6 +173,7 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
             tag="step1.analyze",
             round_=round_,
             query=goal(run),
+            project_material_ids={entry["id"] for entry in excerpts},
         ),
         lambda: ProblemAnalysis.model_validate(
             {
@@ -662,7 +663,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         prompt = render(
             "propose",
             **context,
-            analysis=analysis.model_dump(),
+            analysis=analysis.model_dump(exclude={'directions'}),
             direction=direction.model_dump(),
             cards=[],
             kb_excerpts=excerpts,
@@ -679,6 +680,7 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
                 round_=round_,
                 subject=direction.name,
                 draft=correction == 0,
+                project_material_ids={entry["id"] for entry in excerpts},
                 query=direction.name + " " + direction.hypothesis_seed,
             )
             proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
@@ -780,6 +782,10 @@ def _settled(critiques: list[dict[str, Any]]) -> bool:
     )
 
 
+def _proposal_materials(proposal, kb_context):
+    return set(kb_context) | {entry["id"] for entry in proposal.get("evidence", [])}
+
+
 def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Critique → rebuttal and revision, repeated: each round the reviewer and a peer question the current version
     (seeing the earlier issues and rebuttals), until no fatal/major issue is left or budget.debate_rounds is used up."""
@@ -792,6 +798,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
     valid = {c["id"] for c in verified_cards} | {c["id"] for c in run.kb.chunks}
     rounds = max(1, int(run.contract["budget"].get("debate_rounds", 3)))
     current = {p["proposal"]["id"]: p["proposal"] for p in proposals}
+    retrieved = {item["proposal"]["id"]: item.get("kb_context", []) for item in proposals}
     ids = list(current)
     history: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
     open_ids = list(ids)
@@ -821,6 +828,9 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 if o["id"] != proposal["id"]
             ],
         )
+        materials = _proposal_materials(proposal, retrieved[proposal["id"]])
+        if peer:
+            materials.update(_proposal_materials(peer, retrieved[peer["id"]]))
         reviewer = ("judge" if "judge" in run.llm.roles else "strong") if role == "reviewer" else "fast"
         result = optional(
             run,
@@ -831,6 +841,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 [{"role": "user", "content": prompt}],
                 Critique,
                 tag=f"step1.critique.{role}",
+                project_material_ids=materials,
                 entries=[proposal_entry, *evidence_table(run, round_, proposal, quota=800)],
                 memory_options=memory_options(proposal),
                 subject=proposal['title'],
@@ -890,6 +901,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 [{"role": "user", "content": prompt}],
                 Revision.for_proposal(proposal),
                 tag="step1.revise",
+                project_material_ids=_proposal_materials(proposal, retrieved[proposal["id"]]),
                 entries=[proposal_entry, critique_entry],
                 memory_options=memory_options(proposal),
                 subject=proposal['title'],
@@ -919,6 +931,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         [{'role': 'user', 'content': prompt}, {'role': 'user', 'content': correction}],
                         Revision.replacement_schema(proposal),
                         tag='step1.revise.replace',
+                        project_material_ids=_proposal_materials(proposal, retrieved[proposal["id"]]),
                         entries=[proposal_entry, critique_entry],
                         memory_options=memory_options(proposal),
                     )
@@ -1012,6 +1025,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         revised.append(
             {
                 "original": p["proposal"],
+                "kb_context": retrieved[pid],
                 "critiques": last["critiques"],
                 "rebuttals": last["rebuttals"],
                 "proposal": current[pid],
@@ -1063,6 +1077,14 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
     }
     if run.has(f"{_dir(round_)}/analysis_kb_context.json"):
         valid.update(c['id'] for c in run.load(f"{_dir(round_)}/analysis_kb_context.json"))
+    # Debate checkpoints created before material IDs were carried forward retain them in the original proposals.
+    if any("kb_context" not in item for item in revised) and run.has(f"{_dir(round_)}/proposals.json"):
+        retrieved = {
+            item["proposal"]["id"]: item.get("kb_context", [])
+            for item in run.load(f"{_dir(round_)}/proposals.json")
+        }
+        for item in revised:
+            item.setdefault("kb_context", retrieved.get(item["proposal"]["id"], []))
     for item in revised:
         try:
             check = proposal_check(run, item['proposal'])
@@ -1101,6 +1123,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                         ],
                         Proposal,
                         tag='step1.memory.revise',
+                        project_material_ids=_proposal_materials(original, item.get('kb_context', [])),
                         entries=[entry],
                         memory_options=memory_options(original),
                     ),
@@ -1221,6 +1244,9 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                 )
             )
         panels.extend(evidence_table(run, round_, proposal, quota=800))
+    materials = {
+        ref for item in revised for ref in _proposal_materials(item["proposal"], item.get("kb_context", []))
+    }
     for role in ("judge",) if "judge" in run.llm.roles else ("strong", "fast"):
         # Older runs saved successful calls before per-reviewer checkpoints existed. Reuse only an exact input match.
         if role not in judgements:
@@ -1260,6 +1286,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                         ],
                         Judgement,
                         tag=f"step1.judge.{role}",
+                        project_material_ids=materials,
                         entries=panels,
                     ),
                 )

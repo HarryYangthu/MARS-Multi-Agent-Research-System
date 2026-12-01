@@ -94,7 +94,7 @@ def consistency(run, workdir, task, implementation, checks):
         run,
         'step2.pretrain.consistency',
         {
-            'question': '检查代码改动是否实现说明中的结构、形状、参数与资源规格。',
+            'question': '检查代码是否实现所述结构、形状、参数与资源规格。对研究员在 researcher_updates 中明确修订的实现细节，以修订为准，同时核验代码和项目检查。',
             'change': task,
             'checks': checks,
             'diff': git(workdir, 'diff', 'mars/base', 'HEAD'),

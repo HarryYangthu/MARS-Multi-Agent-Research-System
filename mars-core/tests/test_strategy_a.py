@@ -412,6 +412,24 @@ def test_fast_model_unavailable_has_deterministic_fallback_for_both_checks(confi
     assert not unchecked['passed'] and unchecked['method'] == 'deterministic_fallback'
 
 
+def test_pretrain_reviews_route_corrections_and_repairs_inherit_them(configured, monkeypatch):
+    from mars import pretrain
+
+    run, evolver, route, _, _ = configured
+    note = 'Use the active branch for this input.'
+    api.research_note(run.run_dir.name, note, family=route['id'], project_root=run.kernel.scope.root)
+    assert evolver._pending_notes({'id': route['id'] + '-repair1'})['pending'][-1]['text'] == note
+    seen = []
+
+    def review(run, workdir, task, implementation, checks):
+        seen.extend(task['researcher_updates'])
+        return {'passed': True}
+
+    monkeypatch.setattr(pretrain, 'consistency', review)
+    saved = evolver.prepare(route, 'i1', 'review-corrections')
+    assert seen[-1]['text'] == note and saved['task']['researcher_updates'] == seen
+
+
 def test_duplicate_code_reuses_readings_and_creates_no_new_memory_evidence(configured):
     run, evolver, first, _, _ = configured
     evolver.step(first, defer_verify=True)

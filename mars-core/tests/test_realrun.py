@@ -249,6 +249,37 @@ def test_invalid_syntax_in_protected_script_reports_the_actual_file(run):
     assert run.load('invalidation.json')['files'] == [str(path)]
 
 
+def test_stream_polling_checks_stop_without_repeating_every_integrity_pass(run, monkeypatch):
+    from mars.control import ResearchStopped, request_stop
+
+    checked = []
+    monkeypatch.setattr(run, 'check_integrity', lambda stage: checked.append(stage))
+    run.before_call()
+    for _ in range(50):
+        run.llm.cancel_check()
+    assert checked == ['before_model']
+    run._next_model_check = 0
+    run.llm.cancel_check()
+    assert checked == ['before_model', 'before_model']
+    request_stop(run.run_dir)
+    with pytest.raises(ResearchStopped):
+        run.llm.cancel_check()
+
+
+def test_interrupted_git_read_preserves_valid_research(run, monkeypatch):
+    from mars import integrity
+    from mars.control import ResearchStopped, request_stop
+
+    def cancelled_git(*args):
+        request_stop(run.run_dir)
+        raise ValueError("无法读取绑定代码版本：")
+
+    monkeypatch.setattr(integrity, "git_read", cancelled_git)
+    with pytest.raises(ResearchStopped):
+        run.check_integrity("before_model")
+    assert not run.has("invalidation.json")
+
+
 def test_integrity_call_count_includes_pre_upgrade_calls_and_new_request_attempts(run):
     run.llm._log({'model': 'fake', 'role': 'strong', 'ok': True})
     run.llm._event('model_request', role='strong', tag='new')

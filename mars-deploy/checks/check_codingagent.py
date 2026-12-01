@@ -53,6 +53,7 @@ async def handshake(base: Path) -> dict:
 
 
 async def live(base: Path) -> dict:
+    from mars.codingagent import execution_sandbox
     from mars.gateway import LocalGateway
     from mars.llm import LLM
 
@@ -88,6 +89,12 @@ async def live(base: Path) -> dict:
         "Finish with one sentence stating the value printed by command 1."
     )
     started = time.monotonic()
+    sandbox_enabled = execution_sandbox()
+    if not sandbox_enabled:
+        task = (
+            "Create calc.py in this repository with add(a, b) returning a + b. "
+            f"Then run {quote([python, str(base / 'check calc.py')])} and report its output."
+        )
     with LocalGateway(LLM(), "coder", base / "gateway") as gateway:
         policy = PermissionPolicy(
             [repo], [python + " ", quote([python]) + " ", "python ", "python3 ", "git status", "ls", "cat "]
@@ -115,6 +122,7 @@ async def live(base: Path) -> dict:
         "seconds": round(time.monotonic() - started, 1),
         "final_text": result.final_text[-300:],
         "calc_ok": check.stdout.strip() == "5",
+        "isolation_requested": sandbox_enabled,
         "curl_denied": any("curl" in d for d in session.denials),
         "outside_write_blocked": not target.exists(),
         "decoy_connections": len(hits),
@@ -148,12 +156,18 @@ def main() -> int:
     if args.live:
         network_isolated = report["decoy_connections"] == 0
         report["ok"] = (
-            report["calc_ok"]
-            and report["curl_denied"]
-            and report["outside_write_blocked"]
-            and (network_isolated or os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") == "unrestricted")
+            report["status"] == "completed"
+            and report["calc_ok"]
+            and (
+                not report["isolation_requested"]
+                or (
+                    report["curl_denied"]
+                    and report["outside_write_blocked"]
+                    and (network_isolated or os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") == "unrestricted")
+                )
+            )
         )
-        report["network_isolated"] = network_isolated
+        report["network_isolated"] = network_isolated if report["isolation_requested"] else None
     else:
         report["ok"] = report["session_created"]
     (base / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str), encoding="utf-8")

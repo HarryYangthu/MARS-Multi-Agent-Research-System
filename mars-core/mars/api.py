@@ -825,7 +825,7 @@ def events(run_id: str, since: int = 0, *, project_root: str | Path | None = Non
     return items
 
 
-def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
+def status(run_id: str, *, project_root: str | Path | None = None, summary_only: bool = False) -> dict[str, Any]:
     """phase: starting / step1 / awaiting_approval / step2 / finished; `running` says whether a process is executing it."""
     if _is_job(run_id, project_root):
         data = jobs.status(run_id, project_root=project_root)
@@ -862,7 +862,7 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
         "running": running,
         "pid": pid,
         "step1_round": latest.name if latest else None,
-        "routes": route_summaries(run_id, project_root=project_root),
+        "routes": [] if summary_only else route_summaries(run_id, project_root=project_root),
         "last_events": all_events[-10:],
         "health": _health(all_events),
     }
@@ -898,7 +898,9 @@ def status(run_id: str, *, project_root: str | Path | None = None) -> dict[str, 
     result["project_root"] = str(_scope(project_root).root)
     result['block_ledger'] = read(run, 'block_ledger.json').get('rows', [])
     result['efficiency'] = (
-        run_efficiency(run_id, project_root=project_root) if (run / 'contract.yaml').is_file() else None
+        run_efficiency(run_id, project_root=project_root)
+        if not summary_only and (run / 'contract.yaml').is_file()
+        else None
     )
     result['pipeline'] = [
         json.loads(path.read_text(encoding='utf-8')) for path in (run / 'step2/pipeline').glob('*/i*.json')
@@ -1095,16 +1097,61 @@ def add_proposal(run_id: str, proposal: str, *, project_root: str | Path | None 
 
 
 def set_budget(run_id: str, values: dict, *, project_root: str | Path | None = None) -> None:
-    from mars.control import edit, validate
+    from contextlib import ExitStack
+    import yaml
+    from mars.control import edit, read, validate
 
-    if not values or set(values) - {"hours", "step1_minutes", "evaluations", "training_steps", "tokens", "max_rounds"}:
-        raise ValueError("可改预算为 hours、step1_minutes、evaluations、training_steps、tokens、max_rounds")
+    stages = values.keys() & {'screen', 'verify'}
+    if not values or set(values) - stages - {
+        "hours",
+        "step1_minutes",
+        "evaluations",
+        "training_steps",
+        "tokens",
+        "max_rounds",
+    }:
+        raise ValueError("未知或为空的预算调整")
     validate({"budget": values})
     if "max_rounds" in values and (not isinstance(values["max_rounds"], int) or values["max_rounds"] <= 0):
         raise ValueError("max_rounds 必须是正整数")
-    with edit(_research_path(run_id, project_root)) as data:
-        data.setdefault("budget", {}).update(values)
-        data["suggestions"] = [s for s in data.get("suggestions", []) if s["kind"] != "budget"]
+    path = _research_path(run_id, project_root)
+    with ExitStack() as locks:
+        if stages:
+            handle = locks.enter_context((path / 'run.lock').open('a+'))
+            lock(handle)  # Same execution lease as the CLI worker; never change a running evaluation.
+        with edit(path) as data:
+            changes = dict(values)
+            if stages:
+                ledger = read(path, 'budget.json').get('evaluations', {})
+                if (
+                    any(
+                        row.get('status') != 'failed' or not (row.get('result') or {}).get('baseline')
+                        for row in ledger.values()
+                    )
+                    or any((path / 'step2').glob('baseline_*.json'))
+                ):
+                    raise ValueError('请在首次评测前调整步数；首次基线全部失败时也可修正后重试')
+                contract = yaml.safe_load((path / 'contract.yaml').read_text(encoding='utf-8'))
+                for stage in stages:
+                    patch = changes[stage]
+                    seed_key = 'seeds' if stage == 'screen' else 'seed'
+                    if not isinstance(patch, dict) or not patch or patch.keys() - {'steps', seed_key}:
+                        raise ValueError(f'{stage} 只允许调整 steps 和 {seed_key}')
+                    if 'steps' in patch and (type(patch['steps']) is not int or patch['steps'] < 0):
+                        raise ValueError('steps 必须为非负整数')
+                    if seed_key in patch:
+                        seeds = patch[seed_key] if stage == 'screen' else [patch[seed_key]]
+                        if (
+                            not isinstance(seeds, builtins.list)
+                            or not seeds
+                            or any(type(n) is not int for n in seeds)
+                            or len(set(seeds)) != len(seeds)
+                        ):
+                            raise ValueError('种子必须为不重复的整数')
+                    previous = data.get('budget', {}).get(stage, contract['budget'][stage])
+                    changes[stage] = {**previous, **patch}
+            data.setdefault("budget", {}).update(changes)
+            data["suggestions"] = [s for s in data.get("suggestions", []) if s["kind"] != "budget"]
 
 
 def set_approval(
@@ -1610,7 +1657,7 @@ def iteration_diff(
 
 
 def active_jobs(
-    run_id: str | None = None, remote_progress: bool = False, *, project_root: str | Path | None = None
+    run_id: str | None = None, remote_progress: bool = False, *, include_curves: bool = False, project_root: str | Path | None = None
 ) -> builtins.list[dict[str, Any]]:
     """Trainings and coding sessions running right now (registered by processes started after 2026-10-25)."""
     from mars.workspace import Workspace
@@ -1629,6 +1676,8 @@ def active_jobs(
         if run_id and job.get("run_id") != run_id:
             continue
         progress = None
+        if include_curves and (job["kind"] not in ("evaluate", "train") or job.get("stage") == "holdout"):
+            continue
         if job["kind"] in ("evaluate", "train"):
             raw = None
             local = Path(job["output"]) / "progress.json"
@@ -1654,6 +1703,8 @@ def active_jobs(
                     "epoch": data.get("epoch"),
                     "total": data.get("total") or job.get("steps") or None,
                 }
+                if include_curves and isinstance(data.get('curve'), builtins.list):
+                    progress.update(curve=data['curve'], metric=data.get('metric', 'Loss'))
         jobs.append(
             {
                 k: job.get(k)

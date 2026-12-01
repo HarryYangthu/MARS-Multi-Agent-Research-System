@@ -200,10 +200,12 @@ def test_debate_repeats_until_no_fatal_or_major_issue(toy: Path, monkeypatch) ->
                 "history_relation": "h", "expected_effect": "e", "falsification": "f", "implementation_spec": "i"}
 
     prompts = []
+    materials = []
 
     def answer(role, messages, schema, tag=""):
         text = messages[0]["content"]
         prompts.append((tag, text))
+        materials.append((tag, run.llm._local.context_request["project_material_ids"]))
         if schema is Critique:  # P1 v0 has a fatal issue, fixed in v1; P2 is clean from the start
             fatal = '"title": "P1 v0"' in text.split("# 待质询的方案")[1].split("# 前几轮")[0]
             return Critique(proposal_id="", strengths=[], verdict="revise" if fatal else "accept",
@@ -213,8 +215,12 @@ def test_debate_repeats_until_no_fatal_or_major_issue(toy: Path, monkeypatch) ->
         return Revision(rebuttals=[{"issue": "i", "response": f"已改 {pid} v{version}"}],
                         edits=[{'field': 'title', 'old': title, 'new': proposal(pid, version + 1)['title']}])
     monkeypatch.setattr(run.llm, "structured", answer)
-    debated = step1.debate(run, 0, [{"proposal": proposal("P1", 0)}, {"proposal": proposal("P2", 0)}], [])
+    proposals = [{"proposal": proposal(pid, 0), "kb_context": [pid + "-source"]} for pid in ("P1", "P2")]
+    debated = step1.debate(run, 0, proposals, [])
     p1, p2 = debated
+    assert p1["kb_context"] == ["P1-source"] and p2["kb_context"] == ["P2-source"]
+    assert all(ids == {"E00", "P1-source", "P2-source"} for tag, ids in materials if tag == "step1.critique.peer")
+    assert all(len(ids) == 2 and "E00" in ids for tag, ids in materials if tag in ("step1.revise", "step1.critique.reviewer"))
     assert [len(p1["debate_rounds"]), len(p2["debate_rounds"])] == [2, 1]
     assert p1["proposal"]["title"] == "P1 v2" and p2["proposal"]["title"] == "P2 v1"
     assert p1["original"]["title"] == "P1 v0" and p1["settled"] and p1["debate_rounds"][0]["critiques"][0]["issues"][0]["severity"] == "fatal"

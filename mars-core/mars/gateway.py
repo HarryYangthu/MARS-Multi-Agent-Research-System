@@ -9,9 +9,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from mars.llm import LLM, ModelStopped, safe_error, token_usage
+from mars.llm import LLM, ModelReplyError, ModelStopped, safe_error, token_usage
 
 
 class LocalGateway:
@@ -19,6 +19,7 @@ class LocalGateway:
         self.llm, self.role, self.root = llm, role, root
         self.token = "sk-mars-" + secrets.token_urlsafe(24)
         self.schema_message = None
+        self.operator_updates: Callable[[], list[str]] | None = None
         self.tag = "coder.gateway"
         self.port = 0
         self.server: ThreadingHTTPServer | None = None
@@ -94,6 +95,15 @@ class LocalGateway:
                         raise ValueError("messages must be a nonempty list of role messages")
                     if not isinstance(streaming, bool):
                         raise ValueError("stream must be a boolean")
+                    if gateway.operator_updates:
+                        updates = gateway.operator_updates()
+                        if updates:
+                            # The coding client resends the whole conversation. Keep the task amendment before
+                            # its tool history so the latest tool result remains the next action's input.
+                            first_action = next(
+                                (i for i, msg in enumerate(messages) if msg.get('role') == 'assistant'), len(messages)
+                            )
+                            messages.insert(first_action, {'role': 'user', 'content': '研究员在本轮编码中补充：\n' + '\n'.join(updates)})
                     body.pop("stream_options", None)
                 except (ValueError, KeyError, TypeError) as error:
                     self.reply(400, {"error": {"message": str(error)}})
@@ -124,9 +134,25 @@ class LocalGateway:
                             }
                         if hasattr(gateway.llm, '_local'):
                             gateway.llm._local.context_request = request
-                        result = gateway.llm.chat(
-                            gateway.role, messages, tag=gateway.tag, cancel_event=cancelled, **body
-                        )
+                        try:
+                            result = gateway.llm.chat(
+                                gateway.role, messages, tag=gateway.tag, cancel_event=cancelled, **body
+                            )
+                        except ModelReplyError as error:
+                            choices = error.response.get('choices') or []
+                            if not choices or choices[0].get('finish_reason') != 'length':
+                                raise
+                            used = (error.response.get('usage') or {}).get('completion_tokens')
+                            if not used or not gateway.tag.startswith('director.'):
+                                raise
+                            limit = min(int(gateway.llm.roles[gateway.role]['max_tokens']), int(used) * 2)
+                            if limit <= used:
+                                raise
+                            gateway.usage_records.append(token_usage(error.response.get('usage')))
+                            result = gateway.llm.chat(
+                                gateway.role, messages, tag=gateway.tag + ':repair', cancel_event=cancelled,
+                                **{**body, 'max_tokens': limit},
+                            )
                         gateway.usage_records.append(token_usage(result.get('usage')))
                         results.put(result)
                     except Exception as error:

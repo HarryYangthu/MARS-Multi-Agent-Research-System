@@ -46,7 +46,7 @@ export function chartOptions(data: ChartData, text: (key: string) => string = (x
     nameLocation: 'middle', nameGap: 40, axisLabel: { hideOverlap: true, ...(!category && !time ? { formatter: (v: unknown) => numeric(xc.inverse(v)) } : {}) }, ...(time || xlog ? { min: 'dataMin', max: 'dataMax' } : {}), ...(xlog ? { splitNumber: 12 } : {}), ...(category ? { data: categories } : {}) };
   const yAxis = { type: ylog ? 'log' : 'value', name: data.y?.label ?? '', scale: true, axisLabel: { formatter: (v: unknown) => numeric(yc.inverse(v)) }, ...(ylog ? { min: 'dataMin', max: 'dataMax', splitNumber: 12 } : {}) };
   const series = data.type === 'box' ? [{ type: 'boxplot', data: data.series.map((s) => s.box?.map(yc.forward)) }] : data.series.map((s) => ({
-    type: data.type, name: s.label, showSymbol: false, connectNulls: false,
+    type: data.type, name: s.label, showSymbol: s.x.length === 1, connectNulls: false,
     data: category ? categories.map((x) => { const i = s.x.indexOf(x); return i < 0 ? null : ylog ? { value: yc.forward(s.y[i]), rawValue: s.y[i] } : s.y[i]; }) : s.x.map((x, i) => ({
       value: [time && typeof x === 'number' ? x * 1000 : xc.forward(x), yc.forward(s.y[i])], rawValue: [x, s.y[i]], experiment: s.ids?.[i] ?? ('experiment' in s.source ? s.source.experiment : undefined),
       ...(data.type === 'scatter' ? { symbolSize: s.frontier?.[i] ? 15 : 8, itemStyle: { color: s.frontier?.[i] ? '#139c70' : '#5986c9', borderWidth: s.frontier?.[i] ? 2 : 0 } } : {}),

@@ -26,6 +26,21 @@ def memory_run(toy, tmp_path, monkeypatch):
         yield run, peer
 
 
+def test_proposer_keeps_retrieved_and_user_named_project_material(memory_run, tmp_path):
+    run, _ = memory_run
+    docs = []
+    for name in ("retrieved", "explicit", "unrelated"):
+        path = tmp_path / f"{name}.md"
+        path.write_text(f"# {name}\nA material section for {name}.")
+        docs.append((path, "document"))
+    run.kb = KnowledgeBase(docs)
+    retrieved, pinned, unrelated = [c["id"] for c in run.kb.chunks]
+    run.contract["objective"] = "Follow explicit.md."
+    scoped = collect(run.kernel.scope.root, run=run, project_material_ids={retrieved})
+    assert {e.id for e in scoped if e.kind == "project_material"} == {retrieved, pinned}
+    assert unrelated in {e.id for e in collect(run.kernel.scope.root, run=run)}
+
+
 @pytest.mark.parametrize("budget", [8000, 128000])
 def test_two_hundred_candidates_fit_budget_keep_fixed_sections_and_are_deterministic(tmp_path, budget):
     store = Store(tmp_path)
@@ -197,17 +212,35 @@ def test_coder_has_no_research_history_and_old_tool_output_is_a_pointer(memory_r
     run, _ = memory_run
     messages = [
         {"role": "user", "content": "task card: edit model.py; acceptance: project check"},
-        {"role": "tool", "tool_call_id": "old", "content": "RAW_OLD_TOOL_OUTPUT"},
+        {"role": "tool", "tool_call_id": "old", "content": "RAW_OLD_TOOL_OUTPUT" * 10000},
+        {"role": "tool", "tool_call_id": "file", "content": "recent source for edit"},
         {"role": "tool", "tool_call_id": "new", "content": "CURRENT_TOOL_OUTPUT"},
     ]
     packed, manifest_path = prepare_call(run.llm, "coder", messages, "coder.gateway", {})
     assert packed[-1]["content"] == "CURRENT_TOOL_OUTPUT" and "RAW_OLD_TOOL_OUTPUT" not in json.dumps(packed)
+    assert packed[-2]["content"] == "recent source for edit"
     assert packed[1] == messages[0] and "contract" not in json.dumps(packed)
     assert '[current_evidence memory:index]' in packed[0]['content']
     pointer = packed[2]["content"].split(": ", 1)[1]
     assert "RAW_OLD_TOOL_OUTPUT" in (run.kernel.scope.root / pointer).read_text()
     manifest = json.loads((run.kernel.scope.root / manifest_path).read_text())
     assert {entry['id'] for entry in manifest['entries']} == {'current_call', 'memory:index'}
+
+
+def test_coder_can_read_archived_output_from_its_runtime(memory_run, tmp_path):
+    run, _ = memory_run
+    runtime = tmp_path / 'candidate session' / 'tool-output'
+    run.llm._local.context_request = {'tool_output_dir': str(runtime)}
+    source = "def forward(x): return x\n" * 5000
+    messages = [
+        {'role': 'tool', 'tool_call_id': 'large', 'content': source},
+        {'role': 'user', 'content': 'edit the forward path'},
+    ]
+    packed, _ = prepare_call(run.llm, 'coder', messages, 'coder.gateway', {})
+    (saved,) = runtime.glob('*.txt')
+    notice = next(m['content'] for m in packed if m.get('tool_call_id') == 'large')
+    assert str(saved) in notice and 'def forward' in notice and len(notice) < 2500
+    assert saved.read_text() == source
 
 
 def test_oversize_current_call_fails_before_model_request(memory_run):

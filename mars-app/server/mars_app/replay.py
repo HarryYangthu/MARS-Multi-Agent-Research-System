@@ -7,7 +7,6 @@ Pure functions; the caller passes the loaded `api` module and the run directory.
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Any
@@ -142,8 +141,7 @@ def build_replay(
         k = by_k[k].get("parent_iteration") or 0
     steps = []
     for it in reversed(chain):
-        path = Path(run_dir) / "step2" / route / f"i{it['iteration']}" / "record.json"
-        record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        record = artifacts.record(Path(run_dir), route, it['iteration']) or {}
         try:
             diff = api.iteration_diff(run_id, route, it["iteration"], project_root=project_root)
         except Exception:  # diff not available for this round (no cache, no repository): show the round without it

@@ -52,6 +52,13 @@ def test_auto_json_and_coding_gateway_tool_round_trip(tmp_path: Path, mode: bool
             final = httpx.post(gateway.endpoint + "/chat/completions", headers=headers,
                                json={"model": gateway.model, "messages": messages, "tools": [TOOL]}).json()
             assert final["choices"][0]["message"]["content"] == "5"
+            gateway.operator_updates = lambda: ['Use the active input branch']
+            updated = httpx.post(gateway.endpoint + "/chat/completions", headers=headers,
+                                 json={"model": gateway.model, "messages": messages, "tools": [TOOL]})
+            assert updated.status_code == 200
+            forwarded = peer.requests[-1]['messages']
+            assert any('Use the active input branch' in str(m.get('content')) for m in forwarded[:-2])
+            assert forwarded[-1] == messages[-1]
             assert httpx.post(gateway.endpoint + "/chat/completions", json={}).status_code == 401
             assert httpx.post(gateway.endpoint + "/chat/completions", headers=headers,
                                json={"messages": "invalid"}).status_code == 400
@@ -429,3 +436,31 @@ def test_ping_counts_a_reply_cut_by_the_token_limit_as_connected(tmp_path: Path)
         llm = peer.llm(tmp_path / "models.yaml")
         result = ping_role(llm, "strong")
         assert result["ok"] and result["transport"] == "nonstream" and len(peer.requests) == 1
+
+
+def test_director_gateway_retries_a_truncated_reply_before_returning_to_zcode(tmp_path, monkeypatch):
+    from mars.llm import ModelReplyError
+
+    calls = []
+    def chat(role, messages, *, tag, **params):
+        calls.append((tag, params.get('max_tokens')))
+        if len(calls) == 1:
+            raise ModelReplyError('incomplete', {
+                'choices': [{'finish_reason': 'length'}],
+                'usage': {'completion_tokens': 3072},
+            })
+        return {'choices': [{'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}]}
+
+    with Upstream([False]) as peer:
+        llm = peer.llm(tmp_path / 'models.yaml')
+        llm.roles['strong']['max_tokens'] = 8192
+        monkeypatch.setattr(llm, 'chat', chat)
+        with LocalGateway(llm, 'strong', tmp_path / 'gateway') as gateway:
+            gateway.tag = 'director.ask'
+            reply = httpx.post(
+                gateway.endpoint + '/chat/completions',
+                headers={'Authorization': 'Bearer ' + gateway.token},
+                json={'model': gateway.model, 'messages': [{'role': 'user', 'content': 'hello'}]},
+            )
+    assert reply.status_code == 200 and reply.json()['choices'][0]['message']['content'] == 'ok'
+    assert calls == [('director.ask', None), ('director.ask:repair', 6144)]

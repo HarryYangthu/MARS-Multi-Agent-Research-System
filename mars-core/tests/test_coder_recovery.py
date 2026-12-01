@@ -276,7 +276,7 @@ def test_exhausted_worked_sessions_count_one_failure_and_later_resume_keeps_chan
     assert 'preserved partial work' in seen[0][2] and 'prepared feature routine' in seen[0][1]
 
 
-@pytest.mark.parametrize('tools,summary', [(['Read'], ''), ([], 'prepared an implementation plan')])
+@pytest.mark.parametrize('tools,summary', [(['Read'], ''), ([], 'prepared an implementation plan'), ([], '')])
 def test_worked_timeout_without_valid_changes_never_commits_or_evaluates(coding_run, monkeypatch, tools, summary):
     run, _ = coding_run
     seen, closed = agent_sequence(
@@ -287,6 +287,30 @@ def test_worked_timeout_without_valid_changes_never_commits_or_evaluates(coding_
     assert len(seen) == len(closed) == 1
     assert not run.has('implement/code.json') and not run.has('implement/result.json')
     assert not list(run.kernel.evals.glob('*/d*/mars_result.json'))
+
+
+@pytest.mark.parametrize(
+    'checks,ready', [({'compile': {'ok': True}}, True), ({'compile': {'ok': False}}, False), ({}, False)]
+)
+def test_active_timeout_hands_off_only_with_checked_changes(coding_run, monkeypatch, checks, ready):
+    run, _ = coding_run
+    worktree = run.kernel.create_candidate('bounded')
+
+    def timeout(workdir):
+        success(workdir)
+        return TurnResult('timeout', ['model.py'], '', {}, '', 60, 'active time exhausted', ['Edit'])
+
+    agent_sequence(monkeypatch, [timeout])
+    monkeypatch.setattr(run.kernel, 'checks', lambda *args: checks)
+    evolver = Evolver(run)
+    args = ({'id': 'A', 'proposal': {}, 'history': []}, worktree, {'summary': 'bounded run'}, 'i1')
+    if ready:
+        result = evolver._implement(*args)
+        assert result['ok'] and result['turns'][-1]['status'] == 'timeout'
+        assert result['turns'][-1]['checks'] == checks
+    else:
+        with pytest.raises(RuntimeError, match='active time exhausted'):
+            evolver._implement(*args)
 
 
 def test_parent_changes_are_not_mistaken_for_new_implementation(coding_run, monkeypatch):

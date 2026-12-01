@@ -247,25 +247,25 @@ class Evolver:
 
         skill_entries = coding_entries(self.kernel.scope.root, self.run.contract.get('skills', []), runtime)
         cfg = self.kernel.cfg
-        python, quote = cfg["python"], subprocess.list2cmdline if os.name == "nt" else shlex.join
-        from mars.project import fill
-
-        commands = {
-            name: quote(fill(spec["command"], self.kernel.values(workdir))) for name, spec in cfg["checks"].items()
-        }
+        python = cfg["python"]
+        quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
         prompt = render(
             "implement",
             proposal={"why": route["proposal"].get("mechanism_hypothesis", "")},
-            task=task,
+            task={k: v for k, v in task.items() if k != "diagnostics"},
             constraints=self.run.contract.get("constraints", []),
             targets=self.targets,
-            checks=commands or "（项目未声明检查）",
             editable=cfg["editable_files"],
             config_keys=cfg["editable_config_keys"],
             domain_rules=cfg["prompts"].get("implement") or "（项目未提供编码规则）",
         )
         from mars_memory.workflow import options as memory_options, transfer
 
+        corrections = self._pending_notes(route)['pending']
+        if corrections:
+            prompt += '\n研究员在本路线的最新留言（在研究约定范围内优先采用）\n' + '\n'.join(
+                n['text'] for n in corrections if n.get('text')
+            )
         task_ref, _ = transfer(self.run, 'coding_task', task)
         prompt += '\n' + json.dumps(task_ref, ensure_ascii=False)
         if skill_entries:
@@ -296,12 +296,24 @@ class Evolver:
             )
             failures, continuations, turn, waiting = 0, 0, 0, False
             deadline = getattr(self.run.llm._local, 'recovery_deadline', float('inf'))
+            initial_notes = {note.get('text') for note in corrections}
+
+            def operator_updates():
+                return [
+                    note['text']
+                    for note in self._pending_notes(route)['pending']
+                    if note.get('text') and note['text'] not in initial_notes
+                ]
+
             with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
+                gateway.operator_updates = operator_updates
                 gateway.context_request = {
+                    'tool_output_dir': str((runtime / 'tool-output').resolve()),
                     'parent': route.get('parent', ''),
                     'family': route['id'].split('-repair')[0],
                     'iteration': int(tag[1:]),
                     'coding_gate_feedback': True,
+                    'library_query': str(task.get('summary') or route['proposal'].get('title') or ''),
                     'memory_options': memory_options(route.get('proposal', {})),
                     'skill_entries': skill_entries,
                 }
@@ -357,8 +369,21 @@ class Evolver:
                         error = result.error or f'编码代理 {result.status}：' + (
                             '已保留未完成的改动' if changed else '未产生有效改动'
                         )
-                        failed = result.status != 'completed'
-                        checks = self.kernel.checks(workdir, 'implement') if not failed else {}
+                        timed_out_with_diff = (
+                            result.status == 'timeout'
+                            and result.error == 'active time exhausted'
+                            and changed
+                            and not (violations or reverted or session.denials)
+                        )
+                        checks = (
+                            self.kernel.checks(workdir, 'implement')
+                            if result.status == 'completed' or timed_out_with_diff
+                            else {}
+                        )
+                        checked_timeout = bool(
+                            timed_out_with_diff and checks and all(c.get('ok') for c in checks.values())
+                        )
+                        failed = result.status != 'completed' and not checked_timeout
                         turns.append(
                             {
                                 "turn": turn,
@@ -369,7 +394,7 @@ class Evolver:
                                 'changed_files': changed,
                                 'usage': result.usage,
                                 'log_path': result.log_path,
-                                'error': error if failed else '',
+                                'error': error if result.status != 'completed' else '',
                                 'worked': worked,
                                 "violations": violations,
                                 "checks": checks,
@@ -395,6 +420,8 @@ class Evolver:
                         )
                         if hasattr(self.run.llm, 'raise_if_account_error'):
                             self.run.llm.raise_if_account_error()
+                        if checked_timeout:
+                            self.run.event('implement', '编码到时，已有改动通过项目检查，继续验证', files=changed)
                         if failed:
                             # Agent RPC may return a string instead of raising the gateway exception.
                             self.run.llm._fail_configuration('coder', RuntimeError(error))
@@ -405,6 +432,8 @@ class Evolver:
                                 worked=worked,
                                 seconds=result.seconds,
                             )
+                            if result.status == 'timeout' and result.error == 'active time exhausted':
+                                raise RuntimeError(error)
                             if not infrastructure and (result.status in ('timeout', 'completed') or continuations >= 2):
                                 raise RuntimeError(error)
                             continuations += int(not infrastructure)
@@ -1109,7 +1138,8 @@ class Evolver:
         }
 
     def _pending_notes(self, route: dict) -> dict:
-        directory = self.run.path(f"step2/{route['id']}/notes.jsonl").parent
+        family = route["id"].split("-repair")[0]
+        directory = self.run.path(f"step2/{family}/notes.jsonl").parent
         notes_file, seen_file = directory / "notes.jsonl", directory / "notes.seen"
         route_notes = (
             [json.loads(line) for line in notes_file.read_text(encoding="utf-8").splitlines()]
@@ -1117,8 +1147,8 @@ class Evolver:
             else []
         )
         seen = int(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else 0
-        through = read(self.run.run_dir).get("notes_seen", {}).get(route["id"], 0)
-        current = [n for n in notes(self.run.run_dir, route["id"]) if n["created"] > through]
+        through = read(self.run.run_dir).get("notes_seen", {}).get(family, 0)
+        current = [n for n in notes(self.run.run_dir, family) if n["created"] > through]
         return {
             "pending": [*route_notes[seen:], *current],
             "through": max((n["created"] for n in current), default=through),
@@ -1313,7 +1343,10 @@ class Evolver:
                             {
                                 'role': 'user',
                                 'content': '修复训练前检查失败。保留研究约定，本次不计轮次。\n'
-                                + json.dumps(pending, ensure_ascii=False),
+                                + json.dumps(
+                                    {**pending, 'researcher_updates': self._pending_notes(route)['pending']},
+                                    ensure_ascii=False,
+                                ),
                             }
                         ],
                         NextChange,
@@ -1388,6 +1421,10 @@ class Evolver:
                     'checks': checks,
                 }
                 if implementation['ok'] and self.policy['pretrain_checks']:
+                    updates = self._pending_notes(route)['pending']
+                    if updates:
+                        task = {**task, 'researcher_updates': updates}
+                        prepared['task'] = task
                     report['consistency'] = pretrain.consistency(self.run, workdir, task, implementation, checks)
                     if report['consistency']['passed']:
                         signature = pretrain.code_signature(self.run, workdir, task)

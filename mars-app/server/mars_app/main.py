@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import subprocess
@@ -345,11 +346,13 @@ def _run_dir(run_id: str) -> Path:
     return path
 
 
-def _status(api: Any, run_id: str) -> dict[str, Any]:
+def _status(api: Any, run_id: str, *, summary_only: bool = False) -> dict[str, Any]:
     """api.status(); a record caught mid-write reads as invalid JSON, which the next poll sees whole."""
     try:
         if not _connected():
             return projects.saved_status(_runs_root() / run_id)
+        if summary_only and "summary_only" in inspect.signature(api.status).parameters:
+            return dict(api.status(run_id, summary_only=True))
         return dict(api.status(run_id))
     except (OSError, ValueError, KeyError) as error:
         return {"phase": f"unknown: {type(error).__name__}", "running": False, "pid": None}
@@ -429,7 +432,7 @@ def list_runs(include_drafts: bool = False) -> list[dict[str, Any]]:
         return []
     hidden = _hidden_runs()
     runs = [
-        artifacts.summary(path, _status(api, path.name), _events(path.name))
+        artifacts.summary(path, _status(api, path.name, summary_only=True), _events(path.name))
         for path in root.iterdir()
         if path.name not in hidden and artifacts.is_run_dir(path) and path.resolve().is_relative_to(root.resolve())
     ]
@@ -568,6 +571,13 @@ def notes_add(run_id: str, route_id: str, body: NoteRequest) -> list[dict[str, A
         raise HTTPException(400, "留言不能为空，且不超过 2000 字")
     _control(lambda: api.add_route_note(run_id, route_id, body.text.strip()) or {})
     return artifacts.route_notes(run_dir, route_id)
+
+
+@app.get("/api/runs/{run_id}/training-loss")
+def training_loss(run_id: str):
+    run_dir = _run_dir(run_id)
+    jobs = _api().active_jobs(run_id, include_curves=True, remote_progress=True)
+    return artifacts.training_curves(run_dir, jobs, _api().experiment_data)
 
 
 @app.get("/api/runs/{run_id}/evolution")

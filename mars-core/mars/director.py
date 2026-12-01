@@ -835,9 +835,10 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         )
     )
     messages = [{"role": "user", "content": prompt}]
-    if llm.profile("strong")["tier"] == "weak":
+    discussing = context.get('page') == 'study-draft' or context.get('discussion_only')
+    if discussing or llm.profile("strong")["tier"] == "weak":
         selection = create_model("DirectorChoice", option=(Literal[ACTIONS], ...), reason=(str, ...))
-        picked = parsed(
+        picked = selection(option='answer', reason='讨论研究需求') if discussing else parsed(
             "strong",
             [
                 {
@@ -1101,6 +1102,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
 
         result = {'action': 'answer', 'args': {'text': available_answer(summary), 'experiments': []}}
     if result['action'] == 'answer':
+        if discussing:
+            result['args']['discuss'] = True
         if not result['args']['text'].strip():
             result['args']['text'] = '没有足够的记录回答这个问题。'
         from mars.inspection import display_names

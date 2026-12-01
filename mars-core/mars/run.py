@@ -71,8 +71,9 @@ class Run:
         from mars.control import Budget
 
         self.budget = Budget(self)
+        self._next_model_check = 0.0
         self.llm.before_call = self.before_call
-        self.llm.cancel_check = self.before_call
+        self.llm.cancel_check = self.check_during_call
 
     def check_integrity(self, stage='stage', datasets=None):
         self.protection.check(stage)
@@ -87,6 +88,15 @@ class Run:
     def before_call(self):
         self.check_integrity('before_model')
         self.budget.check()
+        self._next_model_check = time.monotonic() + 5
+
+    def check_during_call(self):
+        from mars.control import check_stop
+
+        check_stop(self.run_dir)
+        if time.monotonic() >= self._next_model_check:
+            self._next_model_check = time.monotonic() + 5
+            self.before_call()
 
     def begin_model_attempt(self):
         """Clear durable failure notices only when a new execution attempt actually starts."""
@@ -130,6 +140,13 @@ class Run:
             raise ValueError("运行的研究约定与启动快照不一致，请使用新的 run_id")
         if contract.get("execution", {}).get("binding_id") != context.binding["id"]:
             raise ValueError("研究约定与执行快照的 binding_id 不一致")
+        # A stopped run can correct its first failed baseline without rewriting the signed-off contract.
+        from mars.control import read
+
+        overrides = read(run_dir).get('budget', {})
+        for stage in ('screen', 'verify'):
+            if stage in overrides:
+                contract['budget'][stage] = overrides[stage]
         contract = rebase(contract, context.moved_from or str(scope.root), str(scope.root))
         return cls(
             run_dir,

@@ -216,3 +216,20 @@ def test_partial_proposals_are_visible_until_the_round_is_assembled(tmp_path):
     assert not next(stage for stage in row["stages"] if stage["key"] == "proposals")["done"]
     (directory / "proposals.json").write_text("[]")
     assert not step1_rounds(tmp_path)[0]["partial_proposals"]
+
+
+def test_derived_plots_require_matching_iteration_record(tmp_path):
+    import hashlib
+    from mars_app import artifacts
+
+    folder = tmp_path / 'step2/P00/i1'
+    record = folder / 'record.json'
+    _write(record, {'iteration': 1, 'evidence': {'plots': {'screen/A/native.png': 'plots/screen/A/native.png'}}})
+    original = record.read_bytes()
+    _write(folder / 'derived-plots.json', {'record_sha256': hashlib.sha256(original).hexdigest(),
+           'plots': ['screen/A/model.svg', 'screen/../secret.svg', '../A/other.png', 'verify/A/note.txt']})
+    images = artifacts.record(tmp_path, 'P00', 1)['evidence']['plots']
+    assert set(images) == {'screen/A/native.png', 'screen/A/model.svg'}
+    assert record.read_bytes() == original
+    _write(record, {'iteration': 1, 'evidence': {'plots': {}}})
+    assert artifacts.record(tmp_path, 'P00', 1)['evidence']['plots'] == {}

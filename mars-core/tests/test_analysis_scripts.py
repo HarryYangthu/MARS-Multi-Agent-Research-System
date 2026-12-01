@@ -45,6 +45,7 @@ class AnalysisPeer(Upstream):
 
 @pytest.fixture
 def analysis(toy, monkeypatch):
+    monkeypatch.setenv('MARS_HOME', str(toy / 'workstation'))
     monkeypatch.setenv('MARS_SANDBOX_COMMAND', json.dumps([sys.executable, str(Path(__file__).with_name('analysis_sandbox_peer.py'))]))
     base = api.baseline_dir(project_root=toy)
     rows = [api.evaluate(base, dataset, 40, 1, baseline=True, details=True, project_root=toy)
@@ -103,6 +104,9 @@ def test_model_script_command_worker_saved_artifacts_and_derived_reuse(analysis,
     'import socket; socket.create_connection(("127.0.0.1", 9))',
 ])
 def test_analysis_read_write_and_network_boundaries(analysis, tmp_path, operation):
+    from mars.codingagent import execution_sandbox
+
+    execution_sandbox(True)
     root, ids = analysis
     outside = tmp_path / 'outside.txt'
     outside.write_text('outside')

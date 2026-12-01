@@ -150,6 +150,8 @@ def forecast(run, round_, revised):
                     Prediction,
                     tag='step1.predict',
                     subject=proposal['title'],
+                    project_material_ids=set(item.get('kb_context', ()))
+                    | {ref['id'] for ref in proposal.get('evidence', [])},
                     memory_options=options(proposal),
                     entries=[
                         Entry(

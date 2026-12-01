@@ -645,7 +645,7 @@ class Registry:
         import math
         import sysconfig
         from mars import jobs
-        from mars.codingagent import sandbox_prefix
+        from mars.codingagent import execution_sandbox, sandbox_prefix
         from mars.store import Store
 
         root, store = self.scope.root, Store(self.scope.root)
@@ -659,9 +659,11 @@ class Registry:
         script = output / 'analysis.py'
         script.write_text(args['script'], encoding='utf-8')
         jobs.atomic_json(output / 'experiments.json', rows)
-        paths = [sys.base_prefix, sys.prefix, *sysconfig.get_paths().values()]
-        runtime = list(dict.fromkeys(Path(path).resolve() for path in paths if Path(path).is_dir()))
-        prefix = sandbox_prefix([output], 0, readable=[self.scope.path('runs'), *runtime])
+        prefix = []
+        if execution_sandbox():
+            paths = [sys.base_prefix, sys.prefix, *sysconfig.get_paths().values()]
+            runtime = list(dict.fromkeys(Path(path).resolve() for path in paths if Path(path).is_dir()))
+            prefix = sandbox_prefix([output], 0, readable=[self.scope.path('runs'), *runtime])
         bootstrap = f'''
 import json
 import runpy
