@@ -162,6 +162,14 @@ def _runs_root() -> Path:
     return Path(project["runs_dir"]) if project else settings.runs_dir
 
 
+def _hidden_runs() -> set[str]:
+    return set((projects.selected.get() or {}).get("hidden_runs", []))
+
+
+def _run_names() -> dict[str, str]:
+    return (projects.selected.get() or {}).get("run_names", {})
+
+
 def _tasks_dir() -> Path:
     """Contracts the app writes: the project's tasks/ folder, or the app's own data/tasks for the default workspace."""
     root = _project_root()
@@ -208,7 +216,7 @@ app.include_router(sysview.routes(
     _runs_root,
     lambda: Path(_project_root() or settings.core_root),
     settings.core_root,
-    lambda: models_config.config_path() or settings.core_root / "configs/models.yaml",    _api,
+    lambda: models_config.config_path() or settings.core_root / "configs/models.yaml", _api, _hidden_runs,
 ))
 app.include_router(report_routes.routes(_api))
 
@@ -352,11 +360,16 @@ def list_runs() -> list[dict[str, Any]]:
     root = _runs_root()
     if not root.exists():
         return []
+    hidden = _hidden_runs()
     runs = [
         artifacts.summary(path, _status(api, path.name), _events(path.name))
         for path in root.iterdir()
-        if artifacts.is_run_dir(path) and path.resolve().is_relative_to(root.resolve())
+        if path.name not in hidden and artifacts.is_run_dir(path) and path.resolve().is_relative_to(root.resolve())
     ]
+    names = _run_names()
+    for run in runs:
+        if run["id"] in names:
+            run["title"] = names[run["id"]]
     return sorted(runs, key=lambda r: (r["last_event"] or {}).get("ts") or "", reverse=True)
 
 
@@ -365,6 +378,8 @@ def run_detail(run_id: str) -> dict[str, Any]:
     run_dir, api = _run_dir(run_id), _api() if _connected() else None
     status = _status(api, run_id)
     found = artifacts.detail(run_dir, status, _events(run_id))
+    if run_id in _run_names():
+        found["title"] = _run_names()[run_id]
     project = projects.selected.get()
     reports = Path(project["reports_dir"]) if project else settings.data_dir / "exports"
     found["followups"] = artifacts.followups(reports, run_id)
@@ -610,13 +625,22 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
         core_jobs, core_error = [], str(error)
     else:
         core_error = None
-    tasks = presentation.task_groups([presentation.task_view(api, row) for row in api.list()])
+    hidden = _hidden_runs()
+    tasks = presentation.task_groups([
+        presentation.task_view(api, row) for row in api.list() if row.get("params", {}).get("run_id") not in hidden
+    ])
     titles = {
         path.name: artifacts.contract(path).get('title') or '研究'
         for path in _runs_root().glob('*')
         if artifacts.is_run_dir(path)
     }
-    core_jobs = [{**job, 'title': titles.get(job.get('run_id'), '研究')} for job in core_jobs]
+    names = _run_names()
+    titles.update(names)
+    for task in tasks:
+        rid = task.get("params", {}).get("run_id")
+        if rid in names:
+            task["title"] = names[rid]
+    core_jobs = [{**job, 'title': titles.get(job.get('run_id'), '研究')} for job in core_jobs if job.get('run_id') not in hidden]
     app_jobs = [
         {
             "kind": task["kind"],
@@ -629,7 +653,7 @@ def jobs(remote_progress: bool = False) -> dict[str, Any]:
         if task["state"] in ("running", "waiting_model")
     ]
     usage = library.compute_summary(_runs_root())
-    usage['recent'] = [{**row, 'title': titles.get(row['run_id'], '研究')} for row in usage.get('recent', [])]
+    usage['recent'] = [{**row, 'title': titles.get(row['run_id'], '研究')} for row in usage.get('recent', []) if row['run_id'] not in hidden]
     return {
         "tasks": tasks,
         "core": core_jobs,

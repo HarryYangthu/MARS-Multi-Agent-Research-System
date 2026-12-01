@@ -6,6 +6,8 @@ import { ErrorNote, OperationProgress } from '../components/ui';
 import { readLocal, useProjects, writeLocal, projectIdentity } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
+import { RemoveDialog } from '../components/RemoveDialog';
+import type { Project } from '../api';
 
 const STEPS = ['项目文件夹', '模型连接', '代码与资料', '执行环境', '研究数据', '预检并创建'];
 export function restoreProjectStep(draft: { step: number; step_order?: number } | null): number {
@@ -24,6 +26,7 @@ export function ProjectSwitch() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [relocating, setRelocating] = useState('');
+  const [removing, setRemoving] = useState<Project | null>(null);
   const open = async (value: string) => {
     setBusy(true); setError('');
     try { const found = relocating ? await api.relocateProject(relocating, value) : await api.openProject(value); await reload(found.id); window.location.hash = '#/'; }
@@ -33,14 +36,15 @@ export function ProjectSwitch() {
     <div className="page-head"><div><h1>{t('项目切换')}</h1><p className="muted">{t('最近打开')}</p></div></div>
     {(error || loadError) && <ErrorNote error={error || loadError} />}
     {busy && <OperationProgress title={path || t('打开项目')} stage="正在打开…" />}
-    <div className="project-tiles">{projects.map((project) => <button type="button" key={project.id}
+    <div className="project-tiles">{projects.map((project) => <div className="managed-item" key={project.id}><button type="button"
       title={project.path} className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => {
         if (project.missing) { setRelocating(project.id); setPath(project.path); setPicker(true); } else select(project.id);
       }}>
       <div className="section-head"><strong>{project.name}</strong>{project.id === current?.id && <span className="badge tone-info">{t('当前')}</span>}</div>
       <span className="mono small muted">{projectIdentity(project)}</span>
       <span className="small">{t(project.missing ? '重新定位项目' : project.connected ? '已连接研究内核' : '项目文件与产物浏览')}</span>
-    </button>)}</div>
+    </button><button className="remove-item" onClick={() => setRemoving(project)}>{t('删除项目')}</button></div>)}</div>
+    {removing && <RemoveDialog project={removing} onClose={() => setRemoving(null)} onRemoved={() => reload()} />}
     <div className="actions"><a className="button primary" href="#/projects/new">+ {t('新建项目')}</a>
       <button type="button" onClick={() => { setRelocating(''); setPicker(true); }}>{t('打开已有文件夹')}</button></div>
     <form className="card form" onSubmit={(e) => { e.preventDefault(); void open(path); }}>

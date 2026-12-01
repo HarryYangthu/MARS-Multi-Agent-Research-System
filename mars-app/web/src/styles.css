@@ -581,6 +581,24 @@ input.mid { width: 240px; }
 .dialog { width: min(480px, 100%); display: flex; flex-direction: column; gap: 16px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25); }
 .dialog-message { margin: 0; white-space: pre-wrap; line-height: 1.7; }
 .dialog-actions { justify-content: flex-end; }
+.managed-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.remove-item { color: var(--muted); font-size: 0.83rem; }
+.remove-dialog { margin: auto; width: min(480px, calc(100vw - 32px)); color: var(--text); }
+.remove-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.remove-dialog h2 { margin: 0; }
+.remove-dialog label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.remove-dialog input { width: auto; margin-top: 4px; }
+.remove-dialog small { display: block; margin-top: 3px; color: var(--muted); }
+.remove-path { overflow-wrap: anywhere; }
+.side-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px; }
+.side-item > button { min-width: 0; }
+.side-actions { display: inline-flex; align-items: center; padding-top: 3px; }
+.side-actions button, .project-popover .side-actions button { display: grid; place-items: center; width: 24px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 17px; line-height: 1; }
+.side-actions button:hover, .side-actions button:focus-visible { color: var(--text); background: var(--surface-2); }
+.side-actions button:last-child:hover { color: var(--bad); }
+.side-item > button > strong, .side-item .ellipsis { max-width: 100%; }
+.remove-dialog .form label { display: grid; }
+.remove-dialog .form input { width: 100%; }
 button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .tone-warn-text { color: var(--warn); }
 .getting-started { display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px; }

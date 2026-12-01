@@ -105,14 +105,14 @@ STEP2 = [
     dict(id='coder', title='编码智能体', sub='改文件、跑检查', tags=['coder.'], tpl=['implement.md', 'repair.md']),
     dict(id='checks', title='检查门', sub='scope · resource', tags=['step2.checks'], tpl=[]),
     dict(id='pretrain', title='预训练检查', sub='描述 · 一致性', tags=['step2.pretrain'], tpl=[]),
-    dict(id='evaluate', title='评测', sub='服务器定点实测', tags=[], tpl=[]),
+    dict(id='evaluate', title='评测', sub='按研究约定执行评测', tags=[], tpl=[]),
     dict(id='decide', title='决策', sub='继续 · 换路 · 停止', tags=['step2.decide'], tpl=['decide.md']),
     dict(id='change', title='生成下一步改动', sub='决策没给出时', tags=['step2.change'], tpl=[]),
     dict(id='distill', title='记忆整理', sub='每 5 轮与运行结束', tags=['insights.distill'], tpl=[]),
 ]
 
 WHAT = {
-    'refine': ('细化模式下不做独立提案，把你写的方案整理成标准方案，再进质询。',
+    'refine': ('细化模式下不做独立提案，把你写的方案整理成标准方案，再按细化流程交给审批。',
                '角色说明与分析相同的部分之外，多了"用户方案"全文。'),
     'analyze': ('读问题、基线和历史，写出基线理解、瓶颈、调研问题和方向。',
                 '角色说明依次是：研究约定（指向条目）、研究目标、领域说明、指标定义、基线代码（指向条目）、项目背景、基线事实、'
@@ -121,13 +121,13 @@ WHAT = {
                  '筛选只看到标题列表，摘要作为资料包条目；做卡时原文作为资料包条目。核验过的卡之后作为 [literature] 进每次调用。'),
     'propose': ('几个提案人各自独立提方案，互相看不到。',
                 '比分析多了：问题分析结果、方向、可改范围（可改文件与配置键）、知识库检索结果（10 条）。'),
-    'critique': ('每个方案分别由审稿人和同行质询，最多两轮。',
+    'critique': ('每个方案分别由审稿人和同行质询，轮数由研究预算和质询结果决定。',
                  '待质询的方案全文作为必带条目进资料包，角色说明里只放引用；另有前几轮质询与答辩、同轮其他方案概览、审查清单。'),
     'revise': ('提案人按质询修订；补丁对不上就整字段替换，产物格式不对就把原输出和报错接在后面重试。',
                '原方案和收到的质询作为必带条目进资料包。'),
     'judge': ('先预测：对每个修订后的方案单独调一次模型，预测它相对基线的指标变化（10/50/90% 分位），预测写进记忆，事后和实测对照。再评判：强、快两个模型独立给每个方案打分，排序后交接；人工审批模式下停下来等你选，AI 接管模式下直接按排序交接。',
               '每个方案连同辩论记录打成一个必带条目；不带基线代码。'),
-    'coder': ('编码工具在隔离的代码副本里改文件、跑检查。运行 04 用的是 ZCode（模型 glm-5.2）。',
+    'coder': ('编码工具在隔离的代码副本里改文件、跑检查。',
               '编码工具自带一段系统提示词（项目改不了）。MARS 给它的任务由 implement 模板渲染：本轮任务（含路线留言）、'
               '可改文件、可改配置键、门限、约束、检查命令，最后接项目写代码说明。它不带研究约定和背景资料，'
               '每次请求前只插入记忆索引和编码阶段记忆（500 字）。越界改动会被自动还原；失败时用 repair 模板开新会话重试，修复轮不再带写代码说明。'),
@@ -135,7 +135,7 @@ WHAT = {
                '编码时的结果进修复说明；候选的结果进决策的读数；基线上的结果进 Step 1 的"基线事实"。'),
     'evaluate': ('不调用模型。跑训练评测，取回各采集的读数。',
                  '读数进决策的 readings，也写进候选记录卡，之后以记忆和父版本卡的形式回到上下文。'),
-    'decide': ('看实测读数，决定继续改、换路线还是停，并写出下一项改动。运行 04 没走到这一步。',
+    'decide': ('看实测读数，决定继续改、换路线还是停，并写出下一项改动。',
                '角色说明含当前方案全文、门限与约束、本轮记录与读数、可用诊断、剩余轮数、领域说明和项目决策说明；'
                '每条路线留言都要回应。'),
     'change': ('决策没有给出下一项改动时，由这一步单独生成。',
@@ -155,12 +155,12 @@ PACKER = dict(id='packer', title='上下文打包', sub='必带 → 按相关度
               what='每次调用前把来源整理成条目：先放必带的（研究约定、前沿、父版本卡、路线留言、本步点名的条目、记忆文字），'
                    '其余按与当前问题的相关度排序依次放入；预算不够时从全文降为卡片、再降为一行索引，仍放不下就丢弃。'
                    '放了什么、丢了什么写进 runs/<运行>/context/<编号>.json。',
-              where='预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。运行 04 预算 120,000，所有条目都以全文放入，没有降级和丢弃。'
+              where='预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。每次调用的预算和条目选择见该次上下文清单。'
                     '最终每次调用 = ① 资料包（第一条消息）+ ② 角色说明 + ③ 产物格式（JSON Schema），全部是 user 消息，MARS 不写 system 消息。')
 
-APPROVAL = dict(id='approval', title='人工审批', sub='选路线进 Step 2',
-                what='评审后停下来等人：同意哪些路线进 Step 2，或退回重新推理。',
-                where='审批本身只记录同意与否和选中的方案编号，不带文字，不进任何提示词。想让模型看到的意见要写成路线留言。')
+APPROVAL = dict(id='approval', title='路线审批', sub='选路线进 Step 2',
+                what='按当前运行的把关配置选择路线或退回提案。',
+                where='把关记录保存决定、意见与选中路线。退回意见随返工任务提供给对应环节。')
 
 # 节点 -> [(说明, 文件, 函数全名, 锚点文字)]：行号在请求时按当前源码算，内核改动后不会漂移
 HOW = {
@@ -313,8 +313,10 @@ def _listing(project):
 
 
 def files_of(node_id, project, run, writable):
-    cfg = yaml.safe_load((project / '.mars/project.yaml').read_text(encoding='utf-8'))
-    repo = Path(cfg['repo']['path'])
+    declaration = project / '.mars/project.yaml'
+    cfg = (yaml.safe_load(declaration.read_text(encoding='utf-8')) or {}) if declaration.is_file() else {}
+    binding = cfg.get('repo') or {}
+    repo = project / binding['path'] if binding.get('path') else None
     prompts = cfg.get('prompts') or {}
     out = []
 
@@ -326,7 +328,8 @@ def files_of(node_id, project, run, writable):
     if node_id == 'contract':
         for t in sorted((project / 'tasks').glob('*.yaml')):
             add(t, '任务文件')
-        add(run / 'contract.yaml', f'运行 {run.name} 冻结的那份')
+        if (run / 'contract.yaml').is_file():
+            add(run / 'contract.yaml', f'运行 {run.name} 冻结的那份')
     elif node_id == 'project':
         add(project / '.mars/project.yaml')
     elif node_id == 'prompts':
@@ -340,7 +343,7 @@ def files_of(node_id, project, run, writable):
             p = m['path'] if m['path'].startswith('/') else str(project / m['path'])
             note = '码源里自动收录' if m['automatic'] else '项目包背景资料'
             add(p, note if m['enabled'] else note + '，已停用')
-        for f in cfg['repo'].get('context_files') or []:
+        for f in (binding.get('context_files') or []) if repo else ():
             add(repo / f, '基线代码（context_files）')
     elif node_id == 'baseline':
         add(project / '.mars/pack/checks.py', '检查脚本，基线实测由它算出')
@@ -398,9 +401,9 @@ def files_of(node_id, project, run, writable):
             if node_id == 'coder':
                 if prompts.get('implement'):
                     add(project / prompts['implement'], '项目写代码说明')
-                for e in cfg['repo'].get('editable_files') or []:
+                for e in (binding.get('editable_files') or []) if repo else ():
                     add(repo / e, '可改文件（编码工具在代码副本里自己读）')
-                if (repo / 'AGENTS.md').exists():
+                if repo and (repo / 'AGENTS.md').exists():
                     add(repo / 'AGENTS.md', '代码副本里的 AGENTS.md')
             if node_id == 'decide' and prompts.get('decide'):
                 add(project / prompts['decide'], '项目决策说明')
@@ -504,10 +507,10 @@ PRODUCT_FILES = {
     'analysis': ['step1/r*/analysis.json'], 'cards': ['step1/r*/cards.json'], 'proposals': ['step1/r*/proposals.json'],
     'critiques': ['step1/r*/critiques*.json'], 'revisions': ['step1/r*/revisions*.json'],
     'ranking': ['step1/r*/predictions.json', 'step1/r*/judgements.json', 'step1/r*/ranking.json'],
-    'pretestres': ['step1/r*/pretest.json'], 'handoff': ['step1/r*/handoff.json', 'step1/r*/handoff.md'],
+    'pretestres': ['step1/r*/pretest.json', 'step1/r*/pretests/*.json'], 'handoff': ['step1/r*/handoff.json', 'step1/r*/handoff.md'],
     'diff': ['step2/*/i*/implementation.json', 'step2/*/i*/diff.json'], 'pretrainres': ['step2/*/i*/pretrain.json'],
     'readings': ['step2/*/i*/measurement.json'], 'decision': ['step2/*/i*/record.json'],
-    'nextchange': ['step2/*/i*/task.json'], 'report': ['report.md', 'result.json'],
+    'insights': ['insights/*.json'], 'nextchange': ['step2/*/i*/task.json'], 'report': ['report.md', 'result.json'],
 }
 
 

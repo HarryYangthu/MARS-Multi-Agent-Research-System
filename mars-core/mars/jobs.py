@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -81,9 +82,25 @@ def _model_state(token: object, state: str) -> bool:
 
 
 @contextmanager
-def control(path: Path) -> Iterator[None]:
+def folder_guard(path: Path, *, blocking: bool = True) -> Iterator[None]:
+    """Serialize project mutations across processes, including moves of the locked folder on Windows."""
+    user = hashlib.sha256(str(Path.home()).encode()).hexdigest()[:16]
+    folder = Path(tempfile.gettempdir()) / f"mars-locks-{user}"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    key = hashlib.sha256(os.path.normcase(str(path.resolve())).encode()).hexdigest()
+    with (folder / key).open("a+") as handle:
+        osutil.lock(handle, blocking=blocking)
+        yield
+
+
+@contextmanager
+def control(path: Path, *, blocking: bool = True) -> Iterator[None]:
+    if os.name == "nt":
+        with folder_guard(path, blocking=blocking):
+            yield
+        return
     with (path / "control.lock").open("a+", encoding="utf-8") as handle:
-        osutil.lock(handle, blocking=True)
+        osutil.lock(handle, blocking=blocking)
         yield
 
 
@@ -268,11 +285,16 @@ def _launch(path: Path, data: dict[str, Any]) -> None:
 
 
 def submit(kind: str, params: dict[str, Any], *, project_root: str | Path | None = None, launch: bool = True) -> str:
+    scope = Scope(project_root)
+    with folder_guard(scope.root):
+        return _submit(kind, params, scope, launch)
+
+
+def _submit(kind: str, params: dict[str, Any], scope: Scope, launch: bool) -> str:
     if kind not in KINDS:
         raise ValueError(f"未知任务种类 {kind}")
     # Reject unserializable input before creating a task.
     json.dumps(params, allow_nan=False)
-    scope = Scope(Path(project_root) if project_root is not None else None)
     job_id = time.strftime("job-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:12]
     path = directory(job_id, scope.root)
     params = dict(params)

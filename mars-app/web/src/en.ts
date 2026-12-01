@@ -1,5 +1,15 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '重命名研究': 'Rename research', '重命名项目': 'Rename project', '显示名称': 'Display name',
+  '项目管理': 'Manage projects', '删除项目': 'Remove project', '删除研究': 'Remove research',
+  '仅从工作台移除': 'Remove from workbench only', '移到系统回收站': 'Move to system Trash',
+  '保留本地文件，可在研究列表重新显示。': 'Keep the local files. You can show this research again in the research list.',
+  '保留整个项目文件夹，可通过「打开已有文件夹」重新打开。': 'Keep the project folder. Choose Open existing folder to reopen it.',
+  '演示项目为只读。': 'The demo project is read-only.', '原项目文件夹未找到。': 'The project folder could not be found.',
+  '将研究运行文件夹和所属任务记录移到回收站。': 'Move the research run folder and its own job records to Trash.',
+  '将上方整个项目文件夹及其中的文件移到回收站。': 'Move the entire project folder shown above and its contents to Trash.',
+  '确认移到回收站': 'Confirm move to Trash', '确认移除': 'Confirm removal', '正在处理…': 'Working…',
+  '已移除的研究': 'Hidden research', '重新显示': 'Show again',
   '预测': 'Prediction', '无预测': 'No prediction', '起步概率': 'Startup probability', '过筛概率': 'Screening probability',
   '达标概率': 'Target probability', '差值区间': 'Delta interval', '最危险的数据': 'At-risk datasets', '失败方式': 'Failure mode', '结算': 'Settlement',
   '提案状态': 'Proposal status', '已丢弃': 'Discarded', '评审分歧': 'Reviewer disagreement',

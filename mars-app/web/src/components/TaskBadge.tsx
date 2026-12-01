@@ -16,10 +16,21 @@ export function ResultLevel({ level }: { level?: string | null }) {
   return level && labels[level] ? <span className={`badge result-${level}`}>{t(labels[level])}</span> : null;
 }
 
-export function TaskIdentity({ task }: { task: Task }) {
+export function TaskIdentity({ task, compact = false }: { task: Task; compact?: boolean }) {
   const t = useT();
   const seconds = task.duration_seconds;
-  return <div className="task-identity"><strong>{t(task.title || String(task.params?.title || t('任务')))}</strong>
+  let title = task.title || String(task.params?.title || t('任务'));
+  if (compact && title.length > 96) {
+    const jsonStart = title.indexOf('{');
+    if (jsonStart >= 0) {
+      try {
+        const contract = JSON.parse(title.slice(jsonStart));
+        if (typeof contract?.title === 'string' && contract.title.trim()) title = contract.title.trim();
+      } catch { /* Free-form instructions can contain braces. */ }
+    }
+    if (title.length > 96) title = title.slice(0, 95) + '…';
+  }
+  return <div className="task-identity"><strong>{t(title)}</strong>
     <div className="actions small muted">{task.kind_label && <span>{t(task.kind_label)}</span>}
       {seconds != null && <span>{formatDuration(seconds, t)}</span>}
       {task.state !== 'completed' && task.current_step && <span>{task.current_activity ? publicText(t(task.current_activity)) : taskStepLabel(task.current_step, t)}</span>}

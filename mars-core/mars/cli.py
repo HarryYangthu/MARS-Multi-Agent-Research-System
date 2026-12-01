@@ -645,7 +645,10 @@ def _invoke(
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
     from mars.graph import build
 
-    lock = _lock(run_dir)
+    from mars.jobs import folder_guard
+
+    with folder_guard(run_dir.parent.parent):
+        lock = _lock(run_dir)
     connection = None
     resources = ExitStack()
     try:

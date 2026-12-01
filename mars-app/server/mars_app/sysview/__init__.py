@@ -10,6 +10,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from mars_app import core
 from mars_app.sysview import context_flow, trace
 
 PAGE = Path(__file__).with_name('flow.html')
@@ -41,7 +42,8 @@ def chart_node(node_id: str) -> str:
 
 
 def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core_root: Path,
-           models_file: Callable[[], Path | None], api: Callable[[], Any] | None = None) -> APIRouter:
+           models_file: Callable[[], Path | None], api: Callable[[], Any] | None = None,
+           hidden_runs: Callable[[], set[str]] = set) -> APIRouter:
     router = APIRouter(prefix='/api/sysview')
 
     def kernel(name: str, *args: Any) -> Any:
@@ -90,7 +92,8 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
         return path
 
     def listed(root: Path) -> list[dict]:
-        return trace.runs(root.parent) if root.name == 'runs' else []
+        hidden = hidden_runs()
+        return [row for row in trace.runs(root.parent) if row['name'] not in hidden] if root.name == 'runs' else []
 
     @router.get('/page', include_in_schema=False)
     def page() -> FileResponse:
@@ -108,13 +111,16 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
     @router.get('/flow')
     def flow(run: str = '') -> dict:
         project, root = setup()
-        names = [r['name'] for r in listed(root)]
-        name = run if run in names else (names[-1] if names else '')
+        path = run_dir(run) if run else root / '_'
         try:
-            data = context_flow.flow(project, root / name, set())
+            data = context_flow.flow(project, path, set())
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise HTTPException(409, f'这个项目的设置读不出来：{error}') from error
-        return {**data, 'run': name, 'projects': {}}
+        try:
+            rules = core.load(core_root).gate_rules()
+        except (core.CoreUnavailable, ImportError, AttributeError):
+            rules = {}
+        return {**data, 'run': run, 'projects': {}, 'gate_rules': rules}
 
     @router.get('/trace')
     def run_trace(run: str, since: int = 0) -> dict:
@@ -156,8 +162,12 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
     @router.get('/file')
     def file(path: str = '', run: str = '') -> dict:
         project, root = setup()
-        target = Path(path)
-        allowed = target.suffix in ('.py', '.md') and context_flow.CORE in target.parents
+        target = Path(path).resolve()
+        selected = run_dir(run) if run else None
+        allowed = target.suffix in ('.py', '.md') and target.is_relative_to(context_flow.CORE.resolve())
+        if selected and target.is_relative_to(selected.resolve()):
+            allowed = any(target == source for patterns in context_flow.PRODUCT_FILES.values()
+                          for pattern in patterns for source in selected.glob(pattern)) or allowed
         if not allowed:
             names = [run] if run else [r['name'] for r in listed(root)]
             for name in names:

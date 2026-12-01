@@ -198,7 +198,7 @@ def preview(item: dict[str, Any]) -> dict[str, Any]:
     return {"format": format, "text": text, "truncated": len(raw) > limit}
 
 
-def overview(runs: Path, datasets: list[str] | None = None) -> dict[str, Any]:
+def overview(runs: Path, datasets: list[str] | None = None, *, hidden: tuple[str, ...] = ()) -> dict[str, Any]:
     stats = {"runs": 0, "routes": 0, "iterations": 0, "sources": 0, "passed": 0}
     latest: dict[str, Any] = {}
     declared = list(datasets or [])
@@ -211,7 +211,7 @@ def overview(runs: Path, datasets: list[str] | None = None) -> dict[str, Any]:
     if not runs.is_dir():
         return {"stats": stats, "contract": latest, "datasets": declared}
     dirs = sorted(
-        (p for p in runs.iterdir() if artifacts.is_run_dir(p)),
+        (p for p in runs.iterdir() if p.name not in hidden and artifacts.is_run_dir(p)),
         key=lambda p: (p / "contract.yaml").stat().st_mtime,
         reverse=True,
     )

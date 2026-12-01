@@ -28,7 +28,7 @@ test('interrupted research shows status, cause and one resume action without a r
     for (const [path, name, props] of [
       ['App.tsx', 'Sidebar', { route: { page: 'list' }, runs: [stopped] }],
       ['pages/RunList.tsx', 'ResearchList', { runs: [stopped], error: '' }],
-      ['components/TaskInbox.tsx', 'TaskInbox', { filter: 'all', onCount() {} }],
+      ['components/TaskInbox.tsx', 'TaskInbox', { tasks: [task] }],
     ]) {
       const h = harness({ lang, ...clients() }), mounted = await h.mount(h.load(path)[name], props);
       const text = visibleText(mounted.html());

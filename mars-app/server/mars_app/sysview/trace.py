@@ -11,7 +11,7 @@ from mars_app.sysview import context_flow as _cf
 NODE = [
     ('step1.analyze', 'analyze', 'analyze.md'), ('step1.screen', 'research', 'screen.md'), ('step1.card', 'research', 'card.md'),
     ('step1.refine', 'refine', 'refine.md'), ('step1.propose', 'propose', 'propose.md'),
-    ('step1.critique', 'critique', 'critique.md'), ('step1.memory.revise', 'revise', None),
+    ('step1.critique', 'critique', 'critique.md'), ('step1.memory', 'revise', None),
     ('step1.revise', 'revise', 'revise.md'), ('step1.judge', 'judge', 'judge.md'), ('step1.predict', 'judge', None),
     ('coder.', 'coder', 'implement.md'), ('step2.implement', 'coder', None), ('step2.checks', 'checks', None),
     ('step2.screen', 'evaluate', None), ('step2.verify', 'evaluate', None), ('step2.confirm', 'evaluate', None),
@@ -23,23 +23,10 @@ NODE = [
     # 主控：运行中的把关调用归主控横栏；研究前的对话、纪要、画图归研究前讨论
     ('director.gate.', 'director', None), ('director.', 'discuss', None),
     # 纪要里的联合提案、实测后的第二代提案，都是提案环节交出的方案
-    ('step1.joint_proposal', 'propose', None), ('step1.generation.', 'propose', None),
+    ('step1.joint_proposal', 'propose', None), ('step1.generation', 'propose', None),
     # 外部调研里程序做的检索、抓取，以及只用本地已有证据的那一步
     ('step1.sources', 'rtools', None), ('step1.fetch', 'rtools', None), ('step1.research', 'research', None),
 ]
-# 渲染角色说明时嵌进去的来源（按模板）
-RENDER_SOURCES = {
-    'analyze.md': ['kernel', 'prompts', 'project', 'baseline', 'contract'],
-    'propose.md': ['kernel', 'prompts', 'project', 'baseline', 'contract', 'artifacts'],
-    'critique.md': ['kernel', 'prompts', 'baseline', 'contract', 'artifacts'],
-    'revise.md': ['kernel', 'prompts', 'baseline', 'contract', 'artifacts'],
-    'judge.md': ['kernel', 'prompts', 'baseline', 'contract'],
-    'refine.md': ['kernel', 'prompts', 'project', 'baseline', 'contract', 'userprop'],
-    'screen.md': ['kernel', 'artifacts'], 'card.md': ['kernel'],
-    'decide.md': ['kernel', 'prompts', 'project', 'contract', 'artifacts'],
-    'implement.md': ['kernel', 'prompts', 'project', 'contract', 'artifacts', 'notes'],
-    None: ['inline'],
-}
 _cache = {}
 
 
@@ -172,13 +159,6 @@ def instance(tag, node, texts, output, family):
     return dict(inst='', target='', ikind='')
 
 
-def placeholders(tpl):
-    if not tpl:
-        return []
-    p = _cf.KERNEL_PROMPTS / tpl
-    return sorted(set(re.findall(r'\{\{(\w+)\}\}', p.read_text(encoding='utf-8')))) if p.exists() else []
-
-
 def _text(m):
     t = m.get('content') or ''
     return '\n'.join(x.get('text', '') for x in t if isinstance(x, dict)) if isinstance(t, list) else t
@@ -266,15 +246,16 @@ def _summary(project, n, c, nxt, wins=()):
         srcs, kinds, prec, step_own = {}, {}, {'full': 0, 'summary': 0, 'card': 0, 'index': 0}, 0
         for e in ents + drop:
             s = source_of(e)
-            if s:
-                srcs[s] = srcs.get(s, 0) + 1
             if e.get('id') == 'current_call':
                 continue
             kind = s if s in ('project', 'tools') and str(e.get('id', '')).startswith('director:') else e['kind']
             kinds[kind] = kinds.get(kind, 0) + 1
+        for e in ents:
+            s = source_of(e)
+            if s:
+                srcs[s] = srcs.get(s, 0) + 1
             if e.get('kind') == 'current_evidence' and not str(e.get('id', '')).startswith('memory'):
                 step_own += 1
-        for e in ents:
             if e.get('id') != 'current_call' and e.get('precision') in prec:
                 prec[e['precision']] += 1
         mem = man.get('memory') or {}
@@ -287,16 +268,18 @@ def _summary(project, n, c, nxt, wins=()):
                              nearest=len(mem.get('nearest') or []), calls=mem.get('model_calls')) if mem else None)
     item['pack'] = pack
     # 渲染与拼消息
-    rsrc = list(RENDER_SOURCES.get(tpl, RENDER_SOURCES[None]))
-    if node in ('change', 'distill') or tpl is None:
-        rsrc = ['inline']
-    rsrc.append('schema') if texts and texts[-1].startswith('只输出一个 JSON') else None
-    item['render'] = dict(tpl=tpl, keys=placeholders(tpl), sources=rsrc)
+    role = role_parts(tpl, texts[1] if len(texts) > 1 else '')
+    matched = [k['src'] for k in role['keys'] if k['found'] and k['chars']]
+    rsrc = list(dict.fromkeys(['kernel', *matched])) if matched else []
+    schema = any(t.startswith('只输出一个 JSON') for t in texts)
+    if schema:
+        rsrc.append('schema')
+    item['render'] = dict(tpl=tpl, keys=[k['key'] for k in role['keys']], sources=rsrc)
     comp, received = composition(texts, [m['role'] for m in msgs], 'coder' if coder else node)
     item.update(instance(c.get('tag'), node, texts, c.get('output'), c.get('family') or ''))
     item['comp'] = comp
     item['received'] = [dict(id=r['id'], chars=r['chars']) for r in received]
-    item['schema'] = bool(texts and any(t.startswith('只输出一个 JSON') for t in texts))
+    item['schema'] = schema
     item['repair'] = bool(nxt and nxt.get('tag', '').startswith((c.get('tag') or '') + ':repair'))
     item['is_repair'] = ':repair' in (c.get('tag') or '')
     item['system'] = any(m['role'] == 'system' for m in msgs)
@@ -452,19 +435,34 @@ def human(run):
     for key, a in data.items():
         kind, ans = a.get('kind', key), a.get('answer') if 'answer' in a else a.get('response')
         ts = _ts(a.get('answered') or a.get('created'))
-        wait = (ts - _ts(a.get('created'))) if a.get('answered') else None
+        wait = (ts - _ts(a['created'])) if a.get('created') and a.get('answered') else None
+        if ans is None:
+            continue
         if kind == 'contract':
+            approved = isinstance(ans, dict) and ans.get('approve') is True or ans is True
             c = (a.get('payload') or {}).get('contract') or {}
-            out.append(dict(kind='human', node='start', tag='human.start', ts=ts, secs=wait, ok=True, family='',
-                            label=f"你确认研究目标与约束并启动：{c.get('title') or c.get('id') or ''}",
+            out.append(dict(kind='human', node='start', tag='human.start', ts=ts, secs=wait, ok=approved, family='',
+                            label=('研究约定已确认：' if approved else '研究约定未获确认：') + (c.get('title') or c.get('id') or ''),
                             detail=dict(objective=c.get('objective', ''), constraints=c.get('constraints', []))))
         elif kind == 'proposals':
-            chosen = ans if isinstance(ans, list) else []
+            if isinstance(ans, dict):
+                decision = ans.get('decision')
+                chosen = ans.get('selected', ans.get('approve'))
+                if not isinstance(chosen, list):
+                    chosen = []
+                if decision in ('return', 'stop'):
+                    chosen = []
+                action = {'pass': '通过', 'stop': '停止', 'return': '退回', 'select': '选定'}.get(decision, '已答复')
+            else:
+                chosen = ans if isinstance(ans, list) else []
+                action = '选定' if chosen else '已答复'
+            label = '选定进入 Step 2 的路线：' + '、'.join(chosen) if chosen else '路线审批：' + action
             out.append(dict(kind='human', node='approval', tag='human.approve', ts=ts, secs=wait, ok=True, family='',
-                            label='你选定进入 Step 2 的路线：' + ('、'.join(chosen) if chosen else '（未选）')))
+                            label=label, selected=chosen))
         elif kind == 'conclusion':
             out.append(dict(kind='human', node='finish', tag='human.conclude', ts=ts, secs=wait, ok=True, family='',
-                            label='你确认结论' + ('' if not isinstance(ans, dict) or ans.get('approve') else '（未通过）')))
+                            label=('结论已退回' if isinstance(ans, dict) and ans.get('decision') == 'return' else
+                                   '结论审批已停止' if isinstance(ans, dict) and (ans.get('decision') == 'stop' or ans.get('approve') is False) else '结论已答复')))
     return out
 
 

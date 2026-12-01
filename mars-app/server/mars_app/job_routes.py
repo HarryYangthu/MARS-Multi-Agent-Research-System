@@ -23,7 +23,7 @@ def preferences(path: Path) -> dict[str, bool]:
 
 def scan(store: Any, api_for: Callable[[str | None], Any], auto_resume: bool) -> list[dict[str, Any]]:
     pending = []
-    for project in store.list():
+    for project in store.list(include_hidden=True):
         if not project.get("connected") or project.get("demo"):
             continue
         try:

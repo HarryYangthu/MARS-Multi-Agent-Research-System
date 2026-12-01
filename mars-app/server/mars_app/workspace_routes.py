@@ -26,6 +26,16 @@ class ProjectBody(BaseModel):
     config: dict[str, Any] = {}
 
 
+class RemoveBody(BaseModel):
+    path: str = Field(min_length=1)
+    mode: Literal["hide", "trash"]
+
+
+class RenameBody(BaseModel):
+    path: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=160)
+
+
 class ContractBody(BaseModel):
     yaml: str | None = None
     contract: dict[str, Any] | None = None
@@ -69,7 +79,8 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
             if old and not refresh and time.monotonic() - old[0] < 30:
                 return old[1]
             root = Path(project['runs_dir'])
-            found = [artifact(row, root) for row in library.index(root, Path(project["reports_dir"]))]
+            found = [artifact(row, root) for row in library.index(root, Path(project["reports_dir"]))
+                     if row.get("run_id") not in project.get("hidden_runs", [])]
             if len(cache) > 8:
                 cache.clear()
             cache[key] = (time.monotonic(), found)
@@ -106,6 +117,35 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     @router.put("/projects/{pid}")
     def update(pid: str, body: dict[str, Any]):
         return store.update(pid, body)
+
+    @router.delete("/projects/{pid}")
+    def remove_project(pid: str, body: RemoveBody):
+        store.remove(pid, body.path, body.mode)
+        return {"mode": body.mode}
+
+    @router.put("/projects/{pid}/name")
+    def rename_project(pid: str, body: RenameBody):
+        store.rename(pid, body.path, body.name)
+        return {"name": body.name.strip()}
+
+    @router.put("/projects/{pid}/runs/{run_id}/name")
+    def rename_run(pid: str, run_id: str, body: RenameBody):
+        store.rename(pid, body.path, body.name, run_id)
+        return {"name": body.name.strip()}
+
+    @router.delete("/projects/{pid}/runs/{run_id}")
+    def remove_run(pid: str, run_id: str, body: RemoveBody):
+        store.remove(pid, body.path, body.mode, run_id)
+        with cache_lock:
+            cache.pop(pid, None)
+        return {"mode": body.mode}
+
+    @router.put("/projects/{pid}/hidden-runs/{run_id}")
+    def show_run(pid: str, run_id: str, body: ProjectBody):
+        store.remove(pid, body.path, "restore", run_id)
+        with cache_lock:
+            cache.pop(pid, None)
+        return {"restored": run_id}
 
     @router.post("/projects/{pid}/code-in")
     def code_in(pid: str):
@@ -171,7 +211,8 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
 
     @router.get("/project/overview")
     def overview():
-        return library.overview(Path(current()["runs_dir"]))
+        project = current()
+        return library.overview(Path(project["runs_dir"]), hidden=tuple(project.get("hidden_runs", [])))
 
     @router.post("/contracts/check")
     def contract(body: ContractBody):

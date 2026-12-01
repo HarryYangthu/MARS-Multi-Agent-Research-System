@@ -58,7 +58,7 @@ body.embed header h1,body.embed header label,body.embed header a{display:none}
  <div id="stage"></div>
  <div class="status"><span class="dot" id="dot"></span><span id="st"></span></div>
  <div id="tl"></div>
- <div class="legend"><span><i style="background:var(--pipe)"></i>Context Management</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span><span>来源连线：实线 作为条目进草稿 · 虚线 填进角色模板</span><span>流程连线：虚线 视情况才走</span><span><i style="background:var(--bad);height:2px;width:26px;vertical-align:3px"></i>红色虚线 = 把关不通过时带意见退回返工</span><span>产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选</span><span><i style="background:var(--s1);width:26px"></i>实色标题栏 = Agent（带角色说明、调模型、交出产物）。编码和主控是多轮、自己用工具；其余 Agent 一次调用出产物。没有标题栏的是程序或人</span><span id="mlegend" style="display:contents"></span></div>
+ <div class="legend"><span><i style="background:var(--pipe)"></i>Context Management</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span><span>来源连线：实线 作为条目进草稿 · 虚线 填进角色模板</span><span>流程连线：虚线 视情况才走</span><span><i style="background:var(--bad);height:2px;width:26px;vertical-align:3px"></i>红色虚线 = 把关不通过时带意见退回返工</span><span>产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选</span><span><i style="background:var(--s1);width:26px"></i>实色标题栏 = Agent</span><span id="mlegend" style="display:contents"></span></div>
 </div>
 <div class="grid"><div class="card pane" id="left"></div><div class="card pane" id="right"></div></div>
 </div>
@@ -89,7 +89,7 @@ const EN={'c:contract':'Goal & Constraints','c:userprop':'User Proposal','c:base
  'c:kernel':'Role Templates','c:schema':'Output Schemas','c:ctool':'Coding Tool Prompt',
  'p:collect':'Collect','p:budget':'Budget','p:rank':'Rank & Summarize','p:render':'Render',
  'n:discuss':'Pre-run Discussion','n:start':'Start','n:analyze':'Analyze','n:research':'Research','n:rtools':'Search & Verify','n:propose':'Propose',
- 'n:critique':'Critique','n:revise':'Revise','n:judge':'Predict & Judge','n:pretest':'Pretest','n:approval':'Human Approval','n:refine':'Refine','n:rq':'Research Questions',
+ 'n:critique':'Critique','n:revise':'Revise','n:judge':'Predict & Judge','n:pretest':'Pretest','n:approval':'Route Approval','n:refine':'Refine','n:rq':'Research Questions',
  'n:coder':'Coding','n:ctools':'Tool Calls','n:checks':'Check Gate','n:pretrain':'Pre-train Check','n:evaluate':'Evaluate','n:decide':'Decide',
  'n:change':'Next Change','n:distill':'Memory Consolidation','n:finish':'Confirm Conclusion',
  'o:minutes':'Discussion Minutes','o:analysis':'Analysis & Directions','o:cards':'Evidence Cards','o:proposals':'Proposals','o:critiques':'Critiques','o:revisions':'Revisions',
@@ -98,46 +98,36 @@ const EN={'c:contract':'Goal & Constraints','c:userprop':'User Proposal','c:base
 const enOf=id=>EN['n:'+id]||EN['c:'+id]||EN['p:'+id]||EN['o:'+id]||'';
 const bi=(zh,id)=>enOf(id)?`${zh} · ${enOf(id)}`:zh;
 // 第二层：上下文拼接，只有这四个程序动作，全程不调模型
-const STAGES=[['collect','① 收集','从上面各区取候选条目'],['budget','② 算预算','上下文长度 × 0.6'],['rank','③ 排序与摘要','按相关度 · 全文→摘要→索引'],['render','④ 填进角色模板','再接上产物格式，拼成上下文']];
+const STAGES=[['collect','① 收集','从上面各区取候选条目'],['budget','② 算预算','按模型与运行配置'],['rank','③ 排序与摘要','按相关度 · 全文→摘要→索引'],['render','④ 填进角色模板','再接上产物格式，拼成上下文']];
 const S1=[['discuss','研究前讨论','主控 Director · 多轮，用工具',['strong'],'agent'],['start','启动','你：确认研究目标与约束、点开始',['human'],'human'],['analyze','分析','Analyze Agent',['strong'],'agent'],['research','外部调研','筛选来源 · 写证据卡',['fast'],'agent'],
  ['rtools','检索与核验','程序工具',['prog'],'tool'],['propose','独立提案','Proposer Agent ×N',['strong'],'agent'],['critique','质询','Reviewer + Proposer(peer)',['strong','fast'],'agent'],
- ['revise','修订','Proposer Agent ×N',['strong'],'agent'],['judge','预测与评判','独立评委 · 预测 / 打分',['strong','fast'],'agent'],['pretest','小测','Coder 实现 · 程序预筛',['coder','prog'],'tool'],['approval','人工审批','你：选路线',['human'],'human']];
+ ['revise','修订','Proposer Agent ×N',['strong'],'agent'],['judge','预测与评判','独立评委 · 预测 / 打分',['strong','fast'],'agent'],['pretest','小测','Coder 实现 · 程序预筛',['coder','prog'],'tool'],['approval','路线审批','按运行配置选路线',[],'step']];
 const RF=['refine','方案细化','Analyze Agent · 你给方案时',['strong'],'agent'];
 const S2=[['coder','编码','Coder Agent · 多轮，自己用工具',['coder'],'agent'],['ctools','工具调用','程序工具 · Coder 自主调用',['prog'],'tool'],['checks','检查门','程序工具 · scope / resource',['prog'],'tool'],['pretrain','预训练检查','核对改动与方案是否一致',['fast'],'agent'],['evaluate','评测','程序工具 · 预筛 / 筛选 / 确认 / 复验',['prog'],'tool'],
- ['decide','决策','Decision Agent',['strong'],'agent'],['change','生成改动','Decision Agent',['strong'],'agent'],['distill','记忆整理','程序 · 旧运行为 LLM 提炼',['prog'],'tool'],['finish','确认结论','你',['human'],'human']];
+ ['decide','决策','Decision Agent',['strong'],'agent'],['change','生成改动','Decision Agent',['strong'],'agent'],['distill','记忆整理','程序 · 旧运行为 LLM 提炼',['prog'],'tool'],['finish','确认结论','按运行配置确认结论',[],'step']];
 // 产物：每个环节交出去的东西。[id,产出它的环节,名称,存进 Context Source 的哪一格,之后谁用]
 const PRODS=[['minutes','discuss','讨论纪要','contract','确认后的纪要编号写进研究目标与约束；纪要里的候选方向成为联合提案'],
  ['analysis','analyze','问题分析与方向','artifacts','填进提案的角色模板，每次提案都传'],
- ['cards','rtools','证据卡','literature','作为条目进这次运行之后的每次调用；存下来供以后的运行复用'],
+ ['cards','rtools','证据卡','literature','供后续调用检索，实际纳入的证据卡见调用清单'],
  ['proposals','propose','提案','artifacts','质询时必带'],['critiques','critique','质询意见','artifacts','修订时必带'],['revisions','revise','修订稿','artifacts','下一轮质询和评判时必带'],
- ['ranking','judge','预测与评审排序','artifacts','交给审批：人工审批时由你选，AI 接管时按排序交接'],['pretestres','pretest','小测结果','artifacts','随方案一起交给审批'],
+ ['ranking','judge','预测与评审排序','artifacts','交给路线审批，选定的路线进入交接'],['pretestres','pretest','小测结果','artifacts','随方案一起交给审批'],
  ['handoff','approval','交接包','artifacts','选中路线的方案成为 Step 2 的编码任务'],
  ['diff','coder','代码改动','artifacts','交给检查门、预训练检查和评测'],['checkres','checks','检查结果','artifacts','不通过就回到编码修复'],
  ['pretrainres','pretrain','预训练检查报告','artifacts','不一致就回到编码修复'],['readings','evaluate','评测读数','memory','进决策的上下文；作为实验记录留在实验记忆'],
  ['decision','decide','决策记录','memory','跑完后变成记录卡，回到实验记忆'],['nextchange','change','下一项改动','artifacts','成为下一轮的编码任务'],
  ['insights','distill','经验','memory','以后的运行按阶段取用'],['report','finish','结论与报告','artifacts','运行结束时写出']];
-// 把关：谁在检查这份产物。now=现在内核里实际在做的，opt=可选。程=程序 模=模型 人=你 控=主控 Agent
-const GATES={analysis:{now:['程'],opt:['控','人'],cur:'默认只有程序校验格式。',plan:'可在研究目标里加上主控或你来检查方向和调研问题是否对题；不合格带意见退回分析。'},
- cards:{now:['程'],opt:[],cur:'程序核对引用的原话是否真的出现在原文里。',plan:''},
- proposals:{now:['程','模'],opt:[],cur:'程序检查引用编号和可改范围；Reviewer 和同行质询，辩论到没有致命问题为止。',plan:''},
- ranking:{now:['模','人'],opt:['控'],cur:'评委打分排序。关键节点和逐步模式下由你选路线；AI 接管时由主控看过方案再选，并写下理由。',plan:'你或主控都可以把方案带意见退回提案者，退回次数有上限。'},
- diff:{now:['程','模'],opt:['控','人'],cur:'检查门（程序）查越界和资源；预训练检查（模型）核对改动与方案是否一致；不过就回编码修复。',plan:'可在研究目标里加上主控或你看过代码改动再放行，不合格带意见退回编码。'},
- readings:{now:['程','模'],opt:['控','人'],cur:'程序按门限判定；决策 Agent 决定继续、通过或放弃。',plan:'可在研究目标里加上主控或你复核这次读数，不合格带意见退回编码。'},
- decision:{now:['人'],opt:['控'],cur:'逐步模式下，每个候选复验前等你确认；AI 接管时由主控确认。关键节点模式不停。',plan:''},
- report:{now:['人'],opt:['控'],cur:'关键节点和逐步模式下等你确认结论；AI 接管时由主控确认并写下理由。',plan:'可以带意见退回继续演进，或回到第一步重新分析。'}};
-// 图上的产物对应内核的哪个把关点；把关者和退回目标的叫法
 const GATE_ID={analysis:'analysis',cards:'evidence',proposals:'proposal',ranking:'ranking',diff:'code',readings:'evaluation',decision:'reverify',report:'conclusion'},
  ACTOR={program:'程',model:'模',human:'人',director:'控'},ACTOR_NAME={program:'程序',model:'模型',human:'你',director:'主控'},RET_NODE={analysis:'analyze',proposal:'propose',code:'coder'},
  DECISION={pass:'通过',return:'退回',select:'选定',stop:'提前收尾'};
-let GCFG=null;   // 这次运行冻结的把关配置；没有时按内核默认画
-const gateOn=id=>{const G=GATES[id],e=GCFG&&GCFG.effective_gates&&GCFG.effective_gates[GATE_ID[id]];return e?e.map(a=>ACTOR[a]).filter(Boolean):G.now};
+let GCFG=null, REWORK=[];
+function gateRule(id){return FLOW?.gate_rules?.[GATE_ID[id]]}
+function gateActors(id){
+ const gate=GATE_ID[id];
+ return RUN ? GCFG?.effective_gates?.[gate] : gateRule(id)?.default;
+}
 const gateRecs=id=>((T&&T.gates&&T.gates.records)||[]).filter(r=>r.gate===GATE_ID[id]);
-// 退回返工：把关不通过时，带意见退给谁。[把关的产物, 退回到的环节]
-const REWORK=[['analysis','analyze'],['ranking','propose'],['diff','coder'],['readings','coder'],['report','coder'],['report','analyze']];
 const GCOL={程:'--tool',模:'--s1',人:'--m-human',控:'--a-lead'};
 const AGENT_OF={analyze:'lead',refine:'lead',propose:'prop',revise:'prop',critique:'rev',coder:'coder',decide:'dec',change:'dec'};
-const SENDER={analyze:'Analyze Agent',propose:'Proposer Agent',revise:'Proposer Agent',critique:'Reviewer Agent 与互评的 Proposer',judge:'评判 Agent',pretrain:'预训练检查 Agent',rtools:'检索与核验（程序）',
- approval:'你（交接包）',decide:'Decision Agent',change:'Decision Agent',evaluate:'评测（程序）',coder:'Coder Agent'};
 const ALLSTEPS=S1.concat([RF]).concat(S2);
 const LLMN=S1.concat(S2).filter(z=>(z[4]==='agent'||z[4]==='step'||z[0]==='pretest')&&z[0]!=='discuss').map(z=>z[0]);   // 走上下文拼接的环节
 const feed=nk=>{const id=nk.slice(2),x=rgt(nk)-22,BY=262+DY,B2=582+D1;return S2.some(z=>z[0]===id)?`M${FXX} ${AB} V${BY} H${W-18} V${B2} H${x} V${topY(nk)-3}`:`M${FXX} ${AB} V${BY} H${LLMN.includes(id)?x:cx(nk)} V${topY(nk)-3}`};
@@ -154,7 +144,7 @@ POS['n:rq']={x:34+2*212+168+26,y:334+D1+19,w:130,h:52};
 S2.forEach(([id],i)=>POS['n:'+id]={x:24+i*262,y:612+D2,w:180,h:90});
 PRODS.forEach(([id,n])=>{const q=POS['n:'+n];POS['o:'+id]={x:q.x+q.w/2-56,y:q.y-PL+6,w:112,h:30}});
 const GROUPS=[['g0','⓪ 讨论与启动 · Discuss & Start',['discuss','start'],'--m-human'],['g1','① 理解问题 · Analyze',['analyze'],'--s1'],['g2','② 外部调研 · Research',['research','rtools'],'--s1'],
- ['g3','③ 独立推理 · Propose',['propose','refine'],'--s1'],['g4','④ 辩论 · Debate（≤2 轮）',['critique','revise'],'--s1'],['g5','⑤ 评判、小测与人工审批 · Judge & HITL',['judge','pretest','approval'],'--s1'],
+ ['g3','③ 独立推理 · Propose',['propose','refine'],'--s1'],['g4','④ 辩论 · Debate',['critique','revise'],'--s1'],['g5','⑤ 评判、小测与路线审批 · Judge & Approval',['judge','pretest','approval'],'--s1'],
  ['g6','⑥ 实现与检查 · Implement',['coder','ctools','checks','pretrain'],'--s2'],['g7','⑦ 评测 · Evaluate',['evaluate'],'--s2'],['g8','⑧ 决策与演进 · Decide',['decide','change'],'--s2'],
  ['g9','⑨ 记忆整理与收尾 · Memory',['distill','finish'],'--s2']];
 const GROUP_OF={};GROUPS.forEach(([g,,ids])=>ids.forEach(i=>GROUP_OF[i]=g));
@@ -166,7 +156,7 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
  sv('title',{},SVG).textContent='MARS 上下文加载与智能体循环';const LATE=[],cm0=css('--pipe');
  const m=sv('marker',{id:'ar',viewBox:'0 0 10 10',refX:'8',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto-start-reverse'},sv('defs',{},SVG));
  sv('path',{d:'M2 1L8 5L2 9',fill:'none',stroke:'context-stroke','stroke-width':'1.5','stroke-linecap':'round'},m);
- {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'每次调用前由程序完成，全程不调模型 · 点一个 Agent 卡片，这里显示它这次的上下文怎么拼出来','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl');txt(24,578+D1,'Step 2 演进 · Evolve','lbl');
+ {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'点选一次模型调用可查看实际输入与上下文清单','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl');txt(24,578+D1,'Step 2 演进 · Evolve','lbl');
  const gf=sv('g',{},SVG);FRAMES={};
  {// 两个维度用底色分开：上面是 Memory（给 Agent 什么上下文），下面是 Orchestration（Agent 谁先谁后）
   const cm=css('--pipe'),co=css('--ins'),ttl=(x,y,t,c,sz)=>{const a=txt(x,y,t,'glbl','start',gf);a.setAttribute('fill',c);a.setAttribute('font-size',sz||'13');return a};
@@ -200,14 +190,14 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
   s2.forEach(id=>sv('path',{d:`M${dx(id)} ${B2} V${topY('n:'+id)-3}`,stroke:c,'stroke-width':1.3,'stroke-opacity':.7,fill:'none','marker-end':'url(#ar)'},ge));
   txt(FX+10,BY-3,'上下文 → 各 Agent','lbl')}
  const arc=(a,b,depth,label,col,dx=0,ex=0)=>{const x1=cx(a)+dx,x2=cx(b)+ex,y=bot(a);sv('path',{d:`M${x1} ${y} C${x1} ${y+depth} ${x2} ${y+depth} ${x2} ${y+4}`,class:'loop',stroke:css(col),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);txt((x1+x2)/2,y+depth*.75+14,label,'lbl','middle')};
- arc('n:revise','n:critique',34,'辩论 ≤2 轮','--s1');
+ arc('n:revise','n:critique',34,'按预算与质询结果迭代','--s1');
  arc('n:checks','n:coder',34,'检查失败 → 修复','--s2',0,-45);arc('n:decide','n:coder',72,'继续 → 下一项改动','--s2',-30,0);arc('n:change','n:coder',112,'补出的下一项改动','--s2',0,45);
  {const x1=cx('n:decide')+35,x2=cx('n:distill'),y=bot('n:decide');sv('path',{d:`M${x1} ${y} C${x1} ${y+40} ${x2} ${y+40} ${x2} ${y+4}`,class:'loop',stroke:css('--s2'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);txt((x1+x2)/2+40,y+46,'停止 → 收尾','lbl','middle')}
  EDGES.handoff=sv('path',{d:`M${cx('n:approval')} ${bot('n:approval')} V${560+D1} H${lft('n:coder')+16} V${topY('n:coder')-4}`,class:'loop',stroke:css('--s1'),'marker-end':'url(#ar)'},ge);
  EDGES.bypass=sv('path',{d:`M${cx('n:analyze')} ${bot('n:analyze')} V${506+D1} H${lft('n:propose')-8} V${cy('n:propose')+10} H${lft('n:propose')-3}`,class:'loop',stroke:css('--s1'),'marker-end':'url(#ar)'},ge);
  sv('path',{d:`M${cx('n:discuss')} ${bot('n:discuss')} V${520+D1} H${lft('n:propose')-16} V${cy('n:propose')-12} H${lft('n:propose')-3}`,class:'loop',stroke:css('--mut'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);
  txt(cx('n:discuss')+10,515+D1,'纪要里的候选方向 → 联合提案','lbl');
- txt(cx('n:analyze')+10,501+D1,'问题分析与方向 → Proposer（每次都传）','lbl');
+ txt(cx('n:analyze')+10,501+D1,'问题分析与方向 → Proposer（按调用记录）','lbl');
  sv('path',{d:`M${cx('n:start')} ${bot('n:start')} V${534+D1} H${cx('n:refine')} V${bot('n:refine')+3}`,class:'loop',stroke:css('--mut'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);
  txt(cx('n:start')+10,529+D1,'你给了方案：跳过分析，直接细化','lbl');
  sv('path',{d:`M${rgt('n:refine')} ${cy('n:refine')} H${cx('n:approval')+30} V${bot('n:approval')+3}`,class:'loop',stroke:css('--mut'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);
@@ -249,14 +239,14 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
   const a=txt(x0+bw/2,y+20,'主控 Director Agent','ttl','middle',g);a.style.fill='#fff';const tg=txt(x0+8,y+11,'AGENT','pill','start',g);tg.style.fill='#fff';tg.style.fontSize='8.5px';tg.style.fontWeight='700';tg.style.letterSpacing='1px';
   txt(x0+bw+14,y+19,'研究前：和你讨论，起草目标与纪要。　运行中：在带「控」标记的把关点检查产物，AI 接管时代替你做决定并写下理由','lbl','start',g).setAttribute('fill',css('--fg'));
   sv('path',{d:`M${lft('n:discuss')+14} ${y+h} V${topY('n:discuss')-4}`,fill:'none',stroke:c,'stroke-width':1.6,'marker-end':'url(#ar)'},g);g.onclick=()=>{stopPlay();info('step','director','x:director')};
-  PRODS.forEach(([id])=>{const G=GATES[id];if(!G)return;const o='o:'+id,yy=bot(o)+2,pill=(x,t,on)=>{const cc=css(GCOL[t]),pg=sv('g',{},SVG);sv('rect',{x,y:yy,width:15,height:12,rx:3,fill:cc,'fill-opacity':on?.92:0,stroke:cc,'stroke-width':1,...(on?{}:{'stroke-dasharray':'2 2'})},pg);
-     const tt=txt(x+7.5,yy+9.5,LANG==='en'?({程:'P',模:'M',人:'H',控:'D'}[t]||t):t,'pill','middle',pg);tt.style.fontSize='9px';tt.style.fontWeight='700';tt.style.fill=on?'#fff':cc;sv('title',{},pg).textContent=on?G.cur:G.plan};
-    const on=gateOn(id),off=[...G.now,...G.opt].filter(a=>!on.includes(a));on.forEach((t,i)=>pill(cx(o)-6-(on.length-i)*17+2,t,true));off.forEach((t,i)=>pill(cx(o)+6+i*17,t,false))})}
+  PRODS.forEach(([id])=>{const rule=gateRule(id),enabled=gateActors(id);if(!rule||!enabled)return;const o='o:'+id,yy=bot(o)+2,pill=(x,t,on)=>{const cc=css(GCOL[ACTOR[t]]),pg=sv('g',{},SVG);sv('rect',{x,y:yy,width:15,height:12,rx:3,fill:cc,'fill-opacity':on?.92:0,stroke:cc,'stroke-width':1,...(on?{}:{'stroke-dasharray':'2 2'})},pg);
+     const tt=txt(x+7.5,yy+9.5,LANG==='en'?({program:'P',model:'M',human:'H',director:'D'}[t]||t):ACTOR[t],'pill','middle',pg);tt.style.fontSize='9px';tt.style.fontWeight='700';tt.style.fill=on?'#fff':cc;sv('title',{},pg).textContent=ACTOR_NAME[t]+(on?(RUN?' · 已启用':' · 内核默认'):' · 可选')};
+    const on=enabled,off=RUN?[]:rule.optional.filter(a=>!on.includes(a));on.forEach((t,i)=>pill(cx(o)-6-(on.length-i)*17+2,t,true));off.forEach((t,i)=>pill(cx(o)+6+i*17,t,false))})}
  {const c=css('--bad'),seen={},g=sv('g',{},SVG);
   REWORK.forEach(([pid,t],i)=>{const o='o:'+pid,n='n:'+PRODS.find(z=>z[0]===pid)[1],tk='n:'+t,k=seen[t]=(seen[t]||0)+1,tx=cx(tk)-68-k*6,yT=topY(tk)-3,x0=lft(o),y0=cy(o);
    const sameRow=Math.abs(topY(n)-topY(tk))<5,yc=topY(n)-PL+2-k*3;
    const d=n===tk?`M${x0} ${y0} H${tx} V${yT}`:sameRow?`M${x0} ${y0} H${x0-10} V${yc} H${tx} V${yT}`:`M${x0} ${y0} H${x0-10} V${yc} H8 V${topY(tk)-PL-1} H${tx} V${yT}`;
-   EDGES['rw:'+i]=sv('path',{d,fill:'none',stroke:c,'stroke-width':1.5,'stroke-dasharray':'6 4','marker-end':'url(#ar)',opacity:.85},g);sv('title',{},EDGES['rw:'+i]).textContent=(GATES[pid]||{}).plan})}
+   EDGES['rw:'+i]=sv('path',{d,fill:'none',stroke:c,'stroke-width':1.5,'stroke-dasharray':'6 4','marker-end':'url(#ar)',opacity:.85},g);sv('title',{},EDGES['rw:'+i]).textContent=NODE_NAME[PRODS.find(z=>z[0]===pid)[1]]+' → '+NODE_NAME[t]})}
  {const gt=sv('g',{},SVG);LATE.forEach(([x,y,t,c,sz,tint])=>{const w=[...t].reduce((a,ch)=>a+(ch.charCodeAt(0)>255?sz:sz*.6),0)+16;
    sv('rect',{x:x-w/2,y:y-sz,width:w,height:sz+5,rx:4,fill:css('--panel')},gt);sv('rect',{x:x-w/2,y:y-sz,width:w,height:sz+5,rx:4,fill:tint,'fill-opacity':.07},gt);
    const a=txt(x,y,t,'glbl','middle',gt);a.setAttribute('fill',c);a.style.fontSize=sz+'px'})}
@@ -295,7 +285,7 @@ function frameOn(g,extra){for(const k in FRAMES){const F=FRAMES[k],on=k===g;F.r.
   F.t.textContent=t}}
 function resetFx(){pipeClear();frameOn(null);for(const k in NODES){light(k,false);BADGE[k].textContent='';pillOn(k,null)}for(const k in BARS)setBar(k,AVGCOMP[k.slice(2)]);for(const k in EDGES)if(k!=='dyn')EDGES[k].classList.remove('on');
  EDGES.dyn.style.display='none';$('#fx').innerHTML='';STAGES.forEach(([id,,s])=>{CAP['p:'+id][0].textContent=s;CAP['p:'+id][1].textContent=id==='rank'&&SUMN?`本次运行模型写摘要 ${SUMN} 次`:''});
- for(const [id] of ALLSTEPS)CAP['n:'+id][0].textContent=STAT[id]||(id==='approval'?'不调用模型':'')}
+ for(const [id] of ALLSTEPS)CAP['n:'+id][0].textContent=STAT[id]||''}
 function particle(path,col,delay,dur){const c=sv('circle',{r:3.2,fill:col,opacity:0},$('#fx'));const L=path.getTotalLength();const t0=performance.now()+delay;
  return new Promise(res=>{const f=t=>{const u=(t-t0)/dur;if(u<0)return requestAnimationFrame(f);if(u>=1){c.remove();return res()}
   const pt=path.getPointAtLength(L*u);c.setAttribute('cx',pt.x);c.setAttribute('cy',pt.y);c.setAttribute('opacity',1);requestAnimationFrame(f)};requestAnimationFrame(f)})}
@@ -304,33 +294,48 @@ function pulse(k){const p=POS[k];sv('rect',{x:p.x,y:p.y,width:p.w,height:p.h,rx:
 // ---------- 数据 ----------
 const API=location.pathname.startsWith('/api/sysview')?'/api/sysview':'/api',EMBED=API!=='/api';   // 嵌在工作台里时走工作台的接口
 if(EMBED)document.body.classList.add('embed');
-let PID='fxp',RUN='',T=null,ITEMS=[],VIEW=[],CUR=-1,PLAY=null,FOLLOW=null,STAT={},FLOW=null,SEQ=0;
+let PID='',RUN='',T=null,ITEMS=[],VIEW=[],CUR=-1,PLAY=null,FOLLOW=null,STAT={},FLOW=null,SEQ=0;
 const NODE_NAME=Object.fromEntries(ALLSTEPS.concat(CHIPS.map(c=>[c[0],c[1]])));NODE_NAME.director='主控 Director Agent';NODE_NAME.tools='工具与任务说明';NODE_NAME.ctxsum='写摘要';
 const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',project:'项目设置与说明',tools:'工具与任务说明',memory_library_core:'记忆库核心卡',memory_library_stage:'记忆库阶段包',memory_library_card:'记忆库条目卡片',literature:'文献',current_evidence:'本步证据',gate_feedback:'把关意见'};
 async function j(u){if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?')+'project='+encodeURIComponent(PID);const r=await fetch(u);return r.ok?r.json():null}
-async function loadProject(){FLOW=await j(API+'/flow?project='+PID);CORE=(FLOW&&FLOW.core)||'';const rs=await j(API+'/runs?project='+PID)||[];
- const s=$('#run');s.innerHTML='';rs.forEach(r=>{const o=el('option',null,r.name);o.value=r.name;s.append(o)});
- const want=new URLSearchParams(location.search).get('run');RUN=(rs.find(r=>r.name===want)||rs.find(r=>r.name===FLOW.run)||rs[0]||{}).name||'';s.value=RUN;await loadRun()}
+async function loadProject(requestedRun){
+ const project=PID;
+ const query='?project='+encodeURIComponent(project);
+ const rs=EMBED?[]:await j(API+'/runs'+query);
+ if(!rs)throw new Error('运行列表读取失败');
+ const run=requestedRun??new URLSearchParams(location.search).get('run')??(EMBED?'':rs[0]?.name||'');
+ const flow=await j(API+'/flow'+query+'&run='+encodeURIComponent(run));
+ if(!flow||flow.run!==run)throw new Error('所选运行的系统视图读取失败');
+ RUN=run;FLOW=flow;CORE=flow.core||'';GCFG=null;T=null;ITEMS=[];STAT={};SUMN=0;
+ REWORK=Object.entries(GATE_ID).flatMap(([product,gate])=>
+  (flow.gate_rules?.[gate]?.return_targets||[]).map(target=>[product,RET_NODE[target]]));
+ MODELS=run?{}:(await j(API+'/models'+query)||{});
+ const select=$('#run');select.replaceChildren();
+ rs.forEach(r=>{const option=el('option',null,r.name);option.value=r.name;select.append(option)});
+ select.value=run;
+ const projects=$('#proj');projects.replaceChildren();
+ for(const [key,title] of Object.entries(flow.projects||{})){const option=el('option',null,title);option.value=key;projects.append(option)}
+ projects.value=project;draw();legendModels();await loadRun()
+}
+function loadError(error){const box=$('#runstate');box.style.display='';box.textContent=error.message}
 async function loadRun(keep){
  // 项目还没有研究运行：照样画出系统结构，只是没有调用可回放
  if(!RUN){T={items:[],markers:[],state:null,models:{}};ITEMS=[];STAT={};SUMN=0;filter();CUR=-1;resetFx();timeline();runState();gateMarks();return false}
- const t=await j(`${API}/trace?project=${PID}&run=${encodeURIComponent(RUN)}`);if(!t)return false;const grew=!!T&&t.items.length>ITEMS.length;T=t;ITEMS=t.items;
- {const m=t.models||{},gc=(t.gates&&t.gates.config)||null,chg=JSON.stringify(gc&&gc.effective_gates)!==JSON.stringify(GCFG&&GCFG.effective_gates);GCFG=gc;if(chg||Object.keys(m).some(r=>MODELS[r]!==m[r])){MODELS={...MODELS,...m};draw();legendModels()}}   // 模型名按这次运行的调用记录
+ const t=await j(`${API}/trace?project=${PID}&run=${encodeURIComponent(RUN)}`);if(!t||t.run!==RUN){loadError(new Error('所选运行的回放记录读取失败'));return false}const grew=!!T&&t.items.length>ITEMS.length;T=t;ITEMS=t.items;
+ {const m=t.models||{},gc=(t.gates&&t.gates.config)||null,chg=JSON.stringify(gc&&gc.effective_gates)!==JSON.stringify(GCFG&&GCFG.effective_gates);GCFG=gc;if(chg||JSON.stringify(m)!==JSON.stringify(MODELS)){MODELS=m;draw();legendModels()}}   // 模型名按这次运行的调用记录
  STAT={};const cnt=f=>ITEMS.filter(f).length;
  ITEMS.forEach(x=>{if(x.kind==='llm'||x.kind==='fail')STAT[x.node]=(STAT[x.node]||0)+1});for(const k in STAT)STAT[k]=STAT[k]+' 次调用';
  if(cnt(x=>x.kind==='eval'))STAT.evaluate=cnt(x=>x.kind==='eval')+' 次评测';if(cnt(x=>x.kind==='check'))STAT.checks=cnt(x=>x.kind==='check')+' 次检查';if(cnt(x=>x.kind==='pretest'))STAT.pretest=(STAT.pretest?STAT.pretest+' · ':'')+cnt(x=>x.kind==='pretest')+' 个方案出结果';
  if(cnt(x=>x.node==='rtools'))STAT.rtools=cnt(x=>x.node==='rtools')+' 次检索与抓取';if(cnt(x=>x.node==='ctools'))STAT.ctools=cnt(x=>x.node==='ctools')+' 次工具调用';
  {const sk=ITEMS.filter(x=>x.kind==='skip'&&x.node==='research').pop();if(sk)STAT.research=(STAT.research?STAT.research+' · ':'')+(/复用/.test(sk.label)?'复用证据卡，未联网':'未联网');
   {const am=(T.markers||[]).map(m=>/问题分析完成：(\d+) 个方向、(\d+) 个调研问题/.exec(m.text)).filter(Boolean).pop();if(am){STAT.analyze=`产物：${am[1]} 个方向 · ${am[2]} 个调研问题`;}{const t=NODES['n:rq']&&NODES['n:rq'].g.querySelector('text.ttl');if(t)t.firstChild.nodeValue=am?`调研问题 ×${am[2]}`:'调研问题'}}
-  if(!STAT.pretest)STAT.pretest='这次运行没开小测';const mk=T.markers||[],ho=mk.filter(m=>/^交接包/.test(m.text)).pop(),en=mk.filter(m=>/^结束 /.test(m.text)).pop();
-  if(ho&&!ITEMS.some(x=>x.kind==='human'&&x.node==='approval'))STAT.approval='AI 接管 · '+ho.text.replace(/[\[\]']/g,'').replace('交接包：','交接 ');
-  if(en&&!ITEMS.some(x=>x.kind==='human'&&x.node==='finish'))STAT.finish='自动'+en.text}
- SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();gateMarks();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:'未接记忆库';libCap()});
- if(!keep)discussOf().then(d=>{STAT.discuss=RUN==='director'?STAT.discuss:!d||!d.id?'这次运行没有讨论':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
+ }
+ SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();gateMarks();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:d?.snapshot?'未接记忆库':'没有记忆库快照';libCap()});
+ if(!keep)discussOf().then(d=>{STAT.discuss=RUN==='director'?STAT.discuss:!d||!d.id?'没有关联的讨论记录':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
 let SUMN=0;
 // 真实的把关记录：产物旁标次数；发生过的退回把对应的红线画实
 function gateMarks(){let g=$('#gateg');if(g)g.remove();g=sv('g',{id:'gateg','pointer-events':'none'},$('#fx').parentNode);const c=css('--bad');
- PRODS.forEach(([id])=>{if(!GATES[id])return;const rs=gateRecs(id).filter(r=>r.source!=='existing_check');if(!rs.length)return;const o='o:'+id,ret=rs.filter(r=>r.decision==='return');
+ PRODS.forEach(([id])=>{if(!GATE_ID[id])return;const rs=gateRecs(id);if(!rs.length)return;const o='o:'+id,ret=rs.filter(r=>r.source!=='existing_check'&&r.accepted!==false&&r.decision==='return');
   const t=sv('text',{x:rgt(o)+5,y:cy(o)+4,'text-anchor':'start','font-size':10,'font-weight':600,fill:ret.length?c:css('--mut')},g);t.textContent=`把关 ${rs.length} 次`+(ret.length?` · 退回 ${ret.length}`:'');
   ret.forEach(r=>{const i=REWORK.findIndex(([p,n])=>p===id&&n===RET_NODE[r.target]);if(i>=0&&EDGES['rw:'+i])sv('path',{d:EDGES['rw:'+i].getAttribute('d'),fill:'none',stroke:c,'stroke-width':3,'marker-end':'url(#ar)'},g)})})}
 function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g)g.remove();g=sv('g',{id:'liveg','pointer-events':'none'},$('#fx').parentNode);
@@ -343,18 +348,25 @@ function runState(){const s=T&&T.state,box=$('#runstate');let g=$('#liveg');if(g
   box.style.display='';box.append(el('span','phase',it.state==='stopping'?'正在中断':'已中断'),' ',el('b',null,it.node?`停在 ${NODE_NAME[it.node]||it.node}`:(it.node_id?`停在 ${it.node_id}`:'停下的位置没有记录')),
    ' ',el('span','mut',`${it.requested_at?when(it.requested_at)+' ':''}${who?'由'+who+'发起':''}${it.state==='interrupted'?' · 检查点已保留，可以续跑':''}`));return}
  if(s.task_state==='interrupted'){box.style.display='';box.append(el('span','phase','已停下'),' ',el('b',null,'运行进程已经退出'),' ',el('span','mut','没有中断记录；进度保留，可以在运行页续跑'));return}
- if(!['running','waiting_model','awaiting_approval'].includes(s.task_state))return;
+ if(s.task_state==='awaiting_approval'){
+  if(s.current)mark(s.current,css('--m-human'),'待审批');
+  box.style.display='';box.append(el('b',null,'待审批'),s.current_id?' · '+(NODE_NAME[s.current]||s.current_id):'');return}
+ if(!['running','waiting_model'].includes(s.task_state))return;
  const act=[...new Set([...(s.active||[]),...live.map(x=>x.node)])].filter(k=>POS['n:'+k]);act.forEach(k=>mark(k,css('--ok')));
  if(act.length||s.current_id){box.style.display='';const d=el('span','dot live');d.style.display='inline-block';box.append(d,el('b',null,act.length?`正在运行：${names(act)}`:`${s.current_id==='orchestrator.approval'?'等你审批':/^gate\./.test(s.current_id)?'等待把关：'+((PRODS.find(z=>GATE_ID[z[0]]===s.current_id.slice(5))||[])[2]||s.current_id):'正在运行：'+s.current_id}`),
   ' ',el('span','mut',live.length?`${live.length} 次模型调用还没返回，点对应的方块能看到已经发出的上下文`:''))}}
 function resetCaps(){for(const [id] of ALLSTEPS)if(!NODES['n:'+id].r.getAttribute('stroke-width').startsWith('2'))CAP['n:'+id][0].textContent=STAT[id]||''}
-function filter(){avgComp();VIEW=ITEMS.filter(x=>$('#filt').value==='all'||['llm','fail','human','skip','pretest'].includes(x.kind));
+function filter(){avgComp();VIEW=ITEMS.filter(x=>$('#filt').value==='all'||['llm','fail'].includes(x.kind));
  BATCH=[];let b=-1,end=0;VIEW.forEach((x,i)=>{const p=VIEW[i-1];if(p&&p.node===x.node&&x.kind===p.kind&&x.start<end+1){end=Math.max(end,x.ts)}else{b++;end=x.ts}BATCH.push(b)})}
 let BATCH=[];const members=i=>VIEW.map((_,k)=>k).filter(k=>BATCH[k]===BATCH[i]);
 function phaseAt(ts){let p='';for(const m of T.markers)if(m.ts<=ts+1)p=m.text;return p}
 
 // ---------- 时间线 ----------
-function timeline(){const host=$('#tl');host.innerHTML='';const n=VIEW.length;const s=sv('svg',{viewBox:'0 0 1600 66',preserveAspectRatio:'none'},host);
+function timeline(){const host=$('#tl');host.innerHTML='';
+ for(const id of ['play','restart','prev','next','speed'])$('#'+id).disabled=!VIEW.length;
+ $('#filt').disabled=!ITEMS.length;$('#follow').disabled=!RUN;
+ if(!T||!ITEMS.length)return;
+ const n=VIEW.length;const s=sv('svg',{viewBox:'0 0 1600 66',preserveAspectRatio:'none'},host);
  const X=i=>n<2?800:24+i*(1552/(n-1));sv('line',{x1:20,y1:58,x2:1580,y2:58,stroke:css('--line')},s);
  T.markers.filter(m=>/轮开始|交接|结束|开始实现|辩论第/.test(m.text)).forEach(m=>{let k=VIEW.findIndex(x=>x.ts>=m.ts-1);if(k<0)k=n-1;const x=X(k);
   sv('line',{x1:x,y1:8,x2:x,y2:62,stroke:css('--mut'),'stroke-dasharray':'2 3','stroke-width':.8},s);sv('title',{},sv('circle',{cx:x,cy:8,r:3,fill:css('--mut')},s)).textContent=m.text});
@@ -368,12 +380,12 @@ function timeline(){const host=$('#tl');host.innerHTML='';const n=VIEW.length;co
   const r=sv('rect',{x:X(i)-bw/2,y:58-h,width:bw,height:h,fill:col,opacity:.75,rx:1.5,style:'cursor:pointer',class:'bar','data-i':i},s);
   sv('title',{},r).textContent=`#${i+1} ${NODE_NAME[x.node]||x.node} · ${x.tag}${x.family?' · '+x.family:''}${x.tin?' · '+fmt(x.tin)+' tokens':''}`;r.onclick=()=>{stopPlay();select(i)}});
  sv('line',{x1:-10,y1:4,x2:-10,y2:66,stroke:css('--ins'),'stroke-width':2,id:'playhead'},s);
- const cap=el('div','tlcap');cap.append(el('span',null,`${T.run} · ${n} 个动作（模型调用 ${ITEMS.filter(x=>x.kind==='llm').length} 次${ITEMS.some(x=>x.kind==='fail')?'，失败 '+ITEMS.filter(x=>x.kind==='fail').length+' 次':''}）· 柱高 = 输入 tokens · 竖虚线 = 阶段`),
+ const cap=el('div','tlcap');cap.append(el('span',null,`${T.run} · ${n} 个动作（模型调用 ${ITEMS.filter(x=>['llm','fail'].includes(x.kind)).length} 次${ITEMS.some(x=>x.ok===false&&['llm','fail'].includes(x.kind))?'，失败 '+ITEMS.filter(x=>x.ok===false&&['llm','fail'].includes(x.kind)).length+' 次':''}）· 柱高 = 输入 tokens · 竖虚线 = 阶段`),
   el('span',null,n?when(VIEW[0].ts)+' → '+when(VIEW[n-1].ts):''));host.append(cap);if(CUR>=0)movehead()}
 function movehead(){const n=VIEW.length,x=n<2?800:24+CUR*(1552/(n-1)),h=$('#playhead');if(h){h.setAttribute('x1',x);h.setAttribute('x2',x)}}
 
 // ---------- 选中一次调用：动画 + 详情 ----------
-function pipeSteps(x,mi){const P=x.pack||{},R=x.render||{};
+function pipeSteps(x){const P=x.pack||{},R=x.render||{};
  const cap=(id,a,b)=>{CAP['p:'+id][0].textContent=a;CAP['p:'+id][1].textContent=b||''};
  const kinds=Object.entries(P.kinds||{}).sort((a,b)=>b[1]-a[1]).slice(0,2).map(([k,v])=>(KIND_NAME[k]||k)+' '+v).join(' · ');
  const steps=[()=>P.collect_skipped?cap('collect','跳过','编码 Agent 不收集'):cap('collect',`${P.collected??0} 条候选`,kinds),
@@ -385,16 +397,16 @@ function pipeSteps(x,mi){const P=x.pack||{},R=x.render||{};
 function pipeMark(k,on){const n=NODES[k];n.g.classList.toggle('lit',on);n.g.style.opacity=on?1:.13;n.g.style.filter=on?`drop-shadow(0 0 7px ${n.col})`:'grayscale(1)';
  n.r.setAttribute('fill-opacity',on?.2:.03);n.r.setAttribute('stroke-opacity',on?1:.5);n.r.setAttribute('stroke-width',on?2.6:1);n.r.setAttribute('stroke-dasharray',on?'none':'3 4')}
 function pipeFocus(x,d){const P=x?x.pack||{}:{},R=x?x.render||{}:{},srcs=x?nsrc(P.srcs):{};
- const hasNotes=ITEMS.some(y=>y.pack&&y.pack.srcs&&y.pack.srcs.notes),keys=d&&d.role&&d.role.keys&&d.role.keys.length?d.role.keys:null;
+ const keys=d&&d.role&&d.role.keys&&d.role.keys.length?d.role.keys:null;
  const embd=new Set(),ent=x?nsrc(P.srcs):{};const isS=s=>(CHIPS.find(c=>c[0]===s)||[])[2]==='S';const emb=s=>{embd.add(s);srcs[s]=srcs[s]==null?(isS(s)?'用到':'填入'):srcs[s]+'+填入'};
  if(x&&keys){new Set(keys.filter(k=>k.found&&k.chars).map(k=>AL(k.src))).forEach(emb);[...new Set((R.sources||[]).map(AL))].forEach(s=>{if(['kernel','schema'].includes(s)&&srcs[s]==null)emb(s)})}
- else if(x)[...new Set((R.sources||[]).map(AL))].forEach(s=>{if(srcs[s]==null&&(s!=='notes'||hasNotes))emb(s)});
+ else if(x)[...new Set((R.sources||[]).map(AL))].forEach(s=>{if(srcs[s]==null)emb(s)});
  if(x&&x.coder&&x.system)srcs.ctool='自带';if(x&&x.schema&&srcs.schema==null)srcs.schema='用到';
  const edge=(e,on,col)=>{if(!e)return;e.classList.remove('on');e.style.opacity=on?1:.05;e.style.stroke=on?col:'';e.style.strokeWidth=on?2.4:''};
  CHIPS.forEach(([id])=>{const k='c:'+id,on=srcs[id]!=null,two=SECOND[id]!=null;pipeMark(k,on);BADGE[k].textContent=on?srcs[id]:'';
   edge(EDGES[k],two?ent[id]!=null:on,NODES[k].col);edge(EDGES['c2:'+id],embd.has(id),NODES[k].col)});
  const skip=x?{collect:!!P.collect_skipped,memory:!P.mem,own:!(x.received||[]).length,budget:P.budget==null,rank:!!P.collect_skipped||!P.prec,check:!x.schema}:null;
- const steps=x?pipeSteps(x,msgIn(x)):[],off=id=>!x||!!skip[id];
+ const steps=x?pipeSteps(x):[],off=id=>!x||!!skip[id];
  STAGES.forEach(([id,,sub],i)=>{const k='p:'+id;pipeMark(k,!off(id));if(!off(id))steps[i]();else{CAP[k][0].textContent=x?'不走这一步':sub;CAP[k][1].textContent=''}
   if(i<STAGES.length-1){const e=EDGES['s:'+id+'>'+STAGES[i+1][0]],on=!off(id)&&!off(STAGES[i+1][0]);e.setAttribute('opacity',on?1:.1);e.setAttribute('stroke-width',on?2.2:1.3)}});
  if(x&&NODES['n:'+x.node]){EDGES.dyn.setAttribute('d',feed('n:'+x.node));EDGES.dyn.style.display=''}else EDGES.dyn.style.display='none'}
@@ -411,20 +423,19 @@ async function select(i,anim=true){if(i<0||i>=VIEW.length)return;nvStop();CUR=i;
  if(par>1)st.append(el('span','phase',`并行 ${par} 个：${[...new Set(B.map(k=>instLabel(VIEW[k])).filter(Boolean))].slice(0,8).join('、')}`),' ');
  else if(instLabel(x))st.append(el('span','phase',instLabel(x)),' ');
  st.append(el('b',null,`#${i+1}/${VIEW.length} ${NODE_NAME[x.node]||x.tag}`),' ',el('span','mut',`${x.tag}${x.family?' · 路线 '+x.family:''}${x.iteration?' · 第 '+x.iteration+' 轮':''}${phase?' · 最近事件：'+phase:''}`));
- if(x.kind==='human'&&x.node==='start'){light('c:contract',true,true);BADGE['c:contract'].textContent='你'}
+ if(x.kind==='human'&&x.node==='start'&&x.ok){light('c:contract',true,true);BADGE['c:contract'].textContent='你'}
  if(x.kind!=='llm'){if(NODES[nk]){light(nk,true,true);pulse(nk);if(par>1)CAP[nk][0].textContent=`并行 ${par} 个`}if(anim)flowAct(x,seq);st.append(' ',el('span','mut','· '+(x.kind==='fail'?'调用失败（未记录上下文）':x.label||'')+(x.secs?` · ${Number(x.secs).toFixed(1)} s`:'')));if(['tool','check','eval','pretest'].includes(x.kind))pipeFocus(null);detailAct(x);return}
- const mi=msgIn(x);if(mi){st.append(' ',el('span','phase',`收到 ← ${SENDER[mi[0]]||NODE_NAME[mi[0]]}：${mi[1]}（${mi[2]==='own'?'进上下文包，必带':'嵌入角色说明'}）`));
-  if(anim&&NODES['n:'+mi[0]]){light('n:'+mi[0],true);const tg='p:'+(mi[2]==='own'?'collect':'render');await along(`M${cx('n:'+mi[0])} ${topY('n:'+mi[0])} V${268+DY} H${rgt(tg)+14} V${cy(tg)} H${rgt(tg)+2}`,css('--k-msg'),1300/SP());if(seq!==SEQ)return;light(tg,true,true)}}
+ if(x.received?.length)st.append(' ',el('span','phase',`收到的产物 · ${x.received.length} 条`));
  const P=x.pack||{},R=x.render||{},srcs=nsrc(P.srcs);(R.sources||[]).map(AL).forEach(s=>{if(srcs[s]==null)srcs[s]='✓'});
  const ps=[];for(const [id] of CHIPS)if(srcs[id]!=null){light('c:'+id,true);BADGE['c:'+id].textContent=srcs[id];EDGES['c:'+id].classList.add('on');if(anim)ps.push(particle(EDGES['c:'+id],NODES['c:'+id].col,Math.random()*400/SP(),1100/SP()))}
- const steps=pipeSteps(x,mi);
+ const steps=pipeSteps(x);
  if(anim)await Promise.race([Promise.all(ps),new Promise(r=>setTimeout(r,1300/SP()))]);if(seq!==SEQ)return;
  for(let s=0;s<STAGES.length;s++){if(seq!==SEQ)return;light('p:'+STAGES[s][0],true,true);steps[s]();if(anim)await new Promise(r=>setTimeout(r,380/SP()))}
  if(NODES[nk]){EDGES.dyn.setAttribute('d',feed(nk));EDGES.dyn.style.display='';
   if(anim)await Promise.all(B.slice(0,6).map((_,k)=>particle(EDGES.dyn,css('--pipe'),k*160/SP(),1000/SP())));if(seq!==SEQ)return;
   light(nk,true,true);pillOn(nk,x.role);pulse(nk);setBar(nk,x.comp);
   CAP[nk][0].textContent=par>1?`并行 ${par} 个 · ${kc(B.reduce((a,k)=>a+(VIEW[k].tin||0),0))} tokens`:`${kc(x.tin)} → ${kc(x.tout)} tokens`}
- st.append(' ',el('span','mut',x.live?`· ${x.model} · ${x.cut?'上下文已发出，模型返回前被中断':'进行中，上下文已发出，模型还没返回'}`:`· ${x.model} · 上下文 ${fmt(x.tin)} → 产物 ${fmt(x.tout)} tokens · ${x.secs?x.secs.toFixed(1):'?'} s`));pipeFocus(x);detailCall(x,B);flowOut(x,seq,anim)}
+ st.append(' ',el('span','mut',x.live?`· ${x.model} · ${x.cut?'上下文已发出，模型返回前被中断':'进行中，上下文已发出，模型还没返回'}`:`· ${x.model} · 上下文 ${fmt(x.tin)} → 产物 ${fmt(x.tout)} tokens · ${x.secs?x.secs.toFixed(1):'?'} s`));pipeFocus(x);detailCall(x,B)}
 
 function detailAct(x){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerHTML='';
  L.append(el('h3',null,x.kind==='human'?'人的介入':x.kind==='tool'?(x.node==='rtools'?'外部调研的程序动作':'编码工具动作'):({check:'检查',eval:'评测',fail:'失败的模型调用',skip:'跳过外部调研',pretest:'小测'}[x.kind]||x.kind)),el('div','mut',when(x.ts)));
@@ -461,12 +472,11 @@ async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';
  row('填进角色模板',R.tpl?`${R.tpl}；占位符 ${(R.keys||[]).join('、')}`:'代码里写死的说明');
  row('拼成上下文',(x.msgs.length>6?x.msgs.slice(0,4).map((m,k)=>`${k+1}. ${m.role} ${fmt(m.chars)} 字`).join('；')+`；……共 ${x.msgs.length} 条（编码工具的多轮工具往返）`:x.msgs.map((m,k)=>`${k+1}. ${m.role} ${fmt(m.chars)} 字`).join('；')));
  row('调用模型',`${x.model}（${x.role}），上下文 ${fmt(x.tin)}、产物 ${fmt(x.tout)} tokens，首字 ${x.first?x.first.toFixed(1):'?'} s，共 ${x.secs?x.secs.toFixed(1):'?'} s`);
- row('校验产物',x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'按 JSON Schema 校验通过':'—'));L.append(g);
+ row('校验产物',x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'已请求 JSON Schema 输出':'—'));L.append(g);
  L.append(el('h4',null,'用到的来源（点开看说明和源文件）'));const ch=el('div','chips'),srcs=nsrc(P.srcs);(R.sources||[]).map(AL).forEach(s=>{if(srcs[s]==null)srcs[s]='填进角色模板'});
  Object.entries(srcs).forEach(([k,v])=>{const s=el('span',null,`${NODE_NAME[k]||k} · ${v}`);if(NODES['c:'+AL(k)])s.onclick=()=>info('src',AL(k),'c:'+AL(k));ch.append(s)});L.append(ch);
  const d=await j(callUrl(x));Rr.innerHTML='';if(!d){Rr.append(el('p','mut','取不到这次调用的记录。'));return}if(VIEW[CUR]===x){asmDraw(x,d);pipeFocus(x,d)}
- if(d.received&&d.received.length){L.append(el('h4',null,`收到的产物（${(msgIn(x)&&SENDER[msgIn(x)[0]])||'其他节点'} 发来，${d.received.length} 条，作为必带条目放进上下文包）`));d.received.forEach(r=>{const dt=el('details');dt.append(el('summary',null,`${r.id} · ${fmt(r.chars)} 字`));const pr=el('pre');pr.textContent=r.text;dt.append(pr);L.append(dt)})}
- else{const mi=msgIn(x);if(mi&&mi[2]==='render')L.append(el('h4',null,'收到的产物'),el('p',null,`来自 ${SENDER[mi[0]]||NODE_NAME[mi[0]]}：${mi[1]}。这条消息直接嵌在角色说明里（右侧第 2 条），不经过上下文包。`))}
+ if(d.received&&d.received.length){L.append(el('h4',null,`上下文中收到的产物（${d.received.length} 条）`));d.received.forEach(r=>{const dt=el('details');dt.append(el('summary',null,`${r.id} · ${fmt(r.chars)} 字`));const pr=el('pre');pr.textContent=r.text;dt.append(pr);L.append(dt)})}
  Rr.append(el('h3',null,'实际发给模型的上下文'),el('div','mut',`${d.messages.length} 条消息，按发送顺序；限制改动范围的句子高亮`));
  const names=(x.coder||x.node==='coder')?['记忆（每次请求前插入）','编码工具自带的系统提示词','日期提醒','编码任务（implement 模板 + 项目写代码说明）']:['① 资料包','② 角色说明','③ 产物格式'];
  const more=k=>(x.coder||x.node==='coder')?(d.messages[k].role==='tool'?'工具结果':d.messages[k].role==='assistant'?'编码模型的回复与工具调用':'后续消息'):'修复与重试';
@@ -516,7 +526,7 @@ async function nodeView(id,pick){const calls=nodeCalls(id);if(!calls.length)retu
  const R=d.role;row('⑥ 渲染角色说明',R&&R.tpl?`${R.tpl}：${R.keys.filter(k=>k.chars).length}/${R.keys.length} 个占位符有内容`+(R.keys.some(k=>k.found&&!k.chars)?`，空：${R.keys.filter(k=>k.found&&!k.chars).map(k=>k.key).join('、')}`:'')+(R.keys.some(k=>!k.found)?`，文本里没找到：${R.keys.filter(k=>!k.found).map(k=>k.key).join('、')}`:''):((x.coder||x.node==='coder')?'编码工具自带系统提示词 + implement 模板':'代码里写死的说明'));
  row('⑦ 拼成消息',d.messages.slice(0,6).map((m,k)=>`${k+1}. ${m.role} ${fmt(m.text.length)} 字`).join('；')+(d.messages.length>6?`；……共 ${d.messages.length} 条`:''));
  row('⑧ 调用模型',`${M.model||x.model}（${M.role||x.role}），`+(x.live?(x.cut?'上下文已发出，模型返回前被中断':'上下文已发出，模型还没返回'):`${fmt(M.tin)} → ${fmt(M.tout)} tokens，${M.secs?Number(M.secs).toFixed(1):'?'} s`));
- row('⑨ 校验输出',x.live?'还没有输出':x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'JSON Schema 通过':'—'));L.append(g);
+ row('⑨ 校验输出',x.live?'还没有输出':x.repair?'格式不对，下一次是修复调用':x.is_repair?'这是一次修复调用':(x.schema?'已请求 JSON Schema 输出':'—'));L.append(g);
  L.append(el('h4',null,'组成（按字数）'),compBar(x.comp));
  // 角色
  const sec=(t,open)=>{const s=el('details');s.open=!!open;s.append(el('summary',null,t));Rr.append(s);return s};
@@ -549,7 +559,7 @@ function asmEmpty(){if(!SVG||document.getElementById('asmg'))return;const g=sv('
  [[164,170,'草稿 · 收集到的候选'],[370,376,'成稿 · 这次调用的上下文']].forEach(([ly,by,t])=>{const a=txt(X0,ly,t,'ttl','start',g);a.setAttribute('font-size','12');a.setAttribute('fill',c);
   sv('rect',{x:X0,y:by,width:X1-X0,height:16,rx:3,fill:c,'fill-opacity':.08,stroke:c,'stroke-opacity':.5,'stroke-dasharray':'4 4'},g);txt((X0+X1)/2,by+12,'空 · 还没选调用','lbl','middle',g)});
  const ml=(y,t)=>txt(X0,y,t,'lbl','start',g).setAttribute('fill',css('--fg'));
- ml(244,'预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。先留出角色模板和产物格式要占的长度，剩下的给草稿里的条目');
+ ml(244,'预算按模型配置计算。先留出角色模板和产物格式要占的长度，剩下的给草稿里的条目');
  sv('rect',{x:X0,y:252,width:520,height:12,rx:2,fill:c,'fill-opacity':.08,stroke:c,'stroke-opacity':.5,'stroke-dasharray':'4 4'},g);txt(X0+536,262,'预留 · 条目用掉 · 剩余（选一次调用后显示）','lbl','start',g);
  ml(312,ASM_RANK[0]);ml(328,ASM_RANK[1])}
 function asmDraw(x,d){let asmNote='';{const g0=document.getElementById('asmg');if(g0)g0.remove()}const mem=(d.meta||{}).memory||{};const coder=x.coder||x.node==='coder',groups=[];
@@ -585,7 +595,7 @@ function asmDraw(x,d){let asmNote='';{const g0=document.getElementById('asmg');i
   const pc={};ents.forEach(e=>pc[e.precision]=(pc[e.precision]||0)+1);
   const ml=(y,t)=>txt(X0,y,t,'lbl','start',g).setAttribute('fill',css('--fg'));
   {const B=M.budget||0,Rv=M.reserved||0,U=(x.pack||{}).used||0,F=Math.max(B-Rv-U,0),BW=520,w=v=>B?BW*v/B:0;
-   ml(244,`预算 ${fmt(B)} tokens = 模型上下文长度 × 0.6（弱模型 × 0.4）。先留 ${fmt(Rv)} 给角色模板和产物格式，剩下 ${fmt(Math.max(B-Rv,0))} 给草稿里的条目`);
+   ml(244,`预算 ${fmt(B)} tokens 。已预留 ${fmt(Rv)} 给角色模板和产物格式，剩下 ${fmt(Math.max(B-Rv,0))} 给草稿里的条目`);
    let bx=X0;[[Rv,'--k-role','预留'],[U,'--pipe','条目用掉']].forEach(([v,cl,t])=>{const r=sv('rect',{x:bx,y:252,width:Math.max(w(v),1),height:12,rx:2,fill:css(cl)},g);sv('title',{},r).textContent=`${t} ${fmt(v)} tokens`;bx+=w(v)});
    sv('rect',{x:X0,y:252,width:BW,height:12,rx:2,fill:'none',stroke:css('--mut'),'stroke-opacity':.7},g);
    txt(X0+536,262,`预留 ${fmt(Rv)} · 条目用掉 ${fmt(U)} · 剩余 ${fmt(F)} tokens`,'lbl','start',g)}
@@ -640,7 +650,7 @@ function hl(t,at){return t.split('\n').map((l,i)=>{const r=/只写|只用|只改
 const STAGE_INFO={collect:['程序从各来源取条目，不调模型。研究目标与约束、前沿、父版本卡、路线留言是必带条目，直接带入，不参与检索；背景资料块、文献证据卡、技能、各步产物作为候选，交给后面的"排序与摘要"挑。编码智能体跳过这一步。'],
  memory:['实验记忆的取法：程序按当前环节的阶段（分析、提案、质询、编码、决策……）从实验记忆拼一段文字，有字数上限，不调模型。其中"最近记录"按改动涉及的组件和改动签名去匹配，取最接近的 3 条。拼成功时，零散的历史与经验条目由这段文字代替。'],
  own:['前面步骤的产物：本环节点名的必带条目：待质询的方案、收到的质询、评审面板、待筛选的文献摘要等。角色说明里只放引用编号。'],
- budget:['预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。先按角色说明、产物格式等消息的长度预留，剩下的给资料包。'],
+ budget:['预算按模型配置计算。先按角色说明、产物格式等消息的长度预留，剩下的给资料包。'],
  rank:['必带条目先放，顺序固定。其余候选由程序打分排序：相关度用 BM25 关键词匹配（英文按词、中文按相邻两个字切），检索词是当前环节的问题（分析用研究目标，提案用方向名加假设，调研用调研问题）；再乘以条目强度和新近度。按分数从高到低依次放全文；放不下时，背景资料和大段证据交给快模型写摘要（背景资料最多 600 字，证据最多 240 字），记忆库卡、证据卡、技能说明沿用已有的卡片；再放不下只留一行索引，还放不下就丢弃。摘要按原文存在 runs/context-summaries/，同一段原文只写一次。一次调用最多新写 4 条，其余这次先由程序取开头并标明，下次调用补上。排序不用向量库，也不调模型。每次调用写一份清单，记下每一条是谁做的摘要、原文和摘要各多长。'],
  render:['读内核模板，把 {{占位符}} 换成值：项目领域说明、指标定义、基线实测、知识库检索编号、分析结果、可改范围等。少数环节没有模板，说明写在代码里。'],
  assemble:['资料包放第 1 条，角色说明第 2 条，需要时加诊断清单或草稿提示，最后追加"只输出一个 JSON 对象……"和整份 JSON Schema。全部是 user 消息。'],
@@ -651,7 +661,7 @@ function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-r
  const codeList=how=>{const h=el('div','list');how.forEach(([a,f,l,sym])=>{const full=f.startsWith('/')?f:CORE+f;const d=el('div');d.append(a+' ',el('span','path',full.replace(CORE,'')+(l?':'+l:'（当前代码里没找到）')+(sym?' '+sym:'')));d.onclick=()=>view(full,l);h.append(d)});const box=el('details');box.append(el('summary',null,`内核里读取和使用它的代码（${how.length} 处，维护内核时用）`),h);return box};
  if(kind==='stage'){const parts={collect:['collect','memory','own'],render:['render','assemble']}[id]||[id],what=parts.map(k=>STAGE_INFO[k][0]).join(' '),how=parts.flatMap(k=>(FLOW.extra||{})[k]||[]);L.append(el('h3',null,bi(STAGES.find(s=>s[0]===id)[1],id)),el('div','mut','上下文拼接'),el('h4',null,'做什么'),el('p',null,what),codeList(how));
   Rr.append(el('p','mut','在下方时间线选一次调用，能看到这一步在那次调用里的具体数字。'));
-  if(id==='rank'){const ss=ITEMS.filter(x=>x.node==='ctxsum');L.append(el('h4',null,ss.length?`这次运行里模型写的摘要（${ss.length} 次，新的在上）`:'这次运行里模型没有写摘要：要带的内容全文都放得下，或者用的是以前存下的摘要'));
+  if(id==='rank'){const ss=ITEMS.filter(x=>x.node==='ctxsum');L.append(el('h4',null,ss.length?`这次运行里模型写的摘要（${ss.length} 次，新的在上）`:'没有模型摘要调用记录'));
    const list=el('div','list');list.style.maxHeight='260px';list.style.overflow='auto';[...ss].reverse().forEach(y=>{const d=el('div');d.append(`${when(y.ts).slice(5,19)}　`,el('span','tag',y.model||''),el('span','tag',y.cut?'被中断':y.live?'进行中':y.kind==='fail'||!y.ok?'失败':`${kc(y.tin)} → ${kc(y.tout)}`));
     d.onclick=async()=>{Rr.innerHTML='<p class="mut">载入中…</p>';const c=y.kind==='fail'?null:await j(callUrl(y));Rr.innerHTML='';if(!c){Rr.append(el('p','mut','这次摘要调用失败，只记了错误。'));return}
      c.messages.forEach((m,k)=>{Rr.append(el('h4',null,k===c.messages.length-1&&c.messages.length>1?'摘要要求':`交给模型的原文 · ${fmt(m.text.length)} 字`),el('pre',null,m.text))});Rr.append(el('h4',null,`模型写的摘要 · ${fmt((c.output||'').length)} 字`),el('pre',null,c.output||'（还没返回）'))};list.append(d)});if(ss.length)L.append(list)}return}
@@ -659,7 +669,7 @@ function info(kind,id,k){if(kind==='stage'&&document.querySelector('#asmg[data-r
  if(n&&!(n.how&&n.how.length)&&FLOW.extra&&FLOW.extra[id])n={...n,how:FLOW.extra[id]};
  if(!n){L.append(el('p','mut','没有说明'));return}
  L.append(el('h3',null,bi(n.title,id)),el('div','mut',n.sub||''));const st=ALLSTEPS.find(z=>z[0]===id);
- if(st)L.append(el('h4',null,'谁来做'),el('p',null,`${st[2]}；模型：${st[3].map(r=>({strong:'强模型',fast:'快模型',coder:'编码模型',prog:'',human:''}[r]||'')+(r==='prog'||r==='human'?ROLE_TXT(r):' '+ROLE_TXT(r))).join('、')}`+(id==='critique'?'。审稿人用强模型（配置了评委模型时用评委模型），同行用快模型。':id==='judge'?'。配置了评委模型时只用评委模型，否则强、快两个模型各评一次。':id==='coder'?'。ZCode 是外部编码工具，它向模型发的每个请求都经过 MARS 的网关。':'')));
+ if(st&&st[3].length)L.append(el('h4',null,'谁来做'),el('p',null,`${st[2]}；模型：${st[3].map(r=>({strong:'强模型',fast:'快模型',coder:'编码模型',prog:'',human:''}[r]||'')+(r==='prog'||r==='human'?ROLE_TXT(r):' '+ROLE_TXT(r))).join('、')}`+(id==='critique'?'。审稿人用强模型（配置了评委模型时用评委模型），同行用快模型。':id==='judge'?'。配置了评委模型时只用评委模型，否则强、快两个模型各评一次。':id==='coder'?'。ZCode 是外部编码工具，它向模型发的每个请求都经过 MARS 的网关。':'')));
  if(n.what)L.append(el('h4',null,'是什么'),el('p',null,n.what));if(n.where)L.append(el('h4',null,'怎么进上下文'),el('p',null,n.where));
  if(STAT[id])L.append(el('p','mut','本次运行：'+STAT[id]));if(n.how&&n.how.length)L.append(codeList(n.how));
  if(kind==='src'&&PARTNER[id]){const m=FLOW.nodes.find(x=>x.id===PARTNER[id]);if(m){L.append(el('h3',null,m.title),el('div','mut',m.sub||''));if(m.what)L.append(el('h4',null,'是什么'),el('p',null,m.what));if(m.where)L.append(el('h4',null,'怎么进上下文'),el('p',null,m.where));
@@ -692,7 +702,7 @@ async function srcView(n,id){const Rr=$('#right');Rr.innerHTML='';const none=()=
 let STAT_LIB='';function libCap(){const k='c:memlib';if(!NODES[k])return;let t=NODES[k].cap;if(!t){const p=POS[k];t=NODES[k].cap=txt(p.x+p.w/2,p.y+p.h+12,'','lbl','middle',NODES[k].g)}t.textContent=STAT_LIB}
 async function memlibOf(){return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':memlib')}`)}
 async function memlibView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const d=await memlibOf();Rr.innerHTML='';
- if(!d||!d.configured){Rr.append(el('h3',null,'这次运行没有接记忆库'),el('p','mut',d&&d.snapshot?'运行冻结的记忆库记录里写的是"未配置"。':'这次运行开跑时内核还没有记忆库功能，没有冻结记录。'));return}
+ if(!d||!d.configured){Rr.append(el('h3',null,d?.snapshot?'未接记忆库':'没有记忆库快照'),el('p','mut',d&&d.snapshot?'运行冻结的记忆库记录里写的是"未配置"。':'这次运行的记录中没有记忆库快照。'));return}
  const c=d.counts||{},ver=`${d.exported_at?String(d.exported_at).slice(0,19):'导出时间未记'} · ${d.total_hash?String(d.total_hash).slice(0,8):'无哈希'}`;
  Rr.append(el('h3',null,'这次运行用的记忆库'),el('div','path',short(d.snapshot)));
  const kv=el('div','kv');kv.style.gridTemplateColumns='120px 1fr';[['版本',ver],['核心卡',c.core??'—'],['阶段包',c.stage??'—'],['按需条目',c.ondemand??'—'],['归档',c.archive??'—'],['收尾写回',d.writeback==null?'没有写回记录':d.writeback+' 条候选，待人复核']].forEach(([a,b])=>kv.append(el('b',null,a),el('span',null,String(b))));Rr.append(kv);
@@ -706,14 +716,22 @@ async function prodView(id){const [, n, title, dest, use]=PRODS.find(z=>z[0]===i
  L.innerHTML='';L.append(el('h3',null,bi(title,id)),el('div','mut','产物'));const kv=el('div','kv');kv.style.gridTemplateColumns='96px 1fr';
  const src=el('span','path',SRC_NAME(dest));src.style.cursor='pointer';src.onclick=()=>info('src',dest,ck);
  kv.append(el('b',null,'谁产出'),el('span',null,NODE_NAME[n]||n),el('b',null,'存进'),src,el('b',null,'之后谁用'),el('span',null,use));L.append(kv);
- {const G=GATES[id];L.append(el('h4',null,'谁在把关'),el('p',null,G?G.cur:'只有程序校验格式，没有内容上的把关。'));if(G&&G.plan)L.append(el('h4',null,'可选的把关方式'),el('p',null,G.plan));
-  if(G){const rs=gateRecs(id);L.append(el('h4',null,rs.length?`这次运行的把关记录（${rs.length} 条）`:'这次运行没有把关记录'));rs.forEach(r=>{const dt=el('details');const ts=typeof r.timestamp==='number'?when(r.timestamp).slice(5,19):String(r.timestamp||'').slice(5,19);
+ if(GATE_ID[id]){
+  const actors=gateActors(id);
+  L.append(el('h4',null,RUN?'本次运行的把关者':'内核默认把关者'),
+    el('p',null,actors ? (actors.map(a=>ACTOR_NAME[a]||a).join('、')||'此把关点已跳过') : RUN?'没有冻结的把关配置':'内核规则不可用'));
+  const targets=gateRule(id)?.return_targets||[];
+  if(targets.length){
+   const limit=GCFG?.gates_limits?.[GATE_ID[id]];
+   L.append(el('h4',null,'可退回至'),el('p',null,targets.map(t=>NODE_NAME[RET_NODE[t]]||t).join('、')+(Number.isInteger(limit)?` · 退回上限 ${limit} 次`:'')))}
+  const rs=gateRecs(id);if(RUN)L.append(el('h4',null,rs.length?`这次运行的把关记录（${rs.length} 条）`:'这次运行没有把关记录'));rs.forEach(r=>{const dt=el('details');const ts=typeof r.timestamp==='number'?when(r.timestamp).slice(5,19):String(r.timestamp||'').slice(5,19);
    dt.append(el('summary',null,`${ts}　${ACTOR_NAME[r.actor]||r.actor}${r.director_for_human?'（代你决定）':''}　${DECISION[r.decision]||r.decision}${r.decision==='return'&&r.target?' → '+(NODE_NAME[RET_NODE[r.target]]||r.target):''}${r.selected&&r.selected.length?'：'+r.selected.join('、'):''}${r.family?' · 路线 '+r.family:''}${r.check?' · '+r.check:''}${r.accepted===false?' · 未被接受':''}`));
-   const p=el('pre');p.textContent=(r.comment||'（没有写意见）')+(r.rejection?'\n\n未被接受的原因：'+(typeof r.rejection==='string'?r.rejection:JSON.stringify(r.rejection)):'');dt.append(p);if(r.source!=='existing_check')dt.open=true;L.append(dt)})}}
+   const p=el('pre');p.textContent=(r.comment||'（没有写意见）')+(r.rejection?'\n\n未被接受的原因：'+(typeof r.rejection==='string'?r.rejection:JSON.stringify(r.rejection)):'');dt.append(p);if(r.source!=='existing_check')dt.open=true;L.append(dt)})}
  Rr.innerHTML='<p class="mut">载入中…</p>';const d=RUN?await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':prod-'+id)}`):null;Rr.innerHTML='';
  if(id==='minutes'){discussView();return}
- if(!d||!d.known){Rr.append(el('p','mut','这个产物没有单独的文件，记录在运行的数据库里。'));return}
- if(!d.files.length){Rr.append(el('p','mut','这次运行没有产出这一项。'));return}
+ if(!RUN)return;
+ if(!d||!d.known){Rr.append(el('p','mut','没有可展示的运行文件记录'));return}
+ if(!d.files.length){Rr.append(el('p','mut','这次运行没有对应的文件记录。'));return}
  Rr.append(el('h3',null,`这次运行写下的 ${d.files.length} 个文件`),el('div','mut','点开看内容'));const fl=el('div','list');
  d.files.forEach(f=>{const r=el('div');r.append(short(f.path).split('/runs/').pop().split('/').slice(1).join('/'),el('span','tag',when(f.saved).slice(5,16)));r.title=f.path;r.onclick=()=>view(f.path);fl.append(r)});Rr.append(fl)}
 async function rqOf(){return await j(`${API}/call?project=${PID}&tag=${encodeURIComponent('src:'+RUN+':rq')}`)}
@@ -736,7 +754,7 @@ async function discussView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">�
  if(d.minutes){const names={goals_constraints:'目标与约束',hypotheses:'假设',directions:'候选方向',refuted_directions:'已否定方向',search_space:'搜索空间',ablation_plan:'消融计划',open_questions:'未决问题'};
   const m=sec('确认的纪要',true);for(const k in names){const v=d.minutes[k]||[];if(!v.length)continue;m.append(el('h4',null,`${names[k]}（${v.length}）`));const ul=el('ul');v.forEach(x=>ul.append(el('li',null,typeof x==='string'?x:(x.content||x.title||x.name||JSON.stringify(x)))));m.append(ul)}}
  const t=sec(`讨论原文（${d.turns.length} 轮）`,!d.minutes);d.turns.forEach(x=>{const p=el('pre');p.textContent=pj(x);t.append(p)})}
-async function view(path,line){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const r=await j(API+'/file?path='+encodeURIComponent(path));Rr.innerHTML='';
+async function view(path,line){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const r=await j(API+'/file?path='+encodeURIComponent(path)+'&run='+encodeURIComponent(RUN));Rr.innerHTML='';
  Rr.append(el('h3',null,path.split('/').pop()),el('div','path',path));if(!r||r.error){Rr.append(el('p','mut',r?r.error:'取不到'));return}
  if(r.editable){const a=el('a',null,'在提示词编辑器里改这个文件');a.href='/?project='+PID+'&file='+encodeURIComponent(path);a.target='_blank';Rr.append(a)}
  const pre=el('pre');Object.assign(pre.style,{maxHeight:'620px',marginTop:'8px',border:'1px solid var(--line)',borderRadius:'8px'});pre.innerHTML=hl(r.content,line);Rr.append(pre);
@@ -749,11 +767,6 @@ function setBar(k,comp){const g=BARS[k];if(!g)return;g.innerHTML='';if(!comp)ret
  parts.forEach(([c,v,n])=>{const w=W0*n/tot<MIN?MIN:rest*n/bigTot;const r=sv('rect',{x:x0,y:p.y+p.h-11,width:w,height:7,fill:css(v)},g);sv('title',{},r).textContent=`${c} ${Math.round(100*n/tot)||'<1'}%`;x0+=w})}
 function avgComp(){AVGCOMP={};const acc={};ITEMS.forEach(x=>{if(x.kind!=='llm'||!x.comp)return;const tot=Object.values(x.comp).reduce((a,b)=>a+b,0);if(!tot)return;const a=acc[x.node]||(acc[x.node]={n:0,v:{}});a.n++;
  for(const k in x.comp)a.v[k]=(a.v[k]||0)+x.comp[k]/tot});for(const nd in acc){AVGCOMP[nd]={};for(const k in acc[nd].v)AVGCOMP[nd][k]=acc[nd].v[k]/acc[nd].n}}
-function msgIn(x){const rd=x.node==='critique'&&T.markers.some(m=>/辩论第\s*1\s*轮/.test(m.text)&&m.ts<x.ts-3);
- if(x.tag==='step1.screen')return['rtools','检索结果摘要','own'];if(x.tag==='step1.card')return['rtools','抓下的原文','own'];
- return {propose:['analyze','问题分析与方向','render'],critique:rd?['revise','上一轮修订稿','own']:['propose','待质询的提案','own'],revise:['critique','原方案与收到的质询','own'],
-  judge:['revise','修订稿与辩论记录（评审面板）','own'],coder:(x.iteration||1)>1?['decide','下一项改动（编码任务）','render']:['approval','选中路线的方案（编码任务）','render'],
-  decide:['evaluate','本轮记录与读数','render'],change:['decide','当前方案与父版本读数','own'],distill:['evaluate','新实验记录','own'],pretrain:['coder','代码改动与方案','render'],pretest:['judge','排序后的方案（编码任务）','render']}[x.node]||null}
 function instLabel(x){const k=x.ikind;if(k==='proposer')return`Proposer ${x.inst}`;if(k==='peer')return`Proposer ${x.inst} 互评 ${x.target}`;if(k==='reviewer')return`Reviewer 质询 ${x.target}`;
  if(k==='judge')return`评审 ${x.target}`;if(k==='route')return`${x.node==='pretest'?'方案':'路线'} ${x.inst}`;return''}
 function lifeOf(id){if(!id)return[];const rows=[];ITEMS.forEach(y=>{let what='';
@@ -761,30 +774,23 @@ function lifeOf(id){if(!id)return[];const rows=[];ITEMS.forEach(y=>{let what='';
   else if(y.ikind==='reviewer'&&y.target===id)what='被 Reviewer 质询';
   else if(y.ikind==='peer'&&y.target===id)what=`被 ${y.inst} 互评`;
   else if(y.ikind==='peer'&&y.inst===id)what=`互评 ${y.target}`;
-  else if(y.ikind==='judge'&&String(y.target).includes(id))what='进入评审打分';
-  else if(y.kind==='human'&&y.node==='approval'&&String(y.label).includes(id))what='被你选进 Step 2';
+  else if(y.ikind==='judge'&&String(y.target).split('、').includes(id))what='进入评审打分';
+  else if(y.kind==='human'&&y.node==='approval'&&y.selected?.includes(id))what='选入 Step 2';
   else if(y.family===id&&(y.kind==='llm'))what={coder:'Coder 编码',decide:'Decision 决策',change:'生成下一项改动'}[y.node]||y.node;
   else if(y.family===id&&y.kind==='eval')what={'step2.screen':'筛选评测（种子 2026）','step2.confirm':'多种子确认（2027、2028）','step2.verify':'验证评测'}[y.tag]||'评测';
   else if(y.family===id&&y.kind==='check')what='检查';
   if(what)rows.push({y,what})});return rows}
-const OUT={analyze:['artifacts','问题分析（方向、调研问题）'],refine:['artifacts','细化后的方案'],propose:['artifacts','提案'],critique:['artifacts','质询意见'],revise:['artifacts','修订稿'],
- judge:['artifacts','评审排序'],decide:['memory','决策记录'],change:['artifacts','下一项改动'],distill:['memory','经验']};
 async function along(d,col,dur){const p=sv('path',{d,fill:'none',stroke:'none'},$('#fx'));await particle(p,col,0,dur);p.remove()}
 const wbPath=(nk,chip)=>`M${cx(nk)} ${topY(nk)} V${276+DY} H${W-6} V12 H${cx('c:'+chip)} V${topY('c:'+chip)-2}`;
 async function writeBack(nk,chip,label,seq){if(seq!==SEQ)return;await along(wbPath(nk,chip),css('--mut'),1600/SP());if(seq!==SEQ)return;
  light('c:'+chip,true,true);BADGE['c:'+chip].textContent='写入';$('#st').append(' ',el('span','phase',`写入${NODE_NAME[chip]}：${label}`))}
-async function flowOut(x,seq,anim){if(!anim)return;const nk='n:'+x.node;
- if(x.tag==='step1.card'){await particle(EDGES['s:research>rtools'],css('--s1'),0,700/SP());if(seq!==SEQ)return;light('n:rtools',true);return writeBack('n:rtools','literature','核验过的证据卡',seq)}
- if(x.tag==='step1.screen'){await particle(EDGES['s:research>rtools'],css('--s1'),0,700/SP());if(seq!==SEQ)return;light('n:rtools',true);$('#st').append(' ',el('span','phase','选中的来源交给程序抓原文'));return}
- if(x.node==='coder'){await particle(EDGES['s:coder>ctools'],css('--s2'),0,700/SP());if(seq!==SEQ)return;light('n:ctools',true);return}
- const o=OUT[x.node];if(o)return writeBack(nk,o[0],o[1],seq)}
 async function flowAct(x,seq){const sp=SP();
  if(x.kind==='skip'){await particle(EDGES.bypass,css('--mut'),0,1400/sp);if(seq===SEQ)light('n:propose',true);return}
  if(x.kind==='tool'&&x.node==='rtools'){await particle(EDGES['s:research>rtools'],css('--s1'),0,600/sp);return}
  if(x.kind==='tool'&&x.node==='ctools'){await particle(EDGES['s:coder>ctools'],css('--s2'),0,600/sp);return}
- if(x.kind==='eval')return writeBack('n:evaluate','memory','评测读数（实验记录）',seq);
- if(x.kind==='human'&&x.node==='start')return writeBack('n:start','contract','研究目标与约束',seq);
- if(x.kind==='human'&&x.node==='approval'){await particle(EDGES.handoff,css('--m-human'),0,1400/sp);if(seq===SEQ)light('n:coder',true);return}}
+ if(x.kind==='eval'&&x.ok)return writeBack('n:evaluate','memory','评测读数（实验记录）',seq);
+ if(x.kind==='human'&&x.node==='start'&&x.ok)return writeBack('n:start','contract','研究目标与约束',seq);
+ if(x.kind==='human'&&x.node==='approval'&&x.selected?.length){await particle(EDGES.handoff,css('--m-human'),0,1400/sp);if(seq===SEQ)light('n:coder',true);return}}
 function legendModels(){const m=$('#mlegend');m.innerHTML='';
  [['strong','强模型'],['fast','快模型'],['coder','编码模型'],['judge','评委模型'],['human','人']].forEach(([r,t])=>{if(r==='judge'&&!MODELS.judge)return;
   const s=el('span');const i=el('i');i.style.background=css('--m-'+r);i.style.borderRadius='8px';s.append(i,`${t}${MODELS[r]?' '+MODELS[r]:''}`);m.append(s)});
@@ -792,18 +798,18 @@ function legendModels(){const m=$('#mlegend');m.innerHTML='';
 // ---------- 中英切换 ----------
 // 图、图例、按钮、状态行切成英文；运行里的真实内容（提示词、模型输出、事件原文）保持原样
 let LANG=(()=>{const q=new URLSearchParams(location.search).get('lang');if(q)return q==='en'?'en':'zh';try{return localStorage.getItem('mars.sysview.lang')==='en'?'en':'zh'}catch(e){return 'zh'}})();
-const I18N={'MARS 系统视图':'MARS System View','项目':'Project','运行':'Run','⏮ 从头':'⏮ Restart','▶ 回放':'▶ Replay','⏸ 暂停':'⏸ Pause','▶ 继续':'▶ Resume',
+const I18N={'可退回至':'Return destinations','已请求 JSON Schema 输出':'JSON Schema output requested','没有可展示的运行文件记录':'No run files recorded for this product','没有模型摘要调用记录':'No model summarization calls recorded','没有关联的讨论记录':'No discussion linked','没有记忆库快照':'No memory-library snapshot','本次运行的把关者':'Reviewers for this run','内核默认把关者':'Kernel default reviewers','没有冻结的把关配置':'No frozen reviewer configuration','此把关点已跳过':'Gate skipped','按运行配置选路线':'Select routes per run settings','按运行配置确认结论':'Confirm per run settings','按预算与质询结果迭代':'Iterate within the debate budget','实色标题栏 = Agent':'Solid header = agent','所选运行的回放记录读取失败':'Cannot load the selected run trace','所选运行的系统视图读取失败':'Cannot load the selected run view','运行列表读取失败':'Cannot load the run list','MARS 系统视图':'MARS System View','项目':'Project','运行':'Run','⏮ 从头':'⏮ Restart','▶ 回放':'▶ Replay','⏸ 暂停':'⏸ Pause','▶ 继续':'▶ Resume',
  '只看模型调用':'Model calls only','全部动作':'All actions','跟随运行':'Follow run','提示词编辑器':'Prompt editor',
  '回到第一次调用重新播放':'Replay from the first call','上一个':'Previous','下一个':'Next','回放速度':'Replay speed','每 3 秒读一次运行记录，有新调用就播放':'Read the run every 3 s and play new calls',
  'MARS 上下文加载与智能体循环':'MARS context loading and agent loop',
- '每次调用前由程序完成，全程不调模型 · 点一个 Agent 卡片，这里显示它这次的上下文怎么拼出来':'Done by code before every call, no model involved · click an Agent card to see how its context was assembled',
+ '点选一次模型调用可查看实际输入与上下文清单':'Select a model call to inspect its recorded input and context manifest',
  'Step 1 提案 · Propose':'Step 1 · Propose','Step 2 演进 · Evolve':'Step 2 · Evolve',
- '上下文 → 各 Agent':'Context → each Agent','辩论 ≤2 轮':'Debate ≤2 rounds','检查失败 → 修复':'Check fails → fix','继续 → 下一项改动':'Continue → next change','补出的下一项改动':'Generated next change',
- '停止 → 收尾':'Stop → wrap up','纪要里的候选方向 → 联合提案':'Directions in the minutes → joint proposal','问题分析与方向 → Proposer（每次都传）':'Analysis & directions → Proposer (every call)',
+ '上下文 → 各 Agent':'Context → each Agent','按预算与质询结果迭代':'Debate ≤2 rounds','检查失败 → 修复':'Check fails → fix','继续 → 下一项改动':'Continue → next change','补出的下一项改动':'Generated next change',
+ '停止 → 收尾':'Stop → wrap up','纪要里的候选方向 → 联合提案':'Directions in the minutes → joint proposal','问题分析与方向 → Proposer（按调用记录）':'Analysis & directions → Proposer (every call)',
  '你给了方案：跳过分析，直接细化':'You gave a proposal: skip analysis, refine it','细化后直接送审批':'Refined proposal goes to approval','交接包：选中的路线进入 Step 2':'Handoff: chosen routes enter Step 2',
  '前沿停滞或路线全被否定 → 回到 Step 1 重新分析':'Frontier stalls or all routes rejected → back to Step 1','产物写回来源：各步产物、实验记忆、外部文献':'Products written back: step artifacts, experiment memory, literature',
  '即时上下文 Run Context · 本次运行，跑完就结束':'Run Context · this run only','Memory · 累积 Accumulated':'Memory · Accumulated','Memory · 长期 Long-term，运行不改它':'Memory · Long-term, not changed by runs','系统自带 Built-in · 所有项目一样':'Built-in · same for every project',
- '从上面各区取候选条目':'Take candidates from the sources above','上下文长度 × 0.6':'context length × 0.6','按相关度 · 全文→摘要→索引':'by relevance · full → summary → index','再接上产物格式，拼成上下文':'add the output schema, assemble',
+ '从上面各区取候选条目':'Take candidates from the sources above','按模型与运行配置':'from model and run settings','按相关度 · 全文→摘要→索引':'by relevance · full → summary → index','再接上产物格式，拼成上下文':'add the output schema, assemble',
  '主控 Director · 多轮，用工具':'Director · multi-turn, uses tools','你：确认研究目标与约束、点开始':'You: confirm goal & constraints, start','筛选来源 · 写证据卡':'screen sources · write evidence cards',
  '程序工具':'program tool','独立评委 · 预测 / 打分':'independent judges · predict / score','Coder 实现 · 程序预筛':'Coder builds · program prescreen','你：选路线':'You: choose routes',
  '分析的产物 · 含检索词':'from Analyze · with search terms','Analyze Agent · 你给方案时':'Analyze Agent · when you give a proposal','Coder Agent · 多轮，自己用工具':'Coder Agent · multi-turn, own tools',
@@ -813,7 +819,7 @@ const I18N={'MARS 系统视图':'MARS System View','项目':'Project','运行':'
  '研究前：和你讨论，起草目标与纪要。　运行中：在带「控」标记的把关点检查产物，AI 接管时代替你做决定并写下理由':'Before the run: discusses with you, drafts the goal and minutes.　During the run: reviews products at gates marked D; under AI takeover decides for you and writes its reasons',
  '未接记忆库':'No memory library','这次运行没有讨论':'No discussion in this run','讨论记录找不到':'Discussion record missing','这次运行没开小测':'Pretest off in this run','未联网':'offline','复用证据卡，未联网':'reused evidence cards, offline','不调用模型':'no model call',
  '草稿 · 收集到的候选':'Draft · collected candidates','空 · 还没选调用':'Empty · no call selected','成稿 · 这次调用的上下文':'Final · context of this call',
- '预算 = 模型上下文长度 × 0.6（弱模型 × 0.4）。先留出角色模板和产物格式要占的长度，剩下的给草稿里的条目':'Budget = model context length × 0.6 (weak model × 0.4). Room for the role template and output schema is reserved first; the rest goes to the draft entries',
+ '预算按模型配置计算。先留出角色模板和产物格式要占的长度，剩下的给草稿里的条目':'Budget comes from the model settings. Room for the role template and output schema is reserved first; the rest goes to the draft entries',
  '预留 · 条目用掉 · 剩余（选一次调用后显示）':'Reserved · used by entries · left (shown after choosing a call)',
  '必带的固定在前；其余按 相关度 × 强度 × 新近度 从高到低排。相关度 = BM25 关键词匹配（英文词 + 中文二字组），不用向量、不调模型':'Required entries first; the rest ranked by relevance × strength × recency. Relevance = BM25 keyword match (English words + Chinese bigrams), no vectors, no model',
  '放不下时缩短：全文 → 摘要 → 一行索引 → 丢弃。背景资料和大段证据的摘要由快模型写，写过的存下来重复用；记忆库卡、证据卡、技能说明本来就是卡片，直接用':'If it does not fit: full → summary → one-line index → dropped. Summaries of background materials and long evidence are written by the fast model and cached; memory-library cards, evidence cards and skill descriptions are used as they are',
@@ -821,7 +827,7 @@ const I18N={'MARS 系统视图':'MARS System View','项目':'Project','运行':'
  '程序':'Program','来源连线：实线 作为条目进草稿 · 虚线 填进角色模板':'Source lines: solid = entry into the draft · dashed = filled into the role template','流程连线：虚线 视情况才走':'Flow lines: dashed = taken only when needed',
  '红色虚线 = 把关不通过时带意见退回返工':'Red dashed = returned for rework with comments when a gate fails',
  '产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选':'Squares under products = who reviews: P program · M model · H you · D Director; solid = enabled, dashed = optional',
- '实色标题栏 = Agent（带角色说明、调模型、交出产物）。编码和主控是多轮、自己用工具；其余 Agent 一次调用出产物。没有标题栏的是程序或人':'Solid title bar = Agent (role prompt, calls a model, hands over a product). Coding and Director are multi-turn with tools; other Agents produce in one call. No title bar = program or human',
+ '实色标题栏 = Agent':'Solid title bar = Agent (role prompt, calls a model, hands over a product). Coding and Director are multi-turn with tools; other Agents produce in one call. No title bar = program or human',
  '默认只有程序校验格式。':'By default only the program checks the format.',
  '可在研究目标里加上主控或你来检查方向和调研问题是否对题；不合格带意见退回分析。':'The goal can add the Director or you to check the directions and questions are on topic; otherwise returned to Analyze with comments.',
  '程序核对引用的原话是否真的出现在原文里。':'The program checks each quote really appears in the source.',
@@ -850,8 +856,8 @@ const I18N={'MARS 系统视图':'MARS System View','项目':'Project','运行':'
 const I18N_TERMS=[];
 function i18nTerms(){if(I18N_TERMS.length)return;const add=(zh,en)=>{if(zh&&en&&!I18N[zh])I18N[zh]=en;I18N_TERMS.push([zh,en])};
  CHIPS.forEach(([id,zh])=>add(zh,EN['c:'+id]));STAGES.forEach(([id,zh])=>add(zh,zh.slice(0,2)+EN['p:'+id]));ALLSTEPS.forEach(([id,zh])=>add(zh,EN['n:'+id]));PRODS.forEach(([id,,zh])=>add(zh,EN['o:'+id]));add('调研问题','Research Questions');
- [['⓪ 讨论与启动 · Discuss & Start','⓪ Discuss & Start'],['① 理解问题 · Analyze','① Analyze'],['② 外部调研 · Research','② Research'],['③ 独立推理 · Propose','③ Propose'],['④ 辩论 · Debate（≤2 轮）','④ Debate (≤2 rounds)'],
-  ['⑤ 评判、小测与人工审批 · Judge & HITL','⑤ Judge, Pretest & Approval'],['⑥ 实现与检查 · Implement','⑥ Implement & Check'],['⑦ 评测 · Evaluate','⑦ Evaluate'],['⑧ 决策与演进 · Decide','⑧ Decide & Evolve'],['⑨ 记忆整理与收尾 · Memory','⑨ Memory & Wrap-up']].forEach(([a,b])=>add(a,b));
+ [['⓪ 讨论与启动 · Discuss & Start','⓪ Discuss & Start'],['① 理解问题 · Analyze','① Analyze'],['② 外部调研 · Research','② Research'],['③ 独立推理 · Propose','③ Propose'],['④ 辩论 · Debate','④ Debate (≤2 rounds)'],
+  ['⑤ 评判、小测与路线审批 · Judge & Approval','⑤ Judge, Pretest & Approval'],['⑥ 实现与检查 · Implement','⑥ Implement & Check'],['⑦ 评测 · Evaluate','⑦ Evaluate'],['⑧ 决策与演进 · Decide','⑧ Decide & Evolve'],['⑨ 记忆整理与收尾 · Memory','⑨ Memory & Wrap-up']].forEach(([a,b])=>add(a,b));
  [['研究目标与约束','Goal & constraints'],['角色说明','Role prompt'],['产物格式','Output schema'],['收到的产物','Received products'],['修复与重试','Repair & retry'],['编码工具系统提示','Coding tool system prompt'],['编码任务','Coding task'],
   ['工具往返','Tool round trips'],['日期提醒','Date reminder'],['备注','Notes'],['文献原文','Source text'],['其他','Other'],['强模型','Strong model'],['快模型','Fast model'],['编码模型','Coding model'],['评委模型','Judge model'],
   ['本步证据','Step evidence'],['待质询的提案','proposals to critique'],['上一轮修订稿','last round revisions'],['原方案与收到的质询','original proposal and critiques received'],['修订稿与辩论记录（评审面板）','revisions and debate record (review panel)'],['下一项改动（编码任务）','next change (coding task)'],['选中路线的方案（编码任务）','chosen route proposal (coding task)'],['本轮记录与读数','records and readings of this round'],['当前方案与父版本读数','current proposal and parent readings'],['代码改动与方案','code changes and proposal'],['排序后的方案（编码任务）','ranked proposals (coding task)'],['检索结果摘要','search result abstracts'],['抓下的原文','fetched source text'],['互评','reviews'],['Reviewer 质询','Reviewer critiques'],['评审','Judging'],['方案','Proposal'],['填入','filled'],['用到','used'],['自带','built-in'],['新实验记录','new experiment record'],['组成（按字数）','Composition (by characters)'],['占位符','Placeholder'],['填入的内容','Filled content'],['字数','Chars'],['：',': '],['角色模板和产物格式','role template and output schema'],['讨论与启动','Discuss & Start'],['理解问题','Analyze'],['独立推理','Propose'],['辩论','Debate'],['评判、小测与人工审批','Judge & Approval'],['实现与检查','Implement & Check'],['决策与演进','Decide & Evolve'],['记忆整理与收尾','Memory & Wrap-up'],['前沿','Frontier'],['父版本卡','Parent card'],['家族历史','Family history'],['失败尝试','Failed attempt'],['待复核经验','Pending insight'],['把关意见','Gate feedback']].forEach(([a,b])=>add(a,b));
@@ -912,9 +918,12 @@ $('#follow').onclick=()=>{if(FOLLOW){clearInterval(FOLLOW);FOLLOW=null;$('#follo
  stopPlay();$('#follow').classList.add('on');$('#dot').classList.add('live');
  FOLLOW=setInterval(async()=>{const before=VIEW.length;if(await loadRun(true)&&VIEW.length>before)await select(VIEW.length-1)},3000)};
 $('#lang').onclick=()=>setLang(LANG==='en'?'zh':'en');
-$('#proj').onchange=e=>{stopPlay();PID=e.target.value;T=null;loadProject()};$('#run').onchange=e=>{stopPlay();RUN=e.target.value;T=null;loadRun()};
+$('#proj').onchange=e=>{stopPlay();PID=e.target.value;T=null;loadProject().catch(loadError)};$('#run').onchange=e=>{stopPlay();loadProject(e.target.value).catch(loadError)};
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{draw();resetFx();timeline()});
-(async()=>{const q=new URLSearchParams(location.search);if(q.get('project'))PID=q.get('project');MODELS={...MODELS,...(await j(API+'/models')||{})};legendModels();
- const pr=await j(API+'/flow?project='+PID),s=$('#proj');for(const[k,v]of Object.entries((pr&&pr.projects)||{})){const o=el('option',null,v);o.value=k;o.selected=k===PID;s.append(o)}
- draw();await loadProject();if(LANG==='en')setLang('en')})();
+(async()=>{
+ const q=new URLSearchParams(location.search);PID=q.get('project')||(EMBED?'':'fxp');
+ const stage=$('#stage'),controls=document.querySelector('header');stage.inert=true;controls.inert=true;
+ draw();$('#st').textContent=LANG==='en'?'Loading…':'正在读取…';
+ await loadProject();stage.inert=false;controls.inert=false;$('#st').textContent='';if(LANG==='en')setLang('en')
+})().catch(loadError);
 </script></body></html>

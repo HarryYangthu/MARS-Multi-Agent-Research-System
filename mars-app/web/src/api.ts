@@ -349,6 +349,8 @@ export type EpochInfo = Record<string, { steps_per_epoch: number; epochs: number
 export interface RouteNote { ts: string; text: string; answer?: { adopted: boolean; reason?: string; iteration?: number } }
 
 export interface Project {
+  hidden_runs?: string[];
+  run_names?: Record<string, string>;
   missing?: boolean;
   last_activity?: number | null;
   id: string; name: string; path: string; runs_dir: string; reports_dir: string;
@@ -787,7 +789,24 @@ export const api = {
   projects: () => request<{ projects: Project[]; default_parent: string }>('/api/projects'),
   createProject: (path: string, config: ProjectConfig) => post<Project>('/api/projects', { path, config }),
   codeIn: (id: string) => post<Project>(`/api/projects/${encodeURIComponent(id)}/code-in`),
-  openProject: (path: string) => post<Project>('/api/projects/open', { path }),
+  openProject: (path: string) => request<Project>('/api/projects/open', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mars-Project': 'none' }, body: JSON.stringify({ path }),
+  }),
+  removeItem: (project: Project, mode: 'hide' | 'trash', run?: string) =>
+    request(`/api/projects/${encodeURIComponent(project.id)}${run ? '/runs/' + encodeURIComponent(run) : ''}`, {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json', 'X-Mars-Project': 'none' },
+      body: JSON.stringify({ path: project.path, mode }),
+    }),
+  renameItem: (project: Project, name: string, run?: string) =>
+    request<{name: string}>(`/api/projects/${encodeURIComponent(project.id)}${run ? '/runs/' + encodeURIComponent(run) : ''}/name`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Mars-Project': 'none' },
+      body: JSON.stringify({ path: project.path, name }),
+    }),
+  restoreRun: (project: Project, run: string) =>
+    request(`/api/projects/${encodeURIComponent(project.id)}/hidden-runs/${encodeURIComponent(run)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Mars-Project': 'none' },
+      body: JSON.stringify({ path: project.path }),
+    }),
   saveProject: (id: string, config: ProjectConfig) => put<Project>(`/api/projects/${encodeURIComponent(id)}`, config),
   stepsPerEpoch: (candidate_dir: string | null, overrides: Record<string, unknown> | null) =>
     post<EpochInfo>('/api/steps-per-epoch', { candidate_dir, overrides }),

@@ -47,6 +47,22 @@ def test_files_outside_the_view_are_refused(tmp_path):
     assert c.get('/api/sysview/file', params={'path': str(tmp_path / 'core/prompts/analyze.md')}).json()['content'] == 'role'
 
 
+def test_chart_can_open_the_listed_products_of_the_selected_run(tmp_path):
+    c = client(tmp_path)
+    project = tmp_path / 'project'
+    r1 = project / 'runs/r1'
+    record = r1 / 'step2/p/i1/record.json'
+    record.parent.mkdir(parents=True)
+    record.write_text('{"iteration": 1}')
+    r2 = project / 'runs/r2'
+    r2.mkdir()
+    (r2 / 'contract.yaml').write_text('id: r2')
+    listed = c.get('/api/sysview/call', params={'tag': 'src:r1:prod-decision'}).json()['files']
+    assert listed[0]['path'] == str(record)
+    assert c.get('/api/sysview/file', params={'path': str(record), 'run': 'r1'}).json()['content'] == record.read_text()
+    assert c.get('/api/sysview/file', params={'path': str(record), 'run': 'r2'}).status_code == 403
+
+
 class Kernel:
     """Stands in for mars.api: one call still in flight and an interruption record."""
 
@@ -109,6 +125,9 @@ def test_every_kernel_call_tag_has_a_chart_card():
     tags = {t for t in tags if not t.startswith(('onboarding.', 'external_research.')) and t not in ('step1.', 'step2.')}
     assert {'step1.analyze', 'step1.joint_proposal', 'step2.decide', 'director.ask', 'context.summary'} <= tags
     assert sorted(t for t in tags if trace.node_of(t)[0] == 'other') == []
+    from mars.observability import node_id
+    assert sysview.chart_node(node_id('step1.memory.revise')) == 'revise'
+    assert sysview.chart_node(node_id('step1.generation.crossover')) == 'propose'
     assert trace.node_of('director.gate.ranking')[0] == 'director'
     assert trace.node_of('', 'coder')[0] == 'coder' and trace.node_of('', 'strong')[0] == 'other'
 
@@ -127,16 +146,56 @@ def test_every_kernel_graph_node_and_gate_has_a_place_on_the_chart():
     page = (Path(sysview.__file__).parent / 'flow.html').read_text(encoding='utf-8')
     steps = set(re.findall(r"\['(\w+)','[^']+','[^']+',\[", page))
     assert set(sysview.PHASE_STEP.values()) | set(sysview.GATE_STEP.values()) <= steps
-    # The chart's own gate table names the same kernel gates, return targets included.
-    assert set(re.search(r'GATE_ID=\{([^}]+)\}', page).group(1).replace("'", '').split(',')) and all(
-        f":'{gate}'" in page for gate in gates.DEFAULTS
-    )
-    targets = {(gate, target) for gate, values in gates.TARGETS.items() for target in values}
-    chart = {'analysis': 'analysis', 'ranking': 'ranking', 'diff': 'code', 'readings': 'evaluation', 'report': 'conclusion'}
-    back = {'analyze': 'analysis', 'propose': 'proposal', 'coder': 'code'}
-    rework = re.search(r'const REWORK=(\[\[.*?\]\]);', page).group(1)
-    drawn = {(chart[a], back[b]) for a, b in re.findall(r"\['(\w+)','(\w+)'\]", rework)}
-    assert drawn == targets
+    # The UI places the kernel's rules on product cards; the return edges come from the API.
+    from mars import api
+    rules = api.gate_rules()
+    mapping = lambda name: dict(re.findall(r"(\w+):'(\w+)'", re.search(name + r'=\{([^}]+)\}', page).group(1)))
+    products, destinations = mapping('GATE_ID'), mapping('RET_NODE')
+    assert set(products.values()) == set(rules) == set(gates.DEFAULTS)
+    for gate, rule in rules.items():
+        assert rule['default'] == gates.DEFAULTS[gate]
+        assert set(rule['optional']) == gates.OPTIONAL[gate]
+        assert rule['return_targets'] == list(gates.TARGETS.get(gate, ()))
+        assert {destinations[target] for target in rule['return_targets']} <= steps
+
+
+def test_flow_uses_only_the_requested_run_and_handles_an_unconfigured_project(tmp_path):
+    c = client(tmp_path)
+    project = tmp_path / 'project'
+    (project / '.mars/project.yaml').unlink()
+    run = project / 'runs/r2'
+    run.mkdir()
+    (run / 'llm_calls.jsonl').write_text(json.dumps({'tag': 'step1.judge', 'ok': False}) + '\n')
+    assert c.get('/api/sysview/flow').json()['stats'] == {}
+    for name, expected in [('r1', 'step1.analyze'), ('r2', 'step1.judge')]:
+        data = c.get('/api/sysview/flow', params={'run': name}).json()
+        assert data['run'] == name and set(data['stats']) == {expected}
+    assert c.get('/api/sysview/flow', params={'run': 'missing'}).status_code == 404
+
+
+def test_approval_replay_respects_the_recorded_decision(tmp_path):
+    from mars_app.sysview.trace import human
+    answers = [['P0'], {'decision': 'select', 'selected': ['P00', 'P01']},
+               {'decision': 'return', 'selected': ['old']}, {'decision': 'stop'}, None]
+    recorded = {str(i): {'kind': 'proposals', 'answer': a} for i, a in enumerate(answers)}
+    recorded['contract'] = {'kind': 'contract', 'answer': {'approve': False}}
+    (tmp_path / 'approvals.json').write_text(json.dumps(recorded))
+    *routes, contract = human(tmp_path)
+    assert [row['selected'] for row in routes] == [['P0'], ['P00', 'P01'], [], []]
+    assert '退回' in routes[2]['label'] and '停止' in routes[3]['label']
+    assert contract['ok'] is False
+
+
+def test_only_kept_sources_are_shown_as_model_inputs(tmp_path):
+    from mars_app.sysview.trace import _summary
+    manifest = {'entries': [{'id': 'goal', 'kind': 'contract', 'precision': 'full'}],
+                'dropped': [{'id': 'unread', 'kind': 'project_material'}]}
+    (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
+    row = _summary(tmp_path, 0, {'tag': 'step1.analyze', 'context_manifest': 'manifest.json',
+                                'prompt': [{'role': 'user', 'content': 'goal'}]}, None)
+    assert row['pack']['srcs'] == {'contract': 1}
+    assert row['pack']['collected'] == 2 and row['pack']['dropped'] == 1
+    assert row['render']['sources'] == []
 
 
 def test_director_dialogue_sources_and_memory_library(tmp_path):

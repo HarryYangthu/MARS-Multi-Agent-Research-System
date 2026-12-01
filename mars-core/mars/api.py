@@ -20,6 +20,20 @@ ROOT = Path(__file__).resolve().parents[1]
 API_VERSION = 16  # Evidence tables, efficiency, memory assets; read-only remote data and remote-only datasets.
 
 
+def trash_research(run_id: str, *, project_root: str | Path) -> None:
+    """Recycle a saved research run and its own job records together."""
+    from mars.recycle import recycle
+
+    recycle(Path(project_root), run_id)
+
+
+def trash_project(*, project_root: str | Path) -> None:
+    """Recycle an idle project folder, including its local contents."""
+    from mars.recycle import recycle
+
+    recycle(Path(project_root))
+
+
 def remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict:
     """Read server data with a named machine profile, including before a project is created.
 
@@ -972,6 +986,20 @@ def approve_research(
             controls.setdefault("answers", {})[pending["id"]] = answer
     else:
         _resume_run(run_id, approve=answer, project_root=project_root)
+
+
+def gate_rules() -> dict:
+    """Reviewers and rework destinations supported by the running kernel."""
+    from mars.gates import DEFAULTS, OPTIONAL, TARGETS
+
+    return {
+        gate: {
+            'default': builtins.list(actors),
+            'optional': sorted(OPTIONAL[gate]),
+            'return_targets': builtins.list(TARGETS.get(gate, ())),
+        }
+        for gate, actors in DEFAULTS.items()
+    }
 
 
 def gate_config(run_id: str, *, project_root=None) -> dict:

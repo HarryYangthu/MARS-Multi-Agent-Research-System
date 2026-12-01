@@ -73,7 +73,8 @@ test('an incomplete project shows one line naming what is not ready instead of t
     jobs: async () => ({ tasks: [] }), declaration: async () => ({ metrics: { primary: 'score', fields: {} } }),
   }, workbench: { experiments: async () => [] } });
   const page = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
-  assert.doesNotMatch(page.html(), /暂无数据|项目就绪清单/);
+  assert.equal(page.tree.props.children.find(Boolean).type.name, 'SystemView');
+  assert.doesNotMatch(page.html(), /暂无数据|项目就绪清单|正在运行的任务|等你处理的事/);
   const line = await h.mount(h.load('components/ProjectReadiness.tsx').ProjectReadiness, { compact: true });
   assert.match(line.html(), /1 项未就绪/);
   assert.match(line.html(), /数据集 · Missing data/);
@@ -82,6 +83,33 @@ test('an incomplete project shows one line naming what is not ready instead of t
   const done = harness({ api: { request: async () => ({ ...readiness, ready: true, checks: readiness.checks.map((item) => ({ ...item, ok: true })) }) } });
   const ready = await done.mount(done.load('components/ProjectReadiness.tsx').ProjectReadiness, { compact: true });
   assert.equal(ready.html(), '', 'nothing is shown once every item is ready');
+});
+
+test('active tasks and approvals appear above the system view', async () => {
+  const active = { id: 'running-task', kind: 'tool', state: 'running', title: '当前评测' };
+  const approval = { id: 'approval-task', kind: 'tool', state: 'awaiting_approval', title: '路线确认' };
+  const h = harness({ api: {
+    request: async () => ({ active: [active], recent: [], baseline_progress: [] }),
+    jobs: async () => ({ tasks: [active, approval] }),
+  } });
+  const page = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
+  const [running, pending, system] = page.tree.props.children.filter(Boolean);
+  assert.equal(running.props.children[0].props.children, '正在运行的任务');
+  assert.equal(pending.props.children[0].props.children, '等你处理的事');
+  assert.equal(system.type.name, 'SystemView');
+});
+
+test('the structure remains visible while the run list loads and inbox titles omit the contract payload', async () => {
+  const h = harness();
+  const view = await h.mount(h.load('components/SystemView.tsx').SystemView, { runs: null });
+  assert.match(view.html(), /iframe/);
+  assert.match(view.html(), /正在读取/);
+  assert.doesNotMatch(view.html(), /还没有研究运行/);
+  const instruction = '按约定起草研究 ' + JSON.stringify({ title: '示例研究', constraints: ['x'.repeat(120)] });
+  const task = { id: 'tool', kind: 'tool', state: 'interrupted', params: {}, title: instruction };
+  const card = await h.mount(h.load('components/TaskBadge.tsx').TaskIdentity, { task, compact: true });
+  assert.match(card.html(), /示例研究/);
+  assert.doesNotMatch(card.html(), /constraints/);
 });
 
 test('budget controls stop the selected research and resume its requested finalization', async () => {

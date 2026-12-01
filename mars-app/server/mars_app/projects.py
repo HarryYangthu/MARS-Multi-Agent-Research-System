@@ -76,10 +76,10 @@ class ProjectStore:
         self.registry = data_dir / "projects.json"
         self.lock = threading.RLock()
 
-    def _records(self) -> list[dict[str, str]]:
+    def _records(self) -> list[dict[str, Any]]:
         return artifacts._json(self.registry, []) or []
 
-    def _write_records(self, records: list[dict[str, str]]) -> None:
+    def _write_records(self, records: list[dict[str, Any]]) -> None:
         self.registry.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.registry.with_suffix(".tmp")
         tmp.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -106,9 +106,9 @@ class ProjectStore:
             "config": {},
         }
 
-    def get(self, pid: str) -> dict[str, Any]:
+    def get(self, pid: str, *, include_hidden: bool = False) -> dict[str, Any]:
         if pid in ("current", "none"):
-            rows = self._records()
+            rows = [r for r in self._records() if not r.get("hidden")]
             preferred = os.environ.get("MARS_DEFAULT_PROJECT")
             row = next(
                 (r for r in rows if preferred and Path(r["path"]).resolve() == Path(preferred).resolve()),
@@ -117,7 +117,7 @@ class ProjectStore:
             if row is None or pid == "none":
                 return self.none()
             pid = row["id"]
-        row = next((r for r in self._records() if r.get("id") == pid), None)
+        row = next((r for r in self._records() if r.get("id") == pid and (include_hidden or not r.get("hidden"))), None)
         if row is None:
             raise ValueError("项目不存在，请重新选择")
         root = Path(row["path"]).resolve()
@@ -126,7 +126,7 @@ class ProjectStore:
             return {
                 **self.none(),
                 'id': pid,
-                'name': root.name,
+                'name': row.get('display_name') or root.name,
                 'path': str(root),
                 'missing': True,
                 'builtin': False,
@@ -139,10 +139,12 @@ class ProjectStore:
         connected = self.executable()
         return {
             "id": pid,
-            "name": str(config.get("name") or root.name),
+            "name": row.get("display_name") or str(config.get("name") or root.name),
             "path": str(root),
             "runs_dir": str(root / "runs"),
             "reports_dir": str(root / "reports"),
+            "hidden_runs": row.get("hidden_runs", []),
+            "run_names": row.get("run_names", {}),
             "preferred": str(root) == os.environ.get("MARS_DEFAULT_PROJECT"),
             "last_activity": self.last_activity(root),
             "connected": connected,
@@ -177,14 +179,91 @@ class ProjectStore:
                     [*rows, {"id": hashlib.sha256(str(root).encode()).hexdigest()[:16], "path": str(root)}]
                 )
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self, *, include_hidden: bool = False) -> list[dict[str, Any]]:
         found = []
         for row in self._records():
+            if row.get("hidden") and not include_hidden:
+                continue
             try:
-                found.append(self.get(row["id"]))
+                found.append(self.get(row["id"], include_hidden=include_hidden))
             except (OSError, ValueError, yaml.YAMLError):
                 continue
         return found
+
+    def remove(self, pid: str, path: str, mode: str, run_id: str | None = None) -> None:
+        with self.lock:
+            records = self._records()
+            row = next((r for r in records if r["id"] == pid and not r.get("hidden")), None)
+            if row is None or row["path"] != path:
+                raise ValueError("项目位置已变更，请刷新后重试")
+            root = Path(row["path"])
+            if run_id is not None:
+                if not artifacts.RUN_ID.fullmatch(run_id):
+                    raise ValueError("无效的研究 ID")
+                hidden = row.setdefault("hidden_runs", [])
+                if mode == "restore":
+                    row["hidden_runs"] = [rid for rid in hidden if rid != run_id]
+                    self._write_records(records)
+                    return
+                run = root / "runs" / run_id
+                if not run.resolve().is_relative_to(root.resolve()) or not artifacts.is_run_dir(run):
+                    raise ValueError("没有找到该研究的本地文件夹")
+                if mode == "hide":
+                    if run_id not in hidden:
+                        hidden.append(run_id)
+                    self._write_records(records)
+                    return
+            if mode == "hide" and run_id is None:
+                row["hidden"] = True
+                self._write_records(records)
+                return
+            if mode != "trash":
+                raise ValueError("请选择移除方式")
+            if self._safe_root(path) != root or root == self.data_dir or root in self.data_dir.resolve().parents:
+                raise ValueError("项目位置不适合移到回收站")
+            module = core.load(self.core_root)
+            if run_id is not None:
+                old = self._records()
+                if run_id in hidden or run_id in row.get("run_names", {}):
+                    row.get("run_names", {}).pop(run_id, None)
+                    row["hidden_runs"] = [rid for rid in hidden if rid != run_id]
+                    self._write_records(records)
+                try:
+                    module.trash_research(run_id, project_root=root)
+                except Exception:
+                    if records != old:
+                        self._write_records(old)
+                    raise
+                return
+            if any(root in Path(r["path"]).resolve().parents for r in records if r["id"] != pid):
+                raise ValueError("文件夹内还有其他已登记项目，请先移出")
+            # Hide first so a registry write failure cannot strand a missing project in the list.
+            row["hidden"] = True
+            self._write_records(records)
+            try:
+                module.trash_project(project_root=root)
+            except Exception:
+                row.pop("hidden")
+                self._write_records(records)
+                raise
+
+    def rename(self, pid: str, path: str, name: str, run_id: str | None = None) -> None:
+        name = name.strip()
+        if not name or len(name) > 160 or not name.isprintable():
+            raise ValueError("请输入 1 至 160 个可显示字符作为名称")
+        with self.lock:
+            records = self._records()
+            row = next((r for r in records if r["id"] == pid and not r.get("hidden")), None)
+            if row is None or row["path"] != path:
+                raise ValueError("项目位置已变更，请刷新后重试")
+            if run_id is None:
+                row["display_name"] = name
+            else:
+                run = Path(path) / "runs" / run_id
+                if not artifacts.RUN_ID.fullmatch(run_id) or not run.resolve().is_relative_to(Path(path)) or not artifacts.is_run_dir(run):
+                    raise ValueError("没有找到该研究的本地文件夹")
+                row.setdefault("run_names", {})[run_id] = name
+            self._write_records(records)
 
     def relocate(self, pid: str, target: str) -> dict[str, Any]:
         """Reconnect an already moved folder, retaining its registry id and on-disk history."""
@@ -372,6 +451,12 @@ class ProjectStore:
         if not str(config.get("name", root.name)).strip():
             raise ValueError("请填写项目名称")
         with self.lock:
+            records = self._records()
+            prior = next((r for r in records if Path(r["path"]) == root), None)
+            if opening and prior and prior.get("hidden") and manifest.is_file():
+                prior.pop("hidden")
+                self._write_records(records)
+                return self.get(prior["id"])
             if manifest.exists() and not opening:
                 raise ValueError("这里已有一个项目，请使用打开已有文件夹")
             if not manifest.exists():
@@ -399,9 +484,10 @@ class ProjectStore:
                     raise
             if self.supports_projects() and (self.core_root / 'mars/api.py').is_file():
                 core.load(self.core_root).prepare_project(root)
-            pid = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+            pid = prior["id"] if prior else hashlib.sha256(str(root).encode()).hexdigest()[:16]
             rows = [r for r in self._records() if r.get("id") != pid]
-            self._write_records([{"id": pid, "path": str(root)}, *rows])
+            record = dict(prior) if opening and prior else {"id": pid, "path": str(root)}
+            self._write_records([record, *rows])
         return self.get(pid)
 
     def update(self, pid: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -429,6 +515,10 @@ class ProjectStore:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
                 tmp.replace(path)
+                records = self._records()
+                row = next(r for r in records if r["id"] == project["id"])
+                if row.pop("display_name", None) is not None:
+                    self._write_records(records)
         return self.get(pid)
 
     FOLDERS = scaffold.FOLDERS
@@ -477,8 +567,10 @@ class ProjectStore:
             for folder in self.FOLDERS:
                 (destination / folder).mkdir(exist_ok=True)
             new_pid = hashlib.sha256(str(destination).encode()).hexdigest()[:16]
-            rows = [r for r in self._records() if r.get("id") not in (pid, new_pid)]
-            self._write_records([{"id": new_pid, "path": str(destination)}, *rows])
+            records = self._records()
+            prior = next(r for r in records if r["id"] == pid)
+            rows = [r for r in records if r.get("id") not in (pid, new_pid)]
+            self._write_records([{**prior, "id": new_pid, "path": str(destination)}, *rows])
         return self.get(new_pid)
 
     def preflight(self, path: str, config: dict[str, Any]) -> list[dict[str, str]]:

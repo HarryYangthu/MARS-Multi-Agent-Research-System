@@ -49,6 +49,7 @@ director_authority:
 
 | 接口 | 返回/约定 |
 | --- | --- |
+| `gate_rules()` | 每个把关点的默认把关者、可选把关者和允许的退回目标，供系统视图读取 |
 | `gate_config(run_id)` | `version, frozen, approval_mode, gates, effective_gates, director_for_human, configured_gates, gates_limits, director_authority` |
 | `gate_records(run_id, since=0)` | 记录列表；since 为已消费的行数，下一游标取最后 `index + 1` |
 | `gate_decide(run_id, gate, decision, comment='', target=None, family=None)` | 当前待审点的答案及 `_gate_record_id`；决定为 pass/return/select/stop |

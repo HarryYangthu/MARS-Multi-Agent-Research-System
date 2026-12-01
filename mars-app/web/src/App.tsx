@@ -1,7 +1,9 @@
 import { ProjectReadiness } from './components/ProjectReadiness';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { api, type RunSummary } from './api';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { api, type Project, type RunSummary } from './api';
+import { RemoveDialog } from './components/RemoveDialog';
+import { RenameDialog } from './components/RenameDialog';
 import { RunList, ResearchList } from './pages/RunList';
 import { RunView } from './pages/RunView';
 import { NewRun } from './pages/NewRun';
@@ -94,6 +96,12 @@ function Workspace() {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [runsError, setRunsError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const refreshRuns = (removed?: string, renamed?: { id: string; name: string }) => {
+    if (removed) setRuns(items => items?.filter(run => run.id !== removed) ?? null);
+    if (renamed) setRuns(items => items?.map(run => run.id === renamed.id ? { ...run, title: renamed.name } : run) ?? null);
+    setRevision(value => value + 1);
+  };
   const { current, error } = useProjects();
   const sidebar = useSplit('mars.sidebar', 248, 190, () => Math.min(420, window.innerWidth - 640), 'before');
 
@@ -103,15 +111,23 @@ function Workspace() {
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
 
-  const loadRuns = useCallback(() => {
-    if (!current) return;
-    api.runs().then((items) => (setRuns(items), setRunsError('')), (e: Error) => setRunsError(e.message));
-  }, [current?.id]);
   useEffect(() => {
-    loadRuns();
-    const timer = window.setInterval(loadRuns, 10000);
-    return () => window.clearInterval(timer);
-  }, [loadRuns]);
+    if (!current?.id) return;
+    let alive = true;
+    let timer = 0;
+    const load = async () => {
+      try {
+        const items = await api.runs();
+        if (alive) { setRuns(items); setRunsError(''); }
+      } catch (e) {
+        if (alive) setRunsError((e as Error).message);
+      } finally {
+        if (alive) timer = window.setTimeout(load, 10000);
+      }
+    };
+    void load();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [current?.id, revision]);
 
   if (!current) return <main className="page stack">
     <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a><a href="#/models">{t('模型连接')}</a></nav>
@@ -121,7 +137,7 @@ function Workspace() {
 
   return (
     <div className={sidebar.dragging ? 'app dragging' : 'app'} style={{ gridTemplateColumns: `${sidebar.width}px 6px minmax(0, 1fr)` }}>
-      <ErrorBoundary resetKey={current.id}><Sidebar route={route} runs={runs} /></ErrorBoundary>
+      <ErrorBoundary resetKey={current.id}><Sidebar route={route} runs={runs} refresh={refreshRuns} /></ErrorBoundary>
       <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />
       <main className="content" style={{ '--sidebar-width': `${sidebar.width}px` } as CSSProperties}>
         <div className="workspace-body"><ErrorBoundary resetKey={JSON.stringify(route)}>{route.page === 'run' ? (
@@ -131,7 +147,7 @@ function Workspace() {
             <BackLink route={route} />
             {route.page === 'list' && <RunList runs={runs} error={runsError} />}
             {route.page === 'new' && <NewRun />}
-            {route.page === 'research' && <ResearchList runs={runs} error={runsError} />}
+            {route.page === 'research' && <ResearchList runs={runs} error={runsError} refresh={refreshRuns} />}
             {route.page === 'research-new' && <NewRun scenario="rsi" />}
             {route.page === 'experiments' && <Experiments />}
             {route.page === 'batch-new' && <Batch />}
@@ -160,11 +176,14 @@ function Workspace() {
   );
 }
 
-export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | null }) {
+export function Sidebar({ route, runs, refresh }: {
+  route: Route; runs: RunSummary[] | null; refresh: (removed?: string, renamed?: { id: string; name: string }) => void;
+}) {
   const t = useT();
   const { theme, setTheme, lang, setLang } = usePrefs();
   useAlertNotifications();
-  const { current, projects, select } = useProjects();
+  const { current, projects, select, reload } = useProjects();
+  const [action, setAction] = useState<{ kind: 'rename' | 'remove'; project: Project; run?: RunSummary } | null>(null);
   const inbox = useInbox(runs);
   const creating = route.page === 'project-new';
   const flagged = new Set(inbox.items.map((item) => item.run.id));
@@ -182,14 +201,23 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
   ];
   const themes: [Theme, string][] = [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']];
 
+  const rowActions = (project: Project, run?: RunSummary) => {
+    const name = run ? run.title || run.id : project.name;
+    const renameLabel = `${t(run ? '重命名研究' : '重命名项目')} · ${name}`;
+    const removeLabel = `${t(run ? '删除研究' : '删除项目')} · ${name}`;
+    return <span className="side-actions">
+      <button type="button" aria-label={renameLabel} title={renameLabel} onClick={() => setAction({ kind: 'rename', project, run })}>✎</button>
+      <button type="button" aria-label={removeLabel} title={removeLabel} onClick={() => setAction({ kind: 'remove', project, run })}>×</button>
+    </span>;
+  };
   const runLink = (run: RunSummary, note: string) => (
-    <a key={run.id} className={run.id === currentRun ? 'side-run active' : 'side-run'} href={`#/runs/${encodeURIComponent(run.id)}`}
+    <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={`#/runs/${encodeURIComponent(run.id)}`}
       aria-current={run.id === currentRun ? 'page' : undefined}>
       <strong>{run.title || t('研究')}</strong><span className="small muted">{startTime(run.started)}</span>
       {run.state === 'finished' && !run.task_error ? <ResultLevel level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
       {run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}
       {note && <span className="small">{note}</span>}
-    </a>
+    </a>{current && rowActions(current, run)}</div>
   );
   const attentionNote = (run: RunSummary) =>
     run.state === 'waiting_approval' ? `◆ ${t('等待确认')}` : !needsAttention(run) ? `● ${t('新结果')}` : run.alerts[0] ? `△ ${t(run.alerts[0].code === 'stopped' ? '进程已退出' : run.alerts[0].code === 'stalled' ? '可能停滞' : '模型服务异常')}` : '';
@@ -201,11 +229,11 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
         <summary title={current?.path} aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{current?.name}</strong>{current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
         <div className="project-popover">
           <span className="small muted">{t('最近打开')}</span>
-          {projects.map((project) => <button type="button" key={project.id} title={project.path} className={current?.id === project.id ? 'selected' : ''} onClick={(e) => {
+          {projects.map((project) => <div key={project.id} className="side-item"><button type="button" title={project.path} className={current?.id === project.id ? 'selected' : ''} onClick={(e) => {
             select(project.id); const details = e.currentTarget.closest('details'); if (details) details.open = false;
-          }}><strong>{project.name}</strong><span className="small muted ellipsis">{projectIdentity(project)}</span></button>)}
+          }}><strong>{project.name}</strong><span className="small muted ellipsis">{projectIdentity(project)}</span></button>{rowActions(project)}</div>)}
           <a href="#/projects/new" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>+ {t('新建项目')}</a>
-          <a href="#/projects" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>{t('打开已有文件夹')}</a>
+          <a href="#/projects" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>{t('项目管理')}</a>
         </div>
       </PopupMenu>}
       <nav className="side-nav" aria-label={t('功能')}>
@@ -229,6 +257,14 @@ export function Sidebar({ route, runs }: { route: Route; runs: RunSummary[] | nu
         </>}
       </div>
       <div className="side-foot">
+        {action?.kind === 'remove' && <RemoveDialog project={action.project} run={action.run} onClose={() => setAction(null)}
+          onRemoved={async () => {
+            if (action.run) refresh(action.run.id);
+            if ((action.run && currentRun === action.run.id) || (!action.run && current?.id === action.project.id)) window.location.hash = '#/';
+            await reload();
+          }} />}
+        {action?.kind === 'rename' && <RenameDialog project={action.project} run={action.run} onClose={() => setAction(null)}
+          onSaved={async name => { if (action.run) refresh(undefined, { id: action.run.id, name }); await reload(); }} />}
         <div className="seg" role="group" aria-label={t('主题')}>
           {themes.map(([value, label]) => (
             <button key={value} type="button" className={theme === value ? 'on' : ''} aria-pressed={theme === value} onClick={() => setTheme(value)}>
