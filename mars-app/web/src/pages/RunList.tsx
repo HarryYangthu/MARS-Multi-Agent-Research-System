@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, type Artifact, type RunDetail, type RunSummary, type TechnicalPoint } from '../api';
+import { api, studyHref, type Artifact, type RunDetail, type RunSummary, type TechnicalPoint } from '../api';
 import { ErrorNote, KindBadge, StateBadge, errorText } from '../components/ui';
 import { TaskBadge, ResultLevel } from '../components/TaskBadge';
 import { ChartView } from '../components/ChartView';
@@ -127,5 +127,5 @@ export function ResearchList({ runs, error, refresh }: {
 }
 function RunCard({ run }: { run: RunSummary }) {
   const t = useT();
-  return <a className="card run-card" href={`#/runs/${encodeURIComponent(run.id)}`}><div className="section-head"><strong>{run.title || t('研究')}</strong><span className="chips"><ResultLevel level={run.state === 'finished' && !run.task_error ? run.result_level : null} /><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} error={run.task_error} /> : <StateBadge state={run.state} />}</span></div><span className="small muted">{startTime(run.started)} · {t('{n} 轮', { n: run.routes.reduce((n, route) => n + route.iterations, 0) })}</span>{run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}{run.result_summary && <span className="result-summary">{run.result_summary}</span>}</a>;
+  return <a className="card run-card" href={studyHref(run)}><div className="section-head"><strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="chips"><ResultLevel level={run.state === 'finished' && !run.task_error ? run.result_level : null} /><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} error={run.task_error} /> : <StateBadge state={run.state} />}</span></div><span className="small muted">{startTime(run.started)} · {run.draft ? t('未启动') : t('{n} 轮', { n: run.routes.reduce((n, route) => n + route.iterations, 0) })}</span>{run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}{run.result_summary && <span className="result-summary">{run.result_summary}</span>}</a>;
 }

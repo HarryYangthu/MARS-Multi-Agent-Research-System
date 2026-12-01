@@ -33,6 +33,47 @@ class Minutes(Requirements):
     ablation_plan: list[str] = Field(default_factory=list)
 
 
+def draft_records(scope):
+    """Yield the owning study, directory and creation time of each pre-launch record."""
+    for path in scope.path('runs/drafts').glob('research-*'):
+        if path.resolve() == path and path.is_dir() and RUN_ID.fullmatch(path.name):
+            yield path.name, path, path.stat().st_mtime
+    for pattern in ('discussions/discussion-*/state.json', 'jobs/job-*/job.json'):
+        for path in scope.runs.glob(pattern):
+            if path.resolve() != path:
+                continue
+            try:
+                row = json.loads(path.read_text(encoding='utf-8'))
+                context = (row.get('command') or {}).get('context') or {}
+                ident = context.get('object') if context.get('page') == 'study-draft' else row.get('scope')
+                if isinstance(ident, str) and ident.startswith('research-') and RUN_ID.fullmatch(ident):
+                    created = row.get('created_at') or row.get('created')
+                    yield ident, path.parent, created if isinstance(created, (int, float)) else path.stat().st_mtime
+            except (FileNotFoundError, ValueError):
+                continue
+
+
+def study_drafts(root):
+    scope = Scope(root)
+    drafts = {}
+    for ident, _, created in draft_records(scope):
+        drafts[ident] = min(drafts.get(ident, created), created)
+    return {ident: ts for ident, ts in drafts.items() if not (scope.run(ident) / 'contract.yaml').is_file()}
+
+
+def save_study_draft(root, ident):
+    scope = Scope(root)
+    if not ident.startswith('research-') or not RUN_ID.fullmatch(ident):
+        raise ValueError('无效的研究会话 ID')
+    with jobs.folder_guard(scope.root):
+        run = scope.run(ident)
+        if (run / 'contract.yaml').is_file():
+            return run.stat().st_mtime
+        marker = scope.path('runs/drafts/' + ident)
+        marker.mkdir(parents=True, exist_ok=True)
+        return marker.stat().st_mtime
+
+
 def directory(root, id):
     if not RUN_ID.fullmatch(id) or not id.startswith('discussion-'):
         raise ValueError('讨论编号无效')

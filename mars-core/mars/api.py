@@ -1914,6 +1914,18 @@ def execution_sandbox(enabled: bool | None = None) -> bool:
     return setting(enabled)
 
 
+def study_drafts(*, project_root=None) -> dict:
+    from mars.discussions import study_drafts as listing
+
+    return listing(_scope(project_root).root)
+
+
+def save_study_draft(ident: str, *, project_root=None) -> float:
+    from mars.discussions import save_study_draft as save
+
+    return save(_scope(project_root).root, ident)
+
+
 def discussion_current(*, scope='', project_root=None) -> dict | None:
     from mars.discussions import current
 

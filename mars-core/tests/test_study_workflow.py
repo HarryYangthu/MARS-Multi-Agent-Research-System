@@ -51,6 +51,9 @@ def test_new_workspace_discusses_and_starts_with_one_identity(toy, monkeypatch):
     import yaml
 
     draft = {'page': 'study-draft', 'object': 'research-draft-test'}
+    for _ in range(2):
+        api.save_study_draft(draft['object'], project_root=toy)
+    assert list(api.study_drafts(project_root=toy)) == [draft['object']]
     monkeypatch.setattr(api, 'ask', lambda *_: {'action': 'answer', 'args': {'text': 'Which goal?', 'discuss': True}})
     api.command('New idea', draft, project_root=toy)
     assert discussions.current(toy, draft['object'])['turns'][0]['text'] == 'New idea'
@@ -145,7 +148,7 @@ def test_requirement_translation_keeps_summary_scope_and_stated_threshold(toy):
     class Director:
         def structured(self, role, messages, schema, *, tag):
             assert tag == 'director.requirements'
-            return AcceptanceCriteria(gates=[{'metric': 'val_mse', 'max_worse': -0.01, 'acceptable': -0.008}])
+            return AcceptanceCriteria(title='Clean validation MSE', gates=[{'metric': 'val_mse', 'max_worse': -0.01, 'acceptable': -0.008}])
 
     goal = 'Improve clean validation MSE by 0.01'
     ctx = {'page': 'study-draft', 'object': 'draft-1', 'datasets': ['clean'],
@@ -153,6 +156,7 @@ def test_requirement_translation_keeps_summary_scope_and_stated_threshold(toy):
     reply = director.ask(toy, 'Prepare requirements', ctx, llm=Director())
     args = reply['args']
     assert reply['action'] == 'research' and args['objective'] == goal
+    assert args['title'] == 'Clean validation MSE'
     assert args['targets']['datasets'] == ['clean']
     gate, = args['targets']['gates']
     assert gate['max_worse'] == -0.01 and 'acceptable' not in gate

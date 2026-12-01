@@ -59,6 +59,7 @@ export interface RunAlert {
 export interface TechnicalPoint { title: string; id: string; round: string; description?: string; diagram?: string; route?: string; iterations: number; iteration?: number; conclusion?: string; status?: string }
 
 export interface RunSummary {
+  draft?: boolean;
   technical_points?: TechnicalPoint[];
   frontier_view?: Candidate[];
   goal_progress?: GoalProgress[]; result_summary?: string;
@@ -81,6 +82,10 @@ export interface RunSummary {
   events: number;
   has_report: boolean;
   routes: { id: string; status: string; iterations: number }[];
+}
+
+export function studyHref(run: RunSummary) {
+  return (run.draft ? '#/research/new/' : '#/runs/') + encodeURIComponent(run.id);
 }
 
 /** Values per dataset name (any dataset the project declares). */
@@ -738,7 +743,8 @@ export const api = {
   resumeJob: (id: string) => post<Task>(`/api/jobs/${encodeURIComponent(id)}/resume`),
   executionEnvironments: () => request<{ options: ExecutionOption[] }>('/api/execution-environments'),
   health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; version?: string; error: string | null }>('/api/health'),
-  runs: () => request<RunSummary[]>('/api/runs'),
+  saveStudyDraft: (id: string) => put<RunSummary>(`/api/study-drafts/${encodeURIComponent(id)}`, {}),
+  runs: (includeDrafts = false) => request<RunSummary[]>(includeDrafts ? '/api/runs?include_drafts=true' : '/api/runs'),
   run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
   stageOutput: (id: string, round: string, stage: string) => request<unknown>(`/api/research/${encodeURIComponent(id)}/${round}/${stage}`),
   events: (id: string) => request<EventItem[]>(`/api/runs/${encodeURIComponent(id)}/events`),

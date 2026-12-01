@@ -28,6 +28,21 @@ def test_trash_run_preserves_other_research_and_shared_evidence(project, tmp_pat
     assert not (project / "runs/research-a").exists()
 
 
+def test_trash_discussion_and_placeholder_together(project, tmp_path, monkeypatch):
+    from mars import discussions
+
+    ident = 'research-new'
+    discussions.save_study_draft(project, ident)
+    discussion = discussions.create(project, ident)
+    target = tmp_path / 'trash'
+    monkeypatch.setattr(recycle, 'send2trash', lambda path: Path(path).rename(target))
+    assert ident in discussions.study_drafts(project)
+    api.trash_research(ident, project_root=project)
+    assert ident not in discussions.study_drafts(project)
+    assert (target / 'runs/discussions' / discussion['id'] / 'state.json').is_file()
+    assert (target / 'runs/drafts' / ident).is_dir()
+
+
 def test_native_failure_restores_run_and_jobs(project, monkeypatch):
     own = jobs.submit("research", {"run_id": "research-a"}, project_root=project, launch=False)
 

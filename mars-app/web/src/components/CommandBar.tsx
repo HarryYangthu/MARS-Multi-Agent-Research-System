@@ -260,7 +260,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     if (!current?.id) return;
     let active = true;
     setResult(null); setHistory([]); setStarted(0); setInstruction(''); setText(''); setConfirmed(false);
-    api.discussionCurrent(targetId ?? '').then((value) => { if (active && value) { setDiscussion(value); setDiscussing(true); } }, () => {});
+    api.discussionCurrent(targetId ?? '').then((value) => { if (active && value) { setDiscussion(value); setDiscussing(true); if (draft) open(); } }, () => {});
     return () => { active = false; };
   }, [current?.id, targetId]);
   useEffect(() => {

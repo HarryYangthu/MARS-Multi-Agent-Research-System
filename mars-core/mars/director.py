@@ -437,6 +437,7 @@ def validate_result(root: Path, value: Result, registry=None) -> dict:
 
 
 class AcceptanceCriteria(BaseModel):
+    title: str = ''
     gates: list[dict] = Field(default_factory=list, json_schema_extra={'items': GATE_SCHEMA})
     datasets: list[str] = Field(default_factory=list)
     budget: dict = Field(default_factory=dict)
@@ -455,7 +456,7 @@ def _study_requirements(root, context, llm):
         'available_checks': list(project.get('checks', {})),
         'available_datasets': [row['name'] for row in project.get('datasets', [])],
     }
-    prompt = ('只翻译纪要中明确的验收要求。不选择研究方法，不添加指标、容限、检查、数据集或预算。'
+    prompt = ('title 根据讨论内容给本研究起一个简短具体的名字。只翻译纪要中明确的验收要求。不选择研究方法，不添加指标、容限、检查、数据集或预算。'
               'datasets 只列纪要点名的数据集；用户没指定的字段留空。相对基线改善 N 个原始单位用 max_worse=-N，'
               '只有明确的百分比才用 relative=true，数值换算为小数。无法确定有效门槛，在 question 中问一个澄清问题。')
     messages = [{'role': 'user', 'content': prompt + '\n' + json.dumps(inputs, ensure_ascii=False)}]
@@ -475,7 +476,8 @@ def _study_requirements(root, context, llm):
         if datasets := context.get('datasets') or reply.datasets:
             targets['datasets'] = datasets
         try:
-            spec = contract_draft(root, {'objective': objective, 'targets': targets, 'budget': reply.budget},
+            title = ' '.join(reply.title.split())[:60] or objective.split('\n', 1)[0][:60]
+            spec = contract_draft(root, {'title': title, 'objective': objective, 'targets': targets, 'budget': reply.budget},
                                   default_goals=False)
             return {'action': 'research', 'args': spec}
         except ValueError as error:

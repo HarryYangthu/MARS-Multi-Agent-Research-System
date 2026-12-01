@@ -9,7 +9,7 @@ export function RenameDialog({ project, run, onClose, onSaved }: {
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState(run ? run.title || run.id : project.name);
+  const [name, setName] = useState(run ? run.title || (run.draft ? t('新研究') : run.id) : project.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {

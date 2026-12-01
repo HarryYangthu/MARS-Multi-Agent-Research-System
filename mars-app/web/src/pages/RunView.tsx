@@ -219,6 +219,32 @@ function ImplementationCard({ run }: { run: RunDetail }) {
 }
 
 
+type Source = { id: string; title: string; url?: string; pdf_url?: string };
+type ReadingCard = { source_id: string; error?: string; mechanism?: string; relevance_to_problem?: string; full_text?: boolean; quote?: string };
+
+function SurveySources({ sources, cards }: { sources: Source[]; cards: ReadingCard[] }) {
+  const t = useT();
+  const readings = new Map(cards.filter(card => card.source_id && !card.error).map(card => [card.source_id, card]));
+  const read = sources.filter(source => readings.has(source.id));
+  const others = sources.filter(source => !readings.has(source.id));
+  const title = (source: Source) => {
+    const url = [source.url, source.pdf_url].find(link => link && /^https?:\/\//i.test(link));
+    return url ? <a href={url} target="_blank" rel="noreferrer">{source.title || url}</a> : source.title;
+  };
+  return <>
+    {read.length > 0 && <section className="stack"><h3>{t('精读')} · {read.length}</h3>{read.map(source => {
+      const card = readings.get(source.id)!;
+      return <article className="card" key={source.id}><strong>{title(source)}</strong>
+        {typeof card.full_text === 'boolean' && <div className="muted small">{t(card.full_text ? '基于全文' : '基于摘要')}</div>}
+        {card.mechanism && <p>{card.mechanism}</p>}{card.relevance_to_problem && <p>{card.relevance_to_problem}</p>}
+        {card.quote && <blockquote>{card.quote}</blockquote>}</article>;
+    })}</section>}
+    {others.length > 0 && <section><h3>{t('其他文献')} · {others.length}</h3>
+      <ul>{others.map(source => <li key={source.id}>{title(source)}</li>)}</ul></section>}
+    {!sources.length && <p className="muted">{t('尚未产出')}</p>}
+  </>;
+}
+
 function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
   const t = useT();
   const [chosenRound, setRound] = useState('');
@@ -227,13 +253,15 @@ function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
   const available = run.step1.find(r => r.round === round)?.stages ?? [];
   const artifact = stage === 'debate' && !available.some(s => s.key === 'debate' && s.done) ? 'proposals' : stage;
   const evidence = useFetch(async () => artifact && available.some(s => s.key === artifact && s.done) ? api.stageOutput(run.id, round, artifact) : null, [run.id, round, artifact, run.events]);
+  const hasCards = stage === 'sources' && available.some(s => s.key === 'cards' && s.done);
+  const readings = useFetch(async () => hasCards ? api.stageOutput(run.id, round, 'cards') : null, [run.id, round, hasCards]);
   if (step === '最终结论确认') return <Report id={run.id} available={run.has_report} />;
   if (step === '研究约定确认') return <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>;
   const data = evidence.data as { content?: unknown } | null;
   return <section className="stack"><div className="section-head"><h2>{t(step)}</h2>{run.step1.length > 1 && <select value={round} onChange={e => setRound(e.target.value)}>{run.step1.map(r => <option key={r.round}>{r.round}</option>)}</select>}</div>{evidence.error && <ErrorNote error={evidence.error} />}
-    {step === '调研' && Array.isArray(data?.content) ? data.content.map((paper,i) => <article className="card" key={i}>
-      {typeof paper.url === 'string' && /^https?:\/\//i.test(paper.url) ? <a target="_blank" rel="noreferrer" href={paper.url}>{paper.title || paper.url}</a> : paper.title}
-      <p>{paper.abstract}</p></article>)  : Array.isArray(data?.content) && ['proposals','debate','ranking'].includes(artifact) ? data.content.map((entry, index) => {
+    {step === '调研' && Array.isArray(data?.content) ? (readings.error ? <ErrorNote error={readings.error} /> :
+      hasCards && !readings.data ? <p>{t('正在读取…')}</p> :
+      <SurveySources sources={data.content} cards={(readings.data as { content?: ReadingCard[] } | null)?.content ?? []} />)  : Array.isArray(data?.content) && ['proposals','debate','ranking'].includes(artifact) ? data.content.map((entry, index) => {
       const proposal = entry.proposal ?? entry;
       return <article className="card stack" key={proposal.id ?? index}><h3>{proposal.title || proposal.id}</h3>
         {proposal.one_sentence && <p>{proposal.one_sentence}</p>}{proposal.mechanism_hypothesis && <p>{proposal.mechanism_hypothesis}</p>}

@@ -1,6 +1,7 @@
 """Send project-owned directories to the operating system's recoverable trash."""
 
 import json
+import shutil
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import mkdtemp
@@ -9,6 +10,7 @@ import yaml
 from send2trash import send2trash
 
 from mars import jobs
+from mars.discussions import draft_records
 from mars.project import Scope
 
 
@@ -36,7 +38,9 @@ def _recycle(root: Path, run_id: str | None) -> None:
     if scope.runs.is_symlink() or scope.path("runs/jobs").is_symlink() or scope.path(".mars").is_symlink():
         raise ValueError("项目运行目录或元数据目录是符号链接，无法移到回收站")
     run = scope.run(run_id) if run_id else None
-    if run and (run.is_symlink() or not (run / "contract.yaml").is_file()):
+    draft_paths = {path for ident, path, _ in draft_records(scope) if ident == run_id} if run else set()
+    has_run = run is not None and (run / 'contract.yaml').is_file()
+    if run and (run.is_symlink() or not (has_run or draft_paths)):
         raise ValueError("没有找到该研究的本地文件夹")
     candidates = [run.name] if run else (path.parent.name for path in scope.runs.glob("*/run.lock"))
     for name in candidates:
@@ -45,15 +49,21 @@ def _recycle(root: Path, run_id: str | None) -> None:
 
     link = run / "job_id" if run else None
     linked_id = link.read_text(encoding="utf-8").strip() if link and link.is_file() else None
-    owned_jobs = []
+    owned_paths = sorted(path for path in draft_paths if path.parent.name != "jobs")
     with ExitStack() as locks:
+        for path in owned_paths:
+            if path.parent.name == "discussions":
+                try:
+                    locks.enter_context(jobs.control(path, blocking=False))
+                except BlockingIOError as error:
+                    raise ValueError("讨论正在更新，请稍后重试") from error
         for record in sorted(scope.path("runs/jobs").glob("*/job.json")):
             directory = jobs.directory(record.parent.name, scope.root)
             if directory.is_symlink() or record.is_symlink():
                 raise ValueError("任务记录是符号链接，无法移到回收站")
             params = json.loads(record.read_text(encoding="utf-8")).get("params", {})
             owner = params.get("run_id")
-            owned = run is None or owner == run_id or (not owner and directory.name == linked_id)
+            owned = run is None or directory in draft_paths or owner == run_id or (not owner and directory.name == linked_id)
             if not owned and params.get("research_run") != run_id:
                 continue
             try:
@@ -63,31 +73,28 @@ def _recycle(root: Path, run_id: str | None) -> None:
             if jobs.status(directory.name, project_root=scope.root)["running"]:
                 raise ValueError("请先停止关联的运行中任务，再移到回收站")
             if owned:
-                owned_jobs.append(directory)
-        if run and owned_jobs:
-            _recycle_together(scope, run, owned_jobs)
+                owned_paths.append(directory)
+        if has_run:
+            owned_paths.append(run)
+        if run and len(owned_paths) > 1:
+            _recycle_together(scope, run, owned_paths)
         else:
-            send2trash(str(run or scope.root))
+            send2trash(str(owned_paths[0] if run else scope.root))
 
 
 def _recycle_together(scope: Scope, run: Path, directories: list[Path]) -> None:
-    # One native Trash operation keeps the run and job records recoverable as a unit.
+    # One native Trash operation keeps the session and its records recoverable as a unit.
     bundle = Path(mkdtemp(prefix=f"{run.name}-", dir=scope.path(".mars")))
-    jobs_dir = bundle / "runs/jobs"
     moved = []
     try:
-        jobs_dir.mkdir(parents=True)
-        for source in [*directories, run]:
+        for source in directories:
             target = bundle / source.relative_to(scope.root)
+            target.parent.mkdir(parents=True, exist_ok=True)
             source.rename(target)
             moved.append((source, target))
         send2trash(str(bundle))
     except Exception:
         for source, target in reversed(moved):
             target.rename(source)
-        if jobs_dir.exists():
-            jobs_dir.rmdir()
-        if jobs_dir.parent.exists():
-            jobs_dir.parent.rmdir()
-        bundle.rmdir()
+        shutil.rmtree(bundle)
         raise

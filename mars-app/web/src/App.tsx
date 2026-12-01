@@ -1,7 +1,7 @@
 import { ProjectReadiness } from './components/ProjectReadiness';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { useEffect, useState, type CSSProperties } from 'react';
-import { api, type Project, type RunSummary } from './api';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { api, studyHref, type Project, type RunSummary } from './api';
 import { RemoveDialog } from './components/RemoveDialog';
 import { RenameDialog } from './components/RenameDialog';
 import { commands, type CommandRecord } from './commandClient';
@@ -98,6 +98,8 @@ function Workspace() {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [runsError, setRunsError] = useState('');
+  const pendingDraft = useRef<{ id: string; saved: Promise<RunSummary> } | null>(null);
+  const [createError, setCreateError] = useState('');
   const [revision, setRevision] = useState(0);
   const refreshRuns = (removed?: string, renamed?: { id: string; name: string }) => {
     if (removed) setRuns(items => items?.filter(run => run.id !== removed) ?? null);
@@ -110,18 +112,42 @@ function Workspace() {
   const sidebar = useSplit('mars.sidebar', 248, 190, () => Math.min(420, window.innerWidth - 640), 'before');
 
   useEffect(() => {
-    const onChange = () => {
-      let next = parse(window.location.hash);
-      if (next.page === 'research-new' && !next.id) {
-        next = { page: 'research-new', id: 'research-' + crypto.randomUUID() };
-        window.history.replaceState(null, '', '#/research/new/' + next.id);
+    let mounted = true;
+    const onChange = async () => {
+      const hash = window.location.hash;
+      const next = parse(hash);
+      if (next.page === 'research-new' && !next.id && current && !current.demo) {
+        if (!pendingDraft.current) {
+          const id = 'research-' + crypto.randomUUID();
+          pendingDraft.current = { id, saved: api.saveStudyDraft(id) };
+        }
+        const { id, saved } = pendingDraft.current;
+        setCreateError('');
+        try {
+          const draft = await saved;
+          if (!mounted) return;
+          pendingDraft.current = null;
+          setRuns(items => [draft, ...(items ?? []).filter(item => item.id !== id)]);
+          setRevision(value => value + 1);
+          if (window.location.hash === hash) {
+            window.history.replaceState(null, '', '#/research/new/' + id);
+            setRoute({ page: 'research-new', id });
+          }
+        } catch (e) {
+          if (mounted) {
+            pendingDraft.current = null;
+            setCreateError((e as Error).message);
+            if (window.location.hash === hash) window.location.replace('#/research');
+          }
+        }
+        return;
       }
       setRoute(next);
     };
     onChange();
     window.addEventListener('hashchange', onChange);
-    return () => window.removeEventListener('hashchange', onChange);
-  }, []);
+    return () => { mounted = false; window.removeEventListener('hashchange', onChange); };
+  }, [current?.id]);
 
   useEffect(() => {
     if (!current?.id) return;
@@ -129,7 +155,7 @@ function Workspace() {
     let timer = 0;
     const load = async () => {
       try {
-        const items = await api.runs();
+        const items = await api.runs(true);
         if (alive) { setRuns(items); setRunsError(''); }
       } catch (e) {
         if (alive) setRunsError((e as Error).message);
@@ -142,11 +168,13 @@ function Workspace() {
   }, [current?.id, revision]);
 
   useEffect(() => {
-    if (route.page === 'research-new' && runs?.some(run => run.id === route.id)) {
+    if (route.page === 'research-new' && runs?.some(run => !run.draft && run.id === route.id)) {
       window.location.replace('#/runs/' + encodeURIComponent(route.id));
     }
   }, [route, runs]);
 
+  const creatingDraft = route.page === 'research-new' && !route.id && !current?.demo;
+  const startedRuns = runs?.filter(run => !run.draft) ?? null;
   if (!current) return <main className="page stack">
     <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a><a href="#/models">{t('模型连接')}</a></nav>
     {error && <ErrorNote error={error} />}
@@ -158,12 +186,12 @@ function Workspace() {
       <ErrorBoundary resetKey={current.id}><Sidebar collapsed={collapsed} toggle={toggleSidebar} route={route} runs={runs} refresh={refreshRuns} /></ErrorBoundary>
       {collapsed ? <span /> : <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />}
       <main className="content" style={{ '--sidebar-width': `${collapsed ? 42 : sidebar.width}px` } as CSSProperties}>
-        <div className="workspace-body"><ErrorBoundary resetKey={JSON.stringify(route)}>{(route.page === 'run' || route.page === 'research-new' && !current.demo) ? (
+        <div className="workspace-body">{createError && <ErrorNote error={createError} />}<ErrorBoundary resetKey={JSON.stringify(route)}>{creatingDraft ? <p>{t('正在读取…')}</p> : (route.page === 'run' || route.page === 'research-new' && !current.demo) ? (
           <Study key={route.id} id={route.id} draft={route.page === 'research-new'} run={runs?.find(item => item.id === route.id)} width={collapsed ? 42 : sidebar.width} />
         ) : (
           <div className="page">
             <BackLink route={route} />
-            {route.page === 'list' && <RunList runs={runs} error={runsError} />}
+            {route.page === 'list' && <RunList runs={startedRuns} error={runsError} />}
             {route.page === 'new' && <NewRun />}
             {route.page === 'research' && <ResearchList runs={runs} error={runsError} refresh={refreshRuns} />}
             {route.page === 'research-new' && <p>{t('演示项目（只读）')}</p>}
@@ -171,7 +199,7 @@ function Workspace() {
             {route.page === 'batch-new' && <Batch />}
             {route.page === 'job' && <TaskFrame id={route.id} />}
             {route.page === 'reports' && <Reports key={route.id ?? 'new'} id={route.id} />}
-            {route.page === 'figures' && <Figures key={route.id ?? 'new'} id={route.id} runs={runs} />}
+            {route.page === 'figures' && <Figures key={route.id ?? 'new'} id={route.id} runs={startedRuns} />}
             {route.page === 'refine' && <NewRun scenario="refine" />}
             {route.page === 'files' && <Files readOnly={current?.demo} />}
             {route.page === 'projects' && <ProjectSwitch />}
@@ -188,7 +216,7 @@ function Workspace() {
             {route.page === 'hpo-view' && <TaskFrame id={route.id}><HpoView id={route.id} /></TaskFrame>}
           </div>
         )}
-      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}><CommandBar key={route.page === 'research-new' ? route.id : 'workbench'} page={route.page} objectId={'id' in route ? route.id : undefined} runs={runs} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} /></ErrorBoundary>
+      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}>{!creatingDraft && <CommandBar key={route.page === 'research-new' ? route.id : 'workbench'} page={route.page} objectId={'id' in route ? route.id : undefined} runs={startedRuns} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} />}</ErrorBoundary>
       </main>
     </div>
   );
@@ -243,8 +271,9 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   const unpinned = runs?.filter(r => !pins.includes(r.id));
   const attention = unpinned?.filter((r) => flagged.has(r.id)) ?? [];
   const running = unpinned?.filter((r) => !flagged.has(r.id) && r.state === 'running') ?? [];
-  const ended = unpinned?.filter((r) => !flagged.has(r.id) && r.state !== 'running') ?? [];
-  const currentRun = route.page === 'run' ? route.id : null;
+  const drafts = unpinned?.filter(r => r.draft) ?? [];
+  const ended = unpinned?.filter((r) => !r.draft && !flagged.has(r.id) && r.state !== 'running') ?? [];
+  const currentRun = route.page === 'run' || route.page === 'research-new' ? route.id : null;
   const nav: [string, string, boolean][] = [
     ['#/', '概览', route.page === 'list'],
     ['#/research', '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
@@ -267,9 +296,9 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
     </span>;
   };
   const runLink = (run: RunSummary, note: string) => (
-    <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={`#/runs/${encodeURIComponent(run.id)}`}
+    <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={studyHref(run)}
       aria-current={run.id === currentRun ? 'page' : undefined}>
-      <strong>{run.title || t('研究')}</strong><span className="small muted">{startTime(run.started)}</span>
+      <strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="small muted">{startTime(run.started)}</span>
       {run.state === 'finished' && !run.task_error ? <ResultLevel level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
       {run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}
       {note && <span className="small">{note}</span>}
@@ -308,6 +337,8 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
         {runs === null && <span className="side-group">{t('正在读取…')}</span>}
         {pinned.length > 0 && <span className="side-group">{t('已置顶')}</span>}
         {pinned.map(r => runLink(r, ''))}
+        {drafts.length > 0 && <span className="side-group">{t('未启动')}</span>}
+        {drafts.map(r => runLink(r, ''))}
         {attention.length > 0 && <span className="side-group attention">{t('待处理')} · {attention.length}</span>}
         {attention.map((r) => runLink(r, attentionNote(r)))}
         {running.length > 0 && <span className="side-group">{t('进行中')} · {running.length}</span>}

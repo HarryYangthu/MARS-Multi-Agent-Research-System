@@ -190,6 +190,12 @@ class ProjectStore:
                 continue
         return found
 
+    def _has_study(self, root: Path, ident: str) -> bool:
+        run = root / "runs" / ident
+        if not artifacts.RUN_ID.fullmatch(ident) or not run.resolve().is_relative_to(root.resolve()):
+            return False
+        return artifacts.is_run_dir(run) or ident in core.load(self.core_root).study_drafts(project_root=root)
+
     def remove(self, pid: str, path: str, mode: str, run_id: str | None = None) -> None:
         with self.lock:
             records = self._records()
@@ -205,8 +211,7 @@ class ProjectStore:
                     row["hidden_runs"] = [rid for rid in hidden if rid != run_id]
                     self._write_records(records)
                     return
-                run = root / "runs" / run_id
-                if not run.resolve().is_relative_to(root.resolve()) or not artifacts.is_run_dir(run):
+                if not self._has_study(root, run_id):
                     raise ValueError("没有找到该研究的本地文件夹")
                 if mode == "hide":
                     if run_id not in hidden:
@@ -259,8 +264,7 @@ class ProjectStore:
             if run_id is None:
                 row["display_name"] = name
             else:
-                run = Path(path) / "runs" / run_id
-                if not artifacts.RUN_ID.fullmatch(run_id) or not run.resolve().is_relative_to(Path(path)) or not artifacts.is_run_dir(run):
+                if not self._has_study(Path(path), run_id):
                     raise ValueError("没有找到该研究的本地文件夹")
                 row.setdefault("run_names", {})[run_id] = name
             self._write_records(records)

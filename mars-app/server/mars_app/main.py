@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal
 
@@ -123,7 +124,7 @@ async def project_scope(request: Request, call_next):
             return JSONResponse({"detail": "演示项目只读：可以查看结果，不能启动或修改。"}, status_code=403)
         if (
             not project["connected"]
-            and request.url.path.startswith(("/api/runs", "/api/refine", "/api/hpo", "/api/verify", "/api/jobs/"))
+            and request.url.path.startswith(("/api/runs", "/api/study-drafts", "/api/refine", "/api/hpo", "/api/verify", "/api/jobs/"))
             and (request.method not in ("GET", "HEAD") or request.url.path.startswith(("/api/hpo", "/api/verify")))
         ):
             return JSONResponse(
@@ -390,8 +391,22 @@ def health() -> dict[str, Any]:
         return {"core_root": str(settings.core_root), "core_found": False, "api_version": None, "error": str(error)}
 
 
+def _draft_summary(ident: str, created: float) -> dict:
+    return {
+        'id': ident, 'draft': True, 'title': '', 'state': 'new', 'kind': 'research',
+        'task_id': '', 'phase': '', 'pid': None, 'step1_round': None, 'events': 0,
+        'started': datetime.fromtimestamp(created).strftime('%Y-%m-%d %H:%M:%S'),
+        'has_report': False, 'last_event': None, 'routes': [], 'alerts': [],
+    }
+
+
+@app.put('/api/study-drafts/{ident}')
+def save_study_draft(ident: str):
+    return _draft_summary(ident, _api().save_study_draft(ident))
+
+
 @app.get("/api/runs")
-def list_runs() -> list[dict[str, Any]]:
+def list_runs(include_drafts: bool = False) -> list[dict[str, Any]]:
     api = _api() if _connected() else None
     root = _runs_root()
     if not root.exists():
@@ -402,11 +417,14 @@ def list_runs() -> list[dict[str, Any]]:
         for path in root.iterdir()
         if path.name not in hidden and artifacts.is_run_dir(path) and path.resolve().is_relative_to(root.resolve())
     ]
+    if include_drafts and api:
+        known = hidden | {run['id'] for run in runs}
+        runs.extend(_draft_summary(ident, created) for ident, created in api.study_drafts().items() if ident not in known)
     names = _run_names()
     for run in runs:
         if run["id"] in names:
             run["title"] = names[run["id"]]
-    return sorted(runs, key=lambda r: (r["last_event"] or {}).get("ts") or "", reverse=True)
+    return sorted(runs, key=lambda r: (r["last_event"] or {}).get("ts") or r.get("started") or "", reverse=True)
 
 
 @app.get("/api/runs/{run_id}")
