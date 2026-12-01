@@ -706,6 +706,7 @@ export interface Skill {
 }
 
 export interface DiscussionState {
+  minutes_format?: string;
   transcript_digest?: string;
   id: string; status: string; decision_id?: string;
   turns: { text: string; response: { action: string; args?: Record<string, unknown> } }[];
@@ -728,6 +729,8 @@ export const api = {
   insightEvidence: (id: string) => request<Record<string, unknown>[]>(`/api/insights/${encodeURIComponent(id)}/evidence`),
   contextCalls: () => request<ContextCall[]>('/api/archive/calls?limit=10000'),
   callContext: (id: string) => request<Record<string, unknown>>(`/api/calls/${encodeURIComponent(id)}/context`),
+  executionSandbox: () => request<boolean>('/api/execution-sandbox'),
+  setExecutionSandbox: (enabled: boolean) => put<boolean>('/api/execution-sandbox', { enabled }),
   jobSettings: () => request<{ auto_resume: boolean }>('/api/job-settings'),
   doctorReport: () => request<DoctorReport | null>('/api/doctor'),
   doctorRun: () => post<DoctorReport>('/api/doctor'),

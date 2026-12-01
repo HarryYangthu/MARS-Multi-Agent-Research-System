@@ -33,7 +33,7 @@ def failure(error: Exception) -> str:
         if isinstance(detail, bytes):
             detail = detail.decode('utf-8', errors='replace')
         return '检查子进程失败：' + (detail.strip().splitlines() or [f'退出码 {error.returncode}'])[-1]
-    return str(error).splitlines()[0][:600] or type(error).__name__
+    return (str(error).strip() or type(error).__name__).splitlines()[0][:600]
 
 
 def report_path() -> Path:
@@ -131,8 +131,10 @@ def diagnose(project_root=None) -> dict:
         base = Path(folder)
 
         def sandbox():
-            from mars.codingagent import sandbox_prefix
+            from mars.codingagent import execution_sandbox, sandbox_prefix
 
+            if not execution_sandbox():
+                return '已按本机设置关闭'
             prefix = sandbox_prefix([base], 9)
             if not prefix:
                 raise RuntimeError('系统沙箱未启用')

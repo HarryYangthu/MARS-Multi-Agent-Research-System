@@ -357,7 +357,7 @@ def test_second_generation_uses_normal_small_tests_and_caches_the_bounded_result
     assert second(run, 0, analysis(), [], original, ranking) == (revised, ranked)
 
 
-def test_discussion_archives_all_turns_requires_seven_confirmations_and_injects_joint_proposal(run, monkeypatch):
+def test_discussion_archives_turns_and_confirms_only_requirements(run, monkeypatch):
     from mars import discussions
     from mars_memory.decisions import SECTIONS
 
@@ -389,16 +389,13 @@ def test_discussion_archives_all_turns_requires_seven_confirmations_and_injects_
         draft['status'] == 'draft'
         and not api.memory_objects(kind='decision', project_root=run.kernel.scope.root)['items']
     )
-    with pytest.raises(ValueError, match='七部分'):
-        discussions.confirm(run.kernel.scope.root, id, draft['minutes'], ['hypotheses'])
-    done = discussions.confirm(run.kernel.scope.root, id, draft['minutes'], list(SECTIONS))
+    assert draft['minutes'] == {'goals_constraints': ['Synthetic target'], 'open_questions': []}
+    done = discussions.confirm(run.kernel.scope.root, id, draft['minutes'], list(draft['minutes']))
     assert done['status'] == 'confirmed' and done['decision_id']
     assert discussions.confirm(run.kernel.scope.root, id, draft['minutes'], list(SECTIONS)) == done
     run.contract['discussion_id'] = id
-    joint = discussions.proposals(run, 0)
-    assert joint[0]['origin'] == 'joint' and joint[0]['proposal']['id'] == 'J0_0'
-    assert joint[0]['proposal']['hypothesis_ids'] == done['hypothesis_ids']
-    assert discussions.proposals(run, 0) == joint
+    assert discussions.proposals(run, 0) == []
+    assert done['hypothesis_ids'] == []
     record = api.memory_object(done['decision_id'], project_root=run.kernel.scope.root)
     assert set(record['sections']) == set(SECTIONS) and record['confirmed_by'] == 'human'
 

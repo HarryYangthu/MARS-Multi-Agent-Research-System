@@ -20,14 +20,17 @@ class Hypothesis(BaseModel):
     basis: str = ''
 
 
-class Minutes(BaseModel):
+class Requirements(BaseModel):
     goals_constraints: list[str] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+
+
+class Minutes(Requirements):
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     directions: list[dict] = Field(default_factory=list)
     refuted_directions: list[str] = Field(default_factory=list)
     search_space: list[str] = Field(default_factory=list)
     ablation_plan: list[str] = Field(default_factory=list)
-    open_questions: list[str] = Field(default_factory=list)
 
 
 def directory(root, id):
@@ -147,7 +150,7 @@ def turn(root, text, *, id='', request_id='', llm=None):
 
 
 def draft(root, id, *, llm=None):
-    from mars.llm import LLM
+    from mars.llm import LLM, StructuredOutputError
     from mars.context import Entry, structured
     from types import SimpleNamespace
 
@@ -165,43 +168,51 @@ def draft(root, id, *, llm=None):
         llm.project_root = str(root)
         context = SimpleNamespace(llm=llm, contract={}, run_dir=path)
         content = json.dumps(saved['turns'], ensure_ascii=False)
-        minutes = structured(
-            context,
-            'strong',
-            [
-                {
-                    'role': 'user',
-                    'content': '为研究前讨论起草七部分纪要。区分实测与估计，每个判断保留依据；未证实的写成假设。候选方向用 content、basis，若已有可执行方案可附 proposal。只列建议，不执行实验。',
-                }
-            ],
-            Minutes,
-            tag='director.minutes',
-            entries=[
-                Entry(
-                    'discussion',
-                    'current_evidence',
-                    content,
-                    card=content[-6000:],
-                    index=str(path / 'turns.jsonl'),
-                    source=str(path / 'turns.jsonl'),
-                )
-            ],
-        )
-        saved.update(status='draft', minutes=minutes.model_dump(), transcript_digest=digest(saved['turns']))
+        try:
+            minutes = structured(
+                context,
+                'strong',
+                [
+                    {
+                        'role': 'user',
+                        'content': '只总结这段会话中用户已明确的目标、约束和验收口径，保持原意和数值。只将影响理解需求且必须由用户决定的事项列入 open_questions；启动后可以查资料或实测的事项略过。不要把主控建议当作用户决定，不制定研究路线、实验或消融计划。',
+                    }
+                ],
+                Requirements,
+                tag='director.minutes',
+                entries=[
+                    Entry(
+                        'discussion',
+                        'current_evidence',
+                        content,
+                        card=content[-6000:],
+                        index=str(path / 'turns.jsonl'),
+                        source=str(path / 'turns.jsonl'),
+                    )
+                ],
+            )
+            summary = Requirements.model_validate(minutes.model_dump()).model_dump()
+        except StructuredOutputError:
+            # A malformed summary is recoverable from the saved human turns.
+            summary = {'goals_constraints': [], 'open_questions': []}
+        if not summary['goals_constraints']:
+            summary['goals_constraints'] = [row['text'] for row in saved['turns'] if row['text'].strip()]
+        saved.update(status='draft', minutes=summary, minutes_format='requirements', transcript_digest=digest(saved['turns']))
         jobs.atomic_json(path / 'state.json', {key: value for key, value in saved.items() if key != 'turns'})
         return read(root, id)
 
 
 def confirm(root, id, minutes, sections, *, actor='human', expected_digest=None):
     from mars_memory.decisions import record
-    from mars_memory.entities import put
 
     path = directory(root, id)
-    if set(sections) != set(SECTIONS) or len(sections) != len(SECTIONS):
-        raise ValueError('请逐项确认全部七部分纪要')
-    value = Minutes.model_validate(minutes).model_dump()
     with jobs.control(path):
         saved = read(root, id)
+        if saved['status'] != 'confirmed' or saved.get('minutes_format') == 'requirements':
+            minutes = Requirements.model_validate(minutes).model_dump()
+        elif set(sections) != set(SECTIONS) or len(sections) != len(SECTIONS):
+            raise ValueError('旧版讨论纪要缺少七部分记录')
+        value = Minutes.model_validate(minutes).model_dump()
         if expected_digest is not None and expected_digest != digest(saved['turns']):
             raise ValueError('讨论已更新，请根据最新纪要重新生成建议')
         if saved['status'] == 'confirmed':
@@ -220,22 +231,7 @@ def confirm(root, id, minutes, sections, *, actor='human', expected_digest=None)
             open_questions=value['open_questions'],
             impact={'discussion': id, 'joint_directions': value['directions']},
         )
-        hypotheses = []
-        for index, hypothesis in enumerate(value['hypotheses']):
-            hypotheses.append(
-                put(
-                    root,
-                    'hypothesis',
-                    {
-                        'source': 'discussion',
-                        **hypothesis,
-                        'metadata': {'discussion': id, 'decision': decision['object_id'], 'index': index},
-                    },
-                    actor=actor,
-                    reason='Confirmed discussion hypothesis',
-                )['object_id']
-            )
-        saved.update(status='confirmed', minutes=value, decision_id=decision['object_id'], hypothesis_ids=hypotheses)
+        saved.update(status='confirmed', minutes_format='requirements', minutes=value, decision_id=decision['object_id'], hypothesis_ids=[])
         jobs.atomic_json(path / 'state.json', {key: item for key, item in saved.items() if key != 'turns'})
         return read(root, id)
 

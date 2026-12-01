@@ -484,7 +484,7 @@ def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=
                 text=True,
                 encoding='utf-8',
                 errors='replace',
-                env={**os.environ, **(env or {}), 'PYTHONUNBUFFERED': '1'},
+                env={**os.environ, **(env or {}), 'PYTHONUNBUFFERED': '1', 'PYTHONDONTWRITEBYTECODE': '1'},
                 **jobs.process_options(),
             )
             try:

@@ -168,6 +168,24 @@ def secret_paths() -> list[Path]:
     return sorted({p.resolve() for p in found if p.exists()})
 
 
+def execution_sandbox(enabled: bool | None = None) -> bool:
+    """Workstation preference shared by the UI, CLI and worker processes."""
+    from mars.jobs import atomic_json
+
+    path = Path(os.environ.get('MARS_HOME', Path.home() / '.mars')) / 'execution-sandbox.json'
+    if enabled is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, enabled)
+        return enabled
+    try:
+        value = json.loads(path.read_text())
+    except FileNotFoundError:
+        return False
+    if type(value) is not bool:
+        raise ValueError('执行沙箱设置无效')
+    return value
+
+
 def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Path] | None = None) -> list[str]:
     """Build the OS sandbox command with write roots and an optional strict read allow-list."""
     secrets = secret_paths()
@@ -180,12 +198,10 @@ def sandbox_prefix(writable: list[Path], gateway_port: int, *, readable: list[Pa
             f"--port={gateway_port}",
             "--",
         ]
-    if readable is None and os.environ.get("MARS_ALLOW_UNSANDBOXED_AGENT") == "1":
-        return []
     if not Path("/usr/bin/sandbox-exec").exists():
         raise RuntimeError(
             "当前系统没有可用的编码 Agent 沙箱（macOS sandbox-exec）。请用 MARS_SANDBOX_COMMAND 配置等价的系统沙箱；"
-            "确需无沙箱运行时显式设置 MARS_ALLOW_UNSANDBOXED_AGENT=1"
+            "请检查所选执行环境的沙箱支持"
         )
     roots = " ".join(f'(subpath "{p.resolve()}")' for p in writable)
     denied = " ".join(
@@ -454,7 +470,7 @@ class CodingAgentSession:
         provider = provider_config(self.model, self.endpoint, self.token, self.max_tokens, self.context_window)
         env = runtime_environment(self.runtime_root, provider)
         port = int(self.endpoint.rsplit(":", 1)[1].split("/")[0])
-        sandbox = sandbox_prefix([self.workdir, self.runtime_root], port)
+        sandbox = sandbox_prefix([self.workdir, self.runtime_root], port) if execution_sandbox() else []
         self._log("sandbox", {"enabled": bool(sandbox), "writable": [str(self.workdir), str(self.runtime_root)]})
         self.process = await asyncio.create_subprocess_exec(
             *sandbox,

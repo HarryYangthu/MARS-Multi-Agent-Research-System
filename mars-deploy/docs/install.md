@@ -40,3 +40,5 @@ mars --project /path/to/project tool list --json
 代码升级和回滚使用 `mars update`。完整流程见更新说明。
 
 [更新说明](updates.md) · [模型配置](models.md) · [Windows 检查](windows.md) · [项目接口](../../mars-core/docs/项目接口.md)
+
+工作台首页的「本机执行沙箱」默认关闭。开关影响之后启动的 ZCode 主控、编码进程和本机评测，设置保存在 MARS_HOME 下的 execution-sandbox.json。工具权限、研究可改文件和生成式分析脚本的严格隔离仍按各自协议执行。

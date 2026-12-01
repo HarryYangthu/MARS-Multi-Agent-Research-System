@@ -8,11 +8,14 @@ from pathlib import Path
 
 from mars.codingagent import CodingAgentSession, PermissionPolicy
 from mars.gateway import LocalGateway
-from mars.llm import StructuredOutputError, extract_json, schema_message
+from mars.llm import StructuredOutputError, extract_json, normalize_fields, schema_message
+
+
+DIRECTOR_TIMEOUT = 900
 
 
 def structured(llm, role, messages, schema, *, tag):
-    deadline = getattr(llm._local, 'recovery_deadline', time.monotonic() + 180)
+    deadline = getattr(llm._local, 'recovery_deadline', time.monotonic() + DIRECTOR_TIMEOUT)
     prompt = '你是 MARS 科研主控。根据以下消息和证据回答，遵守指定的输出格式。\n' + json.dumps(messages, ensure_ascii=False)
     with tempfile.TemporaryDirectory(prefix='mars-director-') as temp:
         root = Path(temp)
@@ -36,15 +39,21 @@ def structured(llm, role, messages, schema, *, tag):
             async def run():
                 try:
                     await session.start()
-                    result = await session.send(prompt, timeout=max(1, deadline - time.monotonic()))
-                    if result.status != 'completed':
-                        raise RuntimeError(result.error or f'ZCode 主控调用{result.status}')
-                    return result.final_text
+                    message = prompt
+                    for attempt in range(3):
+                        result = await session.send(message, timeout=max(1, deadline - time.monotonic()))
+                        if result.status != 'completed':
+                            raise RuntimeError(result.error or f'ZCode 主控调用{result.status}')
+                        try:
+                            return schema.model_validate(normalize_fields(schema, extract_json(result.final_text)))
+                        except ValueError as error:
+                            if attempt == 2:
+                                raise StructuredOutputError(tag, str(error), result.final_text) from error
+                            message = '保留上一条回复的含义，按要求修正 JSON 格式。校验反馈：' + str(error)[:1600]
                 finally:
                     await session.close()
 
-            reply = asyncio.run(asyncio.wait_for(run(), timeout=max(1, deadline - time.monotonic())))
-    try:
-        return schema.model_validate(extract_json(reply))
-    except ValueError as error:
-        raise StructuredOutputError(tag, str(error), reply) from error
+            try:
+                return asyncio.run(asyncio.wait_for(run(), timeout=max(1, deadline - time.monotonic())))
+            except TimeoutError as error:
+                raise TimeoutError('ZCode 主控等待回复超时，请重试当前步骤') from error

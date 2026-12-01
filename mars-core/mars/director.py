@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from mars import jobs
 from mars.jobs import KINDS
@@ -436,12 +436,68 @@ def validate_result(root: Path, value: Result, registry=None) -> dict:
     return {"action": value.action, "args": args}
 
 
+class AcceptanceCriteria(BaseModel):
+    gates: list[dict] = Field(default_factory=list, json_schema_extra={'items': GATE_SCHEMA})
+    datasets: list[str] = Field(default_factory=list)
+    budget: dict = Field(default_factory=dict)
+    question: str = ''
+
+
+def _study_requirements(root, context, llm):
+    """Keep the human-reviewed objective verbatim. Translate just its executable acceptance criteria."""
+    minutes = context['minutes_preview']['minutes']
+    goals = minutes.get('goals_constraints') or []
+    objective = '\n'.join(goals)
+    project = declaration(root)
+    inputs = {
+        'requirements': minutes,
+        'available_metrics': project.get('metrics', {}).get('fields', {}),
+        'available_checks': list(project.get('checks', {})),
+        'available_datasets': [row['name'] for row in project.get('datasets', [])],
+    }
+    prompt = ('只翻译纪要中明确的验收要求。不选择研究方法，不添加指标、容限、检查、数据集或预算。'
+              'datasets 只列纪要点名的数据集；用户没指定的字段留空。相对基线改善 N 个原始单位用 max_worse=-N，'
+              '只有明确的百分比才用 relative=true，数值换算为小数。无法确定有效门槛，在 question 中问一个澄清问题。')
+    messages = [{'role': 'user', 'content': prompt + '\n' + json.dumps(inputs, ensure_ascii=False)}]
+    model = llm or LLM(log_path=root / 'runs/director/llm_calls.jsonl')
+    model.project_root, model.task_id = root, 'director'
+    from mars.llm import StructuredOutputError
+
+    for attempt in range(3):
+        try:
+            reply = model.structured('strong', messages, AcceptanceCriteria, tag='director.requirements')
+        except StructuredOutputError:
+            return {'action': 'answer', 'args': {'text': '纪要已保留，主控未能把验收要求转换为可执行门槛。请说明指标、基线和目标值，或重新查看启动建议。'}}
+        if reply.question:
+            return {'action': 'answer', 'args': {'text': reply.question}}
+        # Confirmation uses the stated threshold; the director cannot invent a second, looser tolerance.
+        targets = {'gates': [{k: v for k, v in gate.items() if k not in ('acceptable', 'goal')} for gate in reply.gates]}
+        if datasets := context.get('datasets') or reply.datasets:
+            targets['datasets'] = datasets
+        try:
+            spec = contract_draft(root, {'objective': objective, 'targets': targets, 'budget': reply.budget},
+                                  default_goals=False)
+            return {'action': 'research', 'args': spec}
+        except ValueError as error:
+            if attempt == 2:
+                return {'action': 'answer', 'args': {'text': '请补充研究的验收要求：' + str(error)}}
+            messages.extend([{'role': 'assistant', 'content': reply.model_dump_json()},
+                             {'role': 'user', 'content': '修正验收字段：' + str(error)}])
+
+
+
 def ask(project_root, text: str, context: dict | None = None, *, registry=None, llm=None) -> dict:
-    deadline = time.monotonic() + 180
+    from mars.director_agent import DIRECTOR_TIMEOUT
+
+    deadline = time.monotonic() + DIRECTOR_TIMEOUT
     root = Scope(Path(project_root)).root
     if not text.strip():
         raise ValueError("指令不能为空")
     context = context or {}
+    if context.get('page') == 'study-draft' and context.get('minutes_preview'):
+        result = _study_requirements(root, context, llm)
+        _history(root, text, context, result)
+        return result
     if context.get('page') == 'run' and context.get('object'):
         selected_object = str(context['object'])
         if selected_object.startswith('job-'):
@@ -531,7 +587,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         from mars.llm import StructuredOutputError
 
         try:
-            with llm.interactive(deadline, 60) if hasattr(llm, 'interactive') else nullcontext():
+            with llm.interactive(deadline, DIRECTOR_TIMEOUT) if hasattr(llm, 'interactive') else nullcontext():
                 return llm.structured(role, messages, schema, tag=tag)
         except ModelConfigurationError:
             raise
@@ -701,7 +757,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "没有必要回答的实验数字不要附带。任何数值都必须能在本次提供的实测记录中逐项找到，禁止估算或补全。"
         "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
         "默认只用本次研究的对话。用户询问其他会话或比较结果时，按需用 read 的 object_id 查同项目的 research 或 conversation，标明来源。named_projects 是用户点名的跨项目只读证据，引用时标出项目、研究和来源。只对当前项目提出操作。"
-        "Start 前给建议并说明理由；用户回复意见时根据 previous_suggestion 和纪要修订。收到 minutes_preview 时以其中的最终纪要生成可执行的 research/control/task 建议，不再开启讨论。"
+        "Start 前确认对用户需求的理解；用户回复意见时根据 previous_suggestion 和纪要修订。收到 minutes_preview 时以其中的最终纪要生成可执行的 research/control/task 建议，不再开启讨论。"
         "独立问题建议 research 新建。已完成研究的后续优化建议 continue_study，target=analysis/proposal/code，编码需给 route；reason 写入新一轮。中断后 resume_research；退回当前待审点 rework 需 gate、target、可选 route、reason；"
         "预算变更 adjust_budget 需 budget。已有实现单独仿真时选 task 及已有候选和数据集。控制建议都由用户确认后执行。"
         "control: args={operation:stop_research/interrupt_research/pause_route/resume_route/set_approval,run_id,route,mode,reason}。"
@@ -754,7 +810,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "绘图请求返回 figure 或工具任务，报告请求返回 report 工具任务。程序会执行并展示产物，已有图表也用 figure 返回以便展示。"
         "页面不是 new-research 时，用户提出想做的研究方向或研究目标，但没有明确说直接开始、不用讨论或起草约定，不输出 research："
         "用 answer 开始讨论，args 加 discuss:true。讨论的回答先依据记忆库和项目记录说清这个方向现在的结论和未决点，"
-        "再问一到三个决定研究范围的问题（这次要做到哪一步和怎么验收、约束有没有变化、先走哪条路）。"
+        "只问影响理解用户目标、验收口径和约束的问题。不要要求用户选择路线或设计实验，具体研究方法由启动后的分析 Agent 制定。"
         "页面 discussion 是讨论进行中：继续用 answer 讨论并保持 discuss:true；用户表示聊清楚了、可以起草时，"
         "answer 加 ready:true，用一两句话复述要点。用户明确说直接开始或不用讨论时才输出 research。"
         "页面 study-draft 是尚未启动的新研究：先讨论用户的想法，收到 minutes_preview 或用户要求起草时为这项新研究生成 research 建议。\n"

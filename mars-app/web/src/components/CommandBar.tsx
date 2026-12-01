@@ -346,8 +346,9 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     const saved = discussion.status === 'draft' ? discussion : await api.draftMinutes(discussion.id);
     if (!alive.current || targetRef.current !== targetId) return;
     if (saved !== discussion) keep(saved);
-    const minutes_preview = { id: saved.id, minutes: saved === discussion ? review.cleaned() : saved.minutes, digest: saved.transcript_digest };
-    return issue('根据当前纪要建议研究起点和理由，等我点 Start。', { page: draft ? 'study-draft' : targetId ? 'run' : 'new-research', object: targetId, minutes_preview });
+    const minutes = (saved === discussion ? review.cleaned() : saved.minutes) ?? {};
+    const minutes_preview = { id: saved.id, minutes: { goals_constraints: minutes.goals_constraints ?? [], open_questions: minutes.open_questions ?? [] }, digest: saved.transcript_digest };
+    return issue(draft ? '根据会话纪要整理研究目标和验收要求，确认后由分析 Agent 开始分析。' : '根据当前纪要建议研究起点和理由，等我点 Start。', { page: draft ? 'study-draft' : targetId ? 'run' : 'new-research', object: targetId, minutes_preview });
   };
   const startDraft = () => {
     open();
@@ -448,11 +449,11 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         {discussion?.turns.map((turn, index) => <div className="dialogue-turn stack" key={index}><p className="dialogue-me">{turn.text}</p>
           {turn.response && <div className="dialogue-reply"><AnswerText text={String(turn.response.args?.text ?? turn.response.args?.objective ?? '')} /></div>}</div>)}
         {saying && <><p className="dialogue-me">{saying}</p><ActivityStream objectId="director" active compact /></>}
-        {discussion?.minutes && review.value && <MinutesReview minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={value => { setResult(null); review.setValue(value); }} busy={busy} confirmed={discussion.status === 'confirmed'}>
-          {discussion.status !== 'confirmed' && <div className="actions"><button type="button" className="primary" disabled={busy || discussion.status === 'open'} onClick={() => void act(suggestStart)}>{t('生成启动建议')}</button>
+        {discussion?.minutes && review.value && <MinutesReview summaryOnly={draft || discussion.minutes_format === 'requirements'} minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={value => { setResult(null); review.setValue(value); }} busy={busy} confirmed={discussion.status === 'confirmed'}>
+          {!draft && discussion.status !== 'confirmed' && <div className="actions"><button type="button" className="primary" disabled={busy || discussion.status === 'open'} onClick={() => void act(suggestStart)}>{t('生成启动建议')}</button>
             <button type="button" disabled={busy} onClick={draftMinutes}>{t('重新起草')}</button>
             {discussion.status === 'open' && <span className="small muted">{t('起草之后又聊了新内容，需要重新起草才能确认')}</span>}</div>}</MinutesReview>}
-        {talking && !discussion?.minutes && <div className="actions"><button type="button" disabled={busy || !discussion?.turns.length} onClick={draftMinutes}>{t('起草纪要')}</button><span className="small muted">{t('聊清楚后起草纪要，确认后生成研究约定')}</span></div>}
+        {!draft && talking && !discussion?.minutes && <div className="actions"><button type="button" disabled={busy || !discussion?.turns.length} onClick={draftMinutes}>{t('起草纪要')}</button><span className="small muted">{t('聊清楚后起草纪要，确认后生成研究约定')}</span></div>}
       </div>}
       {expanded && result && <div className="dialogue-reply stack">
         <div className="section-head"><a className="small" href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')}</a></div>

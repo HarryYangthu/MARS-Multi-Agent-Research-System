@@ -1124,7 +1124,9 @@ class LLM:
         self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str = "", repairs: int = 2
     ) -> Schema:
         if tag.startswith('director.') and not getattr(self._local, 'interactive', False):
-            with self.interactive(time.monotonic() + 180, 60):
+            from mars.director_agent import DIRECTOR_TIMEOUT
+
+            with self.interactive(time.monotonic() + DIRECTOR_TIMEOUT, DIRECTOR_TIMEOUT):
                 return self.structured(role, messages, schema, tag=tag, repairs=repairs)
         if tag.startswith('director.'):
             from mars.director_agent import structured

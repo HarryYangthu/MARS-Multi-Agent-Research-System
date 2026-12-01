@@ -590,9 +590,9 @@ class Workspace:
                         target_steps=execution['target_steps'] if execution else job.steps,
                     ),
                 )
-                if self.cfg['evaluate'].get('sandbox'):
-                    from mars.codingagent import sandbox_prefix
+                from mars.codingagent import execution_sandbox, sandbox_prefix
 
+                if execution_sandbox():
                     output.mkdir(parents=True, exist_ok=True)
                     argv = [*sandbox_prefix([output], 9), *argv]
                 with self._slots, running_job(info, self.jobs):
@@ -618,7 +618,7 @@ class Workspace:
                         },
                     )
             raw = command_result(completed, "评测命令")
-            if completed.returncode and self.cfg['evaluate'].get('sandbox') and 'sandbox-exec:' in completed.stderr:
+            if completed.returncode and 'sandbox-exec:' in completed.stderr:
                 raw = {
                     'ok': False,
                     'error': '系统沙箱无法启动评测，请在支持沙箱的本机环境重试：' + completed.stderr.strip()[-1000:],

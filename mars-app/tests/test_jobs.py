@@ -158,6 +158,20 @@ def test_managers_submit_and_reopen_legacy_views(project: Path, tmp_path: Path) 
             api.stop(task["id"], wait_seconds=1)
 
 
+def test_execution_sandbox_is_shared_with_new_processes(tmp_path, monkeypatch):
+    monkeypatch.setenv('MARS_HOME', str(tmp_path / 'home'))
+    app = FastAPI()
+    app.include_router(job_routes.routes(lambda: scoped(None), tmp_path / 'jobs.json'))
+    client = TestClient(app)
+    assert client.get('/api/execution-sandbox').json() is False
+    for enabled in (True, False):
+        assert client.put('/api/execution-sandbox', json={'enabled': enabled}).json() is enabled
+        out = subprocess.check_output(
+            [sys.executable, '-c', 'from mars.api import execution_sandbox; print(execution_sandbox())'],
+            cwd=ROOT / 'mars-core', text=True)
+        assert out.strip() == str(enabled)
+
+
 def test_preferences_and_startup_scan_default_to_manual(project: Path, tmp_path: Path) -> None:
     path = tmp_path / "preferences.json"
     assert job_routes.preferences(path) == {"auto_resume": False}

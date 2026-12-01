@@ -36,8 +36,8 @@ export function useMinutes(source: Minutes | null | undefined) {
 }
 
 /** Drafted minutes: every line can be changed or removed, and one button confirms the whole. */
-export function MinutesReview({ minutes, editing, onEditing, onChange, busy, confirmed, children }: {
-  minutes: Minutes; editing: string; onEditing: (id: string) => void; onChange: (value: Minutes) => void; busy: boolean; confirmed: boolean; children?: ReactNode;
+export function MinutesReview({ minutes, editing, onEditing, onChange, busy, confirmed, children, summaryOnly = false }: {
+  minutes: Minutes; editing: string; onEditing: (id: string) => void; onChange: (value: Minutes) => void; busy: boolean; confirmed: boolean; children?: ReactNode; summaryOnly?: boolean;
 }) {
   const t = useT();
   const put = (key: string, items: unknown[]) => onChange({ ...minutes, [key]: items });
@@ -56,10 +56,13 @@ export function MinutesReview({ minutes, editing, onEditing, onChange, busy, con
     })}</ul>;
   };
   return <div className="card stack minutes-review"><strong>{t('讨论纪要')}</strong>
-    {!confirmed && <p className="small muted">{t('每一条都可以改或删。不满意可以接着聊，再重新起草。')}</p>}
+    {summaryOnly ? <>
+      {list('goals_constraints')}
+      {Boolean(minutes.open_questions?.length) && <div><strong>{t('待澄清的需求')}</strong>{list('open_questions')}</div>}
+    </> : <>{!confirmed && <p className="small muted">{t('每一条都可以改或删。不满意可以接着聊，再重新起草。')}</p>}
     {ORDER.map((key) => key in EFFECTS
       ? <div key={key} className="minutes-section"><div className="section-head"><strong>{t(MINUTE_SECTIONS[key])}</strong><span className="small muted">{t(EFFECTS[key])}</span></div>{list(key)}</div>
-      : <details key={key} className="minutes-section" open={editing.startsWith(key + ':') || undefined}><summary>{t(MINUTE_SECTIONS[key])}（{(minutes[key] ?? []).length}）</summary>{list(key)}</details>)}
+      : <details key={key} className="minutes-section" open={editing.startsWith(key + ':') || undefined}><summary>{t(MINUTE_SECTIONS[key])}（{(minutes[key] ?? []).length}）</summary>{list(key)}</details>)}</>}
     {children}
   </div>;
 }
@@ -84,7 +87,7 @@ export function Discussion({ id = '', onConfirmed, onUpdated }: { id?: string; o
       <div className="actions"><button disabled={busy || !text.trim()} onClick={() => void act(async () => {
         const value = await api.discussionTurn(text, state?.id ?? id); setText(''); return value;
       })}>{t('发送')}</button><button disabled={busy || !state?.turns.length} onClick={() => void act(() => api.draftMinutes(state!.id))}>{t('起草纪要')}</button></div></>}
-    {state?.minutes && review.value && <MinutesReview minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={review.setValue} busy={busy} confirmed={state.status === 'confirmed'}>
+    {state?.minutes && review.value && <MinutesReview summaryOnly={state.status !== 'confirmed' || state.minutes_format === 'requirements'} minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={review.setValue} busy={busy} confirmed={state.status === 'confirmed'}>
       {state.status !== 'confirmed' && <div className="actions"><button className="primary" disabled={busy} onClick={() => void act(async () => {
         const next = await api.confirmMinutes(state.id, review.cleaned(), review.sections); onConfirmed(next); return next;
       })}>{t('确认纪要')}</button></div>}</MinutesReview>}

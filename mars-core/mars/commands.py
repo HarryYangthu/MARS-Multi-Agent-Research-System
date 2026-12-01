@@ -396,7 +396,7 @@ def issue(
         )
         return {**response, 'job_id': job_id}
     except Exception as error:
-        _record(root, job_id, state='interrupted', error=str(error).splitlines()[0], current_step='interpret')
+        _record(root, job_id, state='interrupted', error=(str(error).strip() or type(error).__name__).splitlines()[0], current_step='interpret')
         raise
 
 
@@ -464,7 +464,7 @@ def confirm(
             try:
                 api._preflight(root, data['params'].get('environment'))
             except Exception as error:
-                _record(root, job_id, state='interrupted', error=str(error).splitlines()[0])
+                _record(root, job_id, state='interrupted', error=(str(error).strip() or type(error).__name__).splitlines()[0])
                 raise
         with jobs.edit(path) as current:
             current.update(kind=data['kind'], params=data['params'])

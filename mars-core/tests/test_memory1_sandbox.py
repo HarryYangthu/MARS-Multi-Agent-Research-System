@@ -10,7 +10,7 @@ from mars.codingagent import CodingAgentSession, PermissionPolicy, sandbox_prefi
 from mars.coder import ZCode
 
 
-def test_unsandboxed_optin_applies_even_when_system_launcher_exists_but_strict_reads_stay_isolated(tmp_path, monkeypatch):
+def test_workstation_sandbox_switch_and_strict_analysis_wrapper(tmp_path, monkeypatch):
     import mars.codingagent as coding
     monkeypatch.delenv('MARS_SANDBOX_COMMAND', raising=False)
     monkeypatch.delenv('MARS_ALLOW_UNSANDBOXED_AGENT', raising=False)
@@ -19,7 +19,11 @@ def test_unsandboxed_optin_applies_even_when_system_launcher_exists_but_strict_r
     monkeypatch.setattr(Path, 'exists', lambda path: True if str(path) == '/usr/bin/sandbox-exec' else exists(path))
     assert sandbox_prefix([tmp_path], 8775)[0] == '/usr/bin/sandbox-exec'
     monkeypatch.setenv('MARS_ALLOW_UNSANDBOXED_AGENT', '1')
-    assert sandbox_prefix([tmp_path], 8775) == []
+    monkeypatch.setenv('MARS_HOME', str(tmp_path))
+    assert not coding.execution_sandbox()
+    assert coding.execution_sandbox(True) and coding.execution_sandbox()
+    assert sandbox_prefix([tmp_path], 8775)[0] == '/usr/bin/sandbox-exec'
+    assert not coding.execution_sandbox(False) and not coding.execution_sandbox()
     assert sandbox_prefix([tmp_path], 8775, readable=[tmp_path])[0] == '/usr/bin/sandbox-exec'
     monkeypatch.setenv('MARS_SANDBOX_COMMAND', json.dumps(['custom-launcher']))
     assert sandbox_prefix([tmp_path], 8775)[0] == 'custom-launcher'
@@ -29,6 +33,7 @@ def test_returncode_71_and_stderr_are_propagated_to_startup_error_and_log(tmp_pa
     import mars.codingagent as coding
     launcher = tmp_path / 'rejected.py'
     launcher.write_text('import sys\nsys.stderr.write("sandbox-exec: operation not permitted\\n")\nsys.exit(71)\n')
+    monkeypatch.setattr(coding, 'execution_sandbox', lambda: True)
     monkeypatch.setattr(coding, 'sandbox_prefix', lambda *a, **kw: [sys.executable, str(launcher)])
     monkeypatch.setattr(coding, 'resolve_command', lambda: ['unused-peer'])
     session = CodingAgentSession(tmp_path, tmp_path / 'runtime', 'http://127.0.0.1:8775/v1', 'temporary', 'synthetic',

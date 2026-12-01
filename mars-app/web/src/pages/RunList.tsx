@@ -31,6 +31,26 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
   </section>;
 }
 
+function SandboxSwitch() {
+  const t = useT();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    api.executionSandbox().then(value => { if (active) setEnabled(value); }, e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, []);
+  return <div><label title={t('用于新启动的主控、编码和本机评测进程')}>
+    <input type="checkbox" role="switch" checked={enabled === true} disabled={enabled === null || busy}
+      onChange={async e => {
+        setBusy(true); setError('');
+        try { setEnabled(await api.setExecutionSandbox(e.target.checked)); }
+        catch (err) { setError((err as Error).message); }
+        finally { setBusy(false); }
+      }} /> {t('本机执行沙箱')}</label>{error && <ErrorNote error={error} />}</div>;
+}
+
 function TechnicalOverview({ runs }: { runs: RunSummary[] | null }) {
   const t = useT();
   const [selected, select] = useState('');
@@ -49,7 +69,7 @@ function TechnicalOverview({ runs }: { runs: RunSummary[] | null }) {
     const list = groups.get(key) ?? [];
     list.push({ run, point }); groups.set(key, list);
   }
-  return <section className="stack overview-block"><h1>{t('项目概览')}</h1><h2>{t('技术点')}</h2>
+  return <section className="stack overview-block"><div className="section-head"><h1>{t('项目概览')}</h1><SandboxSwitch /></div><h2>{t('技术点')}</h2>
     {!groups.size ? <p className="muted">{t(runs ? '暂无提案或仿真记录' : '正在读取…')}</p> : <table><thead><tr>
       {['技术点', '研究', '仿真轮次', '结论'].map(k => <th key={k}>{t(k)}</th>)}</tr></thead><tbody>
       {[...groups].map(([key, rows]) => <tr key={key}><td><button onClick={() => { select(key); setPreview(null); }}>{rows[0].point.title}</button></td>

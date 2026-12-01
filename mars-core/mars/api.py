@@ -1908,6 +1908,12 @@ def discussion(text: str = '', *, id='', request_id='', project_root=None) -> di
     return turn(root, text, id=id, request_id=request_id) if text else read(root, id) if id else create(root)
 
 
+def execution_sandbox(enabled: bool | None = None) -> bool:
+    from mars.codingagent import execution_sandbox as setting
+
+    return setting(enabled)
+
+
 def discussion_current(*, scope='', project_root=None) -> dict | None:
     from mars.discussions import current
 

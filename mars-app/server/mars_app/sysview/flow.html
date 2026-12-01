@@ -106,7 +106,7 @@ const RF=['refine','方案细化','Analyze Agent · 你给方案时',['strong'],
 const S2=[['coder','编码','Coder Agent · 多轮，自己用工具',['coder'],'agent'],['ctools','工具调用','程序工具 · Coder 自主调用',['prog'],'tool'],['checks','检查门','程序工具 · scope / resource',['prog'],'tool'],['pretrain','预训练检查','核对改动与方案是否一致',['fast'],'agent'],['evaluate','评测','程序工具 · 预筛 / 筛选 / 确认 / 复验',['prog'],'tool'],
  ['decide','决策','Decision Agent',['strong'],'agent'],['change','生成改动','Decision Agent',['strong'],'agent'],['distill','记忆整理','程序 · 旧运行为 LLM 提炼',['prog'],'tool'],['finish','确认结论','按运行配置确认结论',[],'step']];
 // 产物：每个环节交出去的东西。[id,产出它的环节,名称,存进 Context Source 的哪一格,之后谁用]
-const PRODS=[['minutes','discuss','讨论纪要','contract','确认后的纪要编号写进研究目标与约束；纪要里的候选方向成为联合提案'],
+const PRODS=[['minutes','discuss','讨论纪要','contract','记录已确认的研究目标、约束和待澄清事项'],
  ['analysis','analyze','问题分析与方向','artifacts','填进提案的角色模板，每次提案都传'],
  ['cards','rtools','证据卡','literature','供后续调用检索，实际纳入的证据卡见调用清单'],
  ['proposals','propose','提案','artifacts','质询时必带'],['critiques','critique','质询意见','artifacts','修订时必带'],['revisions','revise','修订稿','artifacts','下一轮质询和评判时必带'],
@@ -195,8 +195,6 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
  {const x1=cx('n:decide')+35,x2=cx('n:distill'),y=bot('n:decide');sv('path',{d:`M${x1} ${y} C${x1} ${y+40} ${x2} ${y+40} ${x2} ${y+4}`,class:'loop',stroke:css('--s2'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);txt((x1+x2)/2+40,y+46,'停止 → 收尾','lbl','middle')}
  EDGES.handoff=sv('path',{d:`M${cx('n:approval')} ${bot('n:approval')} V${560+D1} H${lft('n:coder')+16} V${topY('n:coder')-4}`,class:'loop',stroke:css('--s1'),'marker-end':'url(#ar)'},ge);
  EDGES.bypass=sv('path',{d:`M${cx('n:analyze')} ${bot('n:analyze')} V${506+D1} H${lft('n:propose')-8} V${cy('n:propose')+10} H${lft('n:propose')-3}`,class:'loop',stroke:css('--s1'),'marker-end':'url(#ar)'},ge);
- sv('path',{d:`M${cx('n:discuss')} ${bot('n:discuss')} V${520+D1} H${lft('n:propose')-16} V${cy('n:propose')-12} H${lft('n:propose')-3}`,class:'loop',stroke:css('--mut'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);
- txt(cx('n:discuss')+10,515+D1,'纪要里的候选方向 → 联合提案','lbl');
  txt(cx('n:analyze')+10,501+D1,'问题分析与方向 → Proposer（按调用记录）','lbl');
  sv('path',{d:`M${cx('n:start')} ${bot('n:start')} V${534+D1} H${cx('n:refine')} V${bot('n:refine')+3}`,class:'loop',stroke:css('--mut'),'stroke-dasharray':'5 4','marker-end':'url(#ar)'},ge);
  txt(cx('n:start')+10,529+D1,'你给了方案：跳过分析，直接细化','lbl');
@@ -466,7 +464,7 @@ function detailAct(x){const L=$('#left'),Rr=$('#right');L.innerHTML='';Rr.innerH
   else Rr.append(el('p','mut','这一步由人决定，不调用模型。'));return}
  const kv=el('div','kv');[['标签',x.tag],['内容',x.label||'—'],['路线',x.family||'—'],['耗时',x.secs?Number(x.secs).toFixed(1)+' s':'—'],['结果',x.ok?'完成':'失败']].forEach(([a,b])=>kv.append(el('b',null,a),el('span',null,b)));L.append(kv);
  Rr.append(el('p','mut',x.kind==='fail'?'失败的调用只记了错误，没有记录上下文。':'这一步不调用模型，没有上下文。'))}
-const NODE_EXTRA={discuss:['开跑前，你在对话栏里说出想做的研究，主控先讲已知的现状，再问范围，多轮讨论，每一轮都是主控在回答。你说可以起草了，或主控判断已经清楚，由主控起草七部分纪要（目标与约束、假设、候选方向、已否定方向、搜索空间、消融计划、未决问题），你逐项确认。研究目标与约束也由主控根据你的话起草，你修改并确认后才开跑。主控只起草，不执行。你明确说直接开始时跳过讨论，主控直接起草研究目标与约束；也可以直接写任务文件开跑。','确认后的纪要编号写进研究目标与约束（discussion_id）。纪要本身不进每次调用的上下文：Step 1 把纪要里的候选方向做成联合提案（编号 J 开头），和 Proposer 的独立提案一起进辩论；纪要里的假设写进记忆。'],
+const NODE_EXTRA={discuss:['启动前主控通过讨论明确目标、约束和验收要求，只总结会话。','确认后的需求随研究约定交给分析 Agent。'],
  start:['你在工作台写好研究目标与约束（目标、约束、门限、预算），确认后系统开跑。','研究目标与约束冻结成 runs/<运行>/contract.yaml，作为 [contract] 进之后每次调用。'],
  rtools:['外部调研里不用模型的部分：按分析给出的检索词查 arXiv、OpenAlex、Crossref 和网页，抓原文，核验证据卡里的引用是否真在原文里。','检索结果的摘要和抓下的原文作为条目进"筛选""做卡"两次调用；核验过的卡以后作为 [literature] 进每次调用。'],
  ctools:['编码工具在隔离的代码副本里读文件、改文件、跑命令。只允许改项目声明的可改文件，命令有白名单。','每次工具结果都接回编码工具的对话里，再请求模型；旧的工具输出换成路径指针。'],
@@ -800,7 +798,7 @@ async function discussView(){const Rr=$('#right');Rr.innerHTML='<p class="mut">�
  Rr.append(el('h3',null,`这次运行前的讨论 · ${d.total} 轮 · ${({open:'进行中',draft:'纪要待确认',confirmed:'纪要已确认'})[d.status]||d.status}`),el('div','path',short(d.folder)));
  const sec=(t,open)=>{const s=el('details');s.open=!!open;s.append(el('summary',null,t));Rr.append(s);return s};
  if(d.minutes){const names={goals_constraints:'目标与约束',hypotheses:'假设',directions:'候选方向',refuted_directions:'已否定方向',search_space:'搜索空间',ablation_plan:'消融计划',open_questions:'未决问题'};
-  const m=sec(d.status==='confirmed'?'确认的纪要':'讨论纪要草稿',true);for(const k in names){const v=d.minutes[k]||[];if(!v.length)continue;m.append(el('h4',null,`${names[k]}（${v.length}）`));const ul=el('ul');v.forEach(x=>ul.append(el('li',null,typeof x==='string'?x:(x.content||x.title||x.name||JSON.stringify(x)))));m.append(ul)}}
+  const m=sec(d.status==='confirmed'?'确认的纪要':'讨论纪要草稿',true);for(const k in names){if(DRAFT&&!['goals_constraints','open_questions'].includes(k))continue;const v=d.minutes[k]||[];if(!v.length)continue;m.append(el('h4',null,`${names[k]}（${v.length}）`));const ul=el('ul');v.forEach(x=>ul.append(el('li',null,typeof x==='string'?x:(x.content||x.title||x.name||JSON.stringify(x)))));m.append(ul)}}
  const t=sec(`讨论原文（${d.turns.length} 轮）`,!d.minutes);d.turns.forEach(x=>{const p=el('pre');p.textContent=pj(x);t.append(p)})}
 async function view(path,line){const Rr=$('#right');Rr.innerHTML='<p class="mut">载入中…</p>';const r=await j(API+'/file?path='+encodeURIComponent(path)+'&run='+encodeURIComponent(RUN));Rr.innerHTML='';
  Rr.append(el('h3',null,path.split('/').pop()),el('div','path',path));if(!r||r.error){Rr.append(el('p','mut',r?r.error:'取不到'));return}

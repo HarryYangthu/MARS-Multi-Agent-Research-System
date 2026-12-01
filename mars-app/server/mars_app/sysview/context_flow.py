@@ -195,8 +195,8 @@ HOW = {
 
 # 节点之外的代码位置：上下文流水线各环节、图上没有说明条目的节点（页面从 /api/flow 的 extra 读）
 EXTRA = {
-    'discuss': [('一轮讨论（Director 回答）', 'mars/discussions.py', 'turn', ''), ('起草七部分纪要', 'mars/discussions.py', 'draft', ''),
-                ('你逐项确认纪要', 'mars/discussions.py', 'confirm', ''), ('纪要里的方向变成联合提案', 'mars/discussions.py', 'proposals', ''),
+    'discuss': [('一轮讨论（Director 回答）', 'mars/discussions.py', 'turn', ''), ('总结会话需求', 'mars/discussions.py', 'draft', ''),
+                ('确认会话需求', 'mars/discussions.py', 'confirm', ''), ('研究启动后分析', 'mars/step1.py', 'analyze', ''),
                 ('Director 问答与起草约定', 'mars/director.py', 'ask', ''), ('确认后写成任务文件', 'mars/director.py', 'confirm', '')],
     'collect': [('收集', 'mars/context.py', 'collect', '')],
     'memory': [('拼记忆', 'mars/context.py', 'prepare_call', "if not tag.startswith('director.') and not request.get('fixed_only'):"),

@@ -62,6 +62,10 @@ def scan(store: Any, api_for: Callable[[str | None], Any], auto_resume: bool) ->
     return pending
 
 
+class ExecutionSandbox(BaseModel):
+    enabled: bool
+
+
 class JobPreferences(BaseModel):
     auto_resume: bool = False
 
@@ -77,6 +81,14 @@ class ResumeBody(BaseModel):
 
 def routes(api: Callable[[], Any], path: Path) -> APIRouter:
     router = APIRouter(prefix="/api")
+
+    @router.get('/execution-sandbox')
+    def execution_sandbox():
+        return api().execution_sandbox()
+
+    @router.put('/execution-sandbox')
+    def save_execution_sandbox(body: ExecutionSandbox):
+        return api().execution_sandbox(body.enabled)
 
     @router.get("/job-settings")
     def settings():

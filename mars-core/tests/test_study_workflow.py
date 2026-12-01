@@ -127,3 +127,33 @@ def test_start_rejects_a_suggestion_after_the_user_changes_the_discussion(toy):
     with pytest.raises(ValueError, match='最新纪要'):
         discussions.confirm(toy, draft['id'], minutes, SECTIONS, expected_digest=old_digest)
     assert discussions.read(toy, draft['id'])['status'] == 'draft'
+
+def test_command_preserves_timeout_without_exception_text(toy, monkeypatch):
+    from mars import api, jobs
+
+    def timeout(*args):
+        raise TimeoutError()
+
+    monkeypatch.setattr(api, 'ask', timeout)
+    with pytest.raises(TimeoutError):
+        api.command('Summarize the requirements', project_root=toy)
+    assert jobs.list(project_root=toy)[0]['error'] == 'TimeoutError'
+
+def test_requirement_translation_keeps_summary_scope_and_stated_threshold(toy):
+    from mars.director import AcceptanceCriteria
+
+    class Director:
+        def structured(self, role, messages, schema, *, tag):
+            assert tag == 'director.requirements'
+            return AcceptanceCriteria(gates=[{'metric': 'val_mse', 'max_worse': -0.01, 'acceptable': -0.008}])
+
+    goal = 'Improve clean validation MSE by 0.01'
+    ctx = {'page': 'study-draft', 'object': 'draft-1', 'datasets': ['clean'],
+           'minutes_preview': {'minutes': {'goals_constraints': [goal], 'open_questions': []}}}
+    reply = director.ask(toy, 'Prepare requirements', ctx, llm=Director())
+    args = reply['args']
+    assert reply['action'] == 'research' and args['objective'] == goal
+    assert args['targets']['datasets'] == ['clean']
+    gate, = args['targets']['gates']
+    assert gate['max_worse'] == -0.01 and 'acceptable' not in gate
+    assert not (toy / 'runs/draft-1').exists()

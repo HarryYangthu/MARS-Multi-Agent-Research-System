@@ -28,6 +28,7 @@ def test_doctor_runs_all_checks_saves_the_same_result_and_redacts_keys(toy, tmp_
         return {}, None, 0
 
     monkeypatch.setattr(LLM, '_adaptive', adaptive)
+    codingagent.execution_sandbox(True)
     monkeypatch.setattr(codingagent, 'sandbox_prefix', lambda *args, **kwargs: ['env'])  # explicit wrapper stand-in
 
     async def start(self):
@@ -63,6 +64,7 @@ def test_doctor_runs_all_checks_saves_the_same_result_and_redacts_keys(toy, tmp_
 def test_doctor_reports_independent_failures_and_closes_agent(toy, tmp_path, monkeypatch):
     monkeypatch.setenv('MARS_HOME', str(tmp_path / 'home'))
     monkeypatch.setattr(LLM, 'preflight', lambda *args: (_ for _ in ()).throw(ValueError('missing connection')))
+    codingagent.execution_sandbox(True)
     monkeypatch.setattr(codingagent, 'sandbox_prefix', lambda *args: [])
 
     async def start(self):
