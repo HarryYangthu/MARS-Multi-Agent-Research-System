@@ -12,7 +12,7 @@ import { commands, reports, type CommandRecord, type CommandResult, type Control
 import { useProjects, readLocal, writeLocal } from '../projects';
 import { useT } from '../prefs';
 import { ChartView } from './ChartView';
-import { ContractCard, ResearchAccess } from './ResearchContract';
+import { ContractCard, ExternalPapers, paperContract, ResearchAccess } from './ResearchContract';
 import { ErrorNote, errorText } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
 import { api, request, type Artifact, type Task, type DiscussionState, type ResearchContract } from '../api';
@@ -183,7 +183,7 @@ function ContractSummary({ contract }: { contract: ResearchContract }) {
   return <div className="contract-summary stack">
     <strong>{contract.title || t('研究约定')}</strong>
     <p>{contract.objective}</p>
-    <div className="small muted">{gates.length > 0 && <span>{t('验收')}：{gates.join('；')}　</span>}<span>{contract.targets?.datasets?.length ?? 0} {t('份数据')}</span>　<span>{t('外部调研')}：{t(contract.external_research === false ? '关闭' : '开启')}</span></div>
+    <div className="small muted">{gates.length > 0 && <span>{t('验收')}：{gates.join('；')}　</span>}<span>{contract.targets?.datasets?.length ?? 0} {t('份数据')}</span>　<span>{t('外部调研')}：{t(contract.external_papers === 0 || contract.external_research === false ? '关闭' : '开启')}</span></div>
   </div>;
 }
 
@@ -234,6 +234,17 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   const active = options.find(item => item.state === 'running' || item.task_state === 'waiting_model' || item.task_state === 'running');
   const defaultId = onRun ? objectId : (active ?? options[0])?.id;
   const draft = page === 'research-new';
+  const papersKey = 'mars.external-papers.' + current?.id + '.' + objectId;
+  const [papers, setPapers] = useState(() => readLocal<ResearchContract['external_papers'] | 'auto' | null>(papersKey, null));
+  const [allowExternal, setAllowExternal] = useState(true);
+  useEffect(() => {
+    if (!draft) return;
+    let active = true;
+    api.declaration().then(value => { if (active) setAllowExternal(value.external_research !== false); }, () => {});
+    return () => { active = false; };
+  }, [draft, current?.id]);
+  const draftPapers = !allowExternal || papers === 'auto' ? undefined : papers ?? (result?.action === 'research' ? result.args.external_papers : undefined);
+  const draftContract = (contract: ResearchContract) => draft ? paperContract(contract, draftPapers) : contract;
   const targetId = draft ? objectId : chosenRun === '' ? '' : options.some(item => item.id === chosenRun) ? chosenRun : defaultId;
   const targetRef = useRef(targetId);
   targetRef.current = targetId;
@@ -317,7 +328,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   };
   const confirm = () => act(async () => {
     if (!result) return;
-    const startedTask = await commands.confirm(result.job_id, result.action === 'research' ? { contract: result.args, name, environment: execution.environment } : {});
+    const startedTask = await commands.confirm(result.job_id, result.action === 'research' ? { contract: draftContract(result.args), name, environment: execution.environment } : {});
     if (alive.current) {
       setConfirmed(true);
       if (result.action === 'research' && typeof startedTask?.params?.run_id === 'string') {
@@ -428,6 +439,8 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     <div className="dialogue-head director-tools" onPointerDown={drag('move')}>
       {draft && !current?.demo && <button type="button" className="primary" onClick={startDraft}
         title={t(result?.action === 'research' ? '同意建议并启动研究' : '查看启动建议')} disabled={busy || confirmed || (result?.action === 'research' && !execution.ready)}>Start · {t(result?.action === 'research' ? '启动研究' : '查看启动建议')}</button>}
+      {draft && !current?.demo && <ExternalPapers value={draftPapers} disabled={busy || confirmed || !allowExternal}
+        onChange={value => { setPapers(value ?? 'auto'); writeLocal(papersKey, value ?? 'auto'); }} />}
       <span />
       <label>{t('透明度')} <input aria-label={t('透明度')} type="range" min="0.35" max="1" step="0.05" value={opacity}
         onChange={e => { const value = Number(e.target.value); setOpacity(value); writeLocal('mars.dialogue.opacity', value); }} /></label>
@@ -458,7 +471,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       {expanded && result && <div className="dialogue-reply stack">
         <div className="section-head"><a className="small" href={`#/jobs/${encodeURIComponent(result.job_id)}`}>{t('任务详情')}</a></div>
         {result.action === 'onboard' && <OnboardingTask id={result.job_id} />}
-        {result.action === 'research' && !confirmed && <><strong>{t('建议新建研究')}</strong>{editing ? <ContractCard contract={result.args} onChange={(args) => setResult({ ...result, args })} disabled={busy} /> : <ContractSummary contract={result.args} />}
+        {result.action === 'research' && !confirmed && <><strong>{t('建议新建研究')}</strong>{editing ? <ContractCard contract={draftContract(result.args)} showPaperControl={!draft} onChange={(args) => setResult({ ...result, args })} disabled={busy} /> : <ContractSummary contract={draftContract(result.args)} />}
           <button type="button" className="link-button" onClick={() => setEditing(!editing)}>{t(editing ? '收起修改' : '修改约定')}</button>
           <label>{t('运行 id')}<input readOnly={draft} value={name} onChange={(e) => setName(e.target.value)} /></label><ExecutionEnvironmentPicker selection={execution} disabled={busy} />
           {!draft && <button type="button" className="primary" disabled={busy || !name || !execution.ready} onClick={confirm}>Start</button>}</>}

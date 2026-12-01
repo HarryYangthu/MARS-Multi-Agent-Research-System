@@ -98,3 +98,23 @@ test('a project restriction is only flagged when the contract itself asks for ex
   const flagged = await h.mount(ResearchAccess, { review: { external_research: false, project_external_research: false, requested_external_research: true, unrecognized_fields: [] } });
   assert.ok(visibleText(flagged.html()).includes(h.t('项目已禁止外部调研，约定开启无效')));
 });
+
+test('external paper selection keeps zero, model choice and automatic policy distinct', async () => {
+  const h = harness();
+  const { ExternalPapers, paperContract } = h.load('components/ResearchContract.tsx');
+  const { reviewContract } = h.load('payload.ts');
+  const changes = [];
+  const view = await h.mount(ExternalPapers, { value: 'model', onChange: v => changes.push(v) });
+  const inputs = nodes(view.tree).filter(n => n.type === 'input');
+  assert.equal(inputs[1].props.value, '');
+  for (const raw of ['10', '0', '', '-1', '1.2']) inputs[1].props.onChange({target:{value:raw}});
+  inputs[0].props.onChange({target:{checked:false}});
+  inputs[0].props.onChange({target:{checked:true}});
+  assert.deepEqual(changes, [10, 0, 'model', undefined, 'model']);
+  for (const value of changes) {
+    const spec = paperContract(contract, value);
+    assert.equal(spec.external_papers, value);
+    assert.equal(reviewContract(spec).external_research, value !== 0);
+    assert.deepEqual(Array.from(reviewContract(spec).unrecognized_fields), []);
+  }
+});

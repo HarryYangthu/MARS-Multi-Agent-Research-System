@@ -155,6 +155,8 @@ def node_step1(state, config, run):
         from mars.job_hpo import configuration_research
 
         try:
+            if round_ == 0 and run.contract.get('external_papers'):
+                step1.research(run, round_, step1.analyze(run, round_))
             ranking = configuration_research(run, round_)
         except StageBudgetExhausted:
             return {'stop_reason': 'budget:step1'}
@@ -263,6 +265,8 @@ def node_step1(state, config, run):
 @guarded
 def node_refine(state, config, run):
     run.budget.check()
+    if run.contract.get('external_papers'):
+        step1.research(run, 0, step1.analyze(run, 0))
     revised = step1.structure_user_proposal(run, run.path("step1/r0/user_proposal.md").read_text(encoding="utf-8"))
     from mars import pretest
 

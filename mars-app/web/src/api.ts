@@ -18,6 +18,7 @@ export interface ResearchContract {
   approval_timeout_hours?: number;
   skills?: string[];
   external_research?: boolean;
+  external_papers?: number | 'model';
   memory?: { quotas?: Record<string, number> };
 }
 export interface ContractReview { external_research: boolean; project_external_research: boolean; requested_external_research?: boolean; unrecognized_fields: string[] }
@@ -215,6 +216,8 @@ export interface Pretest {
 }
 
 export interface Step1Round {
+  paper_quota?: { minimum?: number; completed?: number; shortfall?: number };
+  partial_cards?: { source_id: string; title?: string; full_text?: boolean; verified?: boolean }[];
   partial_proposals?: { proposal: { id: string; title: string; one_sentence?: string; mechanism_hypothesis?: string } }[];
   proposal_exceptions?: ProposalException[];
   round: string;

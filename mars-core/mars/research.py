@@ -247,7 +247,9 @@ class Library:
             found.append((name, kind == "web", functools.partial(fn, authorize=self.authorize)))
         return found
 
-    def search(self, paper_queries: list[str], web_queries: list[str]) -> list[dict[str, Any]]:
+    def search(
+        self, paper_queries: list[str], web_queries: list[str], *, per_query: int | None = None
+    ) -> list[dict[str, Any]]:
         self.authorize('search_papers')
         failures = {}
 
@@ -263,7 +265,7 @@ class Library:
             )
             try:
                 self.authorize(name)
-                found = fn(query)
+                found = fn(query, limit=min(per_query, 100)) if per_query else fn(query)
                 activity.finish(found)
                 failures[name] = 0
                 self.log.append({"engine": name, "query": query, "hits": len(found)})
@@ -323,16 +325,20 @@ class Library:
             item["id"] = f"S{index:03d}"
         return items
 
-    def fetch(self, item: dict[str, Any]) -> str:
+    def fetch(self, item: dict[str, Any], *, require_full_text: bool = False) -> str:
         """Full text when reachable (arXiv/OA PDF or web page); otherwise the abstract only."""
         self.authorize('read_pdf')
         url = item.get("pdf_url") or item.get("url") or ""
         key = hashlib.sha256(url.encode()).hexdigest()[:16]
         cached = self.cache / f"{key}.txt"
+        fulltext_marker = cached.with_suffix(".fulltext")
         if cached.exists():
             text = cached.read_text(encoding="utf-8")
             item["full_text"] = len(text) > len(item.get("title", "")) + len(item.get("abstract", "")) + 200
-            return text
+            if require_full_text:
+                item["full_text"] = fulltext_marker.is_file()
+            if item["full_text"] or not require_full_text:
+                return text
         text = ""
         try:
             item["pdf_url"] = item.get("pdf_url") or self.fulltext_url(item)
@@ -359,6 +365,8 @@ class Library:
         else:
             item["full_text"] = True
         cached.write_text(text, encoding="utf-8")
+        if item["full_text"]:
+            fulltext_marker.touch()
         return text
 
     def fulltext_url(self, item: dict[str, Any]) -> str:

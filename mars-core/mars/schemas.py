@@ -96,7 +96,7 @@ class Selection(ContentModel):
 
 
 class Screening(BaseModel):
-    selected: list[Selection] = Field(max_length=14)
+    selected: list[Selection]
 
 
 class EvidenceCard(ContentModel):

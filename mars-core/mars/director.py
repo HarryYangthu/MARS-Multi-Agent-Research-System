@@ -114,6 +114,7 @@ CONTRACT_SCHEMA = {
             'director_authority': {'type': 'object'},
             'human_approval': {'type': 'boolean'},
             'external_research': {'type': 'boolean'},
+            'external_papers': {'oneOf': [{'const': 'model'}, {'type': 'integer', 'minimum': 0}]},
             'execution': {'type': 'object'},
             'context': {'type': 'object'},
             'memory': {'type': 'object'},
@@ -774,7 +775,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "把用户指令和页面上下文转换为 action/args JSON，不调用原生工具。只生成可确认的结果，不执行任务。\n"
         "research: args 是研究约定(title,objective,constraints,targets.gates,budget,approval_mode,external_research)。"
         "context.inherit_contract 存在时必须继承整份约定，只在 changes:{字段路径:新值} 写用户点名的修改，禁止重写其他字段。"
-        "external_research 默认 true，false 或 research_sources=0 时禁止外部调研；项目禁止时约定不能放宽。"
+        "默认先查历史库，证据不足再外查。仅当用户明确指定时设置 external_papers：0 关闭，model 强制外查并自行决定篇数，正整数为首轮最低全文精读篇数。项目禁止时约定不能放宽。"
         "gate 用 metric,max_worse（候选相对基线的劣化，负数表示改进）,acceptable；硬约束 gate 不带 acceptable 且 goal=false。"
         "max_worse 缺省是指标原单位的绝对差。百分比改善使用 relative=true，以小数表示比例（降低20%为 max_worse=-0.2）。"
         "检查字段可用 check,field,max/min,acceptable,baseline；baseline 必须来自实测，缺失时先回答要求补充。"

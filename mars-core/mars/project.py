@@ -1044,6 +1044,7 @@ CONTRACT_FIELDS = frozenset(
         'memory',
         'execution',
         'external_research',
+        'external_papers',
         'task_type',
         'strategy',
         'inheritance',
@@ -1077,14 +1078,22 @@ def research_settings(contract: dict, project: dict) -> dict:
     sources = (contract.get('budget') or {}).get('research_sources', 6)
     if type(sources) is not int or sources < 0:
         raise ValueError('budget.research_sources 必须是非负整数')
+    papers = contract.get('external_papers')
+    if 'external_papers' in contract and papers != 'model' and (type(papers) is not int or papers < 0):
+        raise ValueError('external_papers 必须是非负整数或 model')
+    if papers and not (project.get('external_research', True) and contract.get('external_research', True)):
+        raise ValueError('强制外部调研需要先启用项目和研究约定的外部调研权限')
     return {
         **preapproval_coding(contract),
         'gate_config': gate_config(contract),
         'external_research': project.get('external_research', True)
         and contract.get('external_research', True)
-        and sources > 0,
+        and (papers != 0 if papers is not None else sources > 0),
         'project_external_research': project.get('external_research', True),
-        'requested_external_research': contract.get('external_research') is True
-        or (contract.get('external_research', True) is not False and sources > 0),
+        'requested_external_research': papers != 0
+        and (
+            contract.get('external_research') is True
+            or (contract.get('external_research', True) and (papers is not None or sources > 0))
+        ),
         'unrecognized_fields': sorted(str(key) for key in contract if key not in CONTRACT_FIELDS),
     }

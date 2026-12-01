@@ -126,7 +126,30 @@ export function ResearchAccess({ review }: { review: ContractReview }) {
   </div>;
 }
 
-export function ContractCard({ contract, onChange, disabled = false }: { contract: ResearchContract; onChange: (value: ResearchContract) => void; disabled?: boolean }) {
+type PaperSetting = ResearchContract['external_papers'];
+
+export function paperContract(contract: ResearchContract, value: PaperSetting): ResearchContract {
+  const next = { ...contract };
+  delete next.external_papers;
+  if (value !== undefined) {
+    next.external_papers = value;
+    if (value !== 0) next.external_research = true;
+  }
+  return withInheritanceDiff(next);
+}
+
+export function ExternalPapers({ value, onChange, disabled }: { value: PaperSetting; onChange: (value: PaperSetting) => void; disabled?: boolean }) {
+  const t = useT();
+  return <div className="external-papers">
+    <label title={t('默认先查历史库，证据不足再外查')}><input type="checkbox" checked={value !== undefined} disabled={disabled}
+      onChange={e => onChange(e.target.checked ? 'model' : undefined)} />{t('强制外部调研')}</label>
+    {value !== undefined && <label title={t('留空由模型决定，0 关闭外部调研')}>{t('至少精读')}<input type="number" min={0} step={1}
+      disabled={disabled} aria-label={t('至少精读论文数')} placeholder={t('模型决定')} value={value === 'model' ? '' : value}
+      onChange={e => { const raw = e.target.value; if (raw === '') onChange('model'); else if (/^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))) onChange(Number(raw)); }} />{t('篇')}</label>}
+  </div>;
+}
+
+export function ContractCard({ contract, onChange, disabled = false, showPaperControl = true }: { contract: ResearchContract; onChange: (value: ResearchContract) => void; disabled?: boolean; showPaperControl?: boolean }) {
   const t = useT();
   const [datasets, setDatasets] = useState<string[]>([]);
   const [defaultDatasets, setDefaultDatasets] = useState<string[]>([]);
@@ -147,7 +170,8 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
       )}</tbody></table></details>}
     <ResearchAccess review={review} />
     <details><summary>{t('记忆配额')}</summary><div className="target-grid">{[['analysis', '分析', 2000], ['proposal', '提案', 1000], ['critique', '质询', 300], ['review', '评审', 300], ['coding', '写代码', 500], ['screening', '筛选', 1000], ['validation', '验证', 1000], ['summary', '总结', 4000]].map(([stage, label, fallback]) => <label key={stage}>{t(String(label))}<input type="number" min={0} max={100000} value={contract.memory?.quotas?.[stage] ?? Number(fallback)} onChange={(e) => patch({ memory: { quotas: { ...contract.memory?.quotas, [stage]: Number(e.target.value) } } })} /></label>)}</div></details>
-    <label>{t('外部调研')}<select value={review.external_research ? 'true' : 'false'} disabled={!projectExternalResearch || contract.budget.research_sources === 0} onChange={(e) => patch({ external_research: e.target.value === 'true' })}>
+    {showPaperControl && <ExternalPapers value={contract.external_papers} onChange={value => onChange(paperContract(contract, value))} disabled={!projectExternalResearch} />}
+    <label>{t('外部调研')}<select value={review.external_research ? 'true' : 'false'} disabled={contract.external_papers !== undefined || !projectExternalResearch || contract.budget.research_sources === 0} onChange={(e) => patch({ external_research: e.target.value === 'true' })}>
       <option value="false">{t('已关闭')}</option><option value="true">{t('已启用')}</option>
     </select></label>
     <label>{t('研究标题')}<input value={contract.title} onChange={(e) => patch({ title: e.target.value })} /></label>
@@ -176,7 +200,7 @@ export function ContractCard({ contract, onChange, disabled = false }: { contrac
     <label>{t('硬约束')}<textarea value={contract.constraints.join('\n')} onChange={(e) => patch({ constraints: e.target.value.split('\n').filter(Boolean) })} /></label>
     <div className="target-grid">{(['hours', 'evaluations', 'tokens'] as const).map((key) => <label key={key}>{t({ hours: '时长（小时）', evaluations: '评测次数', tokens: 'Token 预算' }[key])}
       <input type="number" min={1} value={contract.budget[key] ?? ''} onChange={(e) => patch({ budget: { ...contract.budget, [key]: e.target.value ? Number(e.target.value) : undefined } })} /></label>)}</div>
-    <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['step1_minutes', '调研时限（分钟）'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" min={key === 'research_sources' ? 0 : 1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
+    <div className="target-grid">{[['proposers', '独立提案数'], ['routes', '每轮并行名额'], ['max_rounds', '进化轮数上限'], ['max_families', '家族总数上限'], ['research_sources', '精读文献数上限'], ['step1_minutes', '调研时限（分钟）'], ['codingagent_minutes', '每轮编码时间（分钟）']].map(([key, label]) => <label key={key}>{t(label)}<input type="number" disabled={key === 'research_sources' && contract.external_papers !== undefined} min={key === 'research_sources' ? 0 : 1} step={1} value={researchBudgetValue(contract.budget, key)} onChange={(e) => patch({ budget: { ...contract.budget, [key]: Number(e.target.value) } })} /></label>)}</div>
     <label>Skill<input value={(contract.skills ?? []).join(', ')} onChange={(e) => patch({ skills: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })} /></label>
     <label><input type="checkbox" value="ai_takeover" checked={['ai', 'ai_takeover'].includes(contract.approval_mode)}
       onChange={event => patch({ approval_mode: event.target.checked ? 'ai_takeover' : 'key_nodes' })} />{t('全托管模式')}</label>

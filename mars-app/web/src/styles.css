@@ -776,6 +776,10 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .study-tabs ~ .workbench { height: calc(100% - 52px); }
 .director-tools { padding: 4px 12px; touch-action: none; }
 .director-tools label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.director-tools input { width: 65px; }
+.director-tools input[type="range"] { width: 65px; }
+.external-papers, .external-papers label { display: inline-flex; align-items: center; gap: 5px; }
+.external-papers { flex-wrap: wrap; column-gap: 10px; }
+.external-papers input[type="number"] { width: 7em; }
+.director-tools:has(.external-papers) { flex-wrap: wrap; }
 .dialogue-actions { justify-content: flex-end; padding: 2px 12px; }
 .system-view { min-height: 65vh; }

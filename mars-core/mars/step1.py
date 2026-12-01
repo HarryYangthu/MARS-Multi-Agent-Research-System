@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from mars.schemas import (
     Proposal,
     Revision,
     Screening,
+    ResearchQuestion,
 )
 from mars.project import research_settings
 from mars.materials import declaration
@@ -216,9 +218,12 @@ def pick_sources(selected: list[Any], valid_ids: set[str], limit: int) -> list[A
     return [sel for source_id, sel in unique.items() if source_id in kept]
 
 
-def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str, Any]]:
+def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bool = False) -> list[dict[str, Any]]:
     run.check_integrity('stage:step1.research')
     target = f"{_dir(round_)}/cards.json"
+    from mars_memory import library
+
+    requested = run.contract.get('external_papers') if round_ == 0 else None
     if not research_settings(run.contract, declaration(run.kernel.scope.root))['external_research']:
         status = f'{_dir(round_)}/research_status.json'
         message = '外部调研已关闭，仅使用项目资料'
@@ -232,12 +237,33 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
                 round=f'r{round_}',
             ).finish({'external_research': False})
             run.save(status, {'external_research': False, 'local_only': True, 'reason': message})
-        run.save(target, [])
-        return []
+        cards = []
+        if run.contract.get('external_papers') == 0 and policy(run)['literature_memory']:
+            for i, hit in enumerate(library.lookup(run.kernel.scope.root, run.contract['objective'])):
+                cards.append(
+                    {
+                        **hit['card'],
+                        'id': f'E{i:02d}',
+                        'url': hit['url'],
+                        'literature_ref': hit['object_id'],
+                        'reused': True,
+                    }
+                )
+        run.save(target, cards)
+        run.save(f'{_dir(round_)}/research_log.json', [{'reused': len(cards), 'external_queries': 0}])
+        return cards
     if run.has(target):
-        return run.load(target)
-    from mars_memory import library
-
+        saved = run.load(target)
+        if not requested or sum(
+            1 for c in saved if c.get('full_text') and c.get('verified') and not c.get('reused') and not c.get('error')
+        ) >= (1 if requested == 'model' else requested):
+            return saved
+    # The explicit minimum belongs to the study. Meet it before the first proposal;
+    # later proposal rounds use their own gaps and the usual literature budget.
+    forced = requested is not None
+    minimum = 1 if requested == 'model' else requested or 0
+    status_path = f'{_dir(round_)}/research_status.json'
+    prior = run.load(status_path) if forced and run.has(status_path) else {}
     reused, questions = {}, []
     if policy(run)['literature_memory']:
         for question in analysis.research_questions:
@@ -254,41 +280,66 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
                     'question_ids': [question.id],
                     'reused': True,
                 }
-            if len(hits) < 2:
+            if forced or len(hits) < 2:
                 questions.append(question)
-        if not questions:
+        if not questions and not forced:
             cards = [{**card, 'id': f'E{index:02d}'} for index, card in enumerate(reused.values())]
             run.save(target, cards)
             run.save(f'{_dir(round_)}/research_log.json', [{'reused': len(cards), 'external_queries': 0}])
             return cards
     else:
         questions = analysis.research_questions
+    if forced and not questions:
+        objective = run.contract['objective']
+        questions = [
+            ResearchQuestion(id='RQ1', question=objective, why='研究约定要求外部调研', paper_queries=[objective])
+        ]
+
     from mars import tools
 
     registry = tools.Registry(run.kernel.scope.root, contract=run.contract, run_dir=run.run_dir)
     cache_dir = (run.kernel.workspace / 'cache/literature').relative_to(run.kernel.scope.root).as_posix()
-    library_log: list[dict[str, Any]] = []
     paper_queries = [q for rq in questions for q in rq.paper_queries]
-    web_queries = [q for rq in questions for q in rq.web_queries]
-    if run.has(f"{_dir(round_)}/sources.json"):
-        sources = run.load(f"{_dir(round_)}/sources.json")
-        library_log = run.load(f"{_dir(round_)}/search_log.json") if run.has(f"{_dir(round_)}/search_log.json") else []
-    else:
+    web_queries = [] if forced else [q for rq in questions for q in rq.web_queries]
+    sources_path = f"{_dir(round_)}/sources.json"
+    log_path = f"{_dir(round_)}/search_log.json"
+    sources = run.load(sources_path) if run.has(sources_path) else []
+    library_log = run.load(log_path) if run.has(log_path) else []
+    if prior.get('shortfall'):
+        paper_queries = list(dict.fromkeys([*paper_queries, *(q.question for q in questions)]))
+    if not run.has(sources_path) or prior.get('shortfall'):
+        options = {'per_query': max(6, minimum * 2, prior.get('per_query', 0) * 2)} if forced else {}
         result = optional(
             run,
             'step1.search',
             lambda: registry.run(
-                'search_papers', {'paper_queries': paper_queries, 'web_queries': web_queries, 'cache_dir': cache_dir}
+                'search_papers',
+                {'paper_queries': paper_queries, 'web_queries': web_queries, 'cache_dir': cache_dir, **options},
             ),
             lambda: {'sources': [], 'log': []},
-            '外部检索不可用，改用项目资料与本地知识库',
+            '外部检索不可用或无结果',
         )
-        sources, library_log = result['sources'], result['log']
+        incoming = result['sources']
         if policy(run)['literature_memory']:
             known = {item['key'] for item in library.all_cards(run.kernel.scope.root)}
-            sources = [source for source in sources if not source.get('url') or library.key(source['url']) not in known]
-        run.save(f"{_dir(round_)}/sources.json", sources)
-        run.save(f"{_dir(round_)}/search_log.json", library_log)
+            incoming = [s for s in incoming if not s.get('url') or library.key(s['url']) not in known]
+        if forced:
+            # Stable IDs keep successful per-paper checkpoints valid across retries.
+            titles = {s['title'].strip().casefold() for s in sources}
+            urls = {library.key(s['url']) for s in sources if s.get('url')}
+            for source in incoming:
+                title = source['title'].strip().casefold()
+                url = library.key(source['url']) if source.get('url') else None
+                if not title or not url or title in titles or url in urls or source.get('source') == 'web':
+                    continue
+                sources.append({**source, 'id': f'S{len(sources):03d}'})
+                titles.add(title)
+                urls.add(url)
+        else:
+            sources = incoming
+        library_log.extend(result['log'])
+        run.save(sources_path, sources)
+        run.save(log_path, library_log)
         engines = sorted({e["engine"] for e in library_log if e.get("hits")})
         failed = sum(1 for e in library_log if "error" in e)
         run.event(
@@ -296,7 +347,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
             f"检索完成：{len(paper_queries)} 条论文查询、{len(web_queries)} 条网页查询，去重后 {len(sources)} 个来源"
             f"（有结果的引擎 {engines}，失败请求 {failed}）",
         )
-    if not sources:
+    if not sources and not forced:
         run.save(
             f'{_dir(round_)}/research_status.json',
             {'local_only': True, 'reason': '外部来源不可用或无结果，仅使用项目资料与本地知识库'},
@@ -305,60 +356,74 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
     listing = [
         {"id": s["id"], "source": s["source"], "year": s["year"], "title": s["title"], "abstract": ""} for s in sources
     ]
-    limit = int(run.contract["budget"]["research_sources"])
-    screening = Screening.model_validate(
-        _cached(
+    limit = len(sources) if forced else int(run.contract["budget"]["research_sources"])
+
+    def screen():
+        return optional(
             run,
-            f"{_dir(round_)}/screen.json",
-            lambda: optional(
+            'step1.screen',
+            lambda: structured(
                 run,
-                'step1.screen',
-                lambda: structured(
-                    run,
-                    "fast",
-                    [
-                        {
-                            "role": "user",
-                            "content": render(
-                                "screen",
-                                problem=goal(run),
-                                questions=[q.model_dump() for q in questions],
-                                sources=listing,
-                                limit=str(limit),
+                "fast",
+                [
+                    {
+                        "role": "user",
+                        "content": render(
+                            "screen",
+                            problem=goal(run),
+                            questions=[q.model_dump() for q in questions],
+                            sources=listing,
+                            limit=(
+                                str(limit)
+                                if not forced
+                                else (
+                                    f'{limit}；由你决定值得精读的篇数'
+                                    if requested == 'model'
+                                    else f'{limit}；需要至少 {minimum} 篇，按相关性排序并列出可替补的来源'
+                                )
                             ),
-                        }
-                    ],
-                    Screening,
-                    tag="step1.screen",
-                    query=goal(run),
-                    entries=[
-                        Entry(
-                            "source:" + s["id"],
-                            "literature",
-                            json.dumps(s, ensure_ascii=False),
-                            card=s.get("abstract", ""),
-                            index=s["title"],
-                            source=s.get("url", ""),
-                        )
-                        for s in sources
-                    ],
-                ),
-                lambda: Screening(
-                    selected=[
-                        {
-                            'source_id': s['id'],
-                            'question_id': questions[i % len(questions)].id if questions else '',
-                            'reason': '采用检索顺序',
-                        }
-                        for i, s in enumerate(sources[:limit])
-                    ]
-                ),
-                '来源筛选未完成，按检索顺序保留来源',
+                        ),
+                    }
+                ],
+                Screening,
+                tag="step1.screen",
+                query=goal(run),
+                entries=[
+                    Entry(
+                        "source:" + s["id"],
+                        "literature",
+                        json.dumps(s, ensure_ascii=False),
+                        card=s.get("abstract", ""),
+                        index=s["title"],
+                        source=s.get("url", ""),
+                    )
+                    for s in sources
+                ],
             ),
+            lambda: Screening(
+                selected=[]
+                if forced
+                else [
+                    {
+                        'source_id': s['id'],
+                        'question_id': questions[i % len(questions)].id if questions else '',
+                        'reason': '采用检索顺序',
+                    }
+                    for i, s in enumerate(sources[:limit])
+                ]
+            ),
+            '来源筛选未完成，按检索顺序保留来源',
         )
-    )
+
+    screen_path = f'{_dir(round_)}/screen.json'
+    if forced and prior.get('shortfall'):
+        run.save(screen_path, screen())
+    screening = Screening.model_validate(_cached(run, screen_path, screen))
     by_id = {s["id"]: s for s in sources}
-    chosen = pick_sources(screening.selected, set(by_id), limit)
+    eligible = pick_sources(screening.selected, set(by_id), limit)
+    if requested == 'model':
+        minimum = prior.get('minimum') or max(1, len(eligible))
+    chosen = pick_sources(eligible, set(by_id), minimum) if forced else eligible
     run.save(
         f"{_dir(round_)}/screening.json",
         {**screening.model_dump(), "limit": limit, "kept": [sel.source_id for sel in chosen]},
@@ -376,7 +441,10 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
         fetched = optional(
             run,
             'step1.fetch.' + source['id'],
-            lambda: registry.run('read_pdf', {'source': source, 'cache_dir': cache_dir}),
+            lambda: registry.run(
+                'read_pdf',
+                {'source': source, 'cache_dir': cache_dir, **({'require_full_text': True} if forced else {})},
+            ),
             lambda: {'text': source.get('abstract', ''), 'source': {}, 'log': []},
             '此来源正文读取失败，使用已有摘要',
             subject=source['title'],
@@ -455,15 +523,57 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
             "verified": verified,
         }
 
+    def qualified(card):
+        return card.get('full_text') and card.get('verified') and not card.get('error')
+
+    def read_part(selection):
+        path = f"{_dir(round_)}/parts/card-{selection.source_id}.json"
+        if forced and prior.get('shortfall') and run.has(path) and not qualified(run.load(path)):
+            run.save(path, read(selection))
+        return _cached(run, path, lambda: read(selection))
+
+    if forced:
+        run.save(status_path, {**prior, 'requested': requested, 'minimum': minimum})
     with ThreadPoolExecutor(max_workers=4) as pool:
-        cards = list(
-            pool.map(
-                lambda selection: _cached(
-                    run, f"{_dir(round_)}/parts/card-{selection.source_id}.json", lambda: read(selection)
-                ),
-                chosen,
+        if not forced:
+            cards = list(pool.map(read_part, chosen))
+        else:
+            # Previously verified reads survive a fresh search and model re-ranking on resume.
+            cards = []
+            for source in sources:
+                path = f"{_dir(round_)}/parts/card-{source['id']}.json"
+                if run.has(path) and qualified(card := run.load(path)):
+                    cards.append(card)
+            finished = {card['source_id'] for card in cards}
+            priority = {sel.source_id: sel for sel in [*chosen, *eligible]}
+            remaining = (sel for sel in priority.values() if sel.source_id not in finished)
+            completed = len(cards)
+            while completed < minimum:
+                batch = list(islice(remaining, minimum - completed))
+                if not batch:
+                    break
+                new_cards = list(pool.map(read_part, batch))
+                cards.extend(new_cards)
+                completed += sum(1 for card in new_cards if qualified(card))
+            missing = max(0, minimum - completed)
+            run.save(
+                status_path,
+                {
+                    'requested': requested,
+                    'minimum': minimum,
+                    'completed': completed,
+                    'shortfall': missing,
+                    'per_query': min(100, max(6, minimum * 2, prior.get('per_query', 0) * 2)),
+                },
             )
-        )
+    if forced and missing:
+        run.save(f'{_dir(round_)}/research_log.json', library_log)
+        if not supplement:
+            run.event('step1', f'已核验 {completed}/{minimum} 篇外部论文，扩大候选范围补检')
+            return research(run, round_, analysis, supplement=True)
+        message = f'已完成外部论文全文精读 {completed}/{minimum} 篇，还差 {missing} 篇；进度已保存，可从检查点补检。'
+        run.event('step1', message, status='interrupted')
+        raise RuntimeError(message)
     if policy(run)['literature_memory']:
         for card in cards:
             source = by_id.get(card.get('source_id'))
@@ -488,7 +598,10 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis) -> list[dict[str,
             {'local_only': True, 'reason': '外部资料没有可核验的证据卡，仅使用项目资料与本地知识库'},
         )
         run.event('step1', '外部资料没有可核验的证据卡，仅使用项目资料与本地知识库', status='degraded')
-    run.event("step1", f"本轮完成 {sum(not c.get('reused') and not c.get('error') for c in cards)} 张精读卡，复用 {len(reused)} 张，合计 {verified} 张引用核验通过")
+    run.event(
+        "step1",
+        f"本轮完成 {sum(not c.get('reused') and not c.get('error') for c in cards)} 张精读卡，复用 {len(reused)} 张，合计 {verified} 张引用核验通过",
+    )
     return cards
 
 

@@ -374,7 +374,8 @@ def configuration_research(run, round_):
     target = f'step1/r{round_}'
     for artifact in ('proposals', 'debate', 'judged_proposals'):
         run.save(f'{target}/{artifact}.json', revised)
-    run.save(f'{target}/cards.json', [])
+    if not run.has(f'{target}/cards.json'):
+        run.save(f'{target}/cards.json', [])
     run.save(
         f'{target}/pretest.json',
         {

@@ -1,5 +1,12 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '外部论文全文精读': 'Verified full-text papers',
+  '强制外部调研': 'Require external papers',
+  '默认先查历史库，证据不足再外查': 'Search the library first. Search externally when evidence is insufficient.',
+  '留空由模型决定，0 关闭外部调研': 'Leave blank for model selection, or enter 0 to disable external research.',
+  '至少精读': 'Read at least',
+  '至少精读论文数': 'Minimum full-text papers',
+  '模型决定': 'Automatic',
   '新研究': 'New study',
   '已保存的独立提案，等待本轮汇总': 'Saved individual proposals, pending round assembly',
   '引文已核验': 'Quotation verified',

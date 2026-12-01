@@ -275,11 +275,12 @@ function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
   const partial = artifact === 'proposals' && !hasArtifact ? selected?.partial_proposals : undefined;
   const entries = Array.isArray(data?.content) ? data.content : partial;
   return <section className="stack"><div className="section-head"><h2>{t(step)}</h2>{run.step1.length > 1 && <select value={round} onChange={e => setRound(e.target.value)}>{run.step1.map(r => <option key={r.round}>{r.round}</option>)}</select>}</div>{evidence.error && <ErrorNote error={evidence.error} />}
+    {step === '调研' && selected?.paper_quota?.minimum && <p>{t('外部论文全文精读')} · {hasCards ? selected.paper_quota.completed : selected.partial_cards?.filter(c => c.full_text && c.verified).length ?? 0} / {selected.paper_quota.minimum}</p>}
     {stage === 'debate' && <ProposalExceptions items={selected?.proposal_exceptions} />}
     {!!partial?.length && <p>{t('已保存的独立提案，等待本轮汇总')}</p>}
     {step === '调研' ? (readings.error ? <ErrorNote error={readings.error} /> :
       (hasCards && !readings.data || hasArtifact && !data && !evidence.error) ? <p>{t('正在读取…')}</p> :
-      <SurveySources sources={Array.isArray(data?.content) ? data.content : []} cards={(readings.data as { content?: ReadingCard[] } | null)?.content ?? []} />)  : entries?.length && ['proposals','debate','ranking'].includes(artifact) ? entries.map((entry, index) => {
+      <SurveySources sources={Array.isArray(data?.content) ? data.content : []} cards={(readings.data as { content?: ReadingCard[] } | null)?.content ?? selected?.partial_cards ?? []} />)  : entries?.length && ['proposals','debate','ranking'].includes(artifact) ? entries.map((entry, index) => {
       const proposal = entry.proposal ?? entry;
       return <article className="card stack" key={proposal.id ?? index}><h3>{proposal.title || proposal.id}</h3>
         {proposal.one_sentence && <p>{proposal.one_sentence}</p>}{proposal.mechanism_hypothesis && <p>{proposal.mechanism_hypothesis}</p>}

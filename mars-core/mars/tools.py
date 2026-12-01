@@ -397,6 +397,7 @@ class Registry:
             schema(
                 {
                     'paper_queries': {**strings, 'default': []},
+                    'per_query': {'type': 'integer', 'minimum': 1},
                     'web_queries': {**strings, 'default': []},
                     'cache_dir': string,
                 }
@@ -410,7 +411,13 @@ class Registry:
             '读取项目 PDF 或已检索来源的正文。',
             {
                 **schema(
-                    {'path': string, 'source': obj, 'max_chars': {'type': 'integer', 'minimum': 1}, 'cache_dir': string}
+                    {
+                        'path': string,
+                        'source': obj,
+                        'max_chars': {'type': 'integer', 'minimum': 1},
+                        'cache_dir': string,
+                        'require_full_text': {'type': 'boolean'},
+                    }
                 ),
                 'oneOf': [{'required': ['path']}, {'required': ['source']}],
             },
@@ -752,7 +759,8 @@ runpy.run_path("analysis.py", init_globals={{
         library = Library(
             self.scope.path(args.pop('cache_dir', 'workspace/cache/literature')), authorize=self.require_external
         )
-        return {'sources': library.search(args['paper_queries'], args['web_queries']), 'log': library.log}
+        options = {'per_query': args['per_query']} if 'per_query' in args else {}
+        return {'sources': library.search(args['paper_queries'], args['web_queries'], **options), 'log': library.log}
 
     def _read(self, args: dict[str, Any]) -> dict[str, Any]:
         if 'path' in args:
@@ -768,7 +776,8 @@ runpy.run_path("analysis.py", init_globals={{
                 self.scope.path(args.get('cache_dir', 'workspace/cache/literature')), authorize=self.require_external
             )
             source = dict(args['source'])
-            result = {'text': library.fetch(source), 'source': source, 'log': library.log}
+            options = {'require_full_text': True} if args.get('require_full_text') else {}
+            result = {'text': library.fetch(source, **options), 'source': source, 'log': library.log}
         if 'max_chars' in args:
             result['text'] = result['text'][: args['max_chars']]
         return result
