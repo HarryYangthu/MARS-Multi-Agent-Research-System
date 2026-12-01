@@ -370,15 +370,15 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   return <section className="command-bar" ref={bar} data-panel={panel} style={style} aria-label={t('指令栏')}
     onKeyDown={(event) => { if (event.key === 'Escape' && expanded) setPanel('collapsed'); }}
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}>
-    <div className="dialogue-head director-tools" onPointerDown={drag('move')}><strong>ZCode</strong><span />
+    <div className="dialogue-head director-tools" onPointerDown={drag('move')}><span />
       <label>{t('透明度')} <input aria-label={t('透明度')} type="range" min="0.35" max="1" step="0.05" value={opacity}
         onChange={e => { const value = Number(e.target.value); setOpacity(value); writeLocal('mars.dialogue.opacity', value); }} /></label>
+      <button type="button" className="link-button" title={expanded ? 'Esc' : undefined} aria-expanded={expanded} onClick={() => setPanel(expanded ? 'collapsed' : 'open')}>{expanded ? t('收起') + ' ↓' : t('展开') + ' ↑'}</button>
     </div>
     {expanded && <><div className="dialogue-grip" onPointerDown={drag('size')} title={t('拖动调整高度')} />
       <div className="actions dialogue-actions">
         <button type="button" className="link-button" disabled={busy} title={t('另起一段对话：之前的内容留在这里，但不再带给主控')} onClick={() => act(async () => { const value = await commands.newConversation(targetId ?? ''); if (alive.current) { setStarted(value.started); setResult(null); setInstruction(''); setReloads((n) => n + 1); } })}>{t('新对话')}</button>
-        <button type="button" className="link-button" onClick={() => setPanel(panel === 'full' ? 'open' : 'full')}>{t(panel === 'full' ? '还原' : '全屏')}</button>
-        <button type="button" className="link-button" title="Esc" onClick={() => setPanel('collapsed')}>{t('收起')} ↓</button></div></>}
+        <button type="button" className="link-button" onClick={() => setPanel(panel === 'full' ? 'open' : 'full')}>{t(panel === 'full' ? '还原' : '全屏')}</button></div></>}
     {(expanded || error || pending) && <div className="command-output stack" ref={stream} aria-live="polite">
       {expanded && past.map((record, index) => <Fragment key={record.id}>
         {started > 0 && (record.created_at ?? 0) >= started && (index === 0 || (past[index - 1].created_at ?? 0) < started) && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
