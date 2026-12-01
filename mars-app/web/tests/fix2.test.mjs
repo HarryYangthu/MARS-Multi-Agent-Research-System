@@ -98,9 +98,8 @@ test('notification denial appears in settings and failed jobs show causes and re
   assert.ok(html.includes('evaluation unavailable') && html.includes('继续'));
   const badge = renderToStaticMarkup(tasks.TaskBadge({ state: 'completed', error: task.error }));
   assert.ok(badge.includes('已中断可继续') && !badge.includes('完成'));
-  const inbox = await source('components/TaskInbox.tsx');
   const overview = await source('pages/RunList.tsx');
-  assert.ok(overview.includes("task.state === 'completed' && task.error") && inbox.includes('<TaskFailure'));
+  assert.ok(!overview.includes('<TaskInbox'));
   const bar = await source('components/CommandBar.tsx');
   assert.ok(bar.includes('workbench.job(result.job_id)') && bar.includes('<TaskFailure task={record}'));
 });

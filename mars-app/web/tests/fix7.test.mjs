@@ -85,7 +85,7 @@ test('an incomplete project shows one line naming what is not ready instead of t
   assert.equal(ready.html(), '', 'nothing is shown once every item is ready');
 });
 
-test('active tasks and approvals appear above the system view', async () => {
+test('the overview starts with the system view even with active and pending tasks', async () => {
   const active = { id: 'running-task', kind: 'tool', state: 'running', title: '当前评测' };
   const approval = { id: 'approval-task', kind: 'tool', state: 'awaiting_approval', title: '路线确认' };
   const h = harness({ api: {
@@ -93,10 +93,8 @@ test('active tasks and approvals appear above the system view', async () => {
     jobs: async () => ({ tasks: [active, approval] }),
   } });
   const page = await h.mount(h.load('pages/RunList.tsx').RunList, { runs: [], error: '' });
-  const [running, pending, system] = page.tree.props.children.filter(Boolean);
-  assert.equal(running.props.children[0].props.children, '正在运行的任务');
-  assert.equal(pending.props.children[0].props.children, '等你处理的事');
-  assert.equal(system.type.name, 'SystemView');
+  assert.equal(page.tree.props.children.find(Boolean).type.name, 'SystemView');
+  assert.doesNotMatch(page.html(), /正在运行的任务|等你处理的事|路线确认|当前评测/);
 });
 
 test('the structure remains visible while the run list loads and inbox titles omit the contract payload', async () => {

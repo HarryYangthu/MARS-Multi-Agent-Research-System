@@ -693,8 +693,6 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .minutes-item-actions .link-button { margin-left: 6px; }
 .dialogue-divider { display: flex; align-items: center; gap: 10px; margin: 6px 0; color: var(--muted); font-size: 12px; }
 .dialogue-divider::before, .dialogue-divider::after { content: ''; flex: 1; border-top: 1px dashed var(--border); }
-.dialogue-notice { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 12px; border-radius: 10px; background: var(--wait-bg); color: var(--wait); }
-.dialogue-count { flex: none; padding: 0 8px; border-radius: 10px; background: var(--wait); color: var(--surface); font-size: 12px; font-weight: 600; }
 .dialogue-target { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 4px 10px; border-radius: 12px; border-color: transparent; background: var(--accent-soft); color: var(--accent); }
 .dialogue-target:disabled { opacity: 1; cursor: default; }
 .command-output pre { max-height: 200px; overflow: auto; }

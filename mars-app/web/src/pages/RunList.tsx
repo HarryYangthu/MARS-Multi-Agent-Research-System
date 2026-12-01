@@ -1,61 +1,24 @@
-import { useEffect, useState } from 'react';
-import { api, type RunSummary, type Task } from '../api';
-import { useInbox } from '../activity';
+import { useState } from 'react';
+import { api, type RunSummary } from '../api';
 import { ErrorNote, KindBadge, StateBadge, errorText } from '../components/ui';
-import { TaskInbox } from '../components/TaskInbox';
-import { TaskBadge, TaskIdentity, ResultLevel, taskHref } from '../components/TaskBadge';
+import { TaskBadge, ResultLevel } from '../components/TaskBadge';
 import { ChartView } from '../components/ChartView';
 import { projectProgress, researchCharts } from '../researchCharts';
 import { GoalTable } from '../components/ResearchPanel';
 import { startTime } from '../experimentTable';
 import { useProjects } from '../projects';
-import { ProjectReadiness } from '../components/ProjectReadiness';
-import { setup } from '../projectSetup';
 import { SystemView } from '../components/SystemView';
 import { RemoveDialog } from '../components/RemoveDialog';
 import { useT } from '../prefs';
 
 export function RunList({ runs, error }: { runs: RunSummary[] | null; error: string }) {
   const t = useT();
-  const { current } = useProjects();
-  const { items, dismiss } = useInbox(runs);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [loadError, setLoadError] = useState('');
-  const [dashboard, setDashboard] = useState<{ active: Task[]; recent: Task[]; baseline_progress: import('../api').GoalProgress[] }>({ active: [], recent: [], baseline_progress: [] });
   const progress = projectProgress(runs ?? []);
-  const goalRows = progress.rows.length ? progress.rows : dashboard.baseline_progress;
+  const goalRows = progress.rows;
   const charts = researchCharts(progress.frontier, t, goalRows);
-  useEffect(() => {
-    let alive = true;
-    const load = () => Promise.all([api.jobs(), setup.dashboard()]).then(([jobs, dashboard]) => {
-      if (alive) { setTasks(jobs.tasks); setDashboard(dashboard); setLoadError(''); }
-    }, (e: Error) => alive && setLoadError(e.message));
-    // The next read starts only after the last one answered: on a large project these take longer than the interval,
-    // and overlapping reads would hold every connection the browser allows this host.
-    let timer = 0;
-    const cycle = () => load().finally(() => { if (alive) timer = window.setTimeout(cycle, 5000); });
-    cycle();
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, []);
-  const active = dashboard.active;
-  const interrupted = current?.demo ? [] : tasks.filter((task) => task.state === 'interrupted' || (task.state === 'completed' && task.error));
-  const approvals = tasks.filter((task) => task.state === 'awaiting_approval' && !task.params?.run_id);
-  const suggestions = (runs ?? []).flatMap((run) =>
-    (run.controls?.suggestions ?? []).map((suggestion) => ({ run, suggestion })));
-  const notices = items.filter((item) => !(item.kind === 'error' && interrupted.some((task) => task.params?.run_id === item.run.id)));
-  const hasPending = interrupted.length + approvals.length + suggestions.length + notices.length > 0;
   return <section className="stack overview-page">
-    {(error || loadError) && <ErrorNote error={error || loadError} />}
-    {active.length > 0 && <section className="stack overview-block"><h2>{t('正在运行的任务')}</h2>
-      {active.map((task) => <TaskRow key={task.id} task={task} />)}</section>}
-    {hasPending && <section className="stack overview-block"><h2>{t('等你处理的事')}</h2>
-      {!current?.demo && <TaskInbox tasks={interrupted} />}
-      {approvals.map((task) => <TaskRow key={task.id} task={task} />)}
-      {suggestions.map(({ run, suggestion }, i) => <a className="card" key={`${run.id}:suggestion:${i}`} href={`#/runs/${encodeURIComponent(run.id)}`}>{run.title || t('研究')} · {t(suggestion.text)}</a>)}
-      {notices.map((item) => <div className="card section-head" key={item.key}><a href={`#/runs/${encodeURIComponent(item.run.id)}`}>{item.run.title || t('研究')} · {t(item.kind === 'approval' ? '待确认' : item.kind === 'result' ? '新结果' : '异常')}</a><button aria-label={t('标记已处理')} onClick={() => dismiss(item.key)}>✓</button></div>)}
-    </section>}
     <SystemView runs={runs} />
-    {!current?.demo && <ProjectReadiness compact />}
+    {error && <ErrorNote error={error} />}
     {goalRows.length > 0 && <section className="stack overview-block"><h2>{t('目标进度与折中前沿')}</h2>
       {progress.frontier.length > 0 && <div className="overview-charts">
         {charts.progress && <div className="card"><ChartView data={charts.progress} height={300} /></div>}
@@ -63,11 +26,6 @@ export function RunList({ runs, error }: { runs: RunSummary[] | null; error: str
       </div>}
       <GoalTable rows={goalRows} />{!progress.frontier.length && <span className="muted">{t('候选尚未产生')}</span>}</section>}
   </section>;
-}
-
-export function TaskRow({ task }: { task: Task }) {
-  return <a className="card section-head" href={taskHref(task)}><TaskIdentity task={task} compact />
-    <TaskBadge state={task.state} error={task.error} /></a>;
 }
 
 export function ResearchList({ runs, error, refresh }: {

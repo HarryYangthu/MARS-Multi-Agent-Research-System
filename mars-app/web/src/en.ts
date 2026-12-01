@@ -1,5 +1,6 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '对话对象': 'Conversation target',
   '重命名研究': 'Rename research', '重命名项目': 'Rename project', '显示名称': 'Display name',
   '项目管理': 'Manage projects', '删除项目': 'Remove project', '删除研究': 'Remove research',
   '仅从工作台移除': 'Remove from workbench only', '移到系统回收站': 'Move to system Trash',
@@ -133,9 +134,6 @@ export const EN: Record<string, string> = {
   '重新起草': 'Draft again',
   '改': 'Edit',
   '删': 'Remove',
-  '研究等你审批': 'Research awaiting your approval',
-  '去运行页审批': 'Review on the run page',
-  '件待你处理': 'awaiting you',
   '指令记录': 'Command history',
   '收起': 'Collapse',
   '任务确认': 'Confirm task',
@@ -186,7 +184,6 @@ export const EN: Record<string, string> = {
   "折中前沿": "Trade-off frontier",
   "目标进度与折中前沿": "Goal progress and trade-off frontier",
   "正在运行的任务": "Running tasks",
-  "等你处理的事": "Needs your attention",
   "最近结果": "Recent results",
   "暂无任务": "No tasks",
   "暂无数据": "No data",
@@ -811,7 +808,6 @@ export const EN: Record<string, string> = {
   "最多允许劣化": "may be worse by at most",
   "至少要求改善": "must improve by at least",
   "开始使用": "Getting started",
-  "暂无待处理事项": "Nothing to do right now",
   "去设置": "Set up",
   "从方案完善开始": "Start with a design refinement",
   "查看全部方式": "See all ways to start",

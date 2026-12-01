@@ -28,13 +28,11 @@ test('interrupted research shows status, cause and one resume action without a r
     for (const [path, name, props] of [
       ['App.tsx', 'Sidebar', { route: { page: 'list' }, runs: [stopped] }],
       ['pages/RunList.tsx', 'ResearchList', { runs: [stopped], error: '' }],
-      ['components/TaskInbox.tsx', 'TaskInbox', { tasks: [task] }],
     ]) {
       const h = harness({ lang, ...clients() }), mounted = await h.mount(h.load(path)[name], props);
       const text = visibleText(mounted.html());
       assert.ok(text.includes(h.t('已中断可继续')) && text.includes('missing key'), lang + '/' + name + ': ' + text);
       assert.ok(!text.includes(h.t('未达到')) && !text.includes('ValueError:'));
-      if (name === 'TaskInbox') assert.equal((mounted.html().match(/<button\b/g) ?? []).length, 1);
     }
   }
   const resumed = [], c = clients();

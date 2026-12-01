@@ -45,13 +45,19 @@ test('a research idea opens a discussion in the dialogue and its confirmed minut
   assert.equal(input(view).props.placeholder, '问进展、下指令，或说说想做的研究');
 });
 
-test('research awaiting approval shows as a count while collapsed and as a linked notice in the dialogue', async () => {
-  const runs = [{ id: 'study-1', title: 'Study one', state: 'waiting_approval' }, { id: 'study-2', title: 'Study two', state: 'running' }];
-  const h = harness({ api: { commands: { history: async () => [] } } });
+test('overview commands default to research and can switch research without a pending-task banner', async () => {
+  const runs = [{ id: 'study-1', state: 'waiting_approval' }, { id: 'study-2', state: 'running' }];
+  const contexts = [];
+  const h = harness({ api: { commands: { history: async () => [], issue: async (_, ctx) => {
+    contexts.push(ctx); return { job_id: 'j', action: 'answer', args: { text: 'ok' } };
+  } } } });
   const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'list', runs });
-  assert.ok(visibleText(view.html()).includes('1 件待你处理') && !view.html().includes('command-output'));
-  nodes(view.tree).find((n) => n.props?.className === 'command-collapsed').props.onClick(); await view.update();
-  assert.ok(view.html().includes('#/runs/study-1') && visibleText(view.html()).includes('Study one') && !view.html().includes('#/runs/study-2'));
+  const target = () => nodes(view.tree).find(n => n.props?.className === 'dialogue-target');
+  assert.equal(target().props.value, 'study-2');
+  assert.ok(!view.html().includes('件待你处理'));
+  target().props.onChange({ target: { value: 'study-1' } }); await view.update();
+  input(view).props.onChange({ target: { value: 'Progress?' } }); await view.update(); await submit(view); await view.update();
+  assert.deepEqual(contexts.map(c => [c.page, c.object]), [['run', 'study-1']]);
 });
 
 test('earlier instructions are shown as a conversation and the target follows the page until switched to the project', async () => {
@@ -65,7 +71,7 @@ test('earlier instructions are shown as a conversation and the target follows th
   await ask();
   const text = visibleText(view.html());
   assert.ok(text.indexOf('Earlier question') < text.indexOf('Earlier answer') && text.indexOf('Earlier answer') < text.indexOf('Now'));
-  nodes(view.tree).find((n) => n.props?.className === 'dialogue-target').props.onClick(); await view.update();
+  nodes(view.tree).find((n) => n.props?.className === 'dialogue-target').props.onChange({ target: { value: '' } }); await view.update();
   await ask();
   assert.deepEqual(contexts.map((c) => [c.page, c.object]), [['run', 'study-1'], ['list', undefined]]);
 });
