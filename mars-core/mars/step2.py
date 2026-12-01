@@ -283,13 +283,35 @@ class Evolver:
         )  # the project's python
         turns: list[dict[str, Any]] = []
 
-        async def session_loop() -> None:
+        async def session_loop() -> dict | None:
             from mars.jobs import atomic_json
             from mars.llm import ModelStopped
 
             receipt = runtime / 'recovery.json'
             recovery = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
             turns.extend(recovery.get('turns', []))
+            last = turns[-1] if turns else {}
+            if last.get('status') == 'timeout' and last.get('error') == 'active time exhausted':
+                changed = self.kernel.changed_files(workdir, against='HEAD')
+                if changed and not self.kernel.check_scope(workdir):
+                    checks = self.kernel.checks(workdir, 'implement')
+                    if checks and all(check.get('ok') for check in checks.values()):
+                        recheck = {'changed_files': changed, 'checks': checks, 'status': 'passed'}
+                        checkpoint = runtime / 'resume-checks.json'
+                        atomic_json(checkpoint, recheck)
+                        review_gates.automatic(
+                            self.run,
+                            'code',
+                            'program',
+                            'pass',
+                            json.dumps(recheck, ensure_ascii=False),
+                            artifacts=[str(checkpoint.relative_to(self.run.run_dir))],
+                            family=route['id'].split('-repair')[0],
+                            iteration=int(tag[1:]),
+                            check='resume_checks',
+                        )
+                        self.run.event('implement', '续跑时已验证上次编码改动，进入训练前检查', files=changed)
+                        return recheck
             progress = recovery.get('progress', '')
             message = prompt + (
                 '\n继续已有工作区，先检查现有改动。已完成到：\n' + recovery['summary'] if recovery else ''
@@ -373,7 +395,7 @@ class Evolver:
                             result.status == 'timeout'
                             and result.error == 'active time exhausted'
                             and changed
-                            and not (violations or reverted or session.denials)
+                            and not violations
                         )
                         checks = (
                             self.kernel.checks(workdir, 'implement')
@@ -489,11 +511,15 @@ class Evolver:
                 inputs=task,
             ) as activity,
         ):
-            asyncio.run(session_loop())
+            recheck = asyncio.run(session_loop())
             result = {
-                'ok': bool(turns)
-                and not turns[-1]['violations']
-                and all(c.get('ok') for c in turns[-1]['checks'].values()),
+                'ok': bool(recheck)
+                or (
+                    bool(turns)
+                    and not turns[-1]['violations']
+                    and all(c.get('ok') for c in turns[-1]['checks'].values())
+                ),
+                **({'resume_checks': recheck} if recheck else {}),
                 'turns': turns,
                 'method': 'codingagent',
             }
@@ -1344,7 +1370,11 @@ class Evolver:
                                 'role': 'user',
                                 'content': '修复训练前检查失败。保留研究约定，本次不计轮次。\n'
                                 + json.dumps(
-                                    {**pending, 'researcher_updates': self._pending_notes(route)['pending']},
+                                    {
+                                        **pending,
+                                        'registered_checks': list(self.kernel.cfg['checks']),
+                                        'researcher_updates': self._pending_notes(route)['pending'],
+                                    },
                                     ensure_ascii=False,
                                 ),
                             }
@@ -1383,7 +1413,13 @@ class Evolver:
                 prepared = None
             else:
                 started = time.monotonic()
-                workdir = self.kernel.create_candidate(current_name, route['parent'])
+                parent = route['parent']
+                prior = journal['attempts'][-1] if index else {}
+                if prior.get('repair_from'):
+                    parent = 'cand/' + prior['candidate']
+                    if git(self.kernel.base, 'rev-parse', parent) != prior['repair_from']:
+                        raise ValueError('待返工的候选提交与检查记录不一致')
+                workdir = self.kernel.create_candidate(current_name, parent)
                 done = attempt_prefix + '/implementation.json'
                 saved = self.run.load(done) if self.run.has(done) else None
                 if saved and git(workdir, 'rev-parse', 'HEAD') == saved['commit']:
@@ -1466,7 +1502,10 @@ class Evolver:
                     )
                     return prepared
             failed = 'description' if prepared is None else failed
-            journal['attempts'].append({'task': task, 'report': report, 'candidate': current_name, 'failed': failed})
+            attempt = {'task': task, 'report': report, 'candidate': current_name, 'failed': failed}
+            if failed in ('consistency', 'initialization') and implementation.get('method') == 'codingagent':
+                attempt['repair_from'] = commit
+            journal['attempts'].append(attempt)
             key = 'initialization_repairs' if failed == 'initialization' else 'repairs'
             limit = (
                 self.policy['initialization_repairs'] if failed == 'initialization' else self.policy['check_repairs']

@@ -288,13 +288,17 @@ def output_view(value, runs: Path | None = None):
     return result
 
 
-def artifact(row: dict, runs: Path) -> dict:
-    run = runs / row['run_id']
-    spec = artifacts.contract(run)
-    if not spec and row['run_id'].startswith('job-'):
-        job = artifacts._json(runs / 'jobs' / row['run_id'] / 'job.json', {}) or {}
-        spec = job.get('params', {})
-    title = spec.get('title') or '研究'
+def artifact(row: dict, runs: Path, titles: dict[str, str] | None = None) -> dict:
+    run_id = row['run_id']
+    title = titles.get(run_id) if titles is not None else None
+    if title is None:
+        spec = artifacts.contract(runs / run_id)
+        if not spec and run_id.startswith('job-'):
+            job = artifacts._json(runs / 'jobs' / run_id / 'job.json', {}) or {}
+            spec = job.get('params', {})
+        title = spec.get('title') or '研究'
+        if titles is not None:
+            titles[run_id] = title
     name = re.sub(r'^r(\d+) · ', lambda m: f"调研 · 第 {int(m[1]) + 1} 轮 · ", row['title'])
     if re.search(r'[a-f0-9]{24,}', name):
         name = '评测结果'

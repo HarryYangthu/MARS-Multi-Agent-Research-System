@@ -113,9 +113,13 @@ async def reject_cross_origin_writes(request: Request, call_next):
 
 @app.middleware("http")
 async def project_scope(request: Request, call_next):
+    if request.method in ('GET', 'HEAD') and (
+        not request.url.path.startswith('/api/') or request.url.path in {'/api/health', '/api/projects'}
+    ):
+        return await call_next(request)
     pid = request.headers.get("x-mars-project") or request.query_params.get("project") or "current"
     try:
-        project = project_store.get(pid)
+        project = await asyncio.to_thread(project_store.get, pid, include_activity=False)
     except (OSError, ValueError, yaml.YAMLError) as error:
         return JSONResponse({"detail": str(error)}, status_code=400)
     token = projects.selected.set(project)
@@ -346,13 +350,15 @@ def _run_dir(run_id: str) -> Path:
     return path
 
 
-def _status(api: Any, run_id: str, *, summary_only: bool = False) -> dict[str, Any]:
+def _status(api: Any, run_id: str, *, summary_only: bool = False, include_efficiency: bool = True) -> dict[str, Any]:
     """api.status(); a record caught mid-write reads as invalid JSON, which the next poll sees whole."""
     try:
         if not _connected():
             return projects.saved_status(_runs_root() / run_id)
         if summary_only and "summary_only" in inspect.signature(api.status).parameters:
             return dict(api.status(run_id, summary_only=True))
+        if not include_efficiency and "include_efficiency" in inspect.signature(api.status).parameters:
+            return dict(api.status(run_id, include_efficiency=False))
         return dict(api.status(run_id))
     except (OSError, ValueError, KeyError) as error:
         return {"phase": f"unknown: {type(error).__name__}", "running": False, "pid": None}
@@ -447,9 +453,9 @@ def list_runs(include_drafts: bool = False) -> list[dict[str, Any]]:
 
 
 @app.get("/api/runs/{run_id}")
-def run_detail(run_id: str) -> dict[str, Any]:
+def run_detail(run_id: str, include_efficiency: bool = True) -> dict[str, Any]:
     run_dir, api = _run_dir(run_id), _api() if _connected() else None
-    status = _status(api, run_id)
+    status = _status(api, run_id, include_efficiency=include_efficiency)
     found = artifacts.detail(run_dir, status, _events(run_id))
     if run_id in _run_names():
         found["title"] = _run_names()[run_id]
@@ -485,7 +491,7 @@ async def run_stream(run_id: str, request: Request) -> StreamingResponse:
     async def generate() -> AsyncIterator[str]:
         cursor = start
         while not await request.is_disconnected():
-            for event in _events(run_id, cursor):
+            for event in await asyncio.to_thread(_events, run_id, cursor):
                 cursor = event["index"] + 1
                 yield f"id: {event['index']}\ndata: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
             yield ": keep-alive\n\n"

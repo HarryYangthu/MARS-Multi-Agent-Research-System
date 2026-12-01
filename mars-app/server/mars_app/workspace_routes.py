@@ -79,7 +79,8 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
             if old and not refresh and time.monotonic() - old[0] < 30:
                 return old[1]
             root = Path(project['runs_dir'])
-            found = [artifact(row, root) for row in library.index(root, Path(project["reports_dir"]))
+            titles: dict[str, str] = {}
+            found = [artifact(row, root, titles) for row in library.index(root, Path(project["reports_dir"]))
                      if row.get("run_id") not in project.get("hidden_runs", [])]
             if len(cache) > 8:
                 cache.clear()
@@ -265,7 +266,12 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
 
     @router.get("/artifacts/{aid}/file")
     def artifact_file(aid: str, download: bool = False):
-        item = library.find(entries(), aid)
+        project = current()
+        # Supplemental report figures are already in a small project-owned folder.
+        reports = library.index(Path(project['runs_dir']), Path(project['reports_dir']), reports_only=True)
+        item = next((row for row in reports if row['id'] == aid and row['run_id'] not in project.get('hidden_runs', [])), None)
+        if item is None:
+            item = library.find(entries(), aid)
         if item["virtual"]:
             diff = api().iteration_diff(item["run_id"], item["route"], item["iteration"])
             text = "\n".join(f["patch"] for f in diff.get("files", []))

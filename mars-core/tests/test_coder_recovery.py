@@ -298,6 +298,7 @@ def test_active_timeout_hands_off_only_with_checked_changes(coding_run, monkeypa
 
     def timeout(workdir):
         success(workdir)
+        (workdir / 'scratch.txt').write_text('temporary debugging output')
         return TurnResult('timeout', ['model.py'], '', {}, '', 60, 'active time exhausted', ['Edit'])
 
     agent_sequence(monkeypatch, [timeout])
@@ -308,9 +309,14 @@ def test_active_timeout_hands_off_only_with_checked_changes(coding_run, monkeypa
         result = evolver._implement(*args)
         assert result['ok'] and result['turns'][-1]['status'] == 'timeout'
         assert result['turns'][-1]['checks'] == checks
+        assert result['turns'][-1]['reverted'] == ['scratch.txt'] and not (worktree / 'scratch.txt').exists()
     else:
         with pytest.raises(RuntimeError, match='active time exhausted'):
             evolver._implement(*args)
+        monkeypatch.setattr(run.kernel, 'checks', lambda *args: {'compile': {'ok': True}})
+        resumed = evolver._implement(*args)
+        assert resumed['ok'] and resumed['resume_checks']['changed_files'] == ['model.py']
+        assert len(resumed['turns']) == 1 and resumed['turns'][0]['status'] == 'timeout'
 
 
 def test_parent_changes_are_not_mistaken_for_new_implementation(coding_run, monkeypatch):

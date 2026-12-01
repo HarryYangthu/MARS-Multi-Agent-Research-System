@@ -378,6 +378,30 @@ def test_initialization_repairs_are_bounded_and_no_failed_initialization_trains(
     assert len(run.load('step2/I1/i1/pretrain.json')['attempts']) == 3
 
 
+def test_code_repair_keeps_prior_candidate_and_original_comparison_parent(configured, monkeypatch):
+    from mars import pretrain
+    from mars.workspace import git
+
+    run, evolver, route, _, _ = configured
+    original_parent = route['parent']
+    monkeypatch.setattr(evolver, '_configuration_plan', lambda route, wd, task, tag: (task, None, ''))
+    files = []
+
+    def implement(route, workdir, task, tag):
+        model = workdir / 'model.py'
+        files.append(model.read_text())
+        model.write_text(files[-1] + '# incremental change\n')
+        return {'ok': True, 'turns': []}
+
+    monkeypatch.setattr(evolver, '_implement', implement)
+    monkeypatch.setattr(pretrain, 'consistency', lambda *args: {'passed': len(files) == 2})
+    prepared = evolver.prepare(route, 'i1', 'incremental')
+    first = run.load('step2/F1/i1/pretrain.json')['attempts'][0]
+    assert first['repair_from'] == git(Path(prepared['workdir']), 'rev-parse', 'HEAD^')
+    assert files[1] == files[0] + '# incremental change\n'
+    assert route['parent'] == original_parent
+
+
 def test_implementation_claim_mismatch_is_returned_before_any_training(configured, monkeypatch):
     run, evolver, route, _, _ = configured
     route['proposal']['implementation_claims'] = {'build': {'params': 999, 'shape': [2, 2]}}

@@ -61,11 +61,12 @@ def _wal(db) -> None:
             time.sleep(0.01)
 
 
-def records(path: Path):
+def records(path: Path, *, since=0):
     """An interrupted final append is preserved on disk but cannot become an experiment."""
     text = path.read_text(encoding='utf-8') if path.is_file() else ''
     lines = text.splitlines()
-    for index, line in enumerate(lines):
+    for index in range(max(0, since), len(lines)):
+        line = lines[index]
         if not line.strip():
             continue
         try:

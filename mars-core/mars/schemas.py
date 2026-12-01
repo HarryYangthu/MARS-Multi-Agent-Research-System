@@ -190,7 +190,11 @@ class Proposal(ContentModel):
     config_change: ConfigChange | None = Field(
         default=None, description='optional complete configuration assignment plan'
     )
-    implementation_claims: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    implementation_claims: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description='Only registered project checks with real output fields and expected values. '
+        'Put structural requirements in implementation_spec. Leave empty when no check reports the value.',
+    )
     resource_spec: dict[str, Any] = Field(
         default_factory=dict, description='Machine readable input for the project resource command'
     )
@@ -449,7 +453,11 @@ class NextChange(ContentModel):
     config_change: ConfigChange | None = Field(
         default=None, description='optional complete configuration assignment plan'
     )
-    implementation_claims: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    implementation_claims: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description='Only registered project checks with real output fields and expected values. '
+        'Put structural requirements in implementation_spec. Leave empty when no check reports the value.',
+    )
     diagnostics: list[Diagnostic] = Field(
         default_factory=list,
         max_length=2,

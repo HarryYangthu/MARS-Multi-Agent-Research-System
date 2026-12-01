@@ -61,7 +61,7 @@ EXTENSIONS = {
 }
 
 
-def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
+def index(runs: Path, reports: Path, *, reports_only: bool = False) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
 
     def add(path: Path, root: Path, run_id: str, prefix: str) -> None:
@@ -117,7 +117,7 @@ def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
             }
         )
 
-    if runs.is_dir():
+    if not reports_only and runs.is_dir():
         for directory in [runs / 'analysis', *(runs / 'jobs').glob('job-*')]:
             if directory.resolve().is_relative_to(runs.resolve()):
                 for path in (directory / 'artifacts').rglob('*'):
@@ -163,7 +163,7 @@ def index(runs: Path, reports: Path) -> list[dict[str, Any]]:
             relative = path.relative_to(reports)
             add(path, reports, relative.parts[0] if len(relative.parts) > 1 else "", "reports")
     context = runs.parent / 'context'
-    if context.is_dir() and context.resolve().is_relative_to(runs.parent.resolve()):
+    if not reports_only and context.is_dir() and context.resolve().is_relative_to(runs.parent.resolve()):
         for path in context.rglob('*'):
             add(path, context, '', 'context')
     return sorted(items, key=lambda item: item["modified"], reverse=True)

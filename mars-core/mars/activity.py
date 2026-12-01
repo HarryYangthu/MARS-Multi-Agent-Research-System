@@ -449,7 +449,7 @@ def events(root, object_id, since=0):
     path = directory(root, object_id) / 'events.jsonl'
     from mars.store import records
 
-    return [{'index': index, **row} for index, row in records(path) if index >= since]
+    return [{'index': index, **row} for index, row in records(path, since=since)]
 
 
 def run_command(argv, *, cwd, timeout, name, inputs, path=None, input=None, env=None):

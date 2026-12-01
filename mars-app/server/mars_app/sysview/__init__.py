@@ -4,6 +4,7 @@ Read-only. Finished calls come from the run folder the workbench already serves;
 current node and the interruption record come from `mars.api` (run_calls, run_call_context, status).
 """
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable
 
@@ -46,12 +47,16 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
            hidden_runs: Callable[[], set[str]] = set) -> APIRouter:
     router = APIRouter(prefix='/api/sysview')
 
-    def kernel(name: str, *args: Any) -> Any:
+    def kernel(name: str, *args: Any, **options: Any) -> Any:
         """A read through mars.api; None when this project has no kernel or the kernel predates the call."""
         if api is None:
             return None
         try:
-            return getattr(api(), name)(*args)
+            method = getattr(api(), name)
+            if options:
+                supported = inspect.signature(method).parameters
+                options = {key: value for key, value in options.items() if key in supported}
+            return method(*args, **options)
         except (HTTPException, AttributeError, OSError, KeyError, ValueError):
             return None
 
@@ -70,7 +75,7 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
                  'context_manifest': call.get('context_manifest'), 'prompt': found.get('messages') or []}, found)
 
     def state(run: str) -> dict | None:
-        status = kernel('status', run)
+        status = kernel('status', run, summary_only=True)
         if not isinstance(status, dict):
             return None
         stop = status.get('interruption') or None

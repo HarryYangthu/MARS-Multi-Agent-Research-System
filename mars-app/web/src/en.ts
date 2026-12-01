@@ -399,6 +399,7 @@ export const EN: Record<string, string> = {
   "测试 {role} 连接": "Test {role} connection",
   "请先保存当前的地址、模型和 Key，再测试连接。": "Save the current URL, model and key before testing the connection.",
   "补充实验": "Supplemental experiments",
+  "独立配对复核": "Independent paired evaluation",
   "多种子复核": "Multiple-seed verification",
   "超参对比": "Hyperparameter comparison",
   "查看对应轮次": "View iteration",

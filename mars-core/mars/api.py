@@ -825,7 +825,9 @@ def events(run_id: str, since: int = 0, *, project_root: str | Path | None = Non
     return items
 
 
-def status(run_id: str, *, project_root: str | Path | None = None, summary_only: bool = False) -> dict[str, Any]:
+def status(
+    run_id: str, *, project_root: str | Path | None = None, summary_only: bool = False, include_efficiency: bool = True
+) -> dict[str, Any]:
     """phase: starting / step1 / awaiting_approval / step2 / finished; `running` says whether a process is executing it."""
     if _is_job(run_id, project_root):
         data = jobs.status(run_id, project_root=project_root)
@@ -899,7 +901,7 @@ def status(run_id: str, *, project_root: str | Path | None = None, summary_only:
     result['block_ledger'] = read(run, 'block_ledger.json').get('rows', [])
     result['efficiency'] = (
         run_efficiency(run_id, project_root=project_root)
-        if not summary_only and (run / 'contract.yaml').is_file()
+        if include_efficiency and not summary_only and (run / 'contract.yaml').is_file()
         else None
     )
     result['pipeline'] = [

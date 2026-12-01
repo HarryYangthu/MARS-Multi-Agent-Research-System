@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from functools import lru_cache
 
 from mars.project import Scope
 from mars.store import records
@@ -179,19 +180,36 @@ def trace(directory, since=0):
     }
 
 
+@lru_cache(maxsize=8192)
+def _running_action(file, version):
+    # Cache only the three fields used by live status. Activity files can contain full model inputs.
+    row = json.loads(file.read_bytes())
+    if row.get('status') == 'running':
+        ident = row.get('node_id', node_id(row.get('tag', ''), row.get('role', '')))
+        return row.get('started', 0), row.get('activity_id', ''), ident
+    return None
+
+
 def state(directory):
     from mars.control import read
 
-    actions = _activities(directory)
-    running = [row for row in actions if row.get('status') == 'running']
+    running = []
+    for file in (directory / 'activity').glob('activity-*.json'):
+        try:
+            stat = file.stat()
+            row = _running_action(file, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        except (OSError, ValueError):
+            continue
+        if row is not None:
+            running.append(row)
     pending = read(directory, 'pending.json')
     runtime = read(directory, 'runtime.json')
     interruption = read(directory, 'interruption.json')
-    current = running[-1]['node_id'] if running else runtime.get('node_id')
+    current = max(running)[2] if running else runtime.get('node_id')
     if pending and not running:
         current = pending.get('node_id') or 'orchestrator.approval'
     return {
         'current_node': current,
-        'active_nodes': sorted({row['node_id'] for row in running}),
+        'active_nodes': sorted({row[2] for row in running}),
         'interruption': interruption or None,
     }

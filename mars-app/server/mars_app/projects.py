@@ -106,7 +106,7 @@ class ProjectStore:
             "config": {},
         }
 
-    def get(self, pid: str, *, include_hidden: bool = False) -> dict[str, Any]:
+    def get(self, pid: str, *, include_hidden: bool = False, include_activity: bool = True) -> dict[str, Any]:
         if pid in ("current", "none"):
             rows = [r for r in self._records() if not r.get("hidden")]
             preferred = os.environ.get("MARS_DEFAULT_PROJECT")
@@ -146,7 +146,7 @@ class ProjectStore:
             "hidden_runs": row.get("hidden_runs", []),
             "run_names": row.get("run_names", {}),
             "preferred": str(root) == os.environ.get("MARS_DEFAULT_PROJECT"),
-            "last_activity": self.last_activity(root),
+            "last_activity": self.last_activity(root) if include_activity else None,
             "connected": connected,
             "builtin": False,
             "demo": bool(config.get("demo")),

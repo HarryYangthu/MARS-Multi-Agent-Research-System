@@ -272,7 +272,10 @@ export interface Candidate {
 }
 
 export interface Followup {
-  kind: 'seeds' | 'search';
+  kind: 'seeds' | 'search' | 'paired';
+  steps?: number;
+  figures?: { title: string; artifact_id: string }[];
+  files?: { title: string; artifact_id: string }[];
   route: string;
   iteration: number;
   dataset?: string;
@@ -752,7 +755,7 @@ export const api = {
   health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; version?: string; error: string | null }>('/api/health'),
   saveStudyDraft: (id: string) => put<RunSummary>(`/api/study-drafts/${encodeURIComponent(id)}`, {}),
   runs: (includeDrafts = false) => request<RunSummary[]>(includeDrafts ? '/api/runs?include_drafts=true' : '/api/runs'),
-  run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
+  run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}?include_efficiency=false`),
   stageOutput: (id: string, round: string, stage: string) => request<unknown>(`/api/research/${encodeURIComponent(id)}/${round}/${stage}`),
   events: (id: string) => request<EventItem[]>(`/api/runs/${encodeURIComponent(id)}/events`),
   record: (id: string, route: string, k: number) =>

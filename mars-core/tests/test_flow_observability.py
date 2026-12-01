@@ -133,3 +133,25 @@ def test_legacy_call_without_uuid_or_manifest_keeps_actual_prompt(toy):
     assert result['messages'] == [{'role': 'user', 'content': 'original historical input'}]
     assert not result['entries']
     assert api.status('old-log', project_root=toy)['interruption'] is None
+
+
+def test_live_state_follows_replaced_and_removed_actions(tmp_path):
+    from mars import observability
+
+    activity = tmp_path / 'activity'
+    activity.mkdir()
+    (tmp_path / 'runtime.json').write_text(json.dumps({'node_id': 'orchestrator.evolve'}))
+    one = {'activity_id': 'a', 'started': 1, 'status': 'running', 'tag': 'step1.analyze'}
+    two = {'activity_id': 'b', 'started': 2, 'status': 'running', 'node_id': 'step1.propose'}
+    a, b = activity / 'activity-a.json', activity / 'activity-b.json'
+    a.write_text(json.dumps(one))
+    b.write_text(json.dumps(two))
+    for _ in range(2):
+        live = observability.state(tmp_path)
+        assert (live['current_node'], live['active_nodes']) == ('step1.propose', ['step1.analyze', 'step1.propose'])
+    updated = activity / 'update.tmp'
+    updated.write_text(json.dumps({**two, 'status': 'completed'}))
+    updated.replace(b)
+    assert observability.state(tmp_path)['current_node'] == 'step1.analyze'
+    a.unlink()
+    assert observability.state(tmp_path)['current_node'] == 'orchestrator.evolve'

@@ -90,6 +90,23 @@ class Kernel:
                                  'requested_by': 'user', 'requested_at': 6.0}}
 
 
+def test_live_state_uses_the_summary_projection_when_available(tmp_path):
+    client(tmp_path)
+    project = tmp_path / 'project'
+
+    class ModernKernel(Kernel):
+        def status(self, run, *, summary_only=False):
+            assert summary_only
+            return super().status(run)
+
+    app = FastAPI()
+    app.include_router(sysview.routes(lambda: project / 'runs', lambda: project, tmp_path / 'core', lambda: None, ModernKernel))
+    state = TestClient(app).get('/api/sysview/state', params={'run': 'r1'}).json()
+    assert state['current'] == 'coder'
+    assert state['active'] == ['coder']
+    assert state['task_state'] == 'interrupted'
+
+
 def test_calls_in_flight_and_the_stop_position_come_from_the_kernel(tmp_path):
     c = client(tmp_path)
     project = tmp_path / 'project'
