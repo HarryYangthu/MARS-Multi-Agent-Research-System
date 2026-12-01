@@ -75,3 +75,22 @@ def test_cached_baseline_appears_in_consuming_study(tmp_path):
     trace.write_text('{"metric":"RMS","curve":[[1,2]]}')
     rows = training_curves(run, [], lambda eid, filename: trace if eid == key else None)
     assert len(rows) == 1 and rows[0]['baseline'] and rows[0]['dataset'] == 'capture-a'
+
+
+def test_finished_worker_curve_keeps_family_and_iteration(tmp_path):
+    run, worker = tmp_path / 'research-current', 'job-001'
+    run.mkdir()
+    (run / 'job_id').write_text(worker)
+    job_file = tmp_path / 'jobs' / worker / 'job.json'
+    job_file.parent.mkdir(parents=True)
+    record = tmp_path / worker / 'evaluations' / ('b' * 32) / 'result.json'
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({'stage': 'screen', 'dataset': 'TF', 'candidate_id': run.name + '-P00-i2-repair1',
+                                  'curve': [[1, 0.05]]}))
+    job_file.write_text(json.dumps({'params': {'run_id': 'research-other'}}))
+    assert training_curves(run, []) == []
+    job_file.write_text(json.dumps({'params': {'run_id': run.name}}))
+    row, = training_curves(run, [])
+    assert (row['live'], row['route'], row['iteration'], row['points']) == (False, 'P00', 2, [[1, 0.05]])
+    (run / 'job_id').write_text('../' + worker)
+    assert training_curves(run, []) == []

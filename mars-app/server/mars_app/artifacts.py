@@ -822,11 +822,24 @@ def training_curves(run_dir: Path, jobs: list[dict], experiment_data=None) -> li
     for job in jobs:
         if job.get('run_id') == run_dir.name and job.get('stage') != 'holdout':
             append(str(job.get('started')), job, job.get('progress') or {}, True)
+    owners = [run_dir]
+    # Research workers archive evaluations under their job. Confirm the link in both directions.
+    job_id = run_dir / 'job_id'
+    if job_id.is_file() and job_id.resolve().is_relative_to(run_dir.resolve()):
+        owner = job_id.read_text(encoding='utf-8').strip()
+        if owner.startswith('job-') and RUN_ID.fullmatch(owner):
+            job_file = run_dir.parent / 'jobs' / owner / 'job.json'
+            archive = run_dir.parent / owner
+            if job_file.resolve().is_relative_to(run_dir.parent.resolve()) and archive.resolve().is_relative_to(run_dir.parent.resolve()):
+                job = _json(job_file, {}) or {}
+                if (job.get('params') or {}).get('run_id') == run_dir.name:
+                    owners.append(archive)
     archived = {}
-    for path in sorted((run_dir / 'evaluations').glob('*/result.json')):
-        key = path.parent.name
-        if re.fullmatch(r'[0-9a-f]{32}', key) and path.resolve().is_relative_to(run_dir.resolve()):
-            archived[key] = path
+    for owner_dir in owners:
+        for path in sorted((owner_dir / 'evaluations').glob('*/result.json')):
+            key = path.parent.name
+            if re.fullmatch(r'[0-9a-f]{32}', key) and path.resolve().is_relative_to(owner_dir.resolve()):
+                archived.setdefault(key, path)
     if experiment_data:
         for stage in ('screen', 'verify'):
             baseline = _json(run_dir / 'step2' / f'baseline_{stage}.json', {})
@@ -844,6 +857,11 @@ def training_curves(run_dir: Path, jobs: list[dict], experiment_data=None) -> li
         meta = _json(path) or {}
         if not isinstance(meta, dict) or meta.get('stage') == 'holdout':
             continue
+        if not meta.get('route'):
+            candidate = str(meta.get('candidate_id') or '').removeprefix(run_dir.name + '-')
+            family = re.fullmatch(r'([A-Z][A-Za-z0-9_-]*)-i([0-9]+)(?:-repair[0-9]+)?', candidate)
+            if family:
+                meta = {**meta, 'route': family[1], 'iteration': int(family[2])}
         for name in ('training-loss-updates.json', 'training-loss.json'):
             trace = path.parent / 'data' / name
             data = _json(trace) if trace.resolve().is_relative_to(path.parent.resolve()) else None
