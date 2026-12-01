@@ -265,6 +265,7 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
           </a>
         ))}
       </nav>
+      {current && !current.demo && !creating && <a className="button" href="#/research/new">+ {t('新建研究')}</a>}
       <div className="side-runs">
         {creating ? <span className="side-group">{t('暂无运行')}</span> : <>
         {runs === null && <span className="side-group">{t('正在读取…')}</span>}

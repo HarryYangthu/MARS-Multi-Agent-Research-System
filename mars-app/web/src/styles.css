@@ -665,7 +665,8 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .command-bar[data-panel="full"] { top: 12px; width: min(1040px, calc(100% - 24px)); transform: translateX(-50%); }
 .command-input { display: flex; gap: 8px; padding: 10px 14px 12px; align-items: center; }
 .command-input input { flex: 1; min-width: 60px; }
-.command-output { overflow: auto; padding: 14px 18px; border-bottom: 1px solid var(--border-soft); gap: 14px; }
+.command-output { overflow: auto; padding: 14px 18px; border-bottom: 1px solid var(--border-soft); }
+.dialogue-messages { gap: 14px; }
 .command-bar[data-panel="open"] .command-output { height: var(--h, 38vh); }
 .command-bar[data-panel="full"] .command-output { flex: 1; min-height: 0; }
 .command-extra { max-height: 40vh; overflow: auto; padding: 12px 18px; border-bottom: 1px solid var(--border-soft); }

@@ -356,7 +356,33 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   };
   const past = history.filter((record) => record.id !== result?.job_id && record.id !== pending?.task?.id && !(discussion && record.result?.args?.discussion_id === discussion.id)).slice(0, 30).reverse();
   const talking = discussing && discussion?.status !== 'confirmed';
-  useEffect(() => { if (expanded && stream.current) stream.current.scrollTop = stream.current.scrollHeight; }, [expanded, past.length, result, pending, discussion, saying]);
+  useEffect(() => {
+    const output = stream.current;
+    const content = output?.firstElementChild;
+    if (!expanded || !output || !content) return;
+    let following = true;
+    let lastTop = output.scrollTop;
+    const onScroll = () => {
+      const top = output.scrollTop;
+      if (output.scrollHeight - output.clientHeight - top <= 2) following = true;
+      else if (top < lastTop) following = false;
+      lastTop = top;
+    };
+    const follow = () => {
+      if (!following) return;
+      output.scrollTop = output.scrollHeight;
+      lastTop = output.scrollTop;
+    };
+    follow();
+    output.addEventListener('scroll', onScroll);
+    const observer = new ResizeObserver(follow);
+    observer.observe(content);
+    observer.observe(output);
+    return () => {
+      observer.disconnect();
+      output.removeEventListener('scroll', onScroll);
+    };
+  }, [expanded, current?.id, targetId]);
   const bar = useRef<HTMLElement>(null);
   useEffect(() => {
     // Leave room under the page for the open dialogue, so nothing at the page's bottom stays hidden behind it.
@@ -379,7 +405,8 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       <div className="actions dialogue-actions">
         <button type="button" className="link-button" disabled={busy} title={t('另起一段对话：之前的内容留在这里，但不再带给主控')} onClick={() => act(async () => { const value = await commands.newConversation(targetId ?? ''); if (alive.current) { setStarted(value.started); setResult(null); setInstruction(''); setReloads((n) => n + 1); } })}>{t('新对话')}</button>
         <button type="button" className="link-button" onClick={() => setPanel(panel === 'full' ? 'open' : 'full')}>{t(panel === 'full' ? '还原' : '全屏')}</button></div></>}
-    {(expanded || error || pending) && <div className="command-output stack" ref={stream} aria-live="polite">
+    {(expanded || error || pending) && <div className="command-output" ref={stream} aria-live="polite">
+      <div className="stack dialogue-messages">
       {expanded && past.map((record, index) => <Fragment key={record.id}>
         {started > 0 && (record.created_at ?? 0) >= started && (index === 0 || (past[index - 1].created_at ?? 0) < started) && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
         <PastTurn record={record} reload={() => setReloads((n) => n + 1)} /></Fragment>)}
@@ -421,6 +448,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
       {pending && expanded && <p className="dialogue-me">{pending.text}</p>}
       {pending && <OperationProgress title={expanded ? '' : pending.text} started={pending.started} stage={pending.task?.state === 'waiting_model' ? '等待模型' : taskStepLabel(pending.task?.current_step || 'interpret', t)} onCancel={pending.task ? () => void cancel() : undefined} />}
       {pending?.task && <ActivityStream objectId={pending.task.id} active compact />}
+      </div>
     </div>}
     {!expanded && result && <button className="command-collapsed" type="button" onClick={() => setPanel('open')}>
       <span>{task?.title || instruction || t('指令结果')}</span><span className="small muted">{(result && task?.result_summary) || t('展开')} ↑</span></button>}

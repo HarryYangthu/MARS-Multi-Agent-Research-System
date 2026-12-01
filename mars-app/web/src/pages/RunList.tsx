@@ -94,7 +94,7 @@ export function ResearchList({ runs, error, refresh }: {
     try { await api.restoreRun(current, id); setActionError(''); refresh(); await reload(); }
     catch (e) { setActionError((e as Error).message); }
   };
-  return <section className="stack"><div className="page-head"><h1>{t('研究')}</h1>{!current?.demo && <a className="button primary" href="#/research/new">+ {t('自主研究')}</a>}</div>
+  return <section className="stack"><div className="page-head"><h1>{t('研究')}</h1>{!current?.demo && <a className="button primary" href="#/research/new">+ {t('新建研究')}</a>}</div>
     {(error || actionError) && <ErrorNote error={actionError || error} />}
     {runs?.map((run) => <div className="managed-item" key={run.id}><RunCard run={run} />
       <button className="remove-item" onClick={() => setRemoving(run)}>{t('删除研究')}</button></div>)}
