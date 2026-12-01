@@ -16,7 +16,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from mars_app import (
     artifacts,
@@ -403,6 +403,22 @@ def _draft_summary(ident: str, created: float) -> dict:
 @app.put('/api/study-drafts/{ident}')
 def save_study_draft(ident: str):
     return _draft_summary(ident, _api().save_study_draft(ident))
+
+
+class StudyStart(BaseModel):
+    discussion_id: str = ''
+    minutes: dict | None = None
+    transcript_digest: str | None = None
+    text: str = ''
+    external_papers: Literal['model'] | StrictInt | None = None
+    datasets: list[str] = Field(default_factory=list)
+    environment: Literal['local', 'remote'] | None = None
+    contract: dict | None = None
+
+
+@app.post('/api/study-drafts/{ident}/start')
+def start_study_draft(ident: str, body: StudyStart):
+    return {'run_id': _api().start_study_draft(ident, **body.model_dump())}
 
 
 @app.get("/api/runs")

@@ -1926,6 +1926,99 @@ def save_study_draft(ident: str, *, project_root=None) -> float:
     return save(_scope(project_root).root, ident)
 
 
+def start_study_draft(
+    ident,
+    *,
+    discussion_id='',
+    minutes=None,
+    transcript_digest=None,
+    text='',
+    external_papers=None,
+    datasets=None,
+    environment=None,
+    project_root=None,
+    contract=None,
+):
+    """Start the named study once, using human-approved requirements without a director round trip."""
+    from mars import director, discussions, objectives
+    from mars.materials import declaration
+
+    scope = _scope(project_root)
+    if not ident.startswith('research-') or not RUN_ID.fullmatch(ident):
+        raise ValueError('无效的研究会话 ID')
+    root = scope.root
+    run = scope.run(ident)
+    task = scope.path(f'tasks/{ident}.yaml')
+    with jobs.folder_guard(scope.path('runs/drafts/' + ident)):
+        if (run / 'job_id').is_file():
+            return ident
+        if not task.is_file():
+            saved = discussions.read(root, discussion_id) if discussion_id else discussions.current(root, ident)
+            if saved and saved.get('scope') != ident:
+                raise ValueError('纪要不属于这次研究')
+            spec = dict(contract or {})
+            if saved:
+                if saved['status'] == 'left':
+                    raise ValueError('这次讨论已放弃')
+                summary = minutes if minutes is not None else saved.get('minutes') or {}
+                if saved['status'] == 'open' and minutes is None:
+                    summary = {'goals_constraints': [row['text'] for row in saved['turns'] if row['text'].strip()]}
+                goals = discussions.Requirements.model_validate(summary).goals_constraints
+                if not goals and not text.strip():
+                    raise ValueError('请先输入研究目标')
+                spec.update(discussion_id=saved['id'], objective='\n'.join(goals))
+                if questions := summary.get('open_questions'):
+                    spec['objective'] += '\n待澄清事项\n' + '\n'.join(questions)
+            if text.strip():
+                spec['objective'] = '\n'.join(filter(None, [spec.get('objective'), text.strip()]))
+            if not (objective := spec.get('objective', '').strip()):
+                raise ValueError('请先输入研究目标')
+            spec.setdefault('title', objective.splitlines()[0][:60])
+            # Keep natural-language acceptance criteria verbatim. A study without structured
+            # gates uses the kernel's normal primary-metric baseline for automated comparisons.
+            targets = dict(spec.get('targets') or {})
+            if not targets.get('gates'):
+                targets['gates'] = objectives.gates({}, declaration(root)['metrics']['primary'])
+            if datasets:
+                targets['datasets'] = datasets
+            spec['targets'] = targets
+            if external_papers is not None:
+                spec['external_papers'] = external_papers
+                if external_papers:
+                    spec['external_research'] = True
+            else:
+                spec.pop('external_papers', None)
+            spec = director.contract_draft(root, spec, default_goals=False)
+            _preflight(root, environment)
+            if saved:
+                discussions.confirm(
+                    root,
+                    saved['id'],
+                    summary,
+                    discussions.SECTIONS,
+                    expected_digest=transcript_digest or discussions.digest(saved['turns']),
+                    use_turns=minutes is None,
+                )
+            confirm_contract(ident, spec, project_root=root)
+        if (run / 'contract.yaml').is_file():
+            # Recover the interval between freezing a contract, submission and writing the job link.
+            existing = next(
+                (
+                    j
+                    for j in jobs.list(project_root=root)
+                    if j['kind'] == 'research' and j['params'].get('run_id') == ident
+                ),
+                None,
+            )
+            if existing:
+                jobs.atomic_text(run / 'job_id', existing['id'])
+            else:
+                _task_for_run('research', ident, {'task': str(run / 'contract.yaml'), 'contract_confirmed': True}, root)
+        else:
+            start_run(task, run_id=ident, environment=environment, contract_confirmed=True, project_root=root)
+        return ident
+
+
 def discussion_current(*, scope='', project_root=None) -> dict | None:
     from mars.discussions import current
 

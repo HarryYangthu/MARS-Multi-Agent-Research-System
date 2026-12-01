@@ -243,12 +243,18 @@ def draft(root, id, *, llm=None):
         return read(root, id)
 
 
-def confirm(root, id, minutes, sections, *, actor='human', expected_digest=None):
+def confirm(root, id, minutes, sections, *, actor='human', expected_digest=None, use_turns=False):
     from mars_memory.decisions import record
 
     path = directory(root, id)
     with jobs.control(path):
         saved = read(root, id)
+        if use_turns and saved['status'] == 'open':
+            # Start can use the user's own words even when the summary model is unavailable.
+            minutes = {'goals_constraints': [row['text'] for row in saved['turns'] if row['text'].strip()]}
+            if not minutes['goals_constraints']:
+                raise ValueError('请先输入研究目标')
+            saved.update(status='draft', transcript_digest=digest(saved['turns']))
         if saved['status'] != 'confirmed' or saved.get('minutes_format') == 'requirements':
             minutes = Requirements.model_validate(minutes).model_dump()
         elif set(sections) != set(SECTIONS) or len(sections) != len(SECTIONS):

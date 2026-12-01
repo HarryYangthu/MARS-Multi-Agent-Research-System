@@ -129,3 +129,26 @@ test('drafted minutes can be changed and trimmed line by line before one confirm
   assert.equal(JSON.stringify(review.cleaned().hypotheses), JSON.stringify(source.hypotheses));
   assert.equal(review.sections.length, 7);
 });
+
+test('one Start submits the visible draft minutes and paper count without asking for a suggestion', async () => {
+  const id = 'research-test', calls = [];
+  const h = harness({ localValues: { ['mars.external-papers.copy.' + id]: 5 }, api: {
+    declaration: async () => ({ datasets: [], external_research: true }),
+    executionEnvironments: async () => ({ options: [{ id: 'local', configured: true }] }),
+    discussionCurrent: async () => ({ id: 'discussion-test', status: 'draft', turns: [],
+      transcript_digest: 'latest', minutes: { goals_constraints: ['Keep throughput fixed'], open_questions: [] } }),
+    startStudyDraft: async (name, data) => { calls.push([name, data]); return { run_id: name }; },
+    commands: { history: async () => [], conversation: async () => ({started: 0}),
+      issue: async () => assert.fail('Starting should not issue a director instruction') },
+  }});
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'research-new', objectId: id, runs: [] });
+  const start = button(view, 'Start · 启动研究');
+  assert.equal(start.props.disabled, false);
+  await start.props.onClick(); await view.update();
+  assert.equal(calls.length, 1);
+  const [name, data] = calls[0];
+  assert.equal(name, id);
+  assert.equal(data.external_papers, 5);
+  assert.equal(data.transcript_digest, 'latest');
+  assert.deepEqual(Array.from(data.minutes.goals_constraints), ['Keep throughput fixed']);
+});

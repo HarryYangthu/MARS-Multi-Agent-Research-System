@@ -161,3 +161,63 @@ def test_requirement_translation_keeps_summary_scope_and_stated_threshold(toy):
     gate, = args['targets']['gates']
     assert gate['max_worse'] == -0.01 and 'acceptable' not in gate
     assert not (toy / 'runs/draft-1').exists()
+
+
+def test_one_start_submits_reviewed_minutes_once(toy, monkeypatch):
+    import yaml
+    from concurrent.futures import ThreadPoolExecutor
+    from mars import api, discussions, jobs
+    from mars_memory.model import digest
+
+    ident = 'research-direct'
+    api.save_study_draft(ident, project_root=toy)
+    discussion = discussions.begin(toy, 'Reduce the validation error', {'action': 'answer'}, scope=ident)
+    path = discussions.directory(toy, discussion['id'])
+    state = {k: v for k, v in discussion.items() if k != 'turns'}
+    receipt = digest(discussion['turns'])
+    jobs.atomic_json(
+        path / 'state.json',
+        {**state, 'status': 'draft', 'transcript_digest': receipt, 'minutes': {'goals_constraints': ['Reduce error']}},
+    )
+    monkeypatch.setattr(director, 'ask', lambda *a, **kw: pytest.fail('Start called the director'))
+    monkeypatch.setattr(api, '_preflight', lambda *a: None)
+    monkeypatch.setattr(jobs, '_launch', lambda *a: None)
+
+    def start():
+        return api.start_study_draft(
+            ident,
+            discussion_id=discussion['id'],
+            minutes={'goals_constraints': ['Reduce validation error by 5%'], 'open_questions': ['Which features?']},
+            transcript_digest=receipt,
+            external_papers=5,
+            datasets=['clean'],
+            project_root=toy,
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(lambda _: start(), range(2))) == [ident, ident]
+    (job,) = jobs.list(project_root=toy)
+    assert job['kind'] == 'research' and job['params']['contract_confirmed']
+    assert job['params']['run_id'] == ident
+    contract = yaml.safe_load((toy / 'runs' / ident / 'contract.yaml').read_text())
+    assert contract['title'] == 'Reduce validation error by 5%'
+    assert 'Which features?' in contract['objective']
+    assert contract['external_papers'] == 5 and contract['targets']['datasets'] == ['clean']
+    assert discussions.read(toy, discussion['id'])['decision_id'] in contract['execution']['decision_ids']
+
+
+def test_direct_start_without_summary_uses_human_turns(toy, monkeypatch):
+    import yaml
+    from mars import api, discussions, jobs
+
+    ident = 'research-open'
+    saved = discussions.begin(
+        toy, 'Improve accuracy', {'action': 'answer', 'args': {'text': 'Unapproved idea'}}, scope=ident
+    )
+    monkeypatch.setattr(api, '_preflight', lambda *a: None)
+    monkeypatch.setattr(jobs, '_launch', lambda *a: None)
+    with pytest.raises(ValueError, match='不属于'):
+        api.start_study_draft('research-other', discussion_id=saved['id'], project_root=toy)
+    assert api.start_study_draft(ident, text='Keep latency fixed', project_root=toy) == ident
+    spec = yaml.safe_load((toy / 'runs' / ident / 'contract.yaml').read_text())
+    assert spec['objective'] == 'Improve accuracy\nKeep latency fixed'

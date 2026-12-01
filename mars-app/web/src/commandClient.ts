@@ -14,7 +14,7 @@ export interface CommandResult {
   args: ResearchContract & { text?: string; discuss?: boolean; ready?: boolean; experiments?: string[]; figure?: ChartSpec; resolutions?: Resolution[] };
   confirmation?: TaskPlan; figure_id?: string; data?: ChartData; output?: Record<string, unknown>;
 }
-export interface CommandRecord extends Task { created_at?: number; command: { text: string; confirmed: boolean }; result?: CommandResult }
+export interface CommandRecord extends Task { created_at?: number; command: { text: string; confirmed: boolean; context?: { minutes_preview?: unknown } }; result?: CommandResult }
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export async function issueCommand(text: string, context: Record<string, unknown>, progress?: { onTask: (task: CommandRecord) => void; cancelled: () => boolean }): Promise<CommandResult> {
   const path = projectUrl('/api/commands');

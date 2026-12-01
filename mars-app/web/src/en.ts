@@ -6,6 +6,7 @@ export const EN: Record<string, string> = {
   '至少精读': 'Read at least',
   '至少精读论文数': 'Minimum full-text papers',
   '模型决定': 'Automatic',
+  '正在启动研究': 'Starting study…',
   '新研究': 'New study',
   '已保存的独立提案，等待本轮汇总': 'Saved individual proposals, pending round assembly',
   '引文已核验': 'Quotation verified',

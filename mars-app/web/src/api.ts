@@ -722,6 +722,9 @@ export interface DiscussionState {
   minutes?: Record<string, unknown[]>;
 }
 export const api = {
+  startStudyDraft: (id: string, input: { discussion_id?: string; minutes?: Record<string, unknown[]>; transcript_digest?: string;
+    text: string; external_papers?: ResearchContract['external_papers']; datasets: string[]; environment: ExecutionEnvironment; contract?: ResearchContract }) =>
+    post<{ run_id: string }>(`/api/study-drafts/${encodeURIComponent(id)}/start`, input),
   beginDiscussion: () => post<DiscussionState>('/api/discussions', {}),
   discussionTurn: (text: string, id = '') => post<DiscussionState>('/api/discussions', { text, id }),
   discussionCurrent: (scope = '') => request<DiscussionState | null>(`/api/discussions/current?scope=${encodeURIComponent(scope)}`),
