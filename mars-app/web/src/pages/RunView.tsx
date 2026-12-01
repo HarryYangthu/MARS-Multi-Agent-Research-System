@@ -228,7 +228,7 @@ function SurveySources({ sources, cards }: { sources: Source[]; cards: ReadingCa
   const read = sources.filter(source => readings.has(source.id));
   const others = sources.filter(source => !readings.has(source.id));
   const title = (source: Source) => {
-    const url = [source.url, source.pdf_url].find(link => link && /^https?:\/\//i.test(link));
+    const url = [source.pdf_url, source.url].find(link => link && /^https?:\/\//i.test(link));
     return url ? <a href={url} target="_blank" rel="noreferrer">{source.title || url}</a> : source.title;
   };
   return <>
