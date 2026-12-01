@@ -614,3 +614,20 @@ def test_langgraph_checkpoint_resumes_after_direct_commit_without_new_agent_or_c
     candidate = current[0].kernel.candidates / record['branch'].removeprefix('cand/')
     assert git(candidate, 'rev-list', '--count', record['base_commit'] + '..HEAD') == '1'
     assert record['implementation']['method'] == 'config_direct' and record['finalized']
+
+
+def test_unchanged_whole_document_never_writes_or_masks_other_invalid_keys(configured):
+    run, _, _, _, _ = configured
+    workdir = run.kernel.create_candidate('unchanged-document')
+    path = workdir / 'configs/candidate.yaml'
+    before = path.read_bytes()
+    value = yaml.safe_load(before)
+    equal = change(value, key='')
+    receipt, _ = config_edit.plan(run.kernel, workdir, {'config_change': equal})
+    assert receipt is None and path.read_bytes() == before
+    for bad in (
+        change({}, key=''),
+        {**equal, 'assignments': [*equal['assignments'], *change(3, key='unknown')['assignments']]},
+    ):
+        with pytest.raises(config_edit.InvalidConfigChange):
+            config_edit.plan(run.kernel, workdir, {'config_change': bad})

@@ -252,7 +252,20 @@ def plan(kernel, workdir, task):
             and file not in declared
         ):
             raise InvalidConfigChange('配置文件不在可编辑范围：' + str(file))
-        _target(workdir, file)
+        target = _target(workdir, file)
+        if key == '' and isinstance(value, dict) and path.suffix.lower() in {'.yaml', '.yml', '.json'}:
+            # A whole-document equality assertion asks for no write. It never authorizes replacing a document.
+            try:
+                text = target.read_text(encoding='utf-8')
+                current = (
+                    json.loads(text, object_pairs_hook=_pairs)
+                    if path.suffix.lower() == '.json'
+                    else yaml.safe_load(text)
+                )
+            except (OSError, ValueError, yaml.YAMLError) as error:
+                raise InvalidConfigChange('无法验证现有配置：' + file) from error
+            if _same(current, value):
+                continue
         rule = declared.get(file, {})
         if (
             not isinstance(key, str)
@@ -270,6 +283,8 @@ def plan(kernel, workdir, task):
         except (TypeError, ValueError) as error:
             raise InvalidConfigChange('配置新值必须是有限的 JSON 值') from error
         grouped.setdefault(file, []).append(item)
+    if not grouped:
+        return None, '配置已满足声明，没有配置写入；核验候选源码'
     for file, items in grouped.items():
         target, suffix = workdir / file, Path(file).suffix.lower()
         try:
