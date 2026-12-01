@@ -267,13 +267,14 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   const flagged = new Set(inbox.items.map((item) => item.run.id));
   const pinKey = 'mars.pins.' + current?.id;
   const [pins, setPins] = useState<string[]>(() => readLocal(pinKey, []));
-  const pinned = runs?.filter(r => pins.includes(r.id)) ?? [];
-  const unpinned = runs?.filter(r => !pins.includes(r.id));
-  const attention = unpinned?.filter((r) => flagged.has(r.id)) ?? [];
-  const running = unpinned?.filter((r) => !flagged.has(r.id) && r.state === 'running') ?? [];
-  const drafts = unpinned?.filter(r => r.draft) ?? [];
-  const ended = unpinned?.filter((r) => !r.draft && !flagged.has(r.id) && r.state !== 'running') ?? [];
+  const [newest, ...older] = [...(runs ?? [])].sort((a, b) => (b.started ?? '').localeCompare(a.started ?? ''));
+  const pinned = older.filter(run => pins.includes(run.id));
+  const remaining = older.filter(run => !pins.includes(run.id));
   const currentRun = route.page === 'run' || route.page === 'research-new' ? route.id : null;
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (currentRun === newest?.id && listRef.current) listRef.current.scrollTop = 0;
+  }, [currentRun, newest?.id]);
   const nav: [string, string, boolean][] = [
     ['#/', '概览', route.page === 'list'],
     ['#/research', '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
@@ -295,17 +296,22 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
       <button type="button" aria-label={removeLabel} title={removeLabel} onClick={() => setAction({ kind: 'remove', project, run })}>×</button>
     </span>;
   };
-  const runLink = (run: RunSummary, note: string) => (
-    <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={studyHref(run)}
-      aria-current={run.id === currentRun ? 'page' : undefined}>
-      <strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="small muted">{startTime(run.started)}</span>
-      {run.state === 'finished' && !run.task_error ? <ResultLevel level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
-      {run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}
-      {note && <span className="small">{note}</span>}
-    </a>{current && rowActions(current, run)}</div>
-  );
   const attentionNote = (run: RunSummary) =>
     run.state === 'waiting_approval' ? `◆ ${t('等待确认')}` : !needsAttention(run) ? `● ${t('新结果')}` : run.alerts[0] ? `△ ${t(run.alerts[0].code === 'stopped' ? '进程已退出' : run.alerts[0].code === 'stalled' ? '可能停滞' : '模型服务异常')}` : '';
+  const runLink = (run: RunSummary) => {
+    const note = run.draft ? t('未启动') : flagged.has(run.id) ? attentionNote(run)
+      : run.state === 'running' ? eventText(run.last_event?.message ?? '') : '';
+    return (
+      <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={studyHref(run)}
+        aria-current={run.id === currentRun ? 'page' : undefined}>
+        <strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="small muted">{startTime(run.started)}</span>
+        {run.state === 'finished' && !run.task_error ? <ResultLevel level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
+        {run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}
+        {note && <span className="small">{note}</span>}
+      </a>{current && rowActions(current, run)}</div>
+    );
+  };
+
 
   if (collapsed) return <aside className="sidebar collapsed-side"><button onClick={toggle} aria-label={t('展开侧边栏')}>»</button></aside>;
   return (
@@ -332,19 +338,14 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
         ))}
       </nav>
       {current && !current.demo && !creating && <a className="button" href="#/research/new">+ {t('新建研究')}</a>}
-      <div className="side-runs">
+      <div className="side-runs" ref={listRef}>
         {creating ? <span className="side-group">{t('暂无运行')}</span> : <>
         {runs === null && <span className="side-group">{t('正在读取…')}</span>}
+        {newest && runLink(newest)}
         {pinned.length > 0 && <span className="side-group">{t('已置顶')}</span>}
-        {pinned.map(r => runLink(r, ''))}
-        {drafts.length > 0 && <span className="side-group">{t('未启动')}</span>}
-        {drafts.map(r => runLink(r, ''))}
-        {attention.length > 0 && <span className="side-group attention">{t('待处理')} · {attention.length}</span>}
-        {attention.map((r) => runLink(r, attentionNote(r)))}
-        {running.length > 0 && <span className="side-group">{t('进行中')} · {running.length}</span>}
-        {running.map((r) => runLink(r, eventText(r.last_event?.message ?? '')))}
-        {ended.length > 0 && <span className="side-group">{t('已结束')} · {ended.length}</span>}
-        {ended.map((r) => runLink(r, ''))}
+        {pinned.map(runLink)}
+        {pinned.length > 0 && remaining.length > 0 && <span className="side-group">{t('研究')}</span>}
+        {remaining.map(runLink)}
         </>}
       </div>
       <div className="side-foot">

@@ -22,6 +22,21 @@ function clients(tasks = [task]) {
     workbench: { experiments: async () => [], job: async () => tasks[0] } };
 }
 
+test('sidebar keeps the newest study first across draft and running states, ahead of older pins and approvals', async () => {
+  const h = harness({ localValues: { 'mars.pins.copy': ['pinned'] } });
+  const rows = [
+    { ...run, id: 'old', started: '2026-01-01 08:00:00', state: 'waiting_approval' },
+    { ...run, id: 'pinned', started: '2025-12-01 08:00:00' },
+    { ...run, id: 'recent', started: '2026-01-02 08:00:00' },
+  ];
+  for (const draft of [true, false]) {
+    const newest = { ...run, id: 'newest', started: '2026-01-03 08:00:00', draft, state: draft ? 'new' : 'running' };
+    const mounted = await h.mount(h.load('App.tsx').Sidebar, { route: { page: 'list' }, runs: [...rows, newest] });
+    const hrefs = nodes(mounted.tree).filter(n => n.type === 'a' && n.props.className === 'side-run').map(n => n.props.href);
+    assert.deepEqual(hrefs, [draft ? '#/research/new/newest' : '#/runs/newest', '#/runs/pinned', '#/runs/recent', '#/runs/old']);
+  }
+});
+
 test('interrupted research shows status, cause and one resume action without a result level', async () => {
   for (const lang of ['zh', 'en']) {
     const stopped = { ...run, state: 'stopped', task_state: 'interrupted', task_error: task.error, result_level: 'not_reached' };
