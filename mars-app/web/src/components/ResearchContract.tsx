@@ -142,7 +142,7 @@ export function ExternalPapers({ value, onChange, disabled }: { value: PaperSett
   const t = useT();
   return <div className="external-papers">
     <label title={t('默认先查历史库，证据不足再外查')}><input type="checkbox" checked={value !== undefined} disabled={disabled}
-      onChange={e => onChange(e.target.checked ? 'model' : undefined)} />{t('强制外部调研')}</label>
+      onChange={e => onChange(e.target.checked ? 'model' : undefined)} />{t('外部调研')}</label>
     {value !== undefined && <label title={t('留空由模型决定，0 关闭外部调研')}>{t('至少精读')}<input type="number" min={0} step={1}
       disabled={disabled} aria-label={t('至少精读论文数')} placeholder={t('模型决定')} value={value === 'model' ? '' : value}
       onChange={e => { const raw = e.target.value; if (raw === '') onChange('model'); else if (/^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))) onChange(Number(raw)); }} />{t('篇')}</label>}
