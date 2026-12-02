@@ -664,6 +664,20 @@ def prepare_call(
     request = getattr(llm._local, "context_request", {})
     coding = (requested_role or role) == "coder"
     tool_dir = request.get("tool_output_dir") if coding else None
+    if tool_dir:
+        tools_used = [
+            (call.get('function') or {}).get('name') for message in messages for call in message.get('tool_calls') or []
+        ]
+        if len(tools_used) >= 6 and all(name in ('Read', 'Grep', 'Glob', 'Bash') for name in tools_used[-6:]):
+            first_action = next(i for i, message in enumerate(messages) if message.get('tool_calls'))
+            messages.insert(
+                first_action,
+                {
+                    'role': 'user',
+                    'content': 'MARS 编码进度提醒：已有多次工具调用。已定位就直接编辑；改动已完成就交回 MARS 检查和仿真。'
+                    '如果仍无法落笔，请指出具体缺少哪个文件、符号或条件。',
+                },
+            )
     read_sources = _read_sources(messages) if tool_dir else {}
     archived = {}
     # Keep recent file reads available for the edit that follows them.

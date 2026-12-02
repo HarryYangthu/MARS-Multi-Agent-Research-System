@@ -100,7 +100,9 @@ class PermissionPolicy:
                 bool(targets) and all(not _absolute(w) and ".." not in w or self._inside(w) for w in targets),
                 f"删除目标不在允许范围内：{segment[:200]}",
             )
-        if any(segment.startswith(prefix) for prefix in self.prefixes):
+        if any(segment.startswith(prefix) for prefix in self.prefixes) or (
+            segment in ('head', 'tail') and segment + ' ' in self.prefixes
+        ):
             return True, ""
         return False, f"命令不在白名单：{segment[:200]}"
 
@@ -120,6 +122,8 @@ def split_command(command: str) -> list[str]:
                 quote = ""
         elif char in "'\"":
             quote = char
+            buffer.append(char)
+        elif char == '&' and command[max(0, i - 2) : i + 2] == '2>&1':
             buffer.append(char)
         elif char in ";|&\n":
             parts.append("".join(buffer).strip())

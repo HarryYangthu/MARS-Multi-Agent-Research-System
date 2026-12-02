@@ -249,10 +249,34 @@ class Evolver:
         cfg = self.kernel.cfg
         python = cfg["python"]
         quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
+        corrections = self._pending_notes(route)['pending']
+        notes_for_coder = [
+            note['text']
+            for note in [*(task.get('operator_notes') or []), *(task.get('researcher_updates') or []), *corrections]
+            if note.get('text')
+        ]
+        brief = {
+            key: task[key]
+            for key in (
+                'modules',
+                'summary',
+                'implementation_spec',
+                'primary_block',
+                'blocks',
+                'key_parameters',
+                'config_change',
+                'training_overrides',
+                'implementation_claims',
+            )
+            if task.get(key)
+        }
+        if task.get('kind') == 'initial' and 'modules' not in brief and route['proposal'].get('changes'):
+            brief['modules'] = route['proposal']['changes']
+        if notes_for_coder:
+            brief['researcher_notes'] = list(dict.fromkeys(notes_for_coder))
         prompt = render(
             "implement",
-            proposal={"why": route["proposal"].get("mechanism_hypothesis", "")},
-            task={k: v for k, v in task.items() if k != "diagnostics"},
+            task=brief,
             constraints=self.run.contract.get("constraints", []),
             targets=self.targets,
             editable=cfg["editable_files"],
@@ -261,11 +285,6 @@ class Evolver:
         )
         from mars_memory.workflow import options as memory_options, transfer
 
-        corrections = self._pending_notes(route)['pending']
-        if corrections:
-            prompt += '\n研究员在本路线的最新留言（在研究约定范围内优先采用）\n' + '\n'.join(
-                n['text'] for n in corrections if n.get('text')
-            )
         task_ref, _ = transfer(self.run, 'coding_task', task)
         prompt += '\n' + json.dumps(task_ref, ensure_ascii=False)
         if skill_entries:
@@ -399,24 +418,33 @@ class Evolver:
                         )
                         checks = (
                             self.kernel.checks(workdir, 'implement')
-                            if result.status == 'completed' or timed_out_with_diff
+                            if (result.status == 'completed' and changed) or timed_out_with_diff
                             else {}
                         )
                         checked_timeout = bool(
                             timed_out_with_diff and checks and all(c.get('ok') for c in checks.values())
                         )
                         failed = result.status != 'completed' and not checked_timeout
+                        if not failed and not changed:
+                            error = '本轮相对父提交没有可修改文件的差异。请落实原任务中的改动，或指出具体阻塞。'
+                        accepted = (
+                            bool(changed)
+                            and not failed
+                            and not violations
+                            and all(c.get('ok') for c in checks.values())
+                        )
                         turns.append(
                             {
                                 "turn": turn,
                                 "status": result.status,
+                                "accepted": accepted,
                                 "seconds": round(result.seconds, 1),
                                 "final_text": result.summary[-1500:],
                                 "reverted": reverted,
                                 'changed_files': changed,
                                 'usage': result.usage,
                                 'log_path': result.log_path,
-                                'error': error if result.status != 'completed' else '',
+                                'error': error if result.status != 'completed' or not changed else '',
                                 'worked': worked,
                                 "violations": violations,
                                 "checks": checks,
@@ -430,9 +458,7 @@ class Evolver:
                             self.run,
                             'code',
                             'program',
-                            'pass'
-                            if not failed and not violations and all(c.get('ok') for c in checks.values())
-                            else 'return',
+                            'pass' if accepted else 'return',
                             json.dumps(turns[-1], ensure_ascii=False),
                             artifacts=[str(receipt.relative_to(self.run.run_dir))],
                             tags=('coder.', 'step2.implement'),
@@ -477,15 +503,19 @@ class Evolver:
                         if waiting:
                             self.run.llm._waiting_state(False, 'coder', 'coding_service')
                             waiting = False
-                        if not violations and all(c.get('ok') for c in checks.values()):
+                        if accepted:
                             return
-                        message = render(
-                            "repair",
-                            violations=violations,
-                            checks=checks,
-                            reverted=reverted,
-                            status=result.status,
-                            error=result.error,
+                        message = (
+                            prompt
+                            + '\n'
+                            + render(
+                                "repair",
+                                violations=violations,
+                                checks=checks,
+                                reverted=reverted,
+                                status=result.status,
+                                error=turns[-1]['error'],
+                            )
                         )
                         turn += 1
                 finally:
@@ -513,12 +543,7 @@ class Evolver:
         ):
             recheck = asyncio.run(session_loop())
             result = {
-                'ok': bool(recheck)
-                or (
-                    bool(turns)
-                    and not turns[-1]['violations']
-                    and all(c.get('ok') for c in turns[-1]['checks'].values())
-                ),
+                'ok': bool(recheck) or bool(turns and turns[-1].get('accepted')),
                 **({'resume_checks': recheck} if recheck else {}),
                 'turns': turns,
                 'method': 'codingagent',

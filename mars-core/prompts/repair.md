@@ -1,5 +1,4 @@
-The system re-checked your work and it is not acceptable yet. Fix every problem below, re-run the project's checks
-from the original instructions, then finish with a short summary.
+Continue the original task in the same worktree. Address the findings below and return the edit to MARS for checking.
 
 Session status of the previous turn: {{status}} {{error}}
 

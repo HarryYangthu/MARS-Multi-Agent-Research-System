@@ -334,6 +334,29 @@ def test_parent_changes_are_not_mistaken_for_new_implementation(coding_run, monk
     assert len(seen) == len(closed) == 1 and git(child, 'rev-parse', 'HEAD') == parent
 
 
+@pytest.mark.parametrize('repair_edits', [False, True])
+def test_completed_inspection_requires_a_new_edit(request, monkeypatch, repair_edits):
+    run, _ = request.getfixturevalue('coding_run')
+    parent = run.kernel.create_candidate('previous')
+    (parent / 'model.py').write_text('# inherited change\ndef features(x): return [1.0, x]\n')
+    child = run.kernel.create_candidate('next', run.kernel.commit(parent, 'previous candidate'))
+
+    def inspect(_):
+        return TurnResult('completed', [], 'inspected source', {}, '', 1, tool_events=['Read'])
+
+    seen, _ = agent_sequence(monkeypatch, [inspect, success if repair_edits else inspect])
+    evolver = Evolver(run)
+    evolver.budget['repair_turns'] = 1
+    note = {'text': 'Preserve the original input.'}
+    task = {'implementation_spec': 'Add the quadratic term', 'operator_notes': [note], 'researcher_updates': [note]}
+    result = evolver._implement({'id': 'A', 'proposal': {}}, child, task, 'i1')
+    first, second = result['turns']
+    assert not first['accepted'] and not first['changed_files'] and not first['checks']
+    assert second['accepted'] is result['ok'] is repair_edits
+    assert 'Add the quadratic term' in seen[1][1] and first['error'] in seen[1][1]
+    assert seen[0][1].count(note['text']) == 1
+
+
 def test_scope_rejects_conflict_copies_and_undeclared_new_files(coding_run):
     run, _ = coding_run
     ws = run.kernel

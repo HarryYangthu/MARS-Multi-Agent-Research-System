@@ -259,7 +259,7 @@ def test_coder_compacts_file_reads_without_creating_another_copy(memory_run, tmp
         {'role': 'assistant', 'tool_calls': [shell], 'reasoning_content': 'old shell reasoning'},
         {'role': 'tool', 'tool_call_id': 'cmd', 'content': diff},
     ]
-    for identifier, file in [('source', source), ('archive', archive)]:
+    for identifier, file in [('source', source), ('archive', archive), ('again', source), ('another', archive)]:
         args = {'file_path': str(file), 'offset': 100, 'limit': 200}
         call = {'id': identifier, 'type': 'function', 'function': {'name': 'Read', 'arguments': json.dumps(args)}}
         messages.append({'role': 'assistant', 'tool_calls': [call], 'reasoning_content': 'old read reasoning'})
@@ -273,6 +273,7 @@ def test_coder_compacts_file_reads_without_creating_another_copy(memory_run, tmp
     )
     packed, _ = prepare_call(run.llm, 'coder', messages, 'coder.gateway', {})
     history = '\n'.join(m.get('content') or '' for m in packed if m.get('role') == 'assistant')
+    assert sum('MARS 编码进度提醒' in (m.get('content') or '') for m in packed) == 1
     assert f'{source} offset=100 limit=200' in history
     assert f'{archive} offset=100 limit=200' in history
     assert 'old read reasoning' not in json.dumps(packed) and packed[-2:] == messages[-2:]

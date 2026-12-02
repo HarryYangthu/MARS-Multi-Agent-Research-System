@@ -94,6 +94,9 @@ def test_permission_policy_chained_and_substituted_commands(tmp_path: Path) -> N
     assert not policy.decide({"input": {"command": "ls | sh"}})[0]
     assert not policy.decide({"input": {"command": "python3 -c \"$(cat /etc/passwd)\""}})[0]
     assert policy.decide({"input": {"command": "python3 -c \"import a; print(1)\" | head -5"}})[0]
+    assert policy.decide({"input": {"command": "python3 -m pytest 2>&1 | head"}})[0]
+    assert not policy.decide({"input": {"command": "python3"}})[0]
+    assert not policy.decide({"input": {"command": "python3 -m pytest 2>&1 | sh"}})[0]
 
 
 def test_api_status_phase_lock_and_partial_events(tmp_path: Path, monkeypatch) -> None:
