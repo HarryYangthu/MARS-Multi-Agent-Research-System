@@ -104,6 +104,51 @@ def _pairs(pairs):
     return result
 
 
+def _parse(text, suffix):
+    if suffix == '.toml':
+        return tomllib.loads(text)
+    if suffix == '.json':
+        return json.loads(text, object_pairs_hook=_pairs)
+    return yaml.safe_load(text)
+
+
+def unmet_assignments(kernel, workdir, assignments):
+    """Compare a coding agent's declared config edits with the candidate used for evaluation."""
+    documents, problems = {}, []
+    for item in assignments:
+        if (
+            not isinstance(item, dict)
+            or not all(isinstance(item.get(k), str) for k in ('file', 'key'))
+            or 'value' not in item
+        ):
+            problems.append({'reason': '配置赋值缺少文件、键或值'})
+            continue
+        file, key = item['file'], item['key']
+        try:
+            target = _target(workdir, file)
+            suffix = target.suffix.lower()
+            if '.git' in PurePosixPath(file).parts or not kernel.editable(file, workdir):
+                raise ValueError('配置文件不在可编辑范围')
+            if suffix not in {'.yaml', '.yml', '.json', '.toml'}:
+                raise ValueError('未知的配置格式')
+            if file not in documents:
+                documents[file] = _parse(target.read_text(encoding='utf-8'), suffix)
+            current = documents[file]
+            for part in key.split('.') if key else ():
+                if not isinstance(current, dict) or part not in current:
+                    # Mixed changes may clear an optional setting by removing its key.
+                    if item['value'] is None:
+                        current = None
+                        break
+                    raise ValueError('候选配置缺少该键')
+                current = current[part]
+            if not _same(current, item['value']):
+                raise ValueError('候选配置与声明的值不同')
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            problems.append({'file': file, 'key': key, 'reason': str(error)})
+    return problems
+
+
 def _mapping(node):
     if not isinstance(node, MappingNode):
         raise NeedsCoder('键路径经过非映射节点')
@@ -216,7 +261,7 @@ def _render(text, suffix, data, assignments, allow_new):
     result = text
     for start, end, replacement in sorted(patches, reverse=True):
         result = result[:start] + replacement + result[end:]
-    actual = json.loads(result, object_pairs_hook=_pairs) if suffix == '.json' else yaml.safe_load(result)
+    actual = _parse(result, suffix)
     if not _same(actual, expected):
         raise NeedsCoder('往返校验无法保证只有指定配置值发生变化')
     return result
@@ -257,11 +302,7 @@ def plan(kernel, workdir, task):
             # A whole-document equality assertion asks for no write. It never authorizes replacing a document.
             try:
                 text = target.read_text(encoding='utf-8')
-                current = (
-                    json.loads(text, object_pairs_hook=_pairs)
-                    if path.suffix.lower() == '.json'
-                    else yaml.safe_load(text)
-                )
+                current = _parse(text, path.suffix.lower())
             except (OSError, ValueError, yaml.YAMLError) as error:
                 raise InvalidConfigChange('无法验证现有配置：' + file) from error
             if _same(current, value):
@@ -293,13 +334,7 @@ def plan(kernel, workdir, task):
                 if any(isinstance(token, (AnchorToken, AliasToken, TagToken)) for token in yaml.scan(text)):
                     raise NeedsCoder('YAML 锚点、别名或显式标签需要编码代理处理')
                 _node_check(yaml.compose(text))
-            data = (
-                tomllib.loads(text)
-                if suffix == '.toml'
-                else json.loads(text, object_pairs_hook=_pairs)
-                if suffix == '.json'
-                else yaml.safe_load(text)
-            )
+            data = _parse(text, suffix)
         except (OSError, UnicodeError, ValueError, yaml.YAMLError) as error:
             reasons.append(f'{file} 无法可靠解析：{error}')
             continue

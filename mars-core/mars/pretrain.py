@@ -13,6 +13,7 @@ from contextlib import nullcontext
 import yaml
 from pydantic import BaseModel, Field
 
+from mars.config_edit import unmet_assignments
 from mars.context import structured
 from mars.llm import ModelStopped
 from mars.objectives import check_gates, field, gates
@@ -90,11 +91,21 @@ def consistency(run, workdir, task, implementation, checks):
         return {'passed': False, 'method': 'measured_claims', 'mismatches': mismatches}
     if implementation.get('method') == 'config_direct':
         return {'passed': True, 'method': 'verified_assignments', 'claims': claims}
+    change = task.get('config_change') or {}
+    if change.get('requires_code') is True and (
+        problems := unmet_assignments(run.kernel, workdir, change.get('assignments') or [])
+    ):
+        return {
+            'passed': False,
+            'method': 'config_assignments',
+            'mismatches': problems,
+            'reason': '请核对实际评测入口。如果通过代码默认值或运行参数启用，修正文件赋值声明并验证实际启用的路径。',
+        }
     return fast_check(
         run,
         'step2.pretrain.consistency',
         {
-            'question': '检查代码是否实现所述结构、形状、参数与资源规格。对研究员在 researcher_updates 中明确修订的实现细节，以修订为准，同时核验代码和项目检查。',
+            'question': '检查代码是否实现所述结构、形状、参数与资源规格。若有条件分支，核对本次评测入口的实参和默认值，说明实际执行哪一支。按 researcher_updates 中的修订核验代码和项目检查。',
             'change': task,
             'checks': checks,
             'diff': git(workdir, 'diff', 'mars/base', 'HEAD'),

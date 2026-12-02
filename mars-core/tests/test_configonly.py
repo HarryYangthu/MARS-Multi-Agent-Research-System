@@ -130,6 +130,34 @@ print(json.dumps(r))
     return run, evolver, route, calls, agents
 
 
+def test_mixed_change_checks_declared_settings_before_model_review(configured, monkeypatch):
+    from mars import pretrain
+
+    run = configured[0]
+    workdir = run.kernel.create_candidate('mixed-settings')
+    task = {
+        'config_change': {
+            'requires_code': True,
+            'assignments': [
+                {'file': 'configs/candidate.yaml', 'key': 'options.enabled', 'value': False},
+                {'file': 'configs/candidate.json', 'key': 'options.added', 'value': True},
+                {'file': 'configs/candidate.yaml', 'key': 'options.removed', 'value': None},
+            ],
+        }
+    }
+    monkeypatch.setattr(pretrain, 'fast_check', lambda *args: {'passed': True, 'method': 'fast_model'})
+
+    def check():
+        return pretrain.consistency(run, workdir, task, {'method': 'codingagent'}, {'scope': {'ok': True}})
+
+    result = check()
+    assert not result['passed'] and result['method'] == 'config_assignments'
+    assert [row['key'] for row in result['mismatches']] == ['options.enabled', 'options.added']
+    (workdir / 'configs/candidate.yaml').write_text('options: {enabled: false}\n')
+    (workdir / 'configs/candidate.json').write_text('{"options": {"added": true}}')
+    assert check()['method'] == 'fast_model'
+
+
 def test_config_only_round_preserves_source_commits_only_config_and_measures(configured):
     run, evolver, route, calls, agents = configured
     evolver.step(route, defer_verify=True)
