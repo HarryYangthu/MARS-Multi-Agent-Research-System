@@ -34,6 +34,7 @@ ROLE_FIELDS = {
     "provider",
     "model",
     "max_tokens",
+    "max_output_tokens",
     "timeout",
     "idle_timeout",
     "stream",
@@ -48,7 +49,7 @@ ROLE_FIELDS = {
     "agent",
     "supports_images",
 }
-POSITIVE_INTS = ("max_tokens", "timeout", "idle_timeout", "concurrency", "context_length")
+POSITIVE_INTS = ("max_tokens", "max_output_tokens", "timeout", "idle_timeout", "concurrency", "context_length")
 BACKUPS_KEPT = 5
 HEADER = (
     "# 由 mars-app 模型连接配置页保存；上一版本备份在同目录 *.bak-<时间>。字段说明见 mars-deploy/docs/models.md。\n"

@@ -120,12 +120,32 @@ class EvidenceUse(ContentModel):
     how_used: str
 
 
+def diagnostic_name(request):
+    for key in ('name', 'tool_name', 'id'):
+        if isinstance(request.get(key), str):
+            return request[key]
+    return None
+
+
 class Diagnostic(ContentModel):
     name: str = Field(description="a declared project diagnostic or a registered tool")
     args: dict[str, Any] = Field(
         default_factory=dict, description="arguments for that diagnostic, as the project describes them"
     )
     question: str = Field(description="what the result decides")
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_tool_fields(cls, value):
+        if not isinstance(value, dict):
+            return value
+        value = dict(value)
+        if 'name' not in value and (name := diagnostic_name(value)) is not None:
+            value['name'] = name
+        if 'args' not in value and 'arguments' in value:
+            args = value['arguments']
+            value['args'] = json.loads(args) if isinstance(args, str) else args
+        return value
 
 
 class ConfigAssignment(BaseModel):

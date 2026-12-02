@@ -11,7 +11,7 @@ from pathlib import Path
 from mars.llm import (
     LLM,
     protocol_failure,
-    raw_completion,
+    compatible_completion,
     redact,
     safe_error,
     strip_thinking,
@@ -57,6 +57,8 @@ THINKING = {
     "none": {},
     "zhipu_enabled": {"thinking": {"type": "enabled"}},
     "zhipu_disabled": {"thinking": {"type": "disabled"}},
+    "enable_true": {"enable_thinking": True},
+    "enable_false": {"enable_thinking": False},
     "template_enable_false": {"chat_template_kwargs": {"enable_thinking": False}},
     "template_enable_true": {"chat_template_kwargs": {"enable_thinking": True}},
 }
@@ -85,7 +87,7 @@ def call(spec: dict, *, stream: bool, extra_body: dict | None = None, use_spec_t
     started = time.monotonic()
     metadata = {"transport": "stream" if stream else "nonstream"}
     try:
-        data, first, seconds = raw_completion(spec, messages, stream, **params)
+        data, first, seconds = compatible_completion(spec, messages, stream, observe=metadata.update, **params)
         choice = data["choices"][0]
         message = choice["message"]
         content = message.get("content") or ""
@@ -168,6 +170,7 @@ def thinking_effects(thinking: dict) -> dict:
     effects = {}
     for name, on, off in (
         ("zhipu", "zhipu_enabled", "zhipu_disabled"),
+        ("qwen", "enable_true", "enable_false"),
         ("template", "template_enable_true", "template_enable_false"),
     ):
         a, b = thinking.get(on, {}), thinking.get(off, {})
@@ -264,17 +267,29 @@ def probe_json(spec: dict, streaming: bool) -> dict:
             messages=[{"role": "user", "content": 'Return the JSON object {"answer": "pong"} and nothing else.'}],
         )
     )
-    return {**result, "native_json_mode": native}
+    return {**result, "native_json_mode": native and result.get('json_mode') is not False}
+
+
+def connection_options(probes):
+    return {
+        key: value
+        for probe in probes.values()
+        if probe.get('ok')
+        for key, value in probe.items()
+        if key in ('max_output_tokens', 'output_token_parameter', 'json_mode')
+    }
 
 
 def probe_transports(spec: dict, *, fail_configuration=False) -> dict:
     spec = {**without_disabled_thinking(spec), "max_tokens": min(int(spec.get("max_tokens", 4096)), 4096)}
 
-    def checked(result):
+    def checked(result, *, optional_tools=False):
         if account_failure(status=result.get('status_code'), body=result.get('error')):
             raise ModelAccountError(result['error'])
         if fail_configuration and configuration_failure(status=result.get('status_code'), body=result.get('error')):
             error = UpstreamHTTPError(result.get('status_code') or 400, result['error'])
+            if optional_tools and error.status_code in (400, 422) and 'tool' in error.body.lower():
+                return result
             if not protocol_failure(error):
                 raise ModelConfigurationError(result['error'])
         return result
@@ -287,7 +302,7 @@ def probe_transports(spec: dict, *, fail_configuration=False) -> dict:
         results[mode] = {
             "text": text,
             "json": checked(probe_json(spec, streaming)),
-            "tools": checked(check_tools(spec, streaming)),
+            "tools": checked(check_tools(spec, streaming), optional_tools=True),
         }
     return results
 
@@ -399,6 +414,9 @@ def probe_role(
         profile["error"] = result["error"]
     else:
         streaming = transport == "stream"
+        options = connection_options(probes[transport])
+        spec.update(options)
+        profile.update(options)
         result["json"], result["tools"] = probes[transport]["json"], probes[transport]["tools"]
         samples = [result["json"]] + [probe_json(spec, streaming) for _ in range(4)]
         result["json_trials"] = samples
@@ -411,7 +429,7 @@ def probe_role(
             disabled = {
                 name: value
                 for name, value in result['thinking'].items()
-                if name in ('zhipu_disabled', 'template_enable_false')
+                if name in ('zhipu_disabled', 'template_enable_false', 'enable_false')
             }
             rejected = next(
                 (
@@ -425,6 +443,8 @@ def probe_role(
             preferred = (
                 'template_enable_false'
                 if 'enable_thinking' in configured.get('chat_template_kwargs', {})
+                else 'enable_false'
+                if 'enable_thinking' in configured or spec.get('vendor') in ('alibaba', 'qwen', 'dashscope')
                 else 'zhipu_disabled'
             )
             probe = rejected or disabled[preferred]

@@ -57,3 +57,6 @@ def structured(llm, role, messages, schema, *, tag):
                 return asyncio.run(asyncio.wait_for(run(), timeout=max(1, deadline - time.monotonic())))
             except TimeoutError as error:
                 raise TimeoutError('ZCode 主控等待回复超时，请重试当前步骤') from error
+            except RuntimeError:
+                llm.raise_if_configuration_error()
+                raise

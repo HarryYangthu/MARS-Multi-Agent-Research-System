@@ -85,6 +85,39 @@ def always_thinking_rejection(error=None, *, status=None, body=None) -> bool:
     )
 
 
+def output_limit_rejection(error, requested):
+    """Accept only bounds reported for the output parameter, never a context window or account quota."""
+    if http_status(error) not in (400, 422):
+        return None
+    try:
+        body = json.loads(getattr(error, 'body', ''))
+    except (ValueError, TypeError):
+        body = {}
+    details = body.get('detail') if isinstance(body, dict) else None
+    for item in details if isinstance(details, list) else ():
+        if not isinstance(item, dict) or (item.get('loc') or [None])[-1] not in ('max_tokens', 'max_completion_tokens'):
+            continue
+        upper = (item.get('ctx') or {}).get('le')
+        if type(upper) is int and 0 < upper < requested:
+            return upper
+    text = error_text(error).lower()
+    parameter = r'\bmax_(?:completion_)?tokens\b'
+    number = r'(\d+(?:,\d{3})*)'
+    patterns = (
+        parameter + r'[^\n{}\[\]]{0,90}[\[(]\s*\d+\s*[,，]\s*' + number + r'\s*\]',
+        parameter + r'[^\n{}]{0,60}?(?:between|from|范围为|取值范围)\s*\d+\s*(?:and|to|[-~至])\s*' + number,
+        parameter
+        + r'''[\s'"：:]{0,8}(?:must be (?:less than or equal to|at most)|must not exceed|cannot exceed|maximum(?: is)?|不能超过|最大(?:值)?为|<=|≤)\s*'''
+        + number,
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+        if match and not re.search(r'context|prompt|input|上下文|输入', match[0], re.I):
+            upper = int(match[1].replace(',', ''))
+            return upper if 0 < upper < requested else None
+    return None
+
+
 def configuration_failure(error=None, *, status=None, body=None) -> bool:
     """Request rejection needs user action; special compatibility repairs run before this guard."""
     code = http_status(error, status, body)

@@ -19,7 +19,7 @@ from typing import Any, Callable, TypeVar
 import yaml
 from pydantic import BaseModel, ValidationError, create_model
 
-from mars.model_profiles import ModelProfiles, context_budget
+from mars.model_profiles import ModelProfiles, context_budget, vendor
 from mars.model_errors import (
     ModelAccountError,
     ModelConfigurationError,
@@ -28,6 +28,8 @@ from mars.model_errors import (
     always_thinking_rejection,
     configuration_failure,
     http_status,
+    error_text,
+    output_limit_rejection,
 )
 from mars.nostream import IncompleteStream, UpstreamHTTPError, complete, stream_complete
 
@@ -88,10 +90,19 @@ def token_usage(usage: Any) -> dict[str, int | None]:
 
 def thinking_params(spec: dict[str, Any]) -> dict[str, Any]:
     params: dict[str, Any] = {}
+    extra = dict(spec.get('extra_body') or {})
     if isinstance(spec.get("thinking"), bool):
-        params["extra_body"] = {"thinking": {"type": "enabled" if spec["thinking"] else "disabled"}}
-    if spec.get("extra_body"):
-        params["extra_body"] = {**params.get("extra_body", {}), **spec["extra_body"]}
+        if not any(key in extra for key in ('thinking', 'enable_thinking')) and 'enable_thinking' not in (
+            extra.get('chat_template_kwargs') or {}
+        ):
+            if spec.get('vendor') in ('alibaba', 'dashscope', 'qwen') or str(spec.get('model', '')).lower().startswith(
+                'qwen'
+            ):
+                extra['enable_thinking'] = spec['thinking']
+            else:
+                extra['thinking'] = {'type': 'enabled' if spec['thinking'] else 'disabled'}
+    if extra:
+        params['extra_body'] = extra
     if spec.get("reasoning_effort"):
         params["reasoning_effort"] = spec["reasoning_effort"]
     return params
@@ -224,6 +235,19 @@ def redact(value: Any, secret: str) -> Any:
     return value
 
 
+def output_request(spec, params):
+    keys = ('max_tokens', 'max_completion_tokens')
+    extra = params.get('extra_body', spec.get('extra_body')) or {}
+    field = spec.get('output_token_parameter') or (
+        'max_completion_tokens'
+        if 'max_completion_tokens' in params or 'max_completion_tokens' in extra
+        else 'max_tokens'
+    )
+    values = [int(part[key]) for part in (params, extra) for key in keys if part.get(key) is not None]
+    requested = min(values) if values else int(spec.get('max_tokens', 4096))
+    return field, max(1, min(requested, int(spec.get('max_output_tokens') or requested)))
+
+
 def raw_completion(
     spec: dict[str, Any],
     messages: list[dict[str, Any]],
@@ -248,11 +272,14 @@ def raw_completion(
     body = {
         "model": spec["model"],
         "messages": messages,
-        "max_tokens": spec.get("max_tokens", 4096),
         **thinking_params(spec),
         **params,
     }
-    body["max_tokens"] = body.get("max_tokens") or spec.get("max_tokens", 4096)
+    token_key, requested = output_request(spec, body)
+    body.update(body.pop('extra_body', {}) or {})
+    body.pop('max_tokens', None)
+    body.pop('max_completion_tokens', None)
+    body[token_key] = requested
     body = {k: v for k, v in body.items() if v is not None}
     started = time.monotonic()
     if stream:
@@ -290,6 +317,51 @@ def raw_completion(
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError(f"invalid chat response: {data!r}"[:800]) from error
     return data, first, time.monotonic() - started
+
+
+def compatible_completion(spec, messages, streaming, *, observe, adapt_thinking=False, **params):
+    """Retry a specifically rejected option once on the same endpoint within the original deadline."""
+    deadline = time.monotonic() + float(spec['timeout'])
+    tried = set()
+    while True:
+        try:
+            return raw_completion(spec, messages, streaming, **params)
+        except Exception as error:
+            if http_status(error) not in (400, 422) or account_failure(error):
+                raise
+            token_key, requested = output_request(spec, params)
+            upper = output_limit_rejection(error, requested)
+            message = error_text(error).lower()
+            suggested = re.search(
+                r"""(?:\buse\b|\breplaced by\b|使用|改用)\s*['"`]*(max_(?:completion_)?tokens)\b""", message
+            )
+            if upper is not None:
+                change = {'max_output_tokens': upper}
+            elif suggested and suggested[1] != token_key and token_key in message:
+                change = {'output_token_parameter': suggested[1]}
+            elif (
+                params.get('response_format')
+                and 'response_format' in message
+                and re.search(r'not support|unsupported|unknown|not available|not allowed|不支持', message)
+            ):
+                change = {'json_mode': False}
+                params.pop('response_format')
+            elif adapt_thinking and always_thinking_rejection(error):
+                merged = {**thinking_params(spec), **params}
+                params = without_disabled_thinking(merged)
+                if merged == params:
+                    raise
+                spec = without_disabled_thinking(spec)
+                change = {'thinking_policy': 'always'}
+            else:
+                raise
+            field = next(iter(change))
+            remaining = deadline - time.monotonic()
+            if field in tried or remaining <= 0:
+                raise
+            tried.add(field)
+            observe(change)
+            spec = {**spec, **change, 'timeout': remaining}
 
 
 def protocol_failure(error: Exception) -> bool:
@@ -373,7 +445,7 @@ class LLM:
         key = self._key(provider)
         if not key:
             raise ModelConfigurationError(f"缺少模型凭据环境变量 {provider['api_key_env']}（角色 {role}）")
-        return {**spec, "api_base": provider["api_base"], "api_key": key}
+        return {**spec, "vendor": vendor(spec, provider), "api_base": provider["api_base"], "api_key": key}
 
     def preflight(self, roles=("strong", "fast", "coder")) -> None:
         missing = set(roles) - self.roles.keys()
@@ -498,24 +570,37 @@ class LLM:
             self.profiles.update(self.roles[role], {'thinking_policy': policy, 'thinking_policy_source': source})
 
     def _compatible_completion(self, role, spec, messages, streaming, **params):
-        started = time.monotonic()
+        profile = self.profile(role)
+        spec = {**spec, 'max_output_tokens': self.output_capacity(role, profile)}
+        if profile.get('output_token_parameter'):
+            spec['output_token_parameter'] = profile['output_token_parameter']
+        if profile.get('json_mode') is False:
+            params.pop('response_format', None)
         if self.always_thinking(role):
             spec, params = without_disabled_thinking(spec), without_disabled_thinking(params)
-        try:
-            return raw_completion(spec, messages, streaming, **params)
-        except Exception as error:
-            merged = {**thinking_params(spec), **params}
-            cleaned = without_disabled_thinking(merged)
-            if merged == cleaned or not always_thinking_rejection(error):
-                raise
-            self.remember_always_thinking(role)
-            self._event('thinking_compatibility_retry', role=role, model=spec['model'], thinking_policy='always')
-            spec = without_disabled_thinking(spec)
-            spec['timeout'] = max(0.001, float(spec['timeout']) - (time.monotonic() - started))
-            return raw_completion(spec, messages, streaming, **cleaned)
+
+        def remember(change):
+            if 'thinking_policy' in change:
+                self.remember_always_thinking(role)
+                event = 'thinking_compatibility_retry'
+            else:
+                self.profiles.update(self.roles[role], change)
+                event = 'model_compatibility_retry'
+            details = {'requested_max_tokens': output_request(spec, params)[1]} if 'max_output_tokens' in change else {}
+            self._event(event, role=role, model=spec['model'], **details, **change)
+
+        return compatible_completion(spec, messages, streaming, observe=remember, adapt_thinking=True, **params)
 
     def context_budget(self, role: str) -> int:
         return context_budget(self.profile(role))
+
+    def output_capacity(self, role, profile=None):
+        profile = self.profile(role) if profile is None else profile
+        limits = [max(1, profile['context_length'] - context_budget(profile))]
+        for source in (self.roles[role], profile):
+            if source.get('max_output_tokens'):
+                limits.append(max(1, int(source['max_output_tokens'])))
+        return min(limits)
 
     @contextmanager
     def decision_scope(self):
@@ -622,7 +707,7 @@ class LLM:
         with self._transport_lock:
             profile = self.profile(role)
             if not profile.get("transport"):
-                from mars.modelcheck import probe_transports, select_transport
+                from mars.modelcheck import connection_options, probe_transports, select_transport
 
                 spec = self.deployment(role)
                 if timeout_seconds is not None:
@@ -638,6 +723,7 @@ class LLM:
                 profile = self.profiles.update(
                     spec,
                     {
+                        **connection_options(probes.get(transport, {})),
                         "transport": transport,
                         "available": transport is not None,
                         "probes": redact(probes, spec["api_key"]),
@@ -680,8 +766,8 @@ class LLM:
                 max(0.001, (status['limits']['step1_minutes'] - status['used']['step1_minutes']) * 60),
             )
         params['max_tokens'] = min(
-            int(params.get('max_tokens') or spec.get('max_tokens', 4096)),
-            max(1, profile['context_length'] - self.context_budget(role)),
+            int(params.get('max_tokens') or params.get('max_completion_tokens') or spec.get('max_tokens', 4096)),
+            self.output_capacity(role, profile),
         )
         if (
             not spec.get("json_mode", True)
@@ -878,16 +964,17 @@ class LLM:
                     limit = min(limit, 3072)
             if tag.endswith(':repair') and params.get('max_tokens'):
                 # A structured repair sizes its own retry. Reapplying the first-turn cap can truncate it again.
-                profile = self.profile(role)
-                limit = profile['context_length'] - self.context_budget(role)
-                provider_limit = self.roles[role].get('max_output_tokens') or profile.get('max_output_tokens')
-                if provider_limit:
-                    limit = min(limit, int(provider_limit))
+                limit = self.output_capacity(role)
             params['max_tokens'] = min(int(params.get('max_tokens') or limit), max(1, limit))
             if self.roles[role].get('reasoning_effort'):
                 params.setdefault('reasoning_effort', 'low')
-            body = thinking_params(self.roles[role]).get('extra_body', {}).copy()
-            if not self.always_thinking(role) and ('thinking' in self.roles[role] or 'thinking' in body):
+            role_spec = self.roles[role]
+            body = (
+                thinking_params({**role_spec, 'vendor': vendor(role_spec, self.providers[role_spec['provider']])})
+                .get('extra_body', {})
+                .copy()
+            )
+            if not self.always_thinking(role) and 'thinking' in body:
                 body['thinking'] = {"type": "disabled"}
             if not self.always_thinking(role) and 'enable_thinking' in body.get('chat_template_kwargs', {}):
                 body['chat_template_kwargs'] = {**body['chat_template_kwargs'], 'enable_thinking': False}
@@ -902,11 +989,7 @@ class LLM:
     def revision_limit(self, role, messages):
         from mars.context import tokens
 
-        profile = self.profile(role)
-        capacity = max(1, profile['context_length'] - self.context_budget(role))
-        configured = self.roles[role].get('max_output_tokens') or profile.get('max_output_tokens')
-        if configured:
-            capacity = min(capacity, int(configured))
+        capacity = self.output_capacity(role)
         size = sum(tokens(str(message.get('content', ''))) for message in messages)
         size += sum(tokens(entry.full) for entry in getattr(self._local, 'context_request', {}).get('entries', ()))
         return min(capacity, max(int(self.roles[role].get('max_tokens', 4096)), 2048 + 2 * size))
@@ -1184,11 +1267,10 @@ class LLM:
         self, role: str, messages: list[dict[str, str]], schema: type[Schema], *, tag: str, repairs: int
     ) -> Schema:
         messages = [*messages, schema_message(schema)]
-        output_limit = (
-            self.revision_limit(role, messages)
-            if tag.startswith('step1.revise')
-            else int(self.roles[role].get('max_tokens', 4096))
+        initial = (
+            {} if tag.startswith('step1.revise') else {'max_tokens': int(self.roles[role].get('max_tokens', 4096))}
         )
+        output_limit = self._call_params(role, tag, initial, messages)['max_tokens']
         for attempt in range(repairs + 1):
             content = ''
             received = False
@@ -1242,9 +1324,10 @@ class LLM:
                     except (ValueError, ValidationError):
                         pass
                 raise StructuredOutputError(tag, failure, content) from failure
-            output_limit = min(
-                max(8192, output_limit * 2), max(1024, self.profile(role)['context_length'] - self.context_budget(role))
-            )
+            if isinstance(failure, ModelReplyError) and any(
+                c.get('finish_reason') == 'length' for c in failure.response.get('choices', [])
+            ):
+                output_limit = min(max(8192, output_limit * 2), self.output_capacity(role))
             context = ""
             if hasattr(schema, "repair_context"):
                 try:

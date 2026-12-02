@@ -46,18 +46,64 @@ class IncompleteStream(ValueError):
     """A disconnected stream is retried without changing the transport."""
 
 
+def normalize_chat(row):
+    """Unwrap compatible gateways and keep typed text, reasoning and tool calls in their own channels."""
+    if 'choices' not in row:
+        for key in ('data', 'output'):
+            wrapped = row.get(key)
+            if isinstance(wrapped, dict) and ('choices' in wrapped or 'error' in wrapped):
+                row = {**row, **wrapped}
+                break
+        output = row.get('output')
+        if 'choices' not in row and isinstance(output, dict) and isinstance(output.get('text'), str):
+            row['choices'] = [{'message': {'content': output['text']}, 'finish_reason': output.get('finish_reason')}]
+    usage = row.get('usage')
+    if isinstance(usage, dict):
+        for source, target in (('input_tokens', 'prompt_tokens'), ('output_tokens', 'completion_tokens')):
+            if source in usage:
+                usage.setdefault(target, usage[source])
+    for choice in row.get('choices') or []:
+        message = choice.get('delta') or choice.get('message')
+        if not isinstance(message, dict):
+            continue
+        content = message.get('content')
+        if isinstance(content, list):
+            text, reasoning = [], []
+            for part in content:
+                if isinstance(part, str):
+                    text.append(part)
+                elif isinstance(part, dict):
+                    kind = part.get('type', 'text')
+                    if kind in ('text', 'output_text') and isinstance(part.get('text'), str):
+                        text.append(part['text'])
+                    elif kind in ('thinking', 'reasoning', 'reasoning_text'):
+                        piece = part.get('thinking') or part.get('text')
+                        if isinstance(piece, str):
+                            reasoning.append(piece)
+            message['content'] = ''.join(text)
+            if reasoning and not message.get('reasoning_content'):
+                message['reasoning_content'] = ''.join(reasoning)
+        elif content is None and isinstance(message.get('parsed'), (dict, list)):
+            message['content'] = json.dumps(message['parsed'], ensure_ascii=False)
+        for call in message.get('tool_calls') or []:
+            function = call.get('function') or {}
+            if isinstance(function.get('arguments'), dict):
+                function['arguments'] = json.dumps(function['arguments'], ensure_ascii=False)
+    return row
+
+
 def parse_body(text: str) -> dict[str, Any]:
     body = text.strip()
     if not body.startswith(("data:", "event:", ":")):
-        data = json.loads(body)
-        return data["data"] if "choices" not in data and isinstance(data.get("data"), dict) else data
+        return normalize_chat(json.loads(body))
     payloads = (line.strip()[5:].strip() for line in body.splitlines() if line.strip().startswith("data:"))
     return assemble(json.loads(payload) for payload in payloads if payload and payload != "[DONE]")
 
 
 def assemble(chunks: Iterable[dict[str, Any]]) -> dict[str, Any]:
     content, reasoning, calls, usage, finish = [], [], {}, None, None
-    for chunk in chunks:
+    for raw in chunks:
+        chunk = normalize_chat(raw)
         stream_error(chunk)
         usage = chunk.get("usage") or usage
         for choice in chunk.get("choices") or []:
@@ -66,9 +112,9 @@ def assemble(chunks: Iterable[dict[str, Any]]) -> dict[str, Any]:
             delta = choice.get("delta") or choice.get("message") or {}
             content.append(delta.get("content") or "")
             reasoning.append(delta.get("reasoning_content") or delta.get("reasoning") or "")
-            for call in delta.get("tool_calls") or []:
+            for position, call in enumerate(delta.get("tool_calls") or []):
                 slot = calls.setdefault(
-                    call.get("index", len(calls)),
+                    call.get("index", position),
                     {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
                 )
                 slot["id"] = call.get("id") or slot["id"]
@@ -196,7 +242,7 @@ def complete(
                 line, pending = pending.split(b'\n', 1)
                 if line.strip().startswith(b'data:'):
                     payload = line.strip()[5:].strip()
-                    if payload and payload != b'[DONE]' and _has_content(json.loads(payload)):
+                    if payload and payload != b'[DONE]' and _has_content(normalize_chat(json.loads(payload))):
                         activity[0] = time.monotonic()
         elif chunk.strip():
             activity[0] = time.monotonic()
@@ -246,7 +292,7 @@ def stream_complete(
                     if payload == "[DONE]":
                         return
                     if payload:
-                        row = json.loads(payload)
+                        row = normalize_chat(json.loads(payload))
                         if _has_content(row):
                             activity[0] = time.monotonic()
                         if any(

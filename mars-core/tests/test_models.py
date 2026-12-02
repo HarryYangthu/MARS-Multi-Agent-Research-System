@@ -22,6 +22,156 @@ class Answer(BaseModel):
     answer: Literal["pong"]
 
 
+@pytest.mark.parametrize(
+    'model,upper,stream,rejection',
+    [
+        ('deepseek-flash', 393216, True, 'Invalid max_tokens value, the valid range of max_tokens is [1, {}]'),
+        ('glm-chat', 32768, False, 'max_tokens 参数取值范围为 [1, {}]'),
+        ('qwen-chat', 8192, True, 'max_tokens must be between 1 and {}'),
+    ],
+)
+def test_provider_output_bound_is_retried_and_reused_for_new_clients(tmp_path, model, upper, stream, rejection):
+    class Capped(Upstream):
+        def respond(self, handler, body):
+            if body['max_tokens'] > upper:
+                error = {'error': {'message': rejection.format(upper)}}
+                return self.reply(handler, 400, json.dumps(error).encode())
+            super().respond(handler, body)
+
+    with Capped() as peer:
+
+        def client():
+            llm = peer.llm(tmp_path / 'models.yaml', stream=stream, context=1000000, tier='strong')
+            llm.roles['strong'].update(model=model, max_tokens=400000)
+            return llm
+
+        for _ in range(2):
+            llm = client()
+            assert llm.text('strong', [{'role': 'user', 'content': 'pong'}], tag='evaluation')
+            assert llm.profile('strong')['max_output_tokens'] == upper
+        assert [request['max_tokens'] for request in peer.requests] == [400000, upper, upper]
+
+
+def test_rejected_parameter_alias_and_json_mode_recover_on_the_same_model(tmp_path):
+    class Alternate(Upstream):
+        def respond(self, handler, body):
+            if 'max_tokens' in body:
+                return self.reply(handler, 400, b'Unsupported parameter max_tokens. Use max_completion_tokens instead')
+            if 'response_format' in body:
+                return self.reply(handler, 400, b'response_format is not supported with this model')
+            return self.reply(
+                handler,
+                200,
+                json.dumps(
+                    {
+                        'data': {
+                            'choices': [
+                                {
+                                    'finish_reason': 'stop',
+                                    'message': {
+                                        'content': [
+                                            {'type': 'reasoning', 'text': 'internal'},
+                                            {'type': 'text', 'text': '{"answer":"pong"}'},
+                                        ]
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ).encode(),
+            )
+
+    with Alternate() as peer:
+        llm = peer.llm(tmp_path / 'models.yaml', stream=False, tier='strong')
+        for _ in range(2):
+            assert llm.structured('strong', [{'role': 'user', 'content': 'pong'}], Answer, tag='qa').answer == 'pong'
+        assert len(peer.requests) == 4
+        assert 'response_format' not in peer.requests[-1] and 'max_tokens' not in peer.requests[-1]
+        assert peer.requests[-1]['max_completion_tokens'] > 0
+
+
+def test_output_limit_only_uses_upper_bounds_for_the_requested_parameter():
+    from mars.model_errors import output_limit_rejection
+    from mars.nostream import UpstreamHTTPError
+
+    for field, expected in [('max_completion_tokens', 4096), ('input_tokens', None)]:
+        body = {'detail': [{'loc': ['body', field], 'type': 'less_than_equal', 'ctx': {'le': 4096}}]}
+        assert output_limit_rejection(UpstreamHTTPError(422, json.dumps(body)), 10000) == expected
+    context = 'max_tokens plus the prompt must fit the context window [1, 8192]'
+    assert output_limit_rejection(UpstreamHTTPError(400, context), 10000) is None
+
+
+def test_diagnostic_field_aliases_preserve_the_project_tool_menu():
+    from mars.diagnostics import DiagnosticRequests, enum_schema, strip
+    from pydantic import ValidationError
+
+    schema = enum_schema(DiagnosticRequests, ['check_metrics'])
+    req = {'id': 'check_metrics', 'arguments': '{"seed":1}', 'question': 'measure it'}
+    result = schema.model_validate({'diagnostics': [req]}).diagnostics[0]
+    assert result.name == 'check_metrics' and result.args == {'seed': 1}
+    with pytest.raises(ValidationError):
+        schema.model_validate({'diagnostics': [{**req, 'id': 'undeclared'}]})
+    assert strip({'diagnostics': [req, {'id': 'undeclared'}]}, ['check_metrics']) == {'diagnostics': [req]}
+
+
+@pytest.mark.parametrize('truncated,expected', [(False, [4096, 4096]), (True, [4096, 8192])])
+def test_repair_only_expands_truncated_answers(tmp_path, monkeypatch, truncated, expected):
+    from mars.llm import ModelReplyError
+
+    budgets = []
+
+    def reply(role, messages, *, tag, max_tokens):
+        budgets.append(max_tokens)
+        if len(budgets) == 1:
+            if truncated:
+                raise ModelReplyError('cut off', {'choices': [{'finish_reason': 'length'}]})
+            return '{"answer":"wrong"}'
+        return '{"answer":"pong"}'
+
+    with Upstream() as peer:
+        llm = peer.llm(tmp_path / 'models.yaml', tier='strong', context=100000)
+        llm.roles['strong']['max_tokens'] = 4096
+        monkeypatch.setattr(llm, '_structured_text', reply)
+        assert llm.structured('strong', [], Answer, tag='step1.revise').answer == 'pong'
+        assert budgets == expected
+
+
+def test_auto_transport_accepts_a_prompt_json_model_without_native_tools(tmp_path):
+    class TextChat(Upstream):
+        def respond(self, handler, body):
+            if body.get('tools'):
+                return self.reply(handler, 400, b'tools are not supported')
+            super().respond(handler, body)
+
+    with TextChat() as peer:
+        peer.reject_json_mode = True
+        llm = peer.llm(tmp_path / 'models.yaml', tier='strong')
+        assert llm.structured('strong', [], Answer).answer == 'pong'
+        assert llm.profile('strong')['json_mode'] is False
+        assert not llm.profile('strong')['probes']['stream']['tools']['ok']
+
+
+def test_qwen_thinking_dialects_and_streamed_text_blocks():
+    from mars.llm import thinking_params
+    from mars.nostream import assemble, parse_body
+
+    assert thinking_params({'model': 'qwen-chat', 'thinking': False})['extra_body'] == {'enable_thinking': False}
+    template = {'chat_template_kwargs': {'enable_thinking': True}}
+    assert thinking_params({'vendor': 'alibaba', 'thinking': True, 'extra_body': template})['extra_body'] == template
+    for model in ('glm-chat', 'deepseek-chat'):
+        assert thinking_params({'model': model, 'thinking': True})['extra_body'] == {'thinking': {'type': 'enabled'}}
+    chunks = [
+        {'output': {'choices': [{'delta': {'content': [{'type': 'thinking', 'thinking': 'plan'}, {'text': 'OK'}]}}]}},
+        {'choices': [{'delta': {'tool_calls': [{'id': 'c', 'function': {'name': 'measure', 'arguments': '{"n":'}}]}}]},
+        {'choices': [{'delta': {'tool_calls': [{'function': {'arguments': '1}'}}]}, 'finish_reason': 'tool_calls'}]},
+    ]
+    message = assemble(chunks)['choices'][0]['message']
+    assert (message['content'], message['reasoning_content']) == ('OK', 'plan')
+    assert len(message['tool_calls']) == 1 and message['tool_calls'][0]['function']['arguments'] == '{"n":1}'
+    plain = parse_body('{"output":{"text":"OK","finish_reason":"stop"},"usage":{"output_tokens":1}}')
+    assert plain['choices'][0]['message']['content'] == 'OK' and plain['usage']['completion_tokens'] == 1
+
+
 @pytest.fixture(autouse=True)
 def local_key(monkeypatch):
     monkeypatch.setenv("MARS_LOOPBACK_TEST_KEY", "local-test-token")

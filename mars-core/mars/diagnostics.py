@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, create_model
 
-from mars.schemas import Diagnostic, NextChange
+from mars.schemas import Diagnostic, NextChange, diagnostic_name
 
 REPAIRS = 2
 
@@ -62,7 +62,7 @@ def invalid(value, names):
     requests = value.get('diagnostics') or []
     if isinstance(value.get('next_change'), dict):
         requests = [*requests, *(value['next_change'].get('diagnostics') or [])]
-    return [request for request in requests if isinstance(request, dict) and request.get('name') not in names]
+    return [request for request in requests if isinstance(request, dict) and diagnostic_name(request) not in names]
 
 
 def strip(value, names):
@@ -72,7 +72,7 @@ def strip(value, names):
             owner['diagnostics'] = [
                 request
                 for request in owner['diagnostics']
-                if not isinstance(request, dict) or request.get('name') in names
+                if not isinstance(request, dict) or diagnostic_name(request) in names
             ]
     return value
 
