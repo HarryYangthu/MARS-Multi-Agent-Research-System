@@ -429,6 +429,7 @@ class Budget:
                     'reserved_at': time.time(),
                 }
                 jobs.atomic_json(self.run.run_dir / "budget.json", ledger)
+        from mars.osutil import disk_full
         from mars.recovery import attempt, detail, transient
 
         def measure():
@@ -466,14 +467,16 @@ class Budget:
                     entry['charged_training_steps'] = entry.get('charged_training_steps', 0) + (charged or 0)
                     entry['training_steps_unknown'] = entry.get('training_steps_unknown', False) or charged is None
                     accounted.append(identity)
-            if not value.get('ok') and transient(EvaluationFailure(value)):
-                raise EvaluationFailure(value)
+            if not value.get('ok'):
+                error = EvaluationFailure(value)
+                if disk_full(error) or transient(error):
+                    raise error
             return value
 
         try:
             result = attempt(self.run, 'evaluation:' + key[:12], measure)
         except (RuntimeError, ValueError, OSError) as error:
-            if isinstance(error, ModelStopped):
+            if isinstance(error, ModelStopped) or disk_full(error):
                 raise
             result = getattr(
                 error,

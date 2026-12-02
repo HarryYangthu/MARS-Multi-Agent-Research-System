@@ -136,9 +136,34 @@ def test_resource_limit_returns_to_coder_before_training(configured, monkeypatch
     assert run.budget.snapshot()['used']['evaluations'] == 0
 
 
-def test_candidate_that_learned_in_its_first_window_can_finish_its_budget(configured, monkeypatch):
+def test_stall_after_initial_improvement_triggers_parameter_retries(configured, monkeypatch):
     _, evolver, route = project(configured, monkeypatch, goal={'max': 0}, loss='1/min(i,80)', limit=320)
     (route,) = evolver.round([route])
     evidence = route['history'][0]['evidence']
-    assert [a['steps'] for a in evidence['training']['attempts']] == [80, 160, 320]
-    assert evidence['stopped_at'] == 'training_budget'
+    assert [a['steps'] for a in evidence['training']['attempts']] == [80, 160] * 3
+    assert evidence['stopped_at'] == 'flat_loss'
+
+
+def test_oscillating_loss_with_small_apparent_drop_goes_back_to_coder(configured, monkeypatch):
+    run, evolver, route = project(configured, monkeypatch, goal={'max': 0}, loss='1 + 0.1 * (-1)**i - i/100000')
+    (route,) = evolver.round([route])
+    feedback = coding_task(route)['training_feedback']
+    assert feedback['reason'] == 'no_improvement'
+    assert len(feedback['attempts']) == 3
+    for trial in feedback['attempts']:
+        assert trial['steps'] == 80
+        loss = next(iter(trial['datasets'].values()))['loss']
+        assert 0 < loss['drop'] < loss['noise']
+    changes = []
+
+    def repair(route, workdir, task, tag):
+        changes.append(task['training_feedback'])
+        model = workdir / 'model.py'
+        model.write_text(model.read_text() + '\n# retry after oscillating loss\n')
+        return {'ok': True, 'turns': []}
+
+    monkeypatch.setattr(evolver, '_implement', repair)
+    evolver.finish_candidate(route, route['history'][0])
+    (repaired,) = evolver.round([route], 2)
+    assert changes == [feedback]
+    assert repaired['history'][-1]['commit'] != feedback['parent_commit']

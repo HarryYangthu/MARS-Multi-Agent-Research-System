@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import subprocess
 import time
 from contextlib import suppress
 from typing import IO, Any
+
+
+def disk_full(error) -> bool:
+    return (
+        getattr(error, 'errno', None) == errno.ENOSPC
+        or getattr(error, 'winerror', None) in (39, 112)
+        or any(
+            message in str(error).lower()
+            for message in ('no space left on device', 'not enough space on the disk', '磁盘空间不足')
+        )
+    )
 
 
 def terminate_tree(pid: int, force: bool = False, *, probe: bool = False) -> None:

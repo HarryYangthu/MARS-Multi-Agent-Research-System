@@ -514,6 +514,24 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         )
         for file in [*(repo.get("required_files") or []), *context_files]:
             git_read(source, "cat-file", "-e", f"{commit}:{file}")
+        archives = repo.get('checkout_exclude', [])
+        if archives:
+            required = {*context_files, *(repo.get('required_files') or [])}
+            require(
+                'repo.checkout_exclude',
+                isinstance(archives, list)
+                and all(
+                    isinstance(name, str)
+                    and name
+                    and not PurePosixPath(name).is_absolute()
+                    and '..' not in PurePosixPath(name).parts
+                    and not any(c in name for c in '\n\r\x00')
+                    and name not in required
+                    and git_read(source, 'cat-file', '-t', f'{commit}:{name}') == 'blob'
+                    for name in archives
+                ),
+                'repo.checkout_exclude 需要仓内已跟踪的归档文件路径，必需文件应保留在工作区',
+            )
         setup_patch = resolve_path(repo["setup_patch"], scope.root) if repo.get("setup_patch") else None
         require(
             "repo.setup_patch", setup_patch is None or setup_patch.is_file(), f"repo.setup_patch 不存在：{setup_patch}"
@@ -714,6 +732,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
                 "commit": commit,
                 "setup_patch": str(setup_patch) if setup_patch else None,
                 "context_files": context_files,
+                **({'checkout_exclude': archives} if archives else {}),
             },
             "python": str(python),
             "pack": str(pack),

@@ -34,6 +34,17 @@ def git(cwd: Path, *args: str) -> str:
     return result.stdout if '-z' in args else result.stdout.strip()
 
 
+def sparse_checkout_args(repo):
+    # Git wildmatch accepts a backslash before a literal metacharacter in a filename.
+    return [
+        'sparse-checkout',
+        'set',
+        '--no-cone',
+        '/*',
+        *('!/' + re.sub(r'([\\*?\[\] ])', r'\\\1', name) for name in repo['checkout_exclude']),
+    ]
+
+
 @contextmanager
 def running_job(info: dict[str, Any], jobs_dir: Path) -> Iterator[None]:
     """Record a job (evaluation or coding session) for api.active_jobs while it actually runs."""
@@ -160,6 +171,8 @@ class Workspace:
                     base.mkdir()
                     git(base, "init", "-q")
                     git(base, "fetch", "-q", "--depth", "1", repo["source"], repo["commit"])
+                    if repo.get('checkout_exclude'):
+                        git(base, *sparse_checkout_args(repo))
                     git(base, "checkout", "-q", "-b", "mars/base", repo["commit"])
                     if repo.get("setup_patch"):
                         patch = Path(repo["setup_patch"])
@@ -838,8 +851,16 @@ class Workspace:
             },
         )
         # reached only without a valid local result, so a remote run dir left by an interrupted attempt is stale
+        checkout = f'git -C repo.git worktree add -q --detach ../wt/{commit} {commit}'
+        if self.cfg['repo'].get('checkout_exclude'):
+            sparse = shlex.join(sparse_checkout_args(self.cfg['repo']))
+            checkout = (
+                f'git -C repo.git worktree add -q --no-checkout --detach ../wt/{commit} {commit}; '
+                f'(git -C wt/{commit} {sparse} && git -C wt/{commit} reset --hard -q HEAD) || '
+                f'{{ git -C repo.git worktree remove -f ../wt/{commit}; exit 1; }}'
+            )
         script = (
-            f"set -e; cd {shlex.quote(root)}; [ -d wt/{commit} ] || git -C repo.git worktree add -q --detach ../wt/{commit} {commit}; "
+            f"set -e; cd {shlex.quote(root)}; if [ ! -d wt/{commit} ]; then {checkout}; fi; "
             f"mkdir -p runs/{output.parent.name}; rm -rf runs/{name}; cat > runs/{name}.overrides.json; "
             f"cd wt/{commit}; {shlex.join(argv)}"
         )

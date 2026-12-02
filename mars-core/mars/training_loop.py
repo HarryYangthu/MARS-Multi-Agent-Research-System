@@ -46,7 +46,7 @@ def coding_task(route):
             kind='evolve',
             config_change=None,
             training_feedback={
-                'instruction': '沿用本路线的方案。根据上轮实测和已试参数修改当前候选，再训练。',
+                'instruction': '沿用本路线的方案。根据实测 loss 趋势、性能和已试参数检查原因，修改当前候选，再训练。',
                 'parent_commit': last['commit'],
                 'reason': evidence.get('stopped_at', ''),
                 'attempts': list(trials.values()),
@@ -83,10 +83,14 @@ def loss_window(result):
     width = WARMUP // 4
     medians = [statistics.median(values[i : i + width]) for i in range(0, WARMUP, width)]
     flat = math.isclose(min(values), max(values), rel_tol=1e-6, abs_tol=1e-12)
+    drop = medians[0] - medians[-1]
+    noise = statistics.median(abs(value - medians[i // width]) for i, value in enumerate(values))
     return {
-        'status': 'flat' if flat else 'decreasing' if medians[-1] < medians[0] else 'varying',
+        'status': 'flat' if flat else 'decreasing' if drop > max(noise, 1e-12) else 'no_improvement',
         'samples': len(values),
         'medians': medians,
+        'drop': drop,
+        'noise': noise,
     }
 
 
@@ -133,6 +137,7 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
     while True:
         overrides = options[state['trial']]
         rows, baseline = {}, {}
+        stalled_dataset = None
         evidence.update(screen=rows, training_baseline=baseline, screen_passed=False)
         for dataset in datasets:
             job = evolver._evaluation(workdir, dataset, step, seed, label=stage, checks=checks, overrides=overrides)
@@ -174,6 +179,9 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
                 passed=performance['level'] == 'expected',
             )
             run.save(path, evidence)
+            if not rows[dataset]['passed'] and rows[dataset]['loss']['status'] in ('flat', 'no_improvement'):
+                stalled_dataset = dataset
+                break
         state['steps'] = step
         state['attempts'].append(
             {
@@ -187,27 +195,39 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
         )
         passed = bool(rows) and len(rows) == len(datasets) and all(r.get('passed') for r in rows.values())
         evidence['screen_passed'] = passed
-        unmet = [r for r in rows.values() if not r.get('passed')]
-        flat = step == start and unmet and all(r.get('loss', {}).get('status') == 'flat' for r in unmet)
         if any(not r['ok'] for r in rows.values()):
             evidence['stopped_at'] = 'training_error'
         elif passed and not continue_training and step < limit:
             evidence['stopped_at'] = 'target'
-        elif flat and state['trial'] + 1 < len(options):
+        elif stalled_dataset is not None and state['trial'] + 1 < len(options):
             state['trial'] += 1
             state['next_step'] = start
             run.event(
-                'evaluation', '起步 loss 持平，调整训练参数重试', family=route['id'], overrides=options[state['trial']]
+                'evaluation',
+                '性能未达标，最近 80 步 loss 没有持续下降，调整训练参数重试',
+                family=route['id'],
+                dataset=stalled_dataset,
+                loss=rows[stalled_dataset]['loss'],
+                overrides=options[state['trial']],
             )
             run.save(path, evidence)
+            step = start
             continue
-        elif flat:
-            evidence['stopped_at'] = 'flat_loss'
+        elif stalled_dataset is not None:
+            loss = rows[stalled_dataset]['loss']
+            evidence['stopped_at'] = 'flat_loss' if loss['status'] == 'flat' else 'no_improvement'
+            run.event(
+                'evaluation',
+                '训练参数已试完，将本轮 loss 和性能交回编码 Agent',
+                family=route['id'],
+                dataset=stalled_dataset,
+                loss=loss,
+            )
         elif step == limit:
             evidence['stopped_at'] = 'target' if passed else 'training_budget'
         else:
             evidence.pop('stopped_at', None)
-        state['next_step'] = min(step * 2, limit)
+        state['next_step'] = min(step + WARMUP, limit)
         run.save(path, evidence)
         if evidence.get('stopped_at'):
             return evidence

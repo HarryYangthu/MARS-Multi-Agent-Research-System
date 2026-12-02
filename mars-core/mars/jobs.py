@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ STATES = {"running", "waiting_model", "awaiting_approval", "interrupted", "compl
 JOB_ID = re.compile(r"^job-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}$")
 HEARTBEAT_SECONDS = 10
 STALE_SECONDS = 60
+EVALUATION_DISK_FULL = 73
 
 
 class Stopped(BaseException):
@@ -709,11 +711,13 @@ def evaluate_step(
     requests.mkdir(exist_ok=True)
     request = requests / (hashlib.sha256(name.encode()).hexdigest() + ".json")
     atomic_json(request, {"step": name, "params": params, "project_root": project_root, "workspace": workspace})
-    subprocess.run(
+    child = subprocess.run(
         [sys.executable, "-m", "mars.worker", "--evaluate", str(request)],
         stdin=subprocess.DEVNULL,
-        check=True,
         **process_options(),
     )
+    if child.returncode == EVALUATION_DISK_FULL:
+        raise OSError(errno.ENOSPC, '评测工作区所在磁盘空间不足', str(request.parent))
+    child.check_returncode()
     output = request.with_suffix(".result.json") if workspace else path / "steps" / request.name
     return json.loads(output.read_text(encoding="utf-8"))

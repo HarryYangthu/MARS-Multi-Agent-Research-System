@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import time
 
 from langgraph.errors import GraphBubbleUp
 
 from mars.llm import ModelConfigurationError, ModelStopped, ModelUnavailable, StructuredOutputError
 from mars.model_errors import TRANSIENT_HTTP, configuration_failure, http_status, raise_configuration
+from mars.osutil import disk_full
 
 RETRY_DEFAULTS = {
     "step_retries": 2,
@@ -24,7 +26,12 @@ def transient(error) -> bool:
     from mars.nostream import IncompleteStream
     from mars_memory.workflow import ComponentValidationError
 
-    if isinstance(error, (ContextBudgetExceeded, ComponentValidationError)):
+    if isinstance(error, subprocess.CalledProcessError):
+        # The evaluation request's .json filename says nothing about why the process exited.
+        if not error.stderr:
+            return False
+        error = RuntimeError(error.stderr.decode(errors='replace') if isinstance(error.stderr, bytes) else error.stderr)
+    if disk_full(error) or isinstance(error, (ContextBudgetExceeded, ComponentValidationError)):
         return False
     if isinstance(error, (ModelStopped, GraphBubbleUp)) or configuration_failure(error):
         return False
@@ -59,6 +66,8 @@ def transport_failure(error):
 
 
 def explain(error, step='') -> str:
+    if disk_full(error):
+        return '评测工作区所在磁盘空间不足。释放空间后可从检查点继续。'
     if configuration_failure(error):
         return str(error)
     step = step or ''
@@ -103,6 +112,8 @@ def detail(run, error) -> str:
 
 
 def degraded(run, tag, error, action, subject=None) -> None:
+    if disk_full(error):
+        raise error
     raise_configuration(error)
     from mars.control import edit
 

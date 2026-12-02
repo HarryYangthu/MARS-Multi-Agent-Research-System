@@ -409,6 +409,12 @@ def evaluate(request_file: str) -> None:
 
 if __name__ == "__main__":
     if sys.argv[1] == "--evaluate":
-        evaluate(sys.argv[2])
+        try:
+            evaluate(sys.argv[2])
+        except OSError as error:
+            if not osutil.disk_full(error):
+                raise
+            print(error, file=sys.stderr)
+            sys.exit(jobs.EVALUATION_DISK_FULL)
     else:
         main(sys.argv[1])

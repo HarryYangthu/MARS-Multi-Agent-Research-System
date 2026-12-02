@@ -19,6 +19,33 @@ from mars.cli import app
 from job_helpers import configure, completed, finish, hpo_params, kill_worker, records, verify_params, wait_for
 
 
+def test_evaluation_disk_full_reaches_parent_without_retry(tmp_path, monkeypatch):
+    import errno
+    import subprocess
+    from mars import recovery
+
+    # Inject an OS write failure in a real evaluation child without filling the test machine's disk.
+    (tmp_path / 'sitecustomize.py').write_text(
+        "from pathlib import Path\nimport errno\n"
+        "old_open = Path.open\n"
+        "def fail_lock(path, *args, **kwargs):\n"
+        "    if path.suffix == '.lock' and path.parent.name == 'evaluations':\n"
+        "        raise OSError(errno.ENOSPC, 'No space left on device', str(path))\n"
+        "    return old_open(path, *args, **kwargs)\n"
+        "Path.open = fail_lock\n"
+    )
+    monkeypatch.setenv(
+        'PYTHONPATH', os.pathsep.join([str(tmp_path), str(Path(jobs.__file__).parents[1]), os.getenv('PYTHONPATH', '')])
+    )
+    monkeypatch.setenv('MARS_JOB_DIR', str(tmp_path))
+    with pytest.raises(OSError) as caught:
+        jobs.evaluate_step('screen', {}, str(tmp_path), workspace={})
+    assert caught.value.errno == errno.ENOSPC
+    assert not recovery.transient(caught.value)
+    assert not recovery.transient(subprocess.CalledProcessError(1, ['python', '--evaluate', 'request.json']))
+    assert '磁盘空间不足' in recovery.explain(caught.value)
+
+
 @pytest.mark.parametrize("kind,expected", [("verify", 4), ("hpo", 6)])
 def test_killed_worker_resumes_without_duplicate_evaluations(toy: Path, tmp_path: Path, monkeypatch, kind: str, expected: int) -> None:
     make_params = verify_params if kind == "verify" else hpo_params

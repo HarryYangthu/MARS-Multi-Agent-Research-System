@@ -30,6 +30,29 @@ def candidate(ws: Workspace, name: str, code: str = QUADRATIC) -> Path:
     return path
 
 
+def test_archive_exclusion_preserves_source_and_candidate_commit(toy):
+    from mars.workspace import git
+
+    manifest = toy / '.mars/project.yaml'
+    spec = yaml.safe_load(manifest.read_text())
+    source = Path(project.resolve(toy).binding['config']['repo']['source'])
+    archive = 'logs/archive [1].txt'
+    (source / 'logs').mkdir()
+    (source / archive).write_text('historical capture')
+    (source / 'logs/archive 1.txt').write_text('keep this')
+    git(source, 'add', 'logs')
+    git(source, 'commit', '-qm', 'archive fixture')
+    spec['repo'].update(commit=git(source, 'rev-parse', 'HEAD'), checkout_exclude=[archive])
+    manifest.write_text(yaml.safe_dump(spec))
+    ws = workspace(toy)
+    for tree in (ws.base, ws.create_candidate('sparse')):
+        assert not (tree / archive).exists()
+        assert (tree / 'logs/archive 1.txt').is_file()
+        assert git(tree, 'show', 'HEAD:' + archive) == 'historical capture'
+        assert git(tree, 'status', '--porcelain') == ''
+    assert (source / archive).is_file()
+
+
 def test_inspection_reads_the_declaration_only(toy: Path) -> None:
     report, ctx = project.inspect(toy)
     binding = report["binding"]
