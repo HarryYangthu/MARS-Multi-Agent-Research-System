@@ -4,14 +4,20 @@ import json
 import pytest
 
 from mars import step1
+from mars.knowledge import KnowledgeBase
 from mars.research import Library
 from mars.schemas import ProblemAnalysis
 from model_upstream import schema_value
 from test_context import memory_run
 
 
-def test_long_literature_source_is_preserved_and_relevant_late_section_enters_the_model(memory_run, monkeypatch):
+def test_long_literature_source_is_preserved_and_relevant_late_section_enters_the_model(
+    memory_run, monkeypatch, tmp_path
+):
     run, _ = memory_run
+    material = tmp_path / 'other-findings.md'
+    material.write_text('# Pruning redundant features\nProject interview about pruning, recorded separately.')
+    run.kb = KnowledgeBase([(material, 'document')])
     quote = "Pruning redundant features preserves the measured response while reducing the size of the model because the removed components carry no independent information about the evaluated target under this fixed protocol."
     text = "# Background\n" + "unrelated material and history\n" * 2500 + "\n# Pruning redundant features\n" + quote
     source = {"id": "S0", "source": "local", "year": "2026", "title": "Pruning redundant features", "abstract": "Relevant evidence", "url": "project-document"}
@@ -22,6 +28,7 @@ def test_long_literature_source_is_preserved_and_relevant_late_section_enters_th
         question.id, question.question = f"Q{i}", "Pruning redundant features"
     def model(role, messages, tag, **params):
         content = json.dumps(messages, ensure_ascii=False)
+        assert 'Project interview about pruning' not in content
         if tag == "step1.screen":
             answer = {"selected": [{"source_id": "S0", "question_id": "Q0", "reason": "Relevant mechanism"}]}
         else:

@@ -503,6 +503,9 @@ def collect(
     if run:
         # The stage has already retrieved relevant sources. Also keep materials explicitly cited by the user.
         pinned = "\n".join(e.full for e in entries if e.required or e.kind in {'user_note', 'contract'})
+        if project_material_ids is None and query:
+            kinds = {c['kind'] for c in run.kb.chunks} - {'mars_history'}
+            project_material_ids = {hit['id'] for hit in run.kb.search(query, kinds=kinds)}
         for c in run.kb.chunks:
             if c["kind"] == "mars_history":
                 continue
@@ -593,6 +596,57 @@ def _sections(messages, directory, root):
     return packed, entries
 
 
+def _read_sources(messages: list[dict]) -> dict[str, str]:
+    sources = {}
+    for message in messages:
+        for call in message.get('tool_calls') or []:
+            function = call.get('function') or {}
+            if function.get('name') != 'Read' or not call.get('id'):
+                continue
+            arguments = function.get('arguments', {})
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except ValueError:
+                    continue
+            if isinstance(arguments, dict) and isinstance(arguments.get('file_path'), str):
+                bounds = ' '.join(f'{k}={arguments[k]}' for k in ('offset', 'limit') if k in arguments)
+                sources[call['id']] = f"{arguments['file_path']} {bounds}".rstrip()
+    return sources
+
+
+def _compact_tool_history(messages: list[dict], archived: dict[str, str]) -> list[dict]:
+    """Fold completed Read/Bash exchanges whose results were evicted. Keep other tool protocol messages intact."""
+    packed = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        calls = message.get('tool_calls') or []
+        ids = [call.get('id') for call in calls]
+        results = messages[index + 1 : index + 1 + len(ids)]
+        if (
+            message.get('role') == 'assistant'
+            and ids
+            and all(key in archived for key in ids)
+            and all((call.get('function') or {}).get('name') in ('Read', 'Bash') for call in calls)
+            and len(results) == len(ids)
+            and all(result.get('role') == 'tool' for result in results)
+            and {result.get('tool_call_id') for result in results} == set(ids)
+            and isinstance(message.get('content') or '', str)
+        ):
+            history = ['[历史工具操作记录]', message.get('content') or '']
+            for call in calls:
+                if call['function']['name'] == 'Bash':
+                    history.append(f"Bash {call['function'].get('arguments', '')}")
+                history.append(archived[call['id']])
+            packed.append({'role': 'assistant', 'content': '\n'.join(filter(None, history))})
+            index += len(ids) + 1
+        else:
+            packed.append(message)
+            index += 1
+    return packed
+
+
 def prepare_call(
     llm, role: str, messages: list[dict], tag: str, params: dict, *, requested_role: str | None = None
 ) -> tuple[list[dict], str]:
@@ -610,6 +664,8 @@ def prepare_call(
     request = getattr(llm._local, "context_request", {})
     coding = (requested_role or role) == "coder"
     tool_dir = request.get("tool_output_dir") if coding else None
+    read_sources = _read_sources(messages) if tool_dir else {}
+    archived = {}
     # Keep recent file reads available for the edit that follows them.
     remaining_reads = min(8192, llm.context_budget(role) // 8) if coding else 0
     for index in range(len(messages) - 2, -1, -1):
@@ -621,23 +677,35 @@ def prepare_call(
                     remaining_reads -= size
                     continue
             if tool_dir:
-                # ZCode runs in the candidate checkout. Its own runtime directory is readable even in isolation.
                 content = message["content"]
                 raw = content if isinstance(content, str) else dump(content)
-                path = Path(tool_dir) / (digest(raw) + ".txt")
-                notice = f"完整工具输出共 {len(raw)} 字符，可用 Read 按行读取 {path}"
+                source = read_sources.get(message.get('tool_call_id'))
+                if source and re.match(r'^\s*\d+\t', raw):
+                    # Re-archiving Read results makes the coder read copies of its own numbered output.
+                    path = None
+                    notice = f"先前 Read 使用了 {source}"
+                    archived[message['tool_call_id']] = source
+                elif source and len(raw) < 512:
+                    continue  # Keep short responses, including file errors, verbatim.
+                else:
+                    path = Path(tool_dir) / (digest(raw) + ".txt")
+                    notice = f"完整工具输出共 {len(raw)} 字符，可用 Read 按行读取 {path}"
                 if remaining_reads >= 512:
-                    excerpt = raw[:min(remaining_reads // 2, 2000)]
+                    excerpt = raw[: min(remaining_reads // 2, 2000)]
                     notice = excerpt + "\n…\n" + notice
                     remaining_reads = max(0, remaining_reads - call_tokens(excerpt))
+                if not source and message.get('tool_call_id'):
+                    archived[message['tool_call_id']] = notice
             else:
                 path = directory / "context/raw" / (digest(message) + ".json")
                 raw = dump(message)
                 notice = "旧工具输出（按路径取回）: " + str(path.relative_to(root))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if not path.exists():
+            if path is not None and not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(raw, encoding="utf-8")
             messages[index] = {**message, "content": notice}
+    if archived:
+        messages = _compact_tool_history(messages, archived)
     query = request.get("query") or " ".join(str(m.get("content", "")) for m in messages)
     family, parent = request.get("family", ""), request.get("parent", "")
     if not parent and run and family:

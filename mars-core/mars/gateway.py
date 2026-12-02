@@ -143,14 +143,26 @@ class LocalGateway:
                             if not choices or choices[0].get('finish_reason') != 'length':
                                 raise
                             used = (error.response.get('usage') or {}).get('completion_tokens')
-                            if not used or not gateway.tag.startswith('director.'):
+                            coding = gateway.role == 'coder' and gateway.tag == 'coder.gateway'
+                            if not used or not (coding or gateway.tag.startswith('director.')):
                                 raise
                             limit = min(int(gateway.llm.roles[gateway.role]['max_tokens']), int(used) * 2)
-                            if limit <= used:
+                            retry_messages = messages
+                            if coding:
+                                # A partial tool call cannot be executed. Keep the session and ask for one complete edit.
+                                retry_messages = [
+                                    {
+                                        'role': 'system',
+                                        'content': 'Your previous reply was truncated. Use the files already read. '
+                                        'Return one small complete tool call, or a concise final answer.',
+                                    },
+                                    *messages,
+                                ]
+                            elif limit <= used:
                                 raise
                             gateway.usage_records.append(token_usage(error.response.get('usage')))
                             result = gateway.llm.chat(
-                                gateway.role, messages, tag=gateway.tag + ':repair', cancel_event=cancelled,
+                                gateway.role, retry_messages, tag=gateway.tag + ':repair', cancel_event=cancelled,
                                 **{**body, 'max_tokens': limit},
                             )
                         gateway.usage_records.append(token_usage(result.get('usage')))

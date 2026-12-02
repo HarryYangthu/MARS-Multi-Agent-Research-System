@@ -389,6 +389,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
                 Screening,
                 tag="step1.screen",
                 query=goal(run),
+                project_material_ids=set(),
                 entries=[
                     Entry(
                         "source:" + s["id"],
@@ -483,6 +484,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
                 tag="step1.card",
                 subject=source["title"],
                 query=question_text.get(selection.question_id, ""),
+                project_material_ids=set(),
                 entries=[
                     Entry(
                         "reading:" + c["id"],

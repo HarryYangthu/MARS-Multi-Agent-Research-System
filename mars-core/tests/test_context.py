@@ -38,6 +38,8 @@ def test_proposer_keeps_retrieved_and_user_named_project_material(memory_run, tm
     run.contract["objective"] = "Follow explicit.md."
     scoped = collect(run.kernel.scope.root, run=run, project_material_ids={retrieved})
     assert {e.id for e in scoped if e.kind == "project_material"} == {retrieved, pinned}
+    matched = collect(run.kernel.scope.root, run=run, query='retrieved')
+    assert {e.id for e in matched if e.kind == 'project_material'} == {retrieved, pinned}
     assert unrelated in {e.id for e in collect(run.kernel.scope.root, run=run)}
 
 
@@ -241,6 +243,42 @@ def test_coder_can_read_archived_output_from_its_runtime(memory_run, tmp_path):
     notice = next(m['content'] for m in packed if m.get('tool_call_id') == 'large')
     assert str(saved) in notice and 'def forward' in notice and len(notice) < 2500
     assert saved.read_text() == source
+
+
+def test_coder_compacts_file_reads_without_creating_another_copy(memory_run, tmp_path):
+    run, _ = memory_run
+    runtime = tmp_path / 'tool-output'
+    runtime.mkdir()
+    source = tmp_path / 'model.py'
+    archive = runtime / 'command-output.txt'
+    archive.write_text('original command output')
+    run.llm._local.context_request = {'tool_output_dir': str(runtime)}
+    shell = {'id': 'cmd', 'type': 'function', 'function': {'name': 'Bash', 'arguments': '{"command":"git diff"}'}}
+    diff = 'diff --git a/model.py b/model.py\n' * 10000
+    messages = [
+        {'role': 'assistant', 'tool_calls': [shell], 'reasoning_content': 'old shell reasoning'},
+        {'role': 'tool', 'tool_call_id': 'cmd', 'content': diff},
+    ]
+    for identifier, file in [('source', source), ('archive', archive)]:
+        args = {'file_path': str(file), 'offset': 100, 'limit': 200}
+        call = {'id': identifier, 'type': 'function', 'function': {'name': 'Read', 'arguments': json.dumps(args)}}
+        messages.append({'role': 'assistant', 'tool_calls': [call], 'reasoning_content': 'old read reasoning'})
+        messages.append({'role': 'tool', 'tool_call_id': identifier, 'content': '100\tcalculation(value)\n' * 10000})
+    latest = {'id': 'latest', 'type': 'function', 'function': {'name': 'Read', 'arguments': json.dumps(args)}}
+    messages.extend(
+        [
+            {'role': 'assistant', 'tool_calls': [latest], 'reasoning_content': 'current read reasoning'},
+            {'role': 'tool', 'tool_call_id': 'latest', 'content': '101\treturn updated'},
+        ]
+    )
+    packed, _ = prepare_call(run.llm, 'coder', messages, 'coder.gateway', {})
+    history = '\n'.join(m.get('content') or '' for m in packed if m.get('role') == 'assistant')
+    assert f'{source} offset=100 limit=200' in history
+    assert f'{archive} offset=100 limit=200' in history
+    assert 'old read reasoning' not in json.dumps(packed) and packed[-2:] == messages[-2:]
+    assert 'git diff' in history and 'old shell reasoning' not in json.dumps(packed)
+    (saved,) = (file for file in runtime.iterdir() if file != archive)
+    assert str(saved) in history and saved.read_text() == diff
 
 
 def test_oversize_current_call_fails_before_model_request(memory_run):

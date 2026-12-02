@@ -438,7 +438,11 @@ def test_ping_counts_a_reply_cut_by_the_token_limit_as_connected(tmp_path: Path)
         assert result["ok"] and result["transport"] == "nonstream" and len(peer.requests) == 1
 
 
-def test_director_gateway_retries_a_truncated_reply_before_returning_to_zcode(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    'role, tag, maximum, retry_limit',
+    [('strong', 'director.ask', 8192, 6144), ('coder', 'coder.gateway', 3072, 3072)],
+)
+def test_gateway_retries_a_truncated_reply_before_returning_to_zcode(tmp_path, monkeypatch, role, tag, maximum, retry_limit):
     from mars.llm import ModelReplyError
 
     calls = []
@@ -449,18 +453,21 @@ def test_director_gateway_retries_a_truncated_reply_before_returning_to_zcode(tm
                 'choices': [{'finish_reason': 'length'}],
                 'usage': {'completion_tokens': 3072},
             })
+        if role == 'coder':
+            assert 'one small complete tool call' in messages[0]['content']
+            assert messages[-1]['content'] == 'hello'
         return {'choices': [{'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}]}
 
     with Upstream([False]) as peer:
         llm = peer.llm(tmp_path / 'models.yaml')
-        llm.roles['strong']['max_tokens'] = 8192
+        llm.roles[role]['max_tokens'] = maximum
         monkeypatch.setattr(llm, 'chat', chat)
-        with LocalGateway(llm, 'strong', tmp_path / 'gateway') as gateway:
-            gateway.tag = 'director.ask'
+        with LocalGateway(llm, role, tmp_path / 'gateway') as gateway:
+            gateway.tag = tag
             reply = httpx.post(
                 gateway.endpoint + '/chat/completions',
                 headers={'Authorization': 'Bearer ' + gateway.token},
                 json={'model': gateway.model, 'messages': [{'role': 'user', 'content': 'hello'}]},
             )
     assert reply.status_code == 200 and reply.json()['choices'][0]['message']['content'] == 'ok'
-    assert calls == [('director.ask', None), ('director.ask:repair', 6144)]
+    assert calls == [(tag, None), (tag + ':repair', retry_limit)]

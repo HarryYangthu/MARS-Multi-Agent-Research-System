@@ -8,7 +8,7 @@ project's research repository. Implement exactly the task below.
 {{task}}
 
 ## Where to write
-- Only these paths may change: {{editable}}. Any other change is reverted automatically. Read the relevant definition and its immediate caller, then edit.
+- Only these paths may change: {{editable}}. Any other change is reverted automatically. Locate the target symbol in the checkout and read the necessary line ranges. Apply the first coherent edit as soon as its inputs and callers are clear.
 - Allowed configuration keys for this project: {{config_keys}}.
 - Targets: {{targets}}. Hard constraints: {{constraints}}
 
