@@ -28,6 +28,10 @@ class LocalGateway:
         self.usage_records: list[dict[str, int | None]] = []
         self.errors: list[dict[str, Any]] = []
         self.context_request: dict[str, Any] = {}
+        local = getattr(llm, '_local', None)
+        self.interactive_deadline = (
+            getattr(local, 'recovery_deadline', None) if getattr(local, 'interactive', False) else None
+        )
 
     @property
     def endpoint(self) -> str:
@@ -134,6 +138,9 @@ class LocalGateway:
                             }
                         if hasattr(gateway.llm, '_local'):
                             gateway.llm._local.context_request = request
+                            if gateway.interactive_deadline is not None:
+                                gateway.llm._local.interactive = True
+                                gateway.llm._local.recovery_deadline = gateway.interactive_deadline
                         try:
                             result = gateway.llm.chat(
                                 gateway.role, messages, tag=gateway.tag, cancel_event=cancelled, **body

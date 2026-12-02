@@ -514,6 +514,20 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
             result = {'action': 'answer', 'args': {'text': '没有这次研究的记录。', 'experiments': []}}
             _history(root, text, context, result)
             return result
+    on_draft = context.get('page') in {'study-draft', 'discussion'}
+    question = text.strip().rstrip('？?。').casefold()
+    if (
+        question in ('目前有哪些研究结果', '当前有哪些研究结果', 'what research results are available')
+        and (on_draft or not context.get('object'))
+        and not context.get('selected')
+    ):
+        from mars.inspection import project_results
+
+        result = {'action': 'answer', 'args': {'text': project_results(root, context), 'experiments': []}}
+        if on_draft:
+            result['args']['discuss'] = True
+        _history(root, text, context, result)
+        return result
     from mars.plot_request import interpret
 
     plotted = interpret(root, text, context, llm, deadline=deadline)
@@ -738,7 +752,8 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "询问为什么选择当前方案或方向及评审依据，读取 ranking 的评分与评审理由；analysis 仅说明最初提出方向的依据。"
         "回答主体紧扣用户问的阶段及其具体产物，当前进度只需一句补充。所有计数使用只读工具 summary 里的统计。"
         "研究摘要已确定性读取最终提案标题、结局、达标候选、异常、重试、计数和预算，足以回答时立即 answer，不要再读 progress。"
-        "研究事实问题必须 answer 的 args={facts:[所需事实项]}，不写 text。程序根据确定性字段生成最终答案，禁止自行改写结局、轮次或补充因果。"
+        "已有 selected_research 摘要时，研究事实问题用 answer 的 args={facts:[所需事实项]}。程序按记录生成答案。"
+        "没有 selected_research 时用 text 回答。study-draft 尚无本次运行结果；询问项目已有研究结果时 read topic=project、section=results。"
         "事实项：stages=阶段完成情况，outcomes=全部最终标题、交接与实施结局，reached=达标候选及实施轮次与确认，exceptions=降级/跳过/未修订/提前收尾及原因后果，retries=调研格式重试与最终修订状态，counts=文献/引用/提案计数，time=研究及调研用时预算与消耗。"
         "可以选多个。只有问题需要分析原文、机制或上述事实项以外的信息时才补充 read 并用 text 回答。流式输出时 action 必须在 args 前面。"
         "路线达标只能引用 reached，标题用 proposals 的最终 title；exceptions 才是降级/跳过/未修订/提前收尾，retries 仅是重试，成功重试不叫降级。"
@@ -1036,7 +1051,19 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                         schema = Result
                         continue
                     if value.action == 'answer' and value.args.get('facts'):
-                        value.args['text'] = '\n\n'.join(blocks[key] for key in dict.fromkeys(value.args['facts']))
+                        keys = value.args.pop('facts')
+                        if isinstance(keys, list):
+                            keys = list(dict.fromkeys(key for key in keys if isinstance(key, str) and key in blocks))
+                        else:
+                            keys = []
+                        if keys:
+                            value.args.update(facts=keys, text='\n\n'.join(blocks[key] for key in keys))
+                        elif not summary:
+                            value.args['text'] = inspect_read(
+                                root, 'project', section='results', context=context, compact_output=False
+                            )
+                        else:
+                            value.args['text'] = '这项研究尚无所查询的记录。'
                         if value.args.get('incomplete'):
                             value.args['text'] += '\n\n已到模型等待上限；未展开的细节尚未查到。'
                     elif (

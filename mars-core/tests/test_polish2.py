@@ -129,6 +129,8 @@ def test_one_read_batches_sections_objects_and_field_projection_with_continuatio
 
 
 class SelectFacts:
+    facts = ['outcomes', 'reached', 'exceptions', 'retries']
+
     def __init__(self):
         self._local = SimpleNamespace()
         self.calls = []
@@ -138,9 +140,35 @@ class SelectFacts:
 
     def structured(self, role, messages, schema, **kwargs):
         self.calls.append((messages, list(self._local.context_request['entries'])))
-        return schema.model_validate(
-            {'action': 'answer', 'args': {'facts': ['outcomes', 'reached', 'exceptions', 'retries']}}
-        )
+        return schema.model_validate({'action': 'answer', 'args': {'facts': self.facts}})
+
+
+def test_draft_results_shortcut_reads_only_saved_project_conclusions(study):
+    save(study / 'runs/awaiting/contract.yaml', {'title': 'Pending route'})
+    save(study / 'runs/awaiting/pending.json', {'kind': 'conclusion'})
+    save(study / 'runs/active/contract.yaml', {'title': 'Still running'})
+    ctx = {'page': 'study-draft', 'object': 'new-study'}
+    model = SelectFacts()
+    reply = ask(study, '当前有哪些研究结果', ctx, llm=model)
+    answer = reply['args']['text']
+    assert not model.calls and reply['action'] == 'answer' and reply['args']['discuss']
+    assert '尚未启动' in answer and '3 项研究记录，其中 1 项已保存最终结论' in answer
+    assert '[A study](#/runs/study) · 达到期望' in answer
+    assert '[Pending route](#/runs/awaiting) · 结论待确认' in answer and 'Still running' not in answer
+    assert not (study / 'runs/new-study').exists()
+
+
+def test_run_facts_requested_without_a_selected_run_do_not_interrupt_the_answer(study):
+    model = SelectFacts()
+    model.facts = ['stages', 'outcomes']
+    reply = ask(study, '之前的研究有结论了吗？', {'page': 'study-draft', 'object': 'new-study'}, llm=model)
+    assert len(model.calls) == 1 and reply['action'] == 'answer'
+    assert '尚未启动' in reply['args']['text'] and '[A study](#/runs/study)' in reply['args']['text']
+    assert 'facts' not in reply['args']
+
+    model.facts = ['unknown', 'reached', 'reached']
+    reply = ask(study, '各路线结局如何？', {'page': 'run', 'object': 'study'}, llm=model)
+    assert reply['args']['facts'] == ['reached'] and 'Final hinge' in reply['args']['text']
 
 
 def test_most_research_questions_need_one_read_one_call_and_render_only_saved_facts(study):
@@ -187,8 +215,10 @@ def test_compact_model_context_keeps_full_deterministic_facts_past_list_limit(st
 
 
 def test_interactive_timeout_uses_configured_fallback_once_and_never_enters_research_wait(study, monkeypatch):
+    from mars import director_agent
     import mars.llm as module
 
+    monkeypatch.setattr(director_agent, 'DIRECTOR_TIMEOUT', 60)
     cfg = study / 'models.yaml'
     cfg.write_text(
         yaml.safe_dump(
@@ -247,13 +277,14 @@ def test_interactive_timeout_uses_configured_fallback_once_and_never_enters_rese
 
 def test_hard_deadline_returns_deterministic_available_answer(study, monkeypatch):
     import mars.director as director
+    from mars.director_agent import DIRECTOR_TIMEOUT
 
     current = [10.0]
     monkeypatch.setattr(director, 'time', SimpleNamespace(monotonic=lambda: current[0], time=time.time))
 
     class Deadline(SelectFacts):
         def structured(self, role, messages, schema, **kwargs):
-            current[0] += 181
+            current[0] += DIRECTOR_TIMEOUT + 1
             return schema.model_validate({'action': 'read', 'args': {'section': 'analysis'}})
 
     result = ask(study, '查全部细节', {'page': 'run', 'object': 'study'}, llm=Deadline())

@@ -150,6 +150,28 @@ def index(root):
     return sorted(result, key=lambda r: -r['started'])
 
 
+def project_results(root, context):
+    """Summarize saved conclusions without loading every study's trace or starting a run."""
+    from mars.objectives import LEVELS
+    from mars.presentation import read as saved
+
+    studies = index(root)
+    final, pending = [], []
+    for study in studies:
+        run = root / 'runs' / study['run']
+        result = saved(run, 'result.json')
+        title = re.sub(r'([\\\[\]])', r'\\\1', str(study['title'] or study['run']))
+        link = f"[{title}](#/runs/{study['run']})"
+        if result:
+            final.append(f"- {link} · {LEVELS.get(result.get('result_level'), '达标等级未记录')}")
+        elif saved(run, 'pending.json').get('kind') == 'conclusion':
+            pending.append(f'- {link} · 结论待确认')
+    draft = context.get('page') == 'study-draft' or (context.get('page') == 'discussion' and context.get('object'))
+    lines = ['这项新研究尚未启动，暂无自己的研究结果。'] if draft else []
+    lines.append(f'本项目有 {len(studies)} 项研究记录，其中 {len(final)} 项已保存最终结论。')
+    return '\n\n'.join(lines + ['\n'.join(final + pending)]).strip()
+
+
 def contents(path):
     value = load(path)
     if path.name == 'sources.json':
@@ -599,6 +621,8 @@ def _read(root, topic, *, object_id='', section='progress', path='', query='', c
             section if section != 'progress' else 'index', id=object_id, direction=query, project_root=root
         )
     if topic == 'project':
+        if section == 'results':
+            return project_results(scope.root, context)
         return declaration(root)
     if topic == 'experiments':
         path = scope.path('runs/mars.db')
