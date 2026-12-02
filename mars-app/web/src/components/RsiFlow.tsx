@@ -16,7 +16,7 @@ export function currentStep(run: RunDetail): { kind: 'rsi' | 'refine'; index: nu
   if (run.phase === 'finished') return { kind, index: FLOWS[kind].length, finished: true };
   if (run.pending_node) {
     const indices: Record<string, number> = { contract: 0, proposals: APPROVAL[kind], verify: FLOWS[kind].length - 2,
-      conclusion: FLOWS[kind].length - 1, paused: APPROVAL[kind] + 1 };
+      conclusion: FLOWS[kind].length - 1, paused: APPROVAL[kind] + 1, training_target: APPROVAL[kind] + 1 };
     return { kind, index: indices[run.pending_node.kind] ?? 0, finished: false };
   }
   if (run.phase === 'awaiting_approval') return { kind, index: APPROVAL[kind], finished: false };

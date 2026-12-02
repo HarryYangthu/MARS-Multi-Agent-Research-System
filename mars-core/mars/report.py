@@ -155,10 +155,14 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
             )
         lines.append("")
         if route.get("success"):
-            verify = route["success"]["evidence"]["verify"]
+            evidence = route["success"]["evidence"]
+            verify = evidence["verify"]
+            training = evidence.get('training')
             names = list(run.kernel.metrics["fields"])
             lines += [
-                "**完整预算验收（与完整基线对比）**",
+                f"**验证性能（实跑 {training['steps']} / {training['limit']} 步）**"
+                if training
+                else "**完整预算验收（与完整基线对比）**",
                 "",
                 "| 数据 | " + " | ".join(f"{n} 候选/基线" for n in names) + " |",
                 "|---|" + "---|" * len(names),

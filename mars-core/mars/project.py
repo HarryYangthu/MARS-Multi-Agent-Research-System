@@ -575,6 +575,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
             "max_parallel": int(evaluate.get("max_parallel", 1)),
             **({'sandbox': True} if evaluate.get('sandbox') else {}),
             **({'resume': evaluate['resume']} if 'resume' in evaluate else {}),
+            **({'training_loop': evaluate['training_loop']} if evaluate.get('training_loop') is not None else {}),
         }
         from mars.training import validate_declaration
 

@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { harness, nodes } from './renderHarness.mjs';
 
+test('target checkpoint shows measurements and sends the selected training decision', async () => {
+  const answers = [];
+  const h = harness({ api: { approveNode: async (...args) => answers.push(args) } });
+  const run = { id: 'study', pending_node: { kind: 'training_target', id: 't-80', payload: { steps: 80, limit: 160,
+    readings: [{ dataset: 'sample', metric: 'residual', value: 3.25, baseline: 4, unit: 'dB' }] } } };
+  const view = await h.mount(h.load('components/ResearchPanel.tsx').TrainingTarget, { run, refresh() {} });
+  assert.match(view.html(), /3.25/);
+  for (const label of ['采用当前结果', '继续训练']) {
+    await nodes(view.tree).find(node => node.type === 'button' && node.props.children === label).props.onClick();
+  }
+  assert.deepEqual(answers, [['study', 't-80', false], ['study', 't-80', true]]);
+});
+
 test('long running activity with a fresh heartbeat stays live and degradation is visible in both languages', async () => {
   for (const lang of ['zh', 'en']) {
     const records = [

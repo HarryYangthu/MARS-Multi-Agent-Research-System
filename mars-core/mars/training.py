@@ -9,7 +9,16 @@ from mars.project import digest, fingerprint
 
 
 def validate_declaration(evaluate):
+    loop = evaluate.get('training_loop')
+    if loop is not None and (
+        not isinstance(loop, dict)
+        or not isinstance(loop.get('retry_overrides', []), list)
+        or not all(isinstance(item, dict) for item in loop.get('retry_overrides', []))
+    ):
+        raise ValueError('evaluate.training_loop.retry_overrides 需要参数字典列表')
     spec = evaluate.get('resume')
+    if loop is not None and not (isinstance(spec, dict) and spec.get('supported')):
+        raise ValueError('短程训练与续训需要评测器支持检查点')
     if spec is None:
         return
     if not isinstance(spec, dict) or type(spec.get('supported', False)) is not bool:

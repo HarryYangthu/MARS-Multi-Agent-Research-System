@@ -372,6 +372,14 @@ def node_verify(state, config, run):
         for record in family["history"]:
             if record.get("finalized"):
                 continue
+            if evolver.direct_training:
+                from mars.training_loop import finish
+
+                if read(run.run_dir).get('stop'):
+                    return {'routes': routes, 'stop_reason': 'user_stop'}
+                finish(evolver, family, record)
+                run.save("step2/families.json", routes)
+                return {"routes": routes}
             status = run.budget.snapshot()
             if (
                 record["evidence"].get("needs_verify")
@@ -450,12 +458,17 @@ def after_verify(state):
 @guarded
 def node_summary(state, config, run):
     evolver = Evolver(run)
-    summary = evolver.archive.summary(state["routes"])
-    run.distill("round", round_=state["evolution_round"])
-    vectors = [c["details"]["vector"] for c in summary["frontier"]]
+    if evolver.direct_training:
+        vectors = []
+    else:
+        summary = evolver.archive.summary(state["routes"])
+        run.distill("round", round_=state["evolution_round"])
+        vectors = [c["details"]["vector"] for c in summary["frontier"]]
     current = [min(v[i] for v in vectors) for i in range(len(vectors[0]))] if vectors else state.get("progress", [])
     previous = state.get("progress", [0.0] * len(current))
-    advanced = any(a - b > margin for a, b, margin in zip(previous, current, evolver.margins()))
+    advanced = evolver.direct_training or any(
+        a - b > margin for a, b, margin in zip(previous, current, evolver.margins())
+    )
     measured = any(
         numeric(v)
         for f in state['routes']
@@ -470,7 +483,7 @@ def node_summary(state, config, run):
         "stagnant": (0 if advanced else state.get("stagnant", 0) + 1) if measured else state.get('stagnant', 0),
     }
     if any(f.get("success") for f in state["routes"]):
-        result["stop_reason"] = "expected_confirmed"
+        result["stop_reason"] = "training_target" if evolver.direct_training else "expected_confirmed"
     else:
         run.budget.check()
         limits = run.budget.snapshot()["limits"]

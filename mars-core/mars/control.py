@@ -16,6 +16,7 @@ from mars.project import digest, rebase
 from mars.llm import ModelStopped
 
 MODES = {"key": "key", "step": "step", "ai": "ai", "key_nodes": "key", "stepwise": "step", "ai_takeover": "ai"}
+HUMAN_CHOICE = {"contract", "paused", "training_target"}
 
 
 class ResearchStopped(ModelStopped):
@@ -174,7 +175,8 @@ def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False
         return {"approve": True}
     controls = read(run.run_dir)
     selected = mode(run.contract, controls, auto)
-    required = kind in ("contract", "paused") or selected != "ai" and (kind != "verify" or selected == "step")
+    human_choice = kind in HUMAN_CHOICE
+    required = human_choice or selected != "ai" and (kind != "verify" or selected == "step")
     if kind == "paused" and not all(controls.get("families", {}).values()):
         required = False
     if kind == "paused" and controls.get("proposals"):
@@ -194,11 +196,7 @@ def approval(run, kind: str, identity: str, payload: dict, *, auto: bool = False
     pending = read(run.run_dir, "pending.json")
     if not pending or pending.get("id") != identity:
         pending = {"id": identity, "kind": kind, "created": time.time(), "payload": payload}
-    timed_out = (
-        kind not in ("contract", "paused")
-        and timeout is not None
-        and time.time() >= pending["created"] + timeout * 3600
-    )
+    timed_out = not human_choice and timeout is not None and time.time() >= pending["created"] + timeout * 3600
     if not required or timed_out:
         jobs.atomic_json(run.run_dir / "pending.json", {})
         return None

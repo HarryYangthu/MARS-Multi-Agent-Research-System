@@ -47,8 +47,10 @@ class OfflineModel:
             )
         if 'diagnostics' in value:
             value['diagnostics'] = []
+        if 'config_change' in value:
+            value['config_change'] = None
         if isinstance(value.get('next_change'), dict):
-            value['next_change']['diagnostics'] = []
+            value['next_change'].update(diagnostics=[], config_change=None)
         return schema.model_validate(value)
 
     def context_budget(self, role):
@@ -86,7 +88,16 @@ def research(toy, monkeypatch):
     run.budget = Budget(run)
     monkeypatch.setattr(graph, "_run", lambda config: run)
     proposal = schema_value(Proposal.model_json_schema())
-    proposal.update(id="P00", title="Toy", one_sentence="quadratic", implementation_spec="quadratic", evidence=[])
+    # This peer edits model.py; it makes no assignments to configuration files.
+    proposal.update(
+        id="P00",
+        title="Toy",
+        one_sentence="quadratic",
+        implementation_spec="quadratic",
+        evidence=[],
+        diagnostics=[],
+        config_change=None,
+    )
 
     def propose(run, round_, analysis, cards):
         revised = [{"proposal": {**proposal, "id": f"P{round_}0"}, "precheck": [], "rebuttals": [], "critiques": []}]
@@ -570,7 +581,7 @@ def test_detached_worker_propagates_result_level_and_cli_approvals(toy, tmp_path
         task_path.write_text(yaml.safe_dump(task))
         run = Run.open(toy / "runs/worker", task_path, project_root=toy)
         proposal = schema_value(Proposal.model_json_schema())
-        proposal.update(id="P00", title="Toy", evidence=[])
+        proposal.update(id="P00", title="Toy", evidence=[], diagnostics=[], config_change=None)
         revised = [{"proposal": proposal, "precheck": [], "rebuttals": [], "critiques": []}]
         for name, value in (
             ("analysis", schema_value(ProblemAnalysis.model_json_schema())),

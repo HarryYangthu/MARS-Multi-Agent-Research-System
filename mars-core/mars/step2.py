@@ -94,6 +94,8 @@ class Evolver:
         self.ledger = Budget(run)
         self.archive = Archive(run)
         self.policy = policy(run)
+        # A contract with reserved holdout data keeps its independent final-verification protocol.
+        self.direct_training = 'training_loop' in self.kernel.cfg['evaluate'] and not private
         self.training_protocol = protocol(run)
         from mars.pipeline import preparation_slots
 
@@ -106,7 +108,7 @@ class Evolver:
             dataset,
             steps,
             seed,
-            resume_training=selected.get('resume_training', False),
+            resume_training=getattr(self, 'direct_training', False) or selected.get('resume_training', False),
             protocol=getattr(self, 'training_protocol', None),
             **kwargs,
         )
@@ -266,6 +268,7 @@ class Evolver:
                 'key_parameters',
                 'config_change',
                 'training_overrides',
+                'training_feedback',
                 'implementation_claims',
             )
             if task.get(key)
@@ -560,6 +563,14 @@ class Evolver:
             if receipt['task'] != task_identity(task):
                 raise ValueError('配置直写检查点与任务不一致，已保留工作区')
             return task, receipt, ''
+        if self.direct_training:
+            try:
+                receipt, reason = config_plan(self.kernel, workdir, task)
+            except InvalidConfigChange as error:
+                return task, None, str(error)
+            if receipt and self.kernel.changed_files(workdir, against='HEAD'):
+                return task, None, '已有未提交改动，交由编码代理继续'
+            return task, receipt, reason
         if task_type(self.run) == 'configuration':
             receipt, reason = config_plan(self.kernel, workdir, task)
             if not receipt:
@@ -1148,9 +1159,14 @@ class Evolver:
         kept = {}
         for stage in ("screen", "verify"):
             cache = f'step2/baseline_{stage}.json'
+            references = (
+                evidence.get('training_baseline', {})
+                if self.direct_training
+                else (self.run.load(cache) if self.run.has(cache) else {})
+            )
             for baseline, rows in (
                 (False, evidence.get(stage) or {}),
-                (True, self.run.load(cache) if self.run.has(cache) else {}),
+                (True, references),
             ):
                 for dataset, item in rows.items():
                     for name in item.get('plots', []) if isinstance(item, dict) else []:
@@ -1160,7 +1176,9 @@ class Evolver:
                         if not source.resolve().is_relative_to(Path(item['run_dir']).resolve()):
                             raise ValueError('图片越过评测目录')
                         key = f'{stage}/{dataset}/{name}'
-                        prefix = 'plots/baseline' if baseline else f'{route_id}/{tag}/plots'
+                        prefix = f'{route_id}/{tag}/plots'
+                        if baseline:
+                            prefix = prefix + '/baseline' if self.direct_training else 'plots/baseline'
                         target = self.run.path(f'step2/{prefix}/{key}')
                         if not baseline or not target.exists():
                             shutil.copyfile(source, target)
@@ -1207,6 +1225,10 @@ class Evolver:
         }
 
     def _task(self, route: dict) -> dict:
+        if self.direct_training and 'gate_rework_task' not in route:
+            from mars.training_loop import coding_task
+
+            return coding_task(route)
         from mars.blocks import declarations, guidance, choose
         from mars.schemas import ChangeOptions
 
@@ -1372,7 +1394,7 @@ class Evolver:
         from mars.blocks import normalize as normalize_blocks
 
         task = normalize_blocks(self.run, task)
-        if task.get('diagnostics'):
+        if task.get('diagnostics') and not self.direct_training:
             from mars.diagnostics import validate_task
 
             task = validate_task(self.run, task)
@@ -1424,14 +1446,21 @@ class Evolver:
             attempt_prefix = f"step2/{trial_route['id']}/{tag}"
             current_name = name + (f'-repair{index}' if index else '')
             novelty = (
-                pretrain.description(self.run, route, task) if self.policy['pretrain_checks'] else {'passed': True}
+                pretrain.description(self.run, route, task)
+                if self.policy['pretrain_checks'] and not self.direct_training
+                else {'passed': True}
             )
-            if (task.get('block_guidance') or {}).get('scope_conflict'):
+            if not self.direct_training and (task.get('block_guidance') or {}).get('scope_conflict'):
                 novelty = {'passed': False, 'reason': '候选未覆盖证据限定范围，需重给范围内改动或明确偏离理由'}
             from mars.materials import declaration
 
             types = declaration(self.kernel.scope.root).get('memory', {}).get('change_types', [])
-            if self.policy['program_gate'] and types and task.get('change_type') not in types:
+            if (
+                not self.direct_training
+                and self.policy['program_gate']
+                and types
+                and task.get('change_type') not in types
+            ):
                 novelty = {'passed': False, 'reason': 'change_type 不在项目声明的枚举中'}
             if not novelty['passed']:
                 report = {'description': novelty}
@@ -1472,7 +1501,15 @@ class Evolver:
                     if implementation.get('method') == 'config_direct':
                         implementation['seconds_to_commit'] = round(time.monotonic() - started, 6)
                     self.run.save(done, {'commit': commit, 'implementation': implementation})
-                checks = self.kernel.checks(workdir, 'measure') if implementation['ok'] else {}
+                checks = {}
+                if implementation['ok']:
+                    if self.direct_training:
+                        receipt = (
+                            implementation.get('resume_checks') or (implementation.get('turns') or [implementation])[-1]
+                        )
+                        checks = self.kernel.checks(workdir, 'measure', previous=receipt.get('checks', {}))
+                    else:
+                        checks = self.kernel.checks(workdir, 'measure')
                 report = {'description': novelty}
                 prepared = {
                     'workdir': str(workdir),
@@ -1481,6 +1518,9 @@ class Evolver:
                     'implementation': implementation,
                     'checks': checks,
                 }
+                if self.direct_training:
+                    self.run.save(ready, prepared)
+                    return prepared
                 if implementation['ok'] and self.policy['pretrain_checks']:
                     updates = self._pending_notes(route)['pending']
                     if updates:
@@ -1586,20 +1626,24 @@ class Evolver:
                 )
             base_commit = git(self.kernel.base, "rev-parse", route["parent"])
             prepared = self.prepare(route, tag, name)
-            answer = review_gates.review(
-                self.run,
-                'code',
-                f"code-{route['id']}-{k}",
-                {
-                    'prepared': prepared,
-                    'family': route['id'],
-                    'families': [route['id']],
-                    'iteration': k,
-                    'artifacts': [f"step2/{route['id']}/{tag}/prepared.json"],
-                    'call_ids': review_gates.calls(
-                        self.run.run_dir, ('coder.', 'step2.implement', 'step2.pretrain'), route['id'], k
-                    ),
-                },
+            answer = (
+                {}
+                if self.direct_training
+                else review_gates.review(
+                    self.run,
+                    'code',
+                    f"code-{route['id']}-{k}",
+                    {
+                        'prepared': prepared,
+                        'family': route['id'],
+                        'families': [route['id']],
+                        'iteration': k,
+                        'artifacts': [f"step2/{route['id']}/{tag}/prepared.json"],
+                        'call_ids': review_gates.calls(
+                            self.run.run_dir, ('coder.', 'step2.implement', 'step2.pretrain'), route['id'], k
+                        ),
+                    },
+                )
             )
             if route['id'] in answer.get('drop_routes', []):
                 route.update(status='refuted', gate_dropped=True)
@@ -1631,7 +1675,11 @@ class Evolver:
             try:
                 from mars.pretrain import measure
 
-                if implementation['ok']:
+                if implementation['ok'] and self.direct_training:
+                    from mars.training_loop import measure as train
+
+                    evidence = train(self, route, tag, prepared)
+                elif implementation['ok']:
                     evidence, repeated = measure(
                         self,
                         prepared,
@@ -1697,6 +1745,27 @@ class Evolver:
         was_disabled = route["status"] == "refuted"
         tag = f"i{record['iteration']}"
         evidence, workdir = record["evidence"], self.kernel.candidates / record["branch"].removeprefix("cand/")
+        if self.direct_training:
+            reached = evidence.get('screen_passed', False)
+            training = evidence.get('training', {})
+            if reached or training.get('steps') and training['steps'] == training['limit']:
+                evidence['verify'] = {**evidence['screen'], 'passed': reached, 'steps': training['steps']}
+            record.update(
+                finalized=True,
+                decision={
+                    'verdict': 'stop' if reached else 'continue',
+                    'programmatic': True,
+                    'card': f"验证性能达到研究目标（{training['steps']} / {training['limit']} 步）"
+                    if reached
+                    else '将实测结果、loss 和已试参数交给编码代理',
+                },
+            )
+            if reached:
+                route.update(status='success', success=record)
+            evidence['plots'] = self._keep_plots(route['id'], tag, evidence)
+            self.archive_record(route, record)
+            self.run.event('step2', f"{route['id']} 第 {record['iteration']} 轮完成", reason=evidence.get('stopped_at'))
+            return
         if record.get('duplicate_of'):
             record.update(
                 finalized=True, decision={'verdict': 'stop', 'card': '重复', 'reused_from': record['duplicate_of']}
@@ -1853,9 +1922,11 @@ class Evolver:
         data = e.get(stage, {})
         baseline = self.run.load("step2/baseline_screen.json") if self.run.has("step2/baseline_screen.json") else {}
         measured = e.get("screen", {})
-        if e.get("verify"):
+        if e.get("verify") and not self.direct_training:
             baseline = self.run.load("step2/baseline_verify.json")
             measured = {d: e["verify"][d] for d in self.datasets if d in e["verify"]}
+        if self.direct_training:
+            baseline = e.get('training_baseline', {})
         confirmed = data.get("assessment") if stage == "confirm" else None
         assessment = confirmed or assess(self.targets, self.metrics, measured, e.get("checks", {}), baseline)
         from mars.holdout import datasets as private_datasets
@@ -1868,7 +1939,11 @@ class Evolver:
             assessment = {**assessment, 'feasible': False, 'level': 'not_reached'}
         if not e.get("screen") or not record["implementation"]["ok"]:
             assessment = {**assessment, "feasible": False, "vector": []}
-        if assessment.get("level") == "expected" and not e.get("confirm", {}).get("passed"):
+        if (
+            assessment.get("level") == "expected"
+            and not e.get("confirm", {}).get("passed")
+            and not (self.direct_training and record.get('finalized') and e.get('screen_passed'))
+        ):
             assessment = {
                 **assessment,
                 "level": "acceptable"
@@ -2264,6 +2339,10 @@ class Evolver:
     def _update_route(self, route: dict[str, Any], record: dict[str, Any]) -> None:
         from mars.holdout import datasets as private_datasets
 
+        if self.direct_training:
+            if record['decision'].get('verdict') == 'stop':
+                route.update(status='success', success=record)
+            return
         if (
             private_datasets(self.run)
             and record['evidence'].get('confirm', {}).get('passed')
@@ -2310,7 +2389,7 @@ class Evolver:
             for record in route['history']:
                 record.update(current.get((record['iteration'], record.get('commit')), {}))
 
-        if task_type(self.run) == 'configuration':
+        if task_type(self.run) == 'configuration' and not self.direct_training:
             for route in routes:
                 saved = f"step2/gate-rounds/r{number}/{route['id']}.json"
                 if gated and self.run.has(saved):
@@ -2371,6 +2450,18 @@ class Evolver:
         if not active:
             return routes
         schedule_path = f"step2/rounds/r{number}.json"
+        if self.direct_training:
+            scheduled = []
+            for route in sorted(active, key=lambda family: family['iteration']):
+                if route['history']:
+                    route['parent'] = route['history'][-1]['branch']
+                    route['selected_parent'] = {'id': route['parent'].removeprefix('cand/')}
+                self.step(route, defer_verify=True)
+                scheduled.append({'family': route['id'], 'parent': route['parent']})
+                if route['history'] and route['history'][-1]['evidence'].get('screen_passed'):
+                    break
+            self.run.save(schedule_path, scheduled)
+            return routes
         if self.run.has(schedule_path):
             schedule = self.run.load(schedule_path)
         else:

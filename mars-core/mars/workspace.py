@@ -351,7 +351,7 @@ class Workspace:
             return {"ok": False, "error": f"{kind}.{name} 无法执行：{type(error).__name__}: {error}"[:1500]}
         return command_result(result, f"{kind}.{name}")
 
-    def checks(self, workdir: Path, when: str) -> dict[str, dict[str, Any]]:
+    def checks(self, workdir: Path, when: str, *, previous: dict | None = None) -> dict[str, dict[str, Any]]:
         """Run project checks declared for implementation or measurement."""
 
         def moments(spec: dict[str, Any]) -> list[str]:
@@ -359,7 +359,7 @@ class Workspace:
             return [value] if isinstance(value, str) else value
 
         return {
-            name: self.command("checks", name, workdir)
+            name: previous[name] if previous and name in previous else self.command("checks", name, workdir)
             for name, spec in self.cfg["checks"].items()
             if when in moments(spec)
         }

@@ -14,7 +14,7 @@ import {
 import {
   AlertList, ErrorNote, Splitter, num, scoreText, useSplit } from '../components/ui';
 import { useT } from '../prefs';
-import { ResearchPanel } from '../components/ResearchPanel';
+import { ResearchPanel, TrainingTarget } from '../components/ResearchPanel';
 import { ProposalExceptions } from '../components/ProposalExceptions';
 import { PretestResult } from '../components/PretestResult';
 import { ContextManifest } from '../components/ContextManifest';
@@ -143,6 +143,7 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
       </div>
       {error && <ErrorNote error={error} />}
       <AlertList alerts={run.alerts} />
+      {tab !== 'contract' && run.pending_node?.kind === 'training_target' && <TrainingTarget run={run} refresh={refresh} />}
       <div className="tabs" role="tablist">
         {TABS.filter(([key]) => key !== 'followups' || Boolean(run.followups?.length)).map(([key, label]) => (
           <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'tab active' : 'tab'} onClick={() => { setTab(key); setStep(''); }}>

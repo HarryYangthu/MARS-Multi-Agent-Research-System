@@ -22,6 +22,36 @@ export function parseResearchBudget(text: string): Record<string, number | null>
   }));
 }
 
+export function TrainingTarget({ run, refresh }: { run: RunDetail; refresh: () => void }) {
+  const t = useT();
+  const datasetName = useDatasetName();
+  const { current } = useProjects();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = run.pending_node;
+  if (pending?.kind !== 'training_target') return null;
+  const { steps, limit, readings } = pending.payload as {
+    steps: number; limit: number; readings: { dataset: string; metric: string; value: number; baseline: number | null; unit: string }[];
+  };
+  const choose = async (more: boolean) => {
+    setBusy(true); setError('');
+    try { await api.approveNode(run.id, pending.id, more); refresh(); }
+    catch (e) { setError(t((e as Error).message)); }
+    finally { setBusy(false); }
+  };
+  return <section className="card stack">
+    <strong>{t('验证性能已达标')} · {t('已训练 {steps} / {limit} 步', { steps, limit })}</strong>
+    <div className="table-wrap"><table><thead><tr>{['数据集', '指标', '实测', '基线'].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
+      <tbody>{readings.map(row => <tr key={row.dataset + ':' + row.metric}><td>{datasetName(row.dataset)}</td><td>{row.metric} {row.unit}</td>
+        <td>{formatNumber(row.value)}</td><td>{row.baseline == null ? '—' : formatNumber(row.baseline)}</td></tr>)}</tbody></table></div>
+    {error && <ErrorNote error={error} />}
+    {current?.connected && <div className="actions">
+      <button className="primary" disabled={busy} onClick={() => choose(false)}>{t('采用当前结果')}</button>
+      <button disabled={busy} onClick={() => choose(true)}>{t('继续训练')}</button>
+    </div>}
+  </section>;
+}
+
 export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () => void }) {
   const datasetName = useDatasetName();
   run = normalizeRun(run);
@@ -104,7 +134,8 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
         <button disabled={busy} onClick={() => act(() => api.stop(run.id))}>{t('停止')}</button>
       </div>
     </div>}
-    {pending && pending.kind !== 'proposals' && <div className="stack">
+    {pending?.kind === 'training_target' && <TrainingTarget run={run} refresh={refresh} />}
+    {pending && pending.kind !== 'proposals' && pending.kind !== 'training_target' && <div className="stack">
       <h3>{t(nodes[pending.kind] ?? pending.kind)}</h3>
       {pending.kind === 'contract' && <ContractCard contract={(pending.payload?.contract ?? {}) as ResearchContract} onChange={() => {}} disabled />}
       {pending.kind === 'verify' && <div>{t('候选')}<Identifier value={String(pending.payload?.candidate ?? '')} /></div>}

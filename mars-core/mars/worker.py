@@ -169,7 +169,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
     approval = job.get("approve") if job.get("approve") is not None else params.get("approve")
     payload = Command(resume=approval) if approval else None
     jobs.update(current_step="research")
-    from mars.control import mode, read
+    from mars.control import HUMAN_CHOICE, mode, read
     from mars.recovery import RETRY_DEFAULTS, transient
     import yaml
 
@@ -214,7 +214,7 @@ def research(params: dict[str, Any], project: str, kind: str) -> dict[str, Any]:
         if (
             not pending
             or pending.get('reason')
-            or pending["kind"] in ("contract", "paused")
+            or pending["kind"] in HUMAN_CHOICE
             or timeout is None
             or mode(contract, controls) != "key"
         ):
