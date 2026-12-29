@@ -666,7 +666,7 @@ def call_detail(run, tag):
 def db_text(path, limit=40):
     """只读打开数据库，列出每张表的行数和最近若干行，供查看。"""
     import sqlite3
-    con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    con = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
     try:
         out = []
         tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' order by name")]

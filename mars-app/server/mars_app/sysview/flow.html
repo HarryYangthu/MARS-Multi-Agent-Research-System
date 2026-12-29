@@ -12,7 +12,7 @@
 header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 20px;background:var(--bg);border-bottom:1px solid var(--line)}
 header h1{font-size:16px;font-weight:600;margin:0 8px 0 0;letter-spacing:.3px}header .sp{flex:1}
 select,button{font:inherit;font-size:13px;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:4px 10px;cursor:pointer}
-button.on{border-color:var(--ins);color:var(--ins)}
+button.on,button[aria-pressed="true"]{border-color:var(--ins);color:var(--ins)}
 a{color:var(--ins)}.mut{color:var(--mut);font-size:12.5px}
 .wrap{padding:14px 20px 40px;max-width:2200px;margin:0 auto}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px}
@@ -41,6 +41,9 @@ svg text{font-family:-apple-system,"PingFang SC",sans-serif}
 .fb{fill:none;stroke:var(--mut);stroke-width:1;opacity:.6}.loop{fill:none;stroke-width:1.1;opacity:.85}
 .lbl{font-size:11.5px;fill:var(--mut)}.ttl{font-size:13.5px;font-weight:600;fill:var(--fg)}tspan.en{font-weight:500;opacity:.8}text.en{fill:var(--mut)}.sub{font-size:11.5px;fill:var(--mut)}.lit .sub,.lit .badge{fill:var(--fg)}
 .badge{font-size:11px;font-weight:600}.agent{font-size:11.5px;fill:var(--mut)}.glbl{font-size:12px;font-weight:600}.mainb{font-size:10.5px;font-weight:700}
+body:not(.show-details) #stage :is(.lbl,.sub,.agent,.en):not(.primary){visibility:hidden}
+body:not(.show-details) :is(#stage tspan.en,.diagram-note){display:none}
+body:not(.show-details) #stage .two-line-title{transform:translateY(6px)}
 .roster{padding:4px 14px 12px}.roster table{font-size:12.5px}.roster td:first-child{white-space:nowrap;font-weight:600}.roster tr{cursor:pointer}.roster tr:hover td{background:var(--faint)}.tband{font-size:10px;font-weight:600}.pill{font-size:10.5px;font-weight:600}.pulse{animation:pulse 1.1s ease-out infinite}@keyframes pulse{0%{stroke-opacity:.9;stroke-width:2}100%{stroke-opacity:0;stroke-width:14}}
 @media (prefers-reduced-motion:reduce){.edge.on,.pulse,.dot.live{animation:none}}
 @media (max-width:980px){.grid{grid-template-columns:1fr}}
@@ -52,13 +55,14 @@ body.embed header h1,body.embed header label,body.embed header a{display:none}
 <button id="restart" title="回到第一次调用重新播放">⏮ 从头</button><button id="prev" title="上一个">◀</button><button id="play">▶ 回放</button><button id="next" title="下一个">▶</button>
 <select id="speed" title="回放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
 <select id="filt"><option value="llm">只看模型调用</option><option value="all">全部动作</option></select>
-<button id="follow" title="每 3 秒读一次运行记录，有新调用就播放">跟随运行</button><button id="lang" title="中文 / English">EN</button><a href="/" class="mut">提示词编辑器</a></header>
+<button id="follow" title="每 3 秒读一次运行记录，有新调用就播放">跟随运行</button><button type="button" id="diagram-details" aria-controls="stage diagram-legend" aria-pressed="false" title="显示或收起图中注释">详情</button><button id="lang" title="中文 / English">EN</button><a href="/" class="mut">提示词编辑器</a></header>
 <div class="wrap">
 <div class="card"><div class="status" id="runstate" style="display:none"></div>
  <div id="stage"></div>
  <div class="status"><span class="dot" id="dot"></span><span id="st"></span></div>
  <div id="tl"></div>
- <div class="legend"><span><i style="background:var(--pipe)"></i>Context Management</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span><span>来源连线：实线 作为条目进草稿 · 虚线 填进角色模板</span><span>流程连线：虚线 视情况才走</span><span><i style="background:var(--bad);height:2px;width:26px;vertical-align:3px"></i>红色虚线 = 把关不通过时带意见退回返工</span><span>产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选</span><span><i style="background:var(--s1);width:26px"></i>实色标题栏 = Agent</span><span id="mlegend" style="display:contents"></span></div>
+ <div class="legend" id="diagram-legend"><span><i style="background:var(--pipe)"></i>Context Management</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span>
+ <span class="diagram-note">来源连线：实线 作为条目进草稿 · 虚线 填进角色模板</span><span class="diagram-note">流程连线：虚线 视情况才走</span><span class="diagram-note"><i style="background:var(--bad);height:2px;width:26px;vertical-align:3px"></i>红色虚线 = 把关不通过时带意见退回返工</span><span class="diagram-note">产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选</span><span class="diagram-note"><i style="background:var(--s1);width:26px"></i>实色标题栏 = Agent</span><span id="mlegend" style="display:contents"></span></div>
 </div>
 <div class="grid"><div class="card pane" id="left"></div><div class="card pane" id="right"></div></div>
 </div>
@@ -156,7 +160,7 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
  sv('title',{},SVG).textContent='MARS 上下文加载与智能体循环';const LATE=[],cm0=css('--pipe');
  const m=sv('marker',{id:'ar',viewBox:'0 0 10 10',refX:'8',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto-start-reverse'},sv('defs',{},SVG));
  sv('path',{d:'M2 1L8 5L2 9',fill:'none',stroke:'context-stroke','stroke-width':'1.5','stroke-linecap':'round'},m);
- {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'点选一次模型调用可查看实际输入与上下文清单','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl');txt(24,578+D1,'Step 2 演进 · Evolve','lbl');
+ {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'点选一次模型调用可查看实际输入与上下文清单','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl primary');txt(24,578+D1,'Step 2 演进 · Evolve','lbl primary');
  const gf=sv('g',{},SVG);FRAMES={};
  {// 两个维度用底色分开：上面是 Memory（给 Agent 什么上下文），下面是 Orchestration（Agent 谁先谁后）
   const cm=css('--pipe'),co=css('--ins'),ttl=(x,y,t,c,sz)=>{const a=txt(x,y,t,'glbl','start',gf);a.setAttribute('fill',c);a.setAttribute('font-size',sz||'13');return a};
@@ -227,9 +231,11 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
  S2.forEach(([id,t,a,r,ty])=>box('n:'+id,t,'',ty==='human'?'--m-human':ty==='tool'?'--tool':'--s2','step',id,a,r));
  ALLSTEPS.forEach(([id,,,,ty])=>{if(ty==='step'&&NODES['n:'+id]){NODES['n:'+id].r.setAttribute('fill-opacity',.03)}});
  sv('line',{x1:cx('n:propose'),y1:bot('n:propose')+2,x2:cx('n:refine'),y2:topY('n:refine')-2,stroke:css('--mut'),'stroke-dasharray':'3 3'},SVG);
- const tag=(id,x,y,w,label,dash)=>{const g=sv('g',{class:'nd'},SVG),c=css('--tool');sv('rect',{x,y,width:w,height:26,rx:8,fill:c,'fill-opacity':.06,stroke:c,'stroke-opacity':.6,'stroke-width':1,...(dash?{'stroke-dasharray':'5 4'}:{})},g);
-  txt(x+w/2,y+17,label,'sub','middle',g);g.onclick=()=>{stopPlay();info('step',id,'x:'+id)}};
- tag('orchestrator',612,283+DY,290,'Orchestrator · 程序 · 按状态机推进各阶段');
+ {const x=612,y=283+DY,w=290,g=sv('g',{class:'nd'},SVG),c=css('--tool');
+  sv('rect',{x,y,width:w,height:26,rx:8,fill:c,'fill-opacity':.06,stroke:c,'stroke-opacity':.6,'stroke-width':1},g);
+  const label=txt(x+w/2,y+17,'Orchestrator','sub primary','middle',g);
+  sv('tspan',{class:'diagram-note'},label).textContent=' · 程序 · 按状态机推进各阶段';
+  g.onclick=()=>{stopPlay();info('step','orchestrator','x:orchestrator')}}
  {// 主控 Director 的位置：编排区顶上一条横栏。实色块=研究前讨论；虚线部分=运行中的职责
   const c=css('--a-lead'),y=OT+36,h=30,x0=30,bw=230,g=sv('g',{class:'nd'},SVG);
   sv('rect',{x:x0+bw,y,width:W-60-bw,height:h,rx:8,fill:c,'fill-opacity':.05,stroke:c,'stroke-opacity':.7,'stroke-dasharray':'5 4','stroke-width':1.2},g);
@@ -262,7 +268,7 @@ function box(k,title,sub,col,kind,id,agent,roles){const p=POS[k],c=css(col),gg=s
   const tg=txt(x+8,y+12,'AGENT','pill','start',gg);tg.style.fill='#fff';tg.style.fontSize='8.5px';tg.style.fontWeight='700';tg.style.letterSpacing='1px';tg.setAttribute('opacity',.85)}
  {const en=EN[k],eng=LANG==='en'&&en;const tt=txt(p.x+p.w/2,ty,eng?(kind==='stage'?title.slice(0,2)+en:en):title,'ttl','middle',gg);if(isAgent)tt.style.fill='#fff';
   if(eng){if(isAgent)tt.setAttribute('y',p.y+23);fitText(tt,p.w-12)}
-  else if(en&&(kind==='src'||kind==='prod')){tt.setAttribute('y',p.y+(kind==='src'?19:13));const e=txt(p.x+p.w/2,p.y+(kind==='src'?34:25),en,'en','middle',gg);e.style.fontSize=kind==='src'?'10px':'8.5px';fitText(e,p.w-8)}
+  else if(en&&(kind==='src'||kind==='prod'||id==='rq')){tt.classList.add('two-line-title');tt.setAttribute('y',p.y+(kind==='src'?19:13));const e=txt(p.x+p.w/2,p.y+(kind==='src'?34:25),en,'en','middle',gg);e.style.fontSize=kind==='src'?'10px':'8.5px';fitText(e,p.w-8)}
   else if(en&&isAgent){tt.setAttribute('y',p.y+23);const e=txt(p.x+p.w-8,p.y+12,en,'en','end',gg);e.style.fill='#fff';e.style.fontSize='9.5px';e.style.fontWeight='600';e.setAttribute('opacity',.9);fitText(e,p.w-52)}
   else if(en){const s=sv('tspan',{dx:5,class:'en'},tt);s.textContent=en;s.style.fontSize='10.5px';fitText(tt,p.w-(isAgent?10:12),s)}}
  let cap=null;if(kind==='mini'){txt(p.x+p.w/2,p.y+38,agent,'sub','middle',gg);cap=[txt(-99,-99,'','sub','middle',gg)]}
@@ -271,7 +277,7 @@ function box(k,title,sub,col,kind,id,agent,roles){const p=POS[k],c=css(col),gg=s
   const labs=roles.map(ro=>ROLE_TXT(ro)),ws=labs.map(l=>Math.min(p.w-10,[...l].reduce((w,ch)=>w+(ch.charCodeAt(0)>255?10.8:6.3),0)+14)),gap=6,tot=ws.reduce((a,b)=>a+b,0)+gap*(ws.length-1);let x0=p.x+(p.w-tot)/2;PILLS[k]=[];
   roles.forEach((ro,ix)=>{const mc=css('--m-'+ro);const pg=sv('g',{},gg);const pr=sv('rect',{x:x0,y:p.y+48,width:ws[ix],height:16,rx:8,fill:mc,'fill-opacity':.14,stroke:mc,'stroke-opacity':.7,'stroke-width':.8},pg);
    const pt=txt(x0+ws[ix]/2,p.y+60,labs[ix],'pill','middle',pg);pt.setAttribute('fill',mc);PILLS[k].push({role:ro,rect:pr});x0+=ws[ix]+gap});
-  cap=[txt(p.x+p.w/2,p.y+74,'','sub','middle',gg)];BARS[k]=sv('g',{},gg)}
+  cap=[txt(p.x+p.w/2,p.y+74,'','sub primary','middle',gg)];BARS[k]=sv('g',{},gg)}
  const b=sv('text',{x:p.x+p.w-7,y:p.y+13,'text-anchor':'end',class:'badge',fill:c},gg);
  NODES[k]={g:gg,r,col:c};CAP[k]=cap;BADGE[k]=b;gg.onclick=()=>{stopPlay();info(kind==='mini'?'step':kind,id,k)}}
 function pillOn(k,role){(PILLS[k]||[]).forEach(p=>{const on=p.role===role;p.rect.setAttribute('fill-opacity',on?.45:.14);p.rect.setAttribute('stroke-width',on?1.6:.8)})}
@@ -327,7 +333,11 @@ async function loadRun(keep){
  if(cnt(x=>x.kind==='eval'))STAT.evaluate=cnt(x=>x.kind==='eval')+' 次评测';if(cnt(x=>x.kind==='check'))STAT.checks=cnt(x=>x.kind==='check')+' 次检查';if(cnt(x=>x.kind==='pretest'))STAT.pretest=(STAT.pretest?STAT.pretest+' · ':'')+cnt(x=>x.kind==='pretest')+' 个方案出结果';
  if(cnt(x=>x.node==='rtools'))STAT.rtools=cnt(x=>x.node==='rtools')+' 次检索与抓取';if(cnt(x=>x.node==='ctools'))STAT.ctools=cnt(x=>x.node==='ctools')+' 次工具调用';
  {const sk=ITEMS.filter(x=>x.kind==='skip'&&x.node==='research').pop();if(sk)STAT.research=(STAT.research?STAT.research+' · ':'')+(/复用/.test(sk.label)?'复用证据卡，未联网':'未联网');
-  {const am=(T.markers||[]).map(m=>/问题分析完成：(\d+) 个方向、(\d+) 个调研问题/.exec(m.text)).filter(Boolean).pop();if(am){STAT.analyze=`产物：${am[1]} 个方向 · ${am[2]} 个调研问题`;}{const t=NODES['n:rq']&&NODES['n:rq'].g.querySelector('text.ttl');if(t)t.firstChild.nodeValue=am?`调研问题 ×${am[2]}`:'调研问题'}}
+  const am=(T.markers||[]).map(m=>/问题分析完成：(\d+) 个方向、(\d+) 个调研问题/.exec(m.text)).filter(Boolean).pop();
+  if(am)STAT.analyze=`产物：${am[1]} 个方向 · ${am[2]} 个调研问题`;
+  const rq=NODES['n:rq'].g.querySelector('text.ttl'),name=LANG==='en'?EN['n:rq']:'调研问题';
+  rq.firstChild.nodeValue=am?`${name} ×${am[2]}`:name;
+  if(LANG==='en')fitText(rq,POS['n:rq'].w-12);
  }
  SUMN=ITEMS.filter(x=>x.node==='ctxsum').length;filter();if(!keep){CUR=-1;resetFx()}else resetCaps();timeline();runState();gateMarks();if(!keep)memlibOf().then(d=>{const c=d&&d.configured&&d.counts;STAT_LIB=c?`核心 ${c.core??0} · 阶段 ${c.stage??0} · 按需 ${c.ondemand??0} · 归档 ${c.archive??0}`:d?.snapshot?'未接记忆库':'没有记忆库快照';libCap()});
  if(!keep)discussOf().then(d=>{STAT.discuss=RUN==='director'?STAT.discuss:!d||!d.id?'没有关联的讨论记录':d.missing?'讨论记录找不到':`${d.total} 轮讨论`;resetCaps()});return grew}
@@ -845,7 +855,7 @@ function legendModels(){const m=$('#mlegend');m.innerHTML='';
 // 图、图例、按钮、状态行切成英文；运行里的真实内容（提示词、模型输出、事件原文）保持原样
 let LANG=(()=>{const q=new URLSearchParams(location.search).get('lang');if(q)return q==='en'?'en':'zh';try{return localStorage.getItem('mars.sysview.lang')==='en'?'en':'zh'}catch(e){return 'zh'}})();
 const I18N={'等待你确认启动':'Awaiting start approval','等待研究目标':'Awaiting research goal','等待你的意见':'Awaiting your feedback','主控处理中':'Director is working','等待主控回复':'Awaiting director reply','纪要已起草':'Minutes drafted','讨论纪要草稿':'Draft minutes','实时状态暂时无法读取':'Live status is unavailable','可退回至':'Return destinations','已请求 JSON Schema 输出':'JSON Schema output requested','没有可展示的运行文件记录':'No run files recorded for this product','没有模型摘要调用记录':'No model summarization calls recorded','没有关联的讨论记录':'No discussion linked','没有记忆库快照':'No memory-library snapshot','本次运行的把关者':'Reviewers for this run','内核默认把关者':'Kernel default reviewers','没有冻结的把关配置':'No frozen reviewer configuration','此把关点已跳过':'Gate skipped','按运行配置选路线':'Select routes per run settings','按运行配置确认结论':'Confirm per run settings','按预算与质询结果迭代':'Iterate within the debate budget','实色标题栏 = Agent':'Solid header = agent','所选运行的回放记录读取失败':'Cannot load the selected run trace','所选运行的系统视图读取失败':'Cannot load the selected run view','运行列表读取失败':'Cannot load the run list','MARS 系统视图':'MARS System View','项目':'Project','运行':'Run','⏮ 从头':'⏮ Restart','▶ 回放':'▶ Replay','⏸ 暂停':'⏸ Pause','▶ 继续':'▶ Resume',
- '只看模型调用':'Model calls only','全部动作':'All actions','跟随运行':'Follow run','提示词编辑器':'Prompt editor',
+ '只看模型调用':'Model calls only','全部动作':'All actions','跟随运行':'Follow run','提示词编辑器':'Prompt editor','详情':'Details','显示或收起图中注释':'Show or hide diagram annotations',
  '回到第一次调用重新播放':'Replay from the first call','上一个':'Previous','下一个':'Next','回放速度':'Replay speed','每 3 秒读一次运行记录，有新调用就播放':'Read the run every 3 s and play new calls',
  'MARS 上下文加载与智能体循环':'MARS context loading and agent loop',
  '点选一次模型调用可查看实际输入与上下文清单':'Select a model call to inspect its recorded input and context manifest',
@@ -861,7 +871,7 @@ const I18N={'等待你确认启动':'Awaiting start approval','等待研究目�
  '分析的产物 · 含检索词':'from Analyze · with search terms','Analyze Agent · 你给方案时':'Analyze Agent · when you give a proposal','Coder Agent · 多轮，自己用工具':'Coder Agent · multi-turn, own tools',
  '程序工具 · Coder 自主调用':'program tools · called by Coder','程序工具 · scope / resource':'program tool · scope / resource','核对改动与方案是否一致':'checks the change matches the proposal',
  '程序工具 · 预筛 / 筛选 / 确认 / 复验':'program tool · prescreen / screen / confirm / verify','程序 · 旧运行为 LLM 提炼':'program · LLM distillation in old runs','你':'You',
- 'Orchestrator · 程序 · 按状态机推进各阶段':'Orchestrator · program · state machine drives the phases','主控 Director Agent':'Director Agent','工具与任务说明':'Tool & task specs','和主控的对话':'Dialogue with the Director',
+ '· 程序 · 按状态机推进各阶段':'· program · state machine drives the phases','主控 Director Agent':'Director Agent','工具与任务说明':'Tool & task specs','和主控的对话':'Dialogue with the Director',
  '研究前：和你讨论，起草目标与纪要。　运行中：在带「控」标记的把关点检查产物，AI 接管时代替你做决定并写下理由':'Before the run: discusses with you, drafts the goal and minutes.　During the run: reviews products at gates marked D; under AI takeover decides for you and writes its reasons',
  '未接记忆库':'No memory library','这次运行没有讨论':'No discussion in this run','讨论记录找不到':'Discussion record missing','这次运行没开小测':'Pretest off in this run','未联网':'offline','复用证据卡，未联网':'reused evidence cards, offline','不调用模型':'no model call',
  '草稿 · 收集到的候选':'Draft · collected candidates','空 · 还没选调用':'Empty · no call selected','成稿 · 这次调用的上下文':'Final · context of this call',
@@ -964,6 +974,18 @@ $('#follow').onclick=()=>{if(FOLLOW){clearInterval(FOLLOW);FOLLOW=null;$('#follo
  stopPlay();$('#follow').classList.add('on');$('#dot').classList.add('live');
  FOLLOW=setInterval(async()=>{const before=VIEW.length;if(await loadRun(true)&&VIEW.length>before)await select(VIEW.length-1)},3000)};
 $('#lang').onclick=()=>setLang(LANG==='en'?'zh':'en');
+const detailsButton=$('#diagram-details'),detailsKey='mars.sysview.details';
+function showDetails(visible){
+ document.body.classList.toggle('show-details',visible);
+ detailsButton.setAttribute('aria-pressed',String(visible));
+}
+try{showDetails(localStorage.getItem(detailsKey)==='true')}catch{}
+window.addEventListener('storage',e=>{if(e.key===detailsKey)showDetails(e.newValue==='true')});
+detailsButton.onclick=()=>{
+ const visible=detailsButton.getAttribute('aria-pressed')!=='true';
+ showDetails(visible);
+ try{localStorage.setItem(detailsKey,String(visible))}catch{}
+};
 $('#proj').onchange=e=>{stopPlay();PID=e.target.value;T=null;loadProject().catch(loadError)};$('#run').onchange=e=>{stopPlay();loadProject(e.target.value).catch(loadError)};
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{draw();resetFx();timeline()});
 (async()=>{

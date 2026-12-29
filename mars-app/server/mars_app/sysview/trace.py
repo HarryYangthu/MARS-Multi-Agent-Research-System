@@ -15,6 +15,7 @@ NODE = [
     ('step1.revise', 'revise', 'revise.md'), ('step1.judge', 'judge', 'judge.md'), ('step1.predict', 'judge', None),
     ('coder.', 'coder', 'implement.md'), ('step2.implement', 'coder', None), ('step2.checks', 'checks', None),
     ('step2.screen', 'evaluate', None), ('step2.verify', 'evaluate', None), ('step2.confirm', 'evaluate', None),
+    ('evaluation.queue', 'evaluate', None),
     ('step2.prequick', 'evaluate', None), ('step2.decide', 'decide', 'decide.md'), ('step2.change', 'change', None),
     ('step2.user_proposal', 'change', None), ('step2.pretrain', 'pretrain', None), ('step2.diagnostics', 'decide', None),
     ('step1.pretest', 'pretest', None),
