@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import statistics
@@ -13,10 +14,11 @@ import sys
 
 import yaml
 
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'mars-core'))
 from mars.project import fingerprint
 
 GROUPS = ('single-coder', 'mars', 'mars-truncated')
-REPO = Path(__file__).resolve().parents[1]
 
 
 def digest(value):
@@ -173,7 +175,10 @@ def main(argv=None):
             request_path = directory / 'request.json'
             request_path.write_text(json.dumps(request, ensure_ascii=False, indent=2))
             with (directory / 'log.txt').open('w') as log:
-                done = subprocess.run([sys.executable, str(REPO / 'bench/trial.py'), str(request_path)], stdout=log, stderr=subprocess.STDOUT)
+                paths = [str(REPO / 'mars-core'), *filter(None, os.getenv('PYTHONPATH', '').split(os.pathsep))]
+                env = {**os.environ, 'PYTHONPATH': os.pathsep.join(dict.fromkeys(paths))}
+                done = subprocess.run([sys.executable, str(REPO / 'bench/trial.py'), str(request_path)],
+                                      stdout=log, stderr=subprocess.STDOUT, env=env)
             result_path = directory / 'result.json'
             result = json.loads(result_path.read_text()) if done.returncode == 0 and result_path.is_file() else {
                 'group': group, 'repetition': repetition, 'error': f'Trial failed with exit {done.returncode}', 'log': str(directory / 'log.txt')}
