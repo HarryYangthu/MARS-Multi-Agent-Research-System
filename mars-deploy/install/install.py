@@ -156,6 +156,14 @@ def main() -> int:
     python = venv / ("Scripts/python.exe" if WINDOWS else "bin/python")
     if args.reinstall or not python.exists():
         run([base, "-m", "venv", "--clear", venv])
+    crt = BUNDLE / "msvc"
+    if WINDOWS and crt.is_dir():
+        # Extension modules load app-local x64 runtimes from the interpreter directories.
+        for name in ("msvcp140.dll", "msvcp140_1.dll"):
+            for directory in (base.parent, python.parent):
+                dst = directory / name
+                if not dst.is_file() or dst.read_bytes() != (crt / name).read_bytes():
+                    shutil.copyfile(crt / name, dst)
     requirements, wheels = BUNDLE / "requirements.txt", BUNDLE / "wheels"
     uv = None if args.pip else shutil.which("uv")
     if uv:
@@ -202,7 +210,7 @@ def main() -> int:
             CODE / 'mars-core',
         ]
     )
-    if WINDOWS and (venv / "Lib/site-packages/torch").is_dir():
+    if WINDOWS and not crt.is_dir() and (venv / "Lib/site-packages/torch").is_dir():
         # Reuse the app-local C++ runtime already authenticated inside the pinned NumPy wheel.
         runtime = next((venv / "Lib/site-packages/numpy.libs").glob("msvcp140-*.dll"))
         for directory in (python.parent, base.parent):

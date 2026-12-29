@@ -8,7 +8,36 @@ import signal
 import subprocess
 import time
 from contextlib import suppress
+from pathlib import Path
 from typing import IO, Any
+
+
+WINDOWS = os.name == 'nt'
+
+
+def retry_sharing(operation, *args, **kwargs):
+    """A Windows reader, scanner or indexer may briefly hold a file without share-delete."""
+    for delay in (0.04, 0.08, 0.16, 0.32, 0.64, None):
+        try:
+            return operation(*args, **kwargs)
+        except OSError as error:
+            code = getattr(error, 'winerror', None)
+            # The Windows CRT used by open() can discard the native sharing code and return only EACCES.
+            retryable = code in (32, 33) or (WINDOWS and code is None and error.errno == errno.EACCES)
+            if delay is None or not retryable:
+                raise
+            time.sleep(delay)
+
+
+def io_path(path: Path) -> Path:
+    """Use the extended Win32 name only for long filesystem I/O, keeping stored paths portable."""
+    if os.name != 'nt':
+        return path
+    name = os.path.abspath(path)
+    prefix = '\\\\?\\'
+    if len(name.encode('utf-16-le', errors='surrogatepass')) // 2 < 248 or name.startswith((prefix, '\\\\.\\')):
+        return path
+    return Path(prefix + ('UNC\\' + name[2:] if name.startswith('\\\\') else name))
 
 
 def disk_full(error) -> bool:
@@ -52,7 +81,11 @@ if os.name == "nt":
             try:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                 return
-            except OSError:
+            except OSError as error:
+                winerror = getattr(error, 'winerror', None)
+                contention = winerror in (32, 33) if winerror is not None else error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)
+                if not contention:
+                    raise
                 if not blocking:
                     raise BlockingIOError("locked by another process") from None
                 time.sleep(1)

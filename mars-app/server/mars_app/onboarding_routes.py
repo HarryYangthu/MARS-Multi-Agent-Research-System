@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from mars_app import workbench_stopping
 
 
 def routes(api):
@@ -148,7 +149,7 @@ def routes(api):
 
         async def generate():
             cursor = start
-            while not await request.is_disconnected():
+            while not workbench_stopping() and not await request.is_disconnected():
                 for row in await asyncio.to_thread(scoped.activity_events, object_id, cursor):
                     cursor = row['index'] + 1
                     yield f"id: {row['index']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"

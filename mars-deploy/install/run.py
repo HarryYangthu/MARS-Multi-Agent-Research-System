@@ -3,6 +3,7 @@ entry points at the bundle root):
 
     run.py mars <args>      mars-core CLI (bin/mars equivalent: run / resume / refine / status / evaluate / kb ...)
     run.py app              mars-app on http://127.0.0.1:<MARS_APP_PORT, default 8020>, serving web/dist
+    run.py stop             gracefully stop this installation's workbench
     run.py check [--live] [--remote] [--sources]      self-check (install/selfcheck.py)
     run.py python <script> <args>                     any script, e.g. code/mars-deploy/checks/check_models.py
 
@@ -21,6 +22,8 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -106,7 +109,6 @@ def keep_awake() -> None:
 
 def _open_when_ready(port: str) -> None:
     """Poll the health endpoint in a background thread, then open the default browser (one-click launch)."""
-    import threading
     import urllib.request
     import webbrowser
 
@@ -122,7 +124,79 @@ def _open_when_ready(port: str) -> None:
     threading.Thread(target=wait, daemon=True).start()
 
 
+def serve_app(args: list[str]) -> int:
+    import _thread
+    import uvicorn
+    from mars import osutil
+    from mars_app import workbench_stopping
+
+    # Each server owns a locked file for its lifetime. STOP writes a byte to request the same exit as Ctrl+C.
+    fd, name = tempfile.mkstemp(dir=LOCAL, prefix="workbench-", suffix=".active")
+    marker = Path(name)
+    os.environ["MARS_WORKBENCH_CONTROL"] = name
+    done = threading.Event()
+    try:
+        with os.fdopen(fd, "r+b") as lease:
+            osutil.lock(lease, blocking=True)
+
+            def watch_stop():
+                while not done.wait(0.25):
+                    if workbench_stopping():
+                        _thread.interrupt_main()
+                        return
+
+            watcher = threading.Thread(target=watch_stop, daemon=True)
+            watcher.start()
+            try:
+                uvicorn.main(args=args, standalone_mode=False)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                done.set()
+                watcher.join()
+    finally:
+        osutil.retry_sharing(lambda: marker.unlink(missing_ok=True))
+    return 0
+
+
+def stop_apps() -> int:
+    from mars import osutil
+
+    def request_stop(marker: Path) -> bool:
+        try:
+            with marker.open("r+b", buffering=0) as lease:
+                try:
+                    osutil.lock(lease)
+                except BlockingIOError:
+                    lease.write(b"1")
+                    return True
+        except FileNotFoundError:
+            return False
+        osutil.retry_sharing(lambda: marker.unlink(missing_ok=True))  # stale or already stopped
+        return False
+
+    pending = list(LOCAL.glob("workbench-*.active"))
+    if not pending:
+        print("当前没有由本目录新版启动器启动的工作台。", flush=True)
+        return 0
+    deadline = time.monotonic() + 20
+    while pending:
+        pending = [marker for marker in pending if request_stop(marker)]
+        if pending:
+            if time.monotonic() >= deadline:
+                print("已请求关闭，工作台仍在退出。请查看 START.cmd 窗口。", flush=True)
+                return 1
+            time.sleep(0.2)
+    print("本目录的 MARS 工作台已关闭。", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["stop"]:
+        sys.path.insert(0, str(CODE / "mars-core"))  # the bundled bootstrap Python runs in isolated mode
+        return stop_apps()
+    if argv[:1] == ["_serve"]:
+        return serve_app(argv[1:])
     if not argv or argv[0] not in ("mars", "app", "check", "python"):
         print(__doc__)
         return 2
@@ -137,7 +211,10 @@ def main(argv: list[str]) -> int:
             args = [a for a in args if a != "--open"]
             _open_when_ready(port)
         command, cwd = (
-            [python, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", port, *args],
+            [
+                python, str(Path(__file__).resolve()), "_serve", "mars_app.main:app",
+                "--host", "127.0.0.1", "--port", port, "--timeout-graceful-shutdown", "5", *args,
+            ],
             CODE / "mars-app",
         )
     elif target == "check":

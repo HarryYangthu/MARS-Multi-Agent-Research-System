@@ -435,6 +435,11 @@ def build(
         if site_defaults and (site_defaults / name).is_file():
             defaults.mkdir(exist_ok=True)
             shutil.copyfile(site_defaults / name, defaults / name)
+    if platform == "windows-x64" and site_defaults and (site_defaults / "msvc").is_dir():
+        crt = bundle / "msvc"
+        crt.mkdir()
+        for name in ("msvcp140.dll", "msvcp140_1.dll", "origin.json", "LICENSE-Microsoft-VC14.docx"):
+            shutil.copy2(site_defaults / "msvc" / name, crt / name)
     if model_keys:
         defaults.mkdir(exist_ok=True)
         shutil.copyfile(model_keys, defaults / "models.env")

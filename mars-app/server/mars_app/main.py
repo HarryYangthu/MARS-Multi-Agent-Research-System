@@ -36,6 +36,7 @@ from mars_app import (
     figure_routes,
     report_routes,
     sysview,
+    workbench_stopping,
 )
 from mars_app.launcher import Launcher
 from mars_app.settings import APP_ROOT, Settings
@@ -490,7 +491,7 @@ async def run_stream(run_id: str, request: Request) -> StreamingResponse:
 
     async def generate() -> AsyncIterator[str]:
         cursor = start
-        while not await request.is_disconnected():
+        while not workbench_stopping() and not await request.is_disconnected():
             for event in await asyncio.to_thread(_events, run_id, cursor):
                 cursor = event["index"] + 1
                 yield f"id: {event['index']}\ndata: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
