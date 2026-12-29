@@ -696,9 +696,10 @@ def node_finish(state, config, run):
         )
     if not state.get("legacy_completed") and state.get('stop_reason') != 'gate:stop' and not budget['stop']:
         draft = write_report(run, routes, summary['result_level'])
+        # A submission is recorded before LangGraph replays this node to consume it.
+        # Only a return already delivered to the next stage creates a new conclusion.
         serial = sum(
-            r['gate'] == 'conclusion' and r['decision'] == 'return' and r.get('accepted', True)
-            for r in gates.records(run.run_dir)
+            item.get('gate') == 'conclusion' for item in read(run.run_dir, 'gate_feedback.json').values()
         )
         identity = 'conclusion' + (f'-{serial}' if serial else '')
         # The draft is reviewed from its snapshot; the final report appears only after the conclusion passes.

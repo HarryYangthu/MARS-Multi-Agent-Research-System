@@ -962,6 +962,31 @@ def test_rework_skips_speculative_preparations_and_keeps_the_returned_parent(con
     assert opinion['iteration'] == 3 and opinion['comment'] == '重新编码，改成 0.25'
 
 
+def test_return_receipt_replays_same_conclusion_before_rework(configured, monkeypatch):
+    run, _, route, _, _ = configured
+    run.contract.update(approval_mode='key', human_approval=True)
+    run.contract['gates'] = {'conclusion': ['human']}
+    gates.freeze(run.run_dir, run.contract)
+    monkeypatch.setattr(graph, '_run', lambda _: run)
+    state = {'routes': [route], 'evolution_round': 0}
+    builder = StateGraph(graph.State)
+    builder.add_node('finish', graph.node_finish)
+    builder.add_edge(START, 'finish')
+    builder.add_edge('finish', END)
+    with sqlite3.connect(':memory:', check_same_thread=False) as db:
+        runner = builder.compile(checkpointer=SqliteSaver(db))
+        config = {'configurable': {'thread_id': 'conclusion-replay'}}
+        assert '__interrupt__' in runner.invoke(state, config)
+        pending = read(run.run_dir, 'pending.json')
+        answer = gates.submit(run.run_dir, pending, {'decision': 'return', 'target': 'code', 'comment': '复核实际入口'})
+        result = runner.invoke(Command(resume=answer), config)
+        assert result['gate_action']['_gate_record_id'] == answer['_gate_record_id']
+        graph.node_rework(result, {})
+        config = {'configurable': {'thread_id': 'conclusion-after-rework'}}
+        assert '__interrupt__' in runner.invoke(state, config)
+        assert read(run.run_dir, 'pending.json')['id'] == 'conclusion:conclusion-1:human'
+
+
 def test_conclusion_return_before_first_candidate_keeps_proposal_and_baseline_parent(configured, monkeypatch):
     from mars.workspace import git
 
