@@ -158,8 +158,11 @@ def test_large_judge_context_and_per_reviewer_checkpoint(memory_run, monkeypatch
     run.save('step1/r0/cards.json', [])
     observed = []
     def call(role, messages, tag, **params):
-        observed.append(role)
         assert sum(call_tokens(json.dumps(m, ensure_ascii=False)) + 16 for m in messages) < run.llm.context_budget(role)
+        if tag == 'context.summary':
+            assert role == 'fast' and '<source>' in messages[0]['content']
+            return {'choices': [{'message': {'content': 'Measured mechanism.'}}]}, None, 0
+        observed.append(role)
         assert all('P0' + str(n) in json.dumps(messages) for n in range(3))
         scores = [{**schema_value(Judgement.model_json_schema())['scores'][0], 'proposal_id': f'P0{n}'} for n in range(3)]
         return {'choices': [{'message': {'content': json.dumps({'scores': scores})}}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}, None, 0

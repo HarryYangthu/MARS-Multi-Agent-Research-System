@@ -7,10 +7,13 @@ import hashlib
 import json
 import math
 import os
+import stat
+import uuid
 from pathlib import Path, PurePosixPath
 import tomllib
 
 import yaml
+from mars.osutil import io_path, retry_sharing
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from yaml.tokens import AliasToken, AnchorToken, TagToken
 
@@ -66,7 +69,7 @@ def _target(workdir, file):
         (workdir.joinpath(*path.parts[:index])).is_symlink() for index in range(1, len(path.parts) + 1)
     ) or not target.resolve().is_relative_to(workdir.resolve()):
         raise InvalidConfigChange('配置路径包含链接或越界：' + file)
-    return target
+    return io_path(target)
 
 
 def _kind(value):
@@ -132,7 +135,7 @@ def unmet_assignments(kernel, workdir, assignments):
             if suffix not in {'.yaml', '.yml', '.json', '.toml'}:
                 raise ValueError('未知的配置格式')
             if file not in documents:
-                documents[file] = _parse(target.read_text(encoding='utf-8'), suffix)
+                documents[file] = _parse(retry_sharing(target.read_text, encoding='utf-8'), suffix)
             current = documents[file]
             for part in key.split('.') if key else ():
                 if not isinstance(current, dict) or part not in current:
@@ -301,7 +304,7 @@ def plan(kernel, workdir, task):
         if key == '' and isinstance(value, dict) and path.suffix.lower() in {'.yaml', '.yml', '.json'}:
             # A whole-document equality assertion asks for no write. It never authorizes replacing a document.
             try:
-                text = target.read_text(encoding='utf-8')
+                text = retry_sharing(target.read_text, encoding='utf-8')
                 current = _parse(text, path.suffix.lower())
             except (OSError, ValueError, yaml.YAMLError) as error:
                 raise InvalidConfigChange('无法验证现有配置：' + file) from error
@@ -329,7 +332,7 @@ def plan(kernel, workdir, task):
     for file, items in grouped.items():
         target, suffix = workdir / file, Path(file).suffix.lower()
         try:
-            text = target.read_bytes().decode('utf-8')
+            text = retry_sharing(target.read_bytes).decode('utf-8')
             if suffix in {'.yaml', '.yml'}:
                 if any(isinstance(token, (AnchorToken, AliasToken, TagToken)) for token in yaml.scan(text)):
                     raise NeedsCoder('YAML 锚点、别名或显式标签需要编码代理处理')
@@ -395,21 +398,31 @@ def apply(workdir, receipt):
     # Check every file before replacing any; never overwrite unrelated edits on resume.
     for row in receipt['files']:
         path = _target(workdir, row['file'])
-        if path.read_bytes().decode('utf-8') not in (row['before'], row['after']):
+        if retry_sharing(path.read_bytes).decode('utf-8') not in (row['before'], row['after']):
             raise ValueError('配置直写恢复发现额外改动，已保留：' + row['file'])
     for row in receipt['files']:
         path = _target(workdir, row['file'])
-        if path.read_bytes() == row['after'].encode('utf-8'):
+        if retry_sharing(path.read_bytes) == row['after'].encode('utf-8'):
             continue
-        temporary = path.with_name('.' + path.name + '.mars-write.tmp')
-        if temporary.is_symlink():
-            raise ValueError('配置临时文件不能是链接')
-        with temporary.open('wb') as handle:
-            handle.write(row['after'].encode('utf-8'))
-            handle.flush()
-            os.fsync(handle.fileno())
-        temporary.chmod(path.stat().st_mode)
-        os.replace(temporary, path)
+        mode = path.stat().st_mode
+        readonly = os.name == 'nt' and not mode & stat.S_IWRITE
+        temporary = io_path(path.with_name(f'.{uuid.uuid4().hex}.mars-write.tmp'))
+        try:
+            with temporary.open('xb') as handle:
+                handle.write(row['after'].encode('utf-8'))
+                handle.flush()
+                os.fsync(handle.fileno())
+            if readonly:
+                path.chmod(mode | stat.S_IWRITE)  # Only the validated candidate copy.
+            else:
+                temporary.chmod(mode)
+            try:
+                retry_sharing(os.replace, temporary, path)
+            finally:
+                if readonly:
+                    path.chmod(mode)
+        finally:
+            retry_sharing(temporary.unlink, missing_ok=True)
 
 
 def verify(kernel, workdir, receipt):
@@ -419,5 +432,5 @@ def verify(kernel, workdir, receipt):
     if extra:
         raise ValueError('配置检查修改了额外文件，已保留工作区：' + '、'.join(sorted(extra)))
     for row in receipt['files']:
-        if _target(workdir, row['file']).read_bytes() != row['after'].encode('utf-8'):
+        if retry_sharing(_target(workdir, row['file']).read_bytes) != row['after'].encode('utf-8'):
             raise ValueError('配置检查改写了配置值，已保留工作区：' + row['file'])

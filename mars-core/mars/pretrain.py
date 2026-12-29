@@ -17,6 +17,7 @@ from mars.config_edit import unmet_assignments
 from mars.context import structured
 from mars.llm import ModelStopped
 from mars.objectives import check_gates, field, gates
+from mars.osutil import io_path, retry_sharing
 from mars.strategy import protocol
 from mars.workspace import git
 
@@ -127,14 +128,20 @@ def code_signature(run, workdir, task):
     prefix = [run.kernel.context.binding['id'], protocol(run), task.get('training_overrides', {})]
     hasher.update(encoded(prefix)[:-1] + b', [')
     for index, name in enumerate(filter(None, git(workdir, 'ls-files', '-z').split('\0'))):
-        path = workdir / name
+        path = io_path(workdir / name)
         hasher.update((b', [' if index else b'[') + encoded(name) + b', ')
         value = None
         if path.is_symlink():
             value = path.readlink().as_posix()
+        elif path.is_dir():
+            # A gitlink in an index is a directory, not a file to open (Win32 reports EACCES).
+            entry = git(workdir, 'ls-files', '--stage', '-z', '--', name).partition('\t')[0]
+            if not entry.startswith('160000 '):
+                raise ValueError(f'候选版本中的文件被目录替换：{name}')
+            value = {'gitlink': entry.split()[1]}
         elif path.suffix == '.py' or path.suffix.lower() in ('.yaml', '.yml', '.json'):
             try:
-                text = path.read_bytes().decode('utf-8')
+                text = retry_sharing(path.read_bytes).decode('utf-8')
                 if path.suffix == '.py':
                     value = ast.dump(ast.parse(text), include_attributes=False)
                 else:
@@ -144,7 +151,7 @@ def code_signature(run, workdir, task):
                 pass
         if value is None:
             hasher.update(b'"')
-            with path.open('rb') as source:
+            with retry_sharing(path.open, 'rb') as source:
                 while chunk := source.read(1024 * 1024):
                     hasher.update(chunk.hex().encode('ascii'))
             hasher.update(b'"')

@@ -305,6 +305,7 @@ def test_active_timeout_hands_off_only_with_checked_changes(coding_run, monkeypa
     monkeypatch.setattr(run.kernel, 'checks', lambda *args: checks)
     evolver = Evolver(run)
     args = ({'id': 'A', 'proposal': {}, 'history': []}, worktree, {'summary': 'bounded run'}, 'i1')
+    evolver.budget['repair_turns'] = 0
     if ready:
         result = evolver._implement(*args)
         assert result['ok'] and result['turns'][-1]['status'] == 'timeout'
@@ -317,6 +318,24 @@ def test_active_timeout_hands_off_only_with_checked_changes(coding_run, monkeypa
         resumed = evolver._implement(*args)
         assert resumed['ok'] and resumed['resume_checks']['changed_files'] == ['model.py']
         assert len(resumed['turns']) == 1 and resumed['turns'][0]['status'] == 'timeout'
+
+
+def test_checked_timeout_repairs_existing_diff_within_budget(coding_run, monkeypatch):
+    run, _ = coding_run
+    worktree = run.kernel.create_candidate('timeout-repair')
+
+    def timeout(workdir):
+        success(workdir)
+        return TurnResult('timeout', ['model.py'], '', {}, '', 60, 'active time exhausted', ['Edit'])
+
+    seen, _ = agent_sequence(monkeypatch, [timeout, success])
+    checks = iter([{'scope': {'ok': False, 'detail': 'unknown feature key'}}, {'scope': {'ok': True}}])
+    monkeypatch.setattr(run.kernel, 'checks', lambda *args: next(checks))
+    evolver = Evolver(run)
+    evolver.budget['repair_turns'] = 1
+    result = evolver._implement({'id': 'A', 'proposal': {}}, worktree, {'summary': 'bounded run'}, 'i1')
+    assert result['ok'] and [t['accepted'] for t in result['turns']] == [False, True]
+    assert 'unknown feature key' in seen[1][1]
 
 
 def test_parent_changes_are_not_mistaken_for_new_implementation(coding_run, monkeypatch):
@@ -375,6 +394,112 @@ def test_scope_rejects_conflict_copies_and_undeclared_new_files(coding_run):
     success(worktree)
     ws.commit(worktree, 'only declared change')
     assert git(worktree, 'diff', '--name-only', before, 'HEAD') == 'model.py'
+
+
+def test_revert_preserves_untracked_nested_directory(coding_run):
+    run, _ = coding_run
+    ws = run.kernel
+    ws.cfg['editable_files'] = ['model.py']
+    worktree = ws.create_candidate('nested-directory')
+    stray = worktree / '临时 候选'
+    stray.mkdir()
+    git(stray, 'init', '-q')
+    (stray / 'notes.txt').write_text('keep this file', encoding='utf-8')
+    git(stray, 'add', 'notes.txt')
+    git(stray, 'commit', '-qm', 'existing nested contents')
+    assert [path.rstrip('/') for path in Evolver(run)._revert_out_of_scope(worktree)] == [stray.name]
+    assert not stray.exists()
+    saved, = (run.run_dir / 'recovered-files').glob('*/临时 候选/notes.txt')
+    assert saved.read_text(encoding='utf-8') == 'keep this file'
+
+
+def test_windows_share_violation_is_bounded_and_keeps_full_filename(tmp_path, monkeypatch):
+    from mars import osutil, recovery
+    from mars.project import rebase
+
+    path = tmp_path / ('candidate-' + 'a' * 80) / 'model.py'
+    attempts = []
+
+    def open_after_reader():
+        attempts.append(True)
+        if len(attempts) < 3:
+            error = PermissionError(13, 'Permission denied', str(path))
+            error.winerror = 32
+            raise error
+        return 'read successfully'
+    monkeypatch.setattr(osutil.time, 'sleep', lambda _: None)
+    assert osutil.retry_sharing(open_after_reader) == 'read successfully'
+    assert len(attempts) == 3
+    error = PermissionError(13, 'Permission denied', 'D:/' + 'long-candidate/' * 22 + 'actual-target.py')
+    assert error.filename in recovery.explain(error, 'evolve')
+    error.winerror = 5
+    attempts.clear()
+
+    def refuse():
+        attempts.append(True)
+        raise error
+
+    with pytest.raises(PermissionError):
+        osutil.retry_sharing(refuse)
+    assert len(attempts) == 1
+    attempts.clear()
+    error.winerror = 33
+    with pytest.raises(PermissionError):
+        osutil.retry_sharing(refuse)
+    assert len(attempts) == 6
+    attempts.clear()
+    del error.winerror
+    monkeypatch.setattr(osutil, 'WINDOWS', True)
+    with pytest.raises(PermissionError):
+        osutil.retry_sharing(refuse)
+    assert len(attempts) == 6
+    assert rebase('D:\\下载\\研究\\model.py', 'D:\\下载\\研究', '/intranet/P') == '/intranet/P/model.py'
+    assert rebase('/mac/P/context/a.md', '/mac/P', 'D:\\工作\\P') == 'D:\\工作\\P\\context\\a.md'
+    assert rebase('/mac/P2/context', '/mac/P', 'D:\\P') == '/mac/P2/context'
+
+
+def test_misplaced_repository_is_preserved_and_managed_pointer_repaired(coding_run):
+    run, _ = coding_run
+    kernel = run.kernel
+    candidate = kernel.create_candidate('repair-pointer')
+    head = git(candidate, 'rev-parse', 'HEAD')
+    pointer = candidate / '.git'
+    original = pointer.read_text(encoding='utf-8')
+    from os.path import relpath
+
+    admin = Path(original.strip().removeprefix('gitdir: '))
+    relative = 'gitdir: ' + relpath(admin, candidate) + '\n'
+    pointer.write_text(relative, encoding='utf-8')
+    assert not kernel.relink(candidate)
+    assert pointer.read_text(encoding='utf-8') == relative
+    pointer.unlink()
+    pointer.mkdir()
+    data = pointer / 'previous-object'
+    data.write_bytes(b'recoverable bytes')
+    data.chmod(0o444)
+    assert kernel.relink(candidate)
+    assert git(candidate, 'rev-parse', 'HEAD') == head
+    preserved, = (kernel.workspace / 'recovered-repositories').glob('*/previous-object')
+    assert preserved.read_bytes() == b'recoverable bytes'
+    preserved.chmod(0o644)
+
+
+def test_signature_handles_a_directory_in_the_index(coding_run):
+    from mars.pretrain import code_signature
+    run, _ = coding_run
+    candidate = run.kernel.create_candidate('index-directory')
+    sub = candidate / 'submodule'
+    sub.mkdir()
+    head = git(candidate, 'rev-parse', 'HEAD')
+    git(candidate, 'update-index', '--add', '--cacheinfo', '160000', head, 'submodule')
+    before = code_signature(run, candidate, {})
+    (sub / 'notes.txt').write_text('local untracked file', encoding='utf-8')
+    assert code_signature(run, candidate, {}) == before
+    model = candidate / 'model.py'
+    model.unlink()
+    model.mkdir()
+    with pytest.raises(ValueError, match='model.py'):
+        code_signature(run, candidate, {})
 
 
 def test_moved_job_context_uses_current_root_not_recorded_absolute_path(coding_run, monkeypatch):
@@ -522,3 +647,17 @@ def test_unmeasured_round_does_not_increment_stagnation(coding_run, monkeypatch,
     }
     result = graph.node_summary(state, {})
     assert result['stagnant'] == (2 if values.get('score') is not None else 1)
+
+
+def test_account_interruption_rechecks_saved_coder_edits_on_resume(coding_run, monkeypatch):
+    run, _ = coding_run
+    worktree = run.kernel.create_candidate('saved-account-edit')
+    success(worktree)
+    run.save('step2/A/i1/codingagent/recovery.json', {
+        'turns': [{'status': 'failed', 'changed_files': ['model.py'], 'error': 'HTTP 402: Insufficient Balance'}],
+        'summary': 'Network response after the model edit',
+    })
+    monkeypatch.setattr(run.kernel, 'checks', lambda *args: {'compile': {'ok': True}})
+    evolver = Evolver(run)
+    receipt = evolver._implement({'id': 'A', 'proposal': {}, 'history': []}, worktree, {'summary': 'resume'}, 'i1')
+    assert receipt['ok'] and receipt['resume_checks']['changed_files'] == ['model.py']

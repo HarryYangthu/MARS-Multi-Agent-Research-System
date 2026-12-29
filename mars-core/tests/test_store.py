@@ -187,7 +187,8 @@ def test_gateway_usage_callback_records_supplied_usage(tmp_path, monkeypatch):
                 response = pool.submit(httpx.post, gateway.endpoint + '/chat/completions', **request)
                 assert waiting.wait(3)
                 llm.cancel()
-                assert response.result(timeout=3).status_code == 503
+                # Cancellation is terminal for the client and should not be retried as an outage.
+                assert response.result(timeout=3).status_code == 409
         rows = Store(tmp_path).rows('calls')
         assert len(rows) == 2 and all(row['task_id'] == 'task' and row['role'] == 'coder' for row in rows)
         assert rows[1]['usage']['output_tokens'] is None and rows[1]['details']['ok'] is False

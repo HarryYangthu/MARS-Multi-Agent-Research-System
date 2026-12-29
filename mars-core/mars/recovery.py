@@ -81,6 +81,13 @@ def explain(error, step='') -> str:
         else '当前步骤'
     )
     text = str(error).strip() or type(error).__name__
+    if isinstance(error, PermissionError):
+        path = error.filename2 or error.filename
+        detail = str(path) if path else text.splitlines()[0]
+        code = getattr(error, 'winerror', None)
+        reason = '文件正被其他进程占用' if code in (32, 33) else '文件或目录访问被拒绝'
+        number = f'WinError {code}' if code is not None else f'Errno {error.errno}'
+        return f'{reason}（{number}）：{detail}。已保留检查点，可在文件可访问后继续。'
     if text.endswith('All search trials failed'):
         return '本次寻优未得到有效评测，已保留失败记录；请检查评测命令后继续。All search trials failed'
     if '基线' in text:

@@ -16,7 +16,12 @@ def turn(prompt):
     tools = [{'type': 'function', 'function': {'name': 'write_file', 'description': 'Edit model.py',
         'parameters': {'type': 'object', 'properties': {'path': {'type': 'string'}, 'content': {'type': 'string'}},
                        'required': ['path', 'content']}}}]
-    messages = [{'role': 'user', 'content': prompt + '\nCURRENT_FILE\n' + Path('model.py').read_text()}]
+    model = Path('model.py')
+    if model.is_file():
+        prompt += '\nCURRENT_FILE\n' + model.read_text()
+    else:
+        tools = []  # Structured director turns run in an empty worktree.
+    messages = [{'role': 'user', 'content': prompt}]
     for _ in range(2):
         request = urllib.request.Request(config['api']['baseUrl'] + '/chat/completions',
             data=json.dumps({'model': provider['defaultModelSelection']['modelId'], 'messages': messages,

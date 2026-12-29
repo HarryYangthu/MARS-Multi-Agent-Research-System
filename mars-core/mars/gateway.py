@@ -11,7 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-from mars.llm import LLM, ModelReplyError, ModelStopped, safe_error, token_usage
+from mars.llm import LLM, ModelReplyError, ModelStopped, output_request, safe_error, token_usage
+from mars.model_errors import ModelUnavailable
 
 
 class LocalGateway:
@@ -19,6 +20,7 @@ class LocalGateway:
         self.llm, self.role, self.root = llm, role, root
         self.token = "sk-mars-" + secrets.token_urlsafe(24)
         self.schema_message = None
+        self.structured_messages: list[dict[str, str]] | None = None
         self.operator_updates: Callable[[], list[str]] | None = None
         self.tag = "coder.gateway"
         self.port = 0
@@ -27,8 +29,11 @@ class LocalGateway:
         self.stopped = threading.Event()
         self.usage_records: list[dict[str, int | None]] = []
         self.errors: list[dict[str, Any]] = []
+        self.terminal_error: ModelUnavailable | ModelStopped | None = None
         self.context_request: dict[str, Any] = {}
         local = getattr(llm, '_local', None)
+        self.research_finalizing = getattr(local, 'research_finalizing', False)
+        self.prompt_json = getattr(local, 'prompt_json', False)
         self.interactive_deadline = (
             getattr(local, 'recovery_deadline', None) if getattr(local, 'interactive', False) else None
         )
@@ -40,6 +45,10 @@ class LocalGateway:
     @property
     def model(self) -> str:
         return str(self.llm.roles[self.role]["model"])
+
+    def check_provider(self) -> None:
+        if self.terminal_error is not None:
+            raise self.terminal_error
 
     def start(self) -> None:
         self.llm.deployment(self.role)
@@ -85,10 +94,17 @@ class LocalGateway:
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                     messages = body.pop("messages")
                     if gateway.schema_message:
+                        # The director supplies its own conversation. ZCode's coding tool instructions
+                        # consume context even though this structured turn exposes no tools.
+                        if gateway.structured_messages is not None:
+                            messages = gateway.structured_messages
                         messages = [*messages, gateway.schema_message]
                         for key in ("tools", "tool_choice", "parallel_tool_calls"):
                             body.pop(key, None)
-                        body["response_format"] = {"type": "json_object"}
+                        if not gateway.prompt_json and gateway.llm.roles[gateway.role].get('json_mode', True):
+                            body["response_format"] = {"type": "json_object"}
+                        else:
+                            body.pop("response_format", None)
                     streaming = body.pop("stream", False)
                     model = body.pop("model", gateway.model)
                     if (
@@ -138,25 +154,27 @@ class LocalGateway:
                             }
                         if hasattr(gateway.llm, '_local'):
                             gateway.llm._local.context_request = request
+                            gateway.llm._local.research_finalizing = gateway.research_finalizing
                             if gateway.interactive_deadline is not None:
                                 gateway.llm._local.interactive = True
                                 gateway.llm._local.recovery_deadline = gateway.interactive_deadline
                         try:
+                            gateway.check_provider()
                             result = gateway.llm.chat(
                                 gateway.role, messages, tag=gateway.tag, cancel_event=cancelled, **body
                             )
                         except ModelReplyError as error:
-                            choices = error.response.get('choices') or []
-                            if not choices or choices[0].get('finish_reason') != 'length':
+                            if not error.truncated:
                                 raise
                             used = (error.response.get('usage') or {}).get('completion_tokens')
                             coding = gateway.role == 'coder' and gateway.tag == 'coder.gateway'
                             if not used or not (coding or gateway.tag.startswith('director.')):
                                 raise
-                            limit = min(int(gateway.llm.roles[gateway.role]['max_tokens']), int(used) * 2)
+                            limit = min(gateway.llm.output_capacity(gateway.role), int(used) * 2)
                             retry_messages = messages
                             if coding:
                                 # A partial tool call cannot be executed. Keep the session and ask for one complete edit.
+                                limit = min(limit, output_request(gateway.llm.roles[gateway.role], body)[1])
                                 retry_messages = [
                                     {
                                         'role': 'system',
@@ -175,6 +193,12 @@ class LocalGateway:
                         gateway.usage_records.append(token_usage(result.get('usage')))
                         results.put(result)
                     except Exception as error:
+                        if (
+                            gateway.schema_message is not None
+                            and isinstance(error, (ModelUnavailable, ModelStopped))
+                            and not cancelled.is_set()
+                        ):
+                            gateway.terminal_error = error
                         results.put(error)
 
                 threading.Thread(target=call, daemon=True, name="coding-model").start()
@@ -236,12 +260,14 @@ class LocalGateway:
                     status = (
                         402
                         if isinstance(error, ModelAccountError)
-                        else getattr(cause, 'status_code', 503 if isinstance(error, ModelStopped) else 500)
+                        else getattr(cause, 'status_code', 409 if isinstance(error, ModelStopped) else 500)
                     )
                     details = {
                         'message': safe_error(error, gateway.llm.deployment(gateway.role)),
                         'status': status,
-                        'code': getattr(cause, 'code', 'upstream_error'),
+                        'code': getattr(
+                            cause, 'code', 'run_stopped' if isinstance(error, ModelStopped) else 'upstream_error'
+                        ),
                         'type': type(cause).__name__,
                         'retryable': not isinstance(error, (ModelStopped, ModelConfigurationError))
                         and (status in (408, 409, 425, 429) or status >= 500),

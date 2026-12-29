@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from mars.model_errors import raise_configuration
+from mars.model_errors import account_failure, raise_configuration
 
 import asyncio
 from contextlib import suppress, nullcontext
@@ -103,7 +103,7 @@ class Evolver:
 
     def _evaluation(self, workdir, dataset, steps, seed, **kwargs):
         selected = getattr(self, 'policy', {})
-        return EvalJob(
+        job = EvalJob(
             workdir,
             dataset,
             steps,
@@ -112,6 +112,17 @@ class Evolver:
             protocol=getattr(self, 'training_protocol', None),
             **kwargs,
         )
+        if job.baseline and job.resume_training and job.protocol:
+            from mars.training import trajectory_path
+
+            # Baseline inputs are fixed by the binding, dataset, seed and evaluator.
+            # Resume an older study-owned checkpoint if it has already been measured.
+            commit = self.kernel.baseline_commit('HEAD', workdir)
+            overrides = self.kernel.validate_overrides(job.overrides, True)
+            old = trajectory_path(self.kernel, job, commit, overrides)
+            if not (old / 'state.json').is_file():
+                job.protocol = None
+        return job
 
     def _worse(self, name: str, candidate: float, baseline: float) -> float:
         return worse_by(self.metrics["fields"][name], candidate, baseline)
@@ -313,7 +324,14 @@ class Evolver:
             recovery = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
             turns.extend(recovery.get('turns', []))
             last = turns[-1] if turns else {}
-            if last.get('status') == 'timeout' and last.get('error') == 'active time exhausted':
+            checked_on_resume = last.get('status') == 'timeout' and last.get('error') == 'active time exhausted'
+            # An account outage can arrive after the agent wrote its files. On an explicit resume,
+            # recheck those edits locally before spending another coding turn.
+            saved_account_edit = (
+                last.get('changed_files') and not last.get('violations')
+                and account_failure(last.get('error'))
+            )
+            if checked_on_resume or saved_account_edit:
                 changed = self.kernel.changed_files(workdir, against='HEAD')
                 if changed and not self.kernel.check_scope(workdir):
                     checks = self.kernel.checks(workdir, 'implement')
@@ -338,6 +356,9 @@ class Evolver:
             message = prompt + (
                 '\n继续已有工作区，先检查现有改动。已完成到：\n' + recovery['summary'] if recovery else ''
             )
+            previous_failures = {k: v for k, v in last.get('checks', {}).items() if not v.get('ok')}
+            if previous_failures:
+                message += '\n上次未通过的项目检查：' + json.dumps(previous_failures, ensure_ascii=False)
             failures, continuations, turn, waiting = 0, 0, 0, False
             deadline = getattr(self.run.llm._local, 'recovery_deadline', float('inf'))
             initial_notes = {note.get('text') for note in corrections}
@@ -427,7 +448,8 @@ class Evolver:
                         checked_timeout = bool(
                             timed_out_with_diff and checks and all(c.get('ok') for c in checks.values())
                         )
-                        failed = result.status != 'completed' and not checked_timeout
+                        repairable_timeout = timed_out_with_diff and checks and turn < int(self.budget['repair_turns'])
+                        failed = result.status != 'completed' and not (checked_timeout or repairable_timeout)
                         if not failed and not changed:
                             error = '本轮相对父提交没有可修改文件的差异。请落实原任务中的改动，或指出具体阻塞。'
                         accepted = (
@@ -514,7 +536,7 @@ class Evolver:
                             + render(
                                 "repair",
                                 violations=violations,
-                                checks=checks,
+                                checks={name: check for name, check in checks.items() if not check.get('ok')},
                                 reverted=reverted,
                                 status=result.status,
                                 error=turns[-1]['error'],
@@ -752,13 +774,23 @@ class Evolver:
         )
 
     def _revert_out_of_scope(self, workdir: Path) -> list[str]:
+        import uuid
+        from mars.osutil import io_path, retry_sharing
+
         reverted = []
         for path in self.kernel.changed_files(workdir):
             if not self.kernel.editable(path, workdir):
-                if git(workdir, "ls-files", path):
+                if git(workdir, "ls-files", "--", path):
                     git(workdir, "checkout", "HEAD", "--", path)
                 else:
-                    (workdir / path).unlink(missing_ok=True)
+                    stray = io_path(workdir / path)
+                    if stray.is_dir() and not stray.is_symlink():
+                        # Git reports an untracked nested checkout as one directory. Keep its contents.
+                        saved = io_path(self.run.path(f'recovered-files/{uuid.uuid4().hex}/{stray.name}'))
+                        saved.parent.mkdir(parents=True, exist_ok=True)
+                        retry_sharing(stray.rename, saved)
+                    else:
+                        retry_sharing(stray.unlink, missing_ok=True)
                 reverted.append(path)
         if reverted:
             self.run.event('implement', '已撤销未允许的改动或同步冲突副本', files=reverted)

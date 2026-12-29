@@ -13,10 +13,12 @@ WARMUP = 80
 
 
 def coding_task(route):
-    proposal = route['proposal']
+    last = route['history'][-1] if route['history'] else {}
+    # A review may have revised the implementation since the original proposal.
+    plan = {**route['proposal'], **(last.get('task') or {})}
     task = {
         **{
-            key: proposal[key]
+            key: plan[key]
             for key in (
                 'implementation_spec',
                 'primary_block',
@@ -27,14 +29,13 @@ def coding_task(route):
                 'config_change',
                 'training_overrides',
             )
-            if proposal.get(key)
+            if plan.get(key)
         },
-        'modules': proposal.get('modules') or proposal.get('changes', []),
-        'summary': proposal.get('one_sentence') or proposal.get('title', ''),
+        'modules': plan.get('modules') or plan.get('changes', []),
+        'summary': plan.get('summary') or plan.get('one_sentence') or plan.get('title', ''),
         'kind': 'initial',
     }
-    if route['history']:
-        last = route['history'][-1]
+    if last:
         evidence = last['evidence']
         # Keep the latest measurements for each parameter setting in the prompt; the full curve stays on disk.
         trials = {
@@ -46,8 +47,9 @@ def coding_task(route):
             kind='evolve',
             config_change=None,
             training_feedback={
-                'instruction': '沿用本路线的方案。根据实测 loss 趋势、性能和已试参数检查原因，修改当前候选，再训练。',
+                'instruction': '从父提交和上轮改动文件开始，根据报错或实测 loss、性能和已试参数修正当前候选，再训练。',
                 'parent_commit': last['commit'],
+                'changed_files': last.get('diff_files', []),
                 'reason': evidence.get('stopped_at', ''),
                 'attempts': list(trials.values()),
                 'targets': evidence.get('performance_targets', []),

@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -241,30 +242,50 @@ class Workspace:
                 git(self.base, "branch", "-D", f"cand/{name}")
 
     def relink(self, workdir: Path) -> bool:
-        pointer = workdir / ".git"
-        registry = self.base / ".git/worktrees"
-        admin = (
-            next(
-                (
-                    d
-                    for d in registry.iterdir()
-                    if (d / "gitdir").exists() and Path((d / "gitdir").read_text(encoding="utf-8").strip()) == pointer
-                ),
-                None,
-            )
-            if registry.is_dir()
-            else None
-        )
-        if admin is None:  # not a worktree this kernel created (e.g. a standalone checkout): nothing to restore
-            return False
-        expected = f"gitdir: {admin}\n"
-        if pointer.is_file() and pointer.read_text(encoding="utf-8") == expected:
-            return False
-        if pointer.is_dir():
-            import shutil
+        import stat
+        from mars.jobs import atomic_text, folder_guard
 
-            shutil.rmtree(pointer)
-        pointer.write_text(expected, encoding="utf-8")
+        pointer = workdir / '.git'
+        registry = self.base / '.git/worktrees'
+        if not registry.is_dir():
+            return False
+        for admin in registry.iterdir():
+            backlink = osutil.io_path(admin / 'gitdir')
+            if not backlink.is_file():
+                continue
+            value = osutil.retry_sharing(backlink.read_text, encoding='utf-8').strip()
+            if (admin / value).resolve() == pointer.resolve():
+                break
+        else:
+            return False  # Standalone checkout, not one of this workspace's managed candidates.
+        physical = osutil.io_path(pointer)
+        with folder_guard(pointer):
+            if physical.is_file() and not physical.is_symlink():
+                text = osutil.retry_sharing(physical.read_text, encoding='utf-8')
+                label, _, value = text.strip().partition(': ')
+                if label == 'gitdir' and value and (workdir / value).resolve() == admin.resolve():
+                    return False  # Windows Git and pathlib can spell the same path differently.
+            backup = None
+            if physical.exists() or physical.is_symlink():
+                # A hidden or read-only .git file cannot always be truncated on Windows.
+                # Keep the old entry (including an unexpected directory) before creating its replacement.
+                backup = osutil.io_path(self.workspace / 'recovered-repositories' / uuid.uuid4().hex)
+                backup.parent.mkdir(exist_ok=True)
+                mode = physical.stat().st_mode if os.name == 'nt' and physical.is_file() and not physical.is_symlink() else None
+                readonly = mode is not None and not mode & stat.S_IWRITE
+                if readonly:
+                    physical.chmod(mode | stat.S_IWRITE)
+                try:
+                    osutil.retry_sharing(physical.rename, backup)
+                finally:
+                    if readonly:
+                        (backup if backup.exists() else physical).chmod(mode)
+            try:
+                atomic_text(pointer, f'gitdir: {admin.as_posix()}\n')
+            except OSError:
+                if backup is not None and not physical.exists():
+                    osutil.retry_sharing(backup.rename, physical)
+                raise
         return True
 
     def commit(self, workdir: Path, message: str) -> str:

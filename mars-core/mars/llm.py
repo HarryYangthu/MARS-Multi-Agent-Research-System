@@ -53,6 +53,13 @@ class ModelReplyError(RuntimeError):
         super().__init__(message)
         self.response = response or {}
 
+    @property
+    def truncated(self) -> bool:
+        choices = self.response.get('choices') or []
+        return any(c.get('finish_reason') == 'length' for c in choices) or (
+            not choices and 'finish_reason=length' in str(self)
+        )
+
 
 class StructuredOutputError(RuntimeError):
     def __init__(self, tag, failure, content=""):
@@ -1324,9 +1331,7 @@ class LLM:
                     except (ValueError, ValidationError):
                         pass
                 raise StructuredOutputError(tag, failure, content) from failure
-            if isinstance(failure, ModelReplyError) and any(
-                c.get('finish_reason') == 'length' for c in failure.response.get('choices', [])
-            ):
+            if isinstance(failure, ModelReplyError) and failure.truncated:
                 output_limit = min(max(8192, output_limit * 2), self.output_capacity(role))
             context = ""
             if hasattr(schema, "repair_context"):

@@ -14,7 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -159,7 +159,19 @@ def pack_fingerprint(pack: Path, commands: list) -> str | None:
 def rebase(value: Any, old: str, new: str) -> Any:
     """Replace a project-root prefix in every path string of a snapshot (a project folder may be moved)."""
     if isinstance(value, str):
-        return new + value[len(old) :] if value == old or value.startswith(old + os.sep) else value
+        windows = PureWindowsPath(old).is_absolute()
+        separator = '\\' if windows else '/'
+        source = value.replace('/', '\\').lower() if windows else value
+        prefix = old.replace('/', '\\').lower() if windows else old
+        if source == prefix:
+            return new
+        if not source.startswith(prefix.rstrip(separator) + separator):
+            return value
+        tail = value[len(prefix.rstrip(separator)):]
+        if new == '<project>':
+            return new + tail  # Keep the recorded spelling used to compute existing binding IDs.
+        parts = (PureWindowsPath if windows else PurePosixPath)(tail.lstrip(separator + '/')).parts
+        return str((PureWindowsPath if PureWindowsPath(new).is_absolute() else PurePosixPath)(new).joinpath(*parts))
     if isinstance(value, list):
         return [rebase(v, old, new) for v in value]
     if isinstance(value, dict):

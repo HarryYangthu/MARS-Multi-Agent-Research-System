@@ -170,8 +170,8 @@ def test_portability_hooks(tmp_path: Path, monkeypatch) -> None:
     assert wrapped[:2] == ["wrap", f"--write={repo.resolve()}"] and wrapped[-2:] == ["--port=4242", "--"]
     assert all(a.startswith("--deny-read=") for a in wrapped[2:-2])
     spec = {"thinking": False, "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
-    assert thinking_params(spec)["extra_body"] == {"thinking": {"type": "disabled"},
-                                                   "chat_template_kwargs": {"enable_thinking": False}}
+    assert thinking_params(spec)["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert thinking_params({"model": "glm", "thinking": False})["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
 def test_source_registry_json_engine(tmp_path: Path) -> None:

@@ -390,11 +390,13 @@ class CodingAgentSession:
         *,
         context_window: int = 128000,
         paused_seconds: Callable[[], float] | None = None,
+        check_provider: Callable[[], None] | None = None,
     ) -> None:
         self.workdir, self.runtime_root = workdir.resolve(), runtime_root
         self.endpoint, self.token, self.model, self.policy = endpoint, token, model, policy
         self.log_path, self.rpc_timeout, self.max_tokens = log_path, rpc_timeout, max_tokens
         self.context_window, self.paused_seconds = context_window, paused_seconds or (lambda: 0.0)
+        self.check_provider = check_provider
         self.process: asyncio.subprocess.Process | None = None
         self.pending: dict[int, asyncio.Future[Any]] = {}
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -551,6 +553,8 @@ class CodingAgentSession:
         from mars import jobs
         from mars.llm import ModelStopped
 
+        if self.check_provider:
+            self.check_provider()
         activity = getattr(self, 'activity', None)
         path = (
             activity.path

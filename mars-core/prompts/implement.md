@@ -6,7 +6,7 @@ project's research repository. Implement exactly the task below.
 
 ## Where to write
 - Only these paths may change: {{editable}}. Any other change is reverted automatically. Locate the target symbol in the checkout and read the necessary line ranges. Apply the first coherent edit as soon as its inputs and callers are clear.
-- Allowed configuration keys for this project: {{config_keys}}.
+- Allowed configuration keys for this project: {{config_keys}}. Keep their declared types. Ensure the evaluation entry point activates the proposed change with the actual candidate settings.
 - Start at the named modules and symbols. Edit the active implementation and its necessary callers. Trace the evaluation entry point only if the active path is unclear.
 - Targets: {{targets}}. Hard constraints: {{constraints}}
 

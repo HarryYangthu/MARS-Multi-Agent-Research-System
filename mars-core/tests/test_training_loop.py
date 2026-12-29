@@ -17,6 +17,23 @@ from test_strategy_a import RESUMABLE_EVALUATOR, fresh, trace
 pytest_plugins = ['test_configonly']
 
 
+def test_training_retry_keeps_the_reviewed_implementation():
+    route = {
+        'proposal': {'implementation_spec': 'original design', 'changes': ['old.py']},
+        'history': [{
+            'commit': 'reviewed-commit',
+            'task': {'summary': 'reviewed design', 'implementation_spec': 'revised design', 'modules': ['current.py']},
+            'diff_files': ['current.py'],
+            'evidence': {'stopped_at': 'training_error'},
+        }],
+    }
+    repair = coding_task(route)
+    assert (repair['implementation_spec'], repair['modules'], repair['summary']) == (
+        'revised design', ['current.py'], 'reviewed design'
+    )
+    assert repair['training_feedback']['changed_files'] == ['current.py']
+
+
 def project(configured, monkeypatch, *, goal, loss, limit=160):
     root = configured[0].kernel.scope.root
     manifest = root / '.mars/project.yaml'
@@ -116,6 +133,21 @@ def test_flat_loss_tunes_then_informs_coder(configured, monkeypatch, recover):
         (repaired,) = evolver.round([route], 2)
         assert repaired['history'][-1]['commit'] != feedback['parent_commit']
         assert repaired['history'][-1]['evidence']['training']['attempts'][0]['steps'] == 80
+
+
+def test_sibling_studies_share_a_measured_baseline_and_can_resume_legacy_ones(configured, monkeypatch):
+    run, evolver, _ = project(configured, monkeypatch, goal={'max_worse': 0}, loss='1/i')
+    base = run.kernel.base
+    first = evolver._evaluation(base, 'clean', 10, 1, baseline=True)
+    assert first.protocol is None and run.kernel.evaluate(first)['training_steps'] == 10
+    evolver.training_protocol = 'another-study'
+    hit = run.kernel.evaluate(evolver._evaluation(base, 'clean', 10, 1, baseline=True))
+    assert hit['cache_hit'] and not hit['charged_training_steps']
+    old = evolver._evaluation(base, 'noisy', 10, 1, baseline=True)
+    old.protocol = evolver.training_protocol
+    run.kernel.evaluate(old)
+    next_job = evolver._evaluation(base, 'noisy', 11, 1, baseline=True)
+    assert next_job.protocol == old.protocol and run.kernel.evaluate(next_job)['resumed_from_steps'] == 10
 
 
 def test_missing_or_sparse_training_loss_does_not_trigger_flat_retry(tmp_path):
