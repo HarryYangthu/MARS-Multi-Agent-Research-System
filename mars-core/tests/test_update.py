@@ -152,10 +152,11 @@ def test_split_dependency_bundle_contains_no_application_code(installation, tmp_
 
 def test_mars_update_cli_upgrades_and_rolls_back(installation, tmp_path):
     code, _, retained = installation
-    package = Path(__file__).parents[1] / 'mars'
-    shutil.copytree(package, code / 'mars-core/mars', dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
     source = tmp_path / 'cli-release'
-    shutil.copytree(code / 'mars-core/mars', source / 'mars-core/mars')
+    for package in ('mars', 'mars_memory'):
+        installed = code / 'mars-core' / package
+        shutil.copytree(Path(__file__).parents[1] / package, installed, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(installed, source / 'mars-core' / package)
     put(source / 'mars-core/pyproject.toml', '[project]\nversion="2.1"\n')
     put(source / 'mars-app/web/dist/index.html', '<html>cli upgrade</html>')
     archive = releases.code_update(source, tmp_path / 'cli.zip', code.parent / 'bundle/pylock.test.toml', '2.1')

@@ -121,7 +121,7 @@ def _replace(code: Path, source: Path, names: list[str]) -> None:
         shutil.copy2(source / name, temporary)
         os.replace(temporary, target)
     # Bytecode from an earlier release may otherwise survive equal-size/equal-time updates.
-    for component in ('mars-core/mars', 'mars-app/server'):
+    for component in ('mars-core/mars', 'mars-core/mars_memory', 'mars-app/server'):
         for folder in (code / component).rglob('__pycache__'):
             shutil.rmtree(folder)
     if (source / 'manifest.json').is_file():
