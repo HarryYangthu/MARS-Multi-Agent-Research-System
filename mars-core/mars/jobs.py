@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -121,13 +121,13 @@ def atomic_json(path: Path, value: Any) -> None:
 
 
 def atomic_text(path: Path, value: str) -> None:
-    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temp = osutil.io_path(path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"))
     try:
         with temp.open("w", encoding="utf-8") as handle:
             handle.write(value)
             handle.flush()
             os.fsync(handle.fileno())
-        temp.replace(path)
+        osutil.retry_sharing(temp.replace, osutil.io_path(path))
     finally:
         temp.unlink(missing_ok=True)
 
@@ -523,26 +523,41 @@ def current_directory() -> Path | None:
 
 
 @contextmanager
-def evaluation_slot(project_root: str | Path, limit: int) -> Iterator[None]:
+def evaluation_slot(project_root: str | Path, limit: int, *, stage: str = '') -> Iterator[None]:
     """Share the declared evaluation capacity across detached workers and their threads."""
+    from mars.activity import action, current
+
     root = Scope(Path(project_root)).path("workspace/job-slots")
     root.mkdir(parents=True, exist_ok=True)
-    while True:
-        if cancelled.is_set():
-            raise Stopped()
-        for index in range(max(1, limit)):
-            handle = (root / f"{index}.lock").open("a+", encoding="utf-8")
-            try:
-                osutil.lock(handle)
-            except BlockingIOError:
-                handle.close()
-                continue
-            try:
-                yield
-            finally:
-                handle.close()
-            return
-        time.sleep(0.1)
+    with ExitStack() as waiting:
+        item = None
+        while True:
+            if cancelled.is_set():
+                raise Stopped()
+            for index in range(max(1, limit)):
+                handle = (root / f"{index}.lock").open("a+", encoding="utf-8")
+                try:
+                    osutil.lock(handle)
+                except BlockingIOError:
+                    handle.close()
+                    continue
+                try:
+                    if item:
+                        item.finish()
+                        waiting.close()
+                    yield
+                finally:
+                    handle.close()
+                return
+            if item is None:
+                item = waiting.enter_context(action(
+                    current(), {'zh': '等待其他评测释放运行名额', 'en': 'Waiting for an evaluation slot'},
+                    tag='evaluation.queue', node_id='step2.' + stage if stage else 'evaluation.queue',
+                    inputs={'capacity': limit},
+                ))
+            else:
+                item.delta({})
+            time.sleep(0.1)
 
 
 def update(**fields: Any) -> None:

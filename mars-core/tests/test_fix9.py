@@ -556,14 +556,14 @@ def test_b08_detached_research_evaluation_keeps_labels_checks_and_slot(toy, monk
     slots, measured = [], []
 
     @contextmanager
-    def slot(root, width):
-        slots.append((root, width))
+    def slot(root, width, *, stage):
+        slots.append((root, width, stage))
         yield
 
     monkeypatch.setattr(jobs, "step", lambda name, measure: measure())
     monkeypatch.setattr(jobs, "evaluation_slot", slot)
     monkeypatch.setattr(Workspace, "evaluate", lambda self, job: measured.append(job) or {"ok": True})
     worker.evaluate(str(request))
-    assert slots == [(toy, ws.cfg["evaluate"]["max_parallel"])]
+    assert slots == [(toy, ws.cfg["evaluate"]["max_parallel"], "screen")]
     assert measured[0].label == label and measured[0].checks == {"build": {"ok": True}}
     assert measured[0].workdir == ws.base

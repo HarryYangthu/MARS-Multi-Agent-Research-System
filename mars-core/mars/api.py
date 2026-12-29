@@ -2045,11 +2045,16 @@ def start_study_draft(
             if not (objective := spec.get('objective', '').strip()):
                 raise ValueError('请先输入研究目标')
             spec.setdefault('title', objective.splitlines()[0][:60])
-            # Keep natural-language acceptance criteria verbatim. A study without structured
-            # gates uses the kernel's normal primary-metric baseline for automated comparisons.
+            # A direct Start uses the project's declared comparison before the generic baseline.
             targets = dict(spec.get('targets') or {})
             if not targets.get('gates'):
-                targets['gates'] = objectives.gates({}, declaration(root)['metrics']['primary'])
+                import yaml
+
+                template = root / 'tasks/research.yaml'
+                defaults = (yaml.safe_load(template.read_text(encoding='utf-8')) or {}) if template.is_file() else {}
+                targets['gates'] = (defaults.get('targets') or {}).get('gates') or objectives.gates(
+                    {}, declaration(root)['metrics']['primary']
+                )
             if datasets:
                 targets['datasets'] = datasets
             spec['targets'] = targets

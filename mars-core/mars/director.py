@@ -329,6 +329,8 @@ def contract_draft(root: Path, args: dict, *, default_goals: bool = True) -> dic
 def control_request(root: Path, args: dict) -> dict:
     """A run-control request the user must confirm: the run, the route and the approval mode have to exist."""
     args = arguments(CONTROL_SCHEMA, args)
+    if not args.get('reason', '').strip():
+        args.pop('reason', None)
     run = Scope(root).run(args['run_id']) if RUN_ID.fullmatch(args.get('run_id', '')) else None
     if run is None or not (run / 'contract.yaml').is_file():
         raise ValueError('没有这次研究的记录，请说明要控制哪一次研究')
@@ -776,14 +778,15 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
         "区分已读、计划、剩余，不能推测完成。回答不出现内部 id、工具名、数据结构或内部实测统计字样。"
         "默认只用本次研究的对话。用户询问其他会话或比较结果时，按需用 read 的 object_id 查同项目的 research 或 conversation，标明来源。named_projects 是用户点名的跨项目只读证据，引用时标出项目、研究和来源。只对当前项目提出操作。"
         "Start 前确认对用户需求的理解；用户回复意见时根据 previous_suggestion 和纪要修订。收到 minutes_preview 时以其中的最终纪要生成可执行的 research/control/task 建议，不再开启讨论。"
-        "独立问题建议 research 新建。已完成研究的后续优化建议 continue_study，target=analysis/proposal/code，编码需给 route；reason 写入新一轮。中断后 resume_research；退回当前待审点 rework 需 gate、target、可选 route、reason；"
-        "预算变更 adjust_budget 需 budget。已有实现单独仿真时选 task 及已有候选和数据集。控制建议都由用户确认后执行。"
-        "control: args={operation:stop_research/interrupt_research/pause_route/resume_route/set_approval,run_id,route,mode,reason}。"
-        "用户要求停止或中断研究、暂停或恢复某条路线、切换审批方式时使用；只生成确认卡，用户确认后才执行。"
+        "独立问题建议 research 新建。已有实现单独仿真时选 task 及已有候选和数据集。"
+        f"control: args={{operation:{'/'.join(CONTROL_OPERATIONS)},run_id,route,mode,reason,target,gate,budget}}，只填该操作需要的字段。"
+        "要求在已完成研究上继续修改和复测，使用 continue_study，target=analysis/proposal/code，直接编码须给 route 和修改理由 reason。"
+        "中断后用 resume_research；退回待审点用 rework，给 gate、target、reason 及对应 route；adjust_budget 给 budget。"
+        "研究控制只生成确认卡，用户确认后才执行。"
         "stop_research 是提前收尾并出报告，interrupt_research 是立即中断当前步骤且可恢复；用户只说停而分不清时用 answer 问一句要哪种。"
         "run_id 取页面 object；页面没有选中研究且 research 列表不能唯一确定时用 answer 追问。"
         "route 取 selected_research.routes 里的路线编号；mode 为 key_nodes/stepwise/ai_takeover。"
-        "只有 research 列表里确有对应研究时才生成 control；项目没有研究或没有进行中的研究时，直接回答没有可操作的研究。"
+        "根据所选研究的实际状态生成 control；找不到对应研究时询问要操作哪一条。"
         "追问时用中文说法（提前收尾并出报告、立即中断可恢复），不输出 operation 的英文名。\n"
         "onboard: args={}，用户要求接入项目时选择此动作，接下来生成可编辑确认卡。"
         "所有算力操作都经过确认。\n"
@@ -859,7 +862,7 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                 {
                     "role": "user",
                     "content": '只做路由，后续程序执行任务和图表。绘图选 figure，报告或调用分析工具选 task。'
-                    '询问已有实测或最优记录选 answer，下一步会提供实验与全量统计。用户明确要求发起新操作时才选 task。'
+                    '询问已有实测或最优记录选 answer。用户要求在同一研究上继续编码、优化、复测选 control；只对已有候选单独评测选 task。'
                     '含糊指令选 answer 并追问，超出能力选 answer 并拒绝。\n'
                     + json.dumps(
                         {
@@ -872,12 +875,12 @@ def ask(project_root, text: str, context: dict | None = None, *, registry=None, 
                                     ACTIONS,
                                     (
                                         "研究约定草稿",
-                                        "任务计划",
+                                        "独立任务，如对已有候选单独仿真",
                                         "图表描述",
                                         "直接回答",
                                         "按需查阅只读信息",
                                         "智能接入项目",
-                                        "停止、中断、暂停路线或切换审批方式的确认卡",
+                                        "研究控制确认卡，包括在已完成研究上继续一轮、恢复中断、退回编码、调整预算或停止",
                                     ),
                                 )
                             ),

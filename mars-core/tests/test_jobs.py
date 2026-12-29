@@ -241,6 +241,8 @@ def test_coding_session_shutdown_does_not_signal_its_worker_group() -> None:
 
 
 def test_parallel_workers_share_evaluation_capacity(toy: Path, monkeypatch) -> None:
+    from mars.activity import read as activities
+
     ledger = configure(toy, monkeypatch)
     gate = toy / "block-evaluations"
     gate.touch()
@@ -250,12 +252,15 @@ def test_parallel_workers_share_evaluation_capacity(toy: Path, monkeypatch) -> N
     try:
         wait_for(lambda: all((jobs.directory(job_id, toy) / "worker.started").exists() for job_id in ids))
         wait_for(lambda: len(records(ledger)) == 2)
-        time.sleep(0.5)
+        wait_for(lambda: any(row.get("tag") == "evaluation.queue" and row["status"] == "running"
+                             for job_id in ids for row in activities(toy, job_id)))
         assert len(records(ledger)) == 2
         gate.unlink()
         for job_id in ids:
             finish(toy, job_id)
         assert len(completed(ledger)) == 3
+        assert any(row.get("tag") == "evaluation.queue" and row["status"] == "completed"
+                   for job_id in ids for row in activities(toy, job_id))
     finally:
         gate.unlink(missing_ok=True)
         for job_id in ids:

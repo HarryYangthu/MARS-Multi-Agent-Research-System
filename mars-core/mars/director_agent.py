@@ -24,6 +24,7 @@ def structured(llm, role, messages, schema, *, tag):
         with LocalGateway(llm, role, root) as gateway:
             gateway.tag = tag
             gateway.schema_message = schema_message(schema)
+            gateway.structured_messages = list(messages)
             gateway.context_request = dict(getattr(llm._local, 'context_request', {}))
             session = CodingAgentSession(
                 work,
@@ -34,6 +35,7 @@ def structured(llm, role, messages, schema, *, tag):
                 PermissionPolicy([], []),
                 root / 'session.jsonl',
                 context_window=llm.profile(role).get('context_length', 128000),
+                check_provider=gateway.check_provider,
             )
 
             async def run():
@@ -43,13 +45,19 @@ def structured(llm, role, messages, schema, *, tag):
                     for attempt in range(3):
                         result = await session.send(message, timeout=max(1, deadline - time.monotonic()))
                         if result.status != 'completed':
+                            gateway.check_provider()
                             raise RuntimeError(result.error or f'ZCode 主控调用{result.status}')
                         try:
                             return schema.model_validate(normalize_fields(schema, extract_json(result.final_text)))
                         except ValueError as error:
                             if attempt == 2:
                                 raise StructuredOutputError(tag, str(error), result.final_text) from error
+                            gateway.prompt_json = True
                             message = '保留上一条回复的含义，按要求修正 JSON 格式。校验反馈：' + str(error)[:1600]
+                            gateway.structured_messages.extend((
+                                {'role': 'assistant', 'content': result.final_text},
+                                {'role': 'user', 'content': message},
+                            ))
                 finally:
                     await session.close()
 

@@ -46,6 +46,29 @@ def test_director_histories_and_new_conversation_boundaries_are_scoped(toy):
     assert director.conversation_start(toy, 'beta') == 0
 
 
+def test_confirmed_continuation_worker_uses_existing_contract(toy, monkeypatch):
+    from mars import api, jobs, worker
+
+    run = Run.open(toy / 'runs/study', toy / 'tasks/research.yaml', project_root=toy)
+    path = run.run_dir
+    (path / 'report.md').write_text('Original report')
+    (path / 'job_id').write_text('job-initial')
+    _, db = graph.build(path)
+    db.close()
+    args = {'operation': 'continue_study', 'run_id': 'study', 'target': 'proposal', 'reason': 'Compare both routes'}
+    monkeypatch.setattr(api, 'ask', lambda *_: {'action': 'control', 'args': args})
+    monkeypatch.setattr(api, '_preflight', lambda *_: None)
+    monkeypatch.setattr(jobs, '_launch', lambda *_: None)
+    prompt = api.command('Continue this study', {'page': 'run', 'object': 'study'}, project_root=toy)
+    job = api.confirm_command(prompt['job_id'], project_root=toy)
+    monkeypatch.setattr(worker, 'research', lambda params, project, kind: params)
+    params = worker.execute(job)
+    assert params['task'] == str(path / 'contract.yaml')
+    assert params['continuation'] == {**args, 'id': job['id'], 'previous_job': 'job-initial'}
+    with pytest.raises(ValueError, match='已确认'):
+        worker.execute({**job, 'command': {'confirmed': False}})
+
+
 def test_new_workspace_discusses_and_starts_with_one_identity(toy, monkeypatch):
     from mars import api, discussions, jobs
     import yaml
@@ -97,13 +120,14 @@ def test_director_validates_zcode_output(monkeypatch):
         async def close(self):
             received.append('closed')
 
-    gateway = SimpleNamespace(endpoint='http://127.0.0.1', model='fixture', token='fixture')
+    gateway = SimpleNamespace(endpoint='http://127.0.0.1', model='fixture', token='fixture', check_provider=lambda: None)
     monkeypatch.setattr(director_agent, 'LocalGateway', lambda *args: nullcontext(gateway))
     monkeypatch.setattr(director_agent, 'CodingAgentSession', Session)
-    llm = SimpleNamespace(_local=SimpleNamespace(), profile=lambda role: {})
+    llm = SimpleNamespace(_local=SimpleNamespace(), profile=lambda role: {}, raise_if_configuration_error=lambda: None)
     with pytest.raises(StructuredOutputError):
         director_agent.structured(llm, 'strong', [{'role': 'user', 'content': 'test'}], Answer, tag='director.test')
     assert 'test' in received[0] and received[-1] == 'closed'
+    assert [row['role'] for row in gateway.structured_messages] == ['user', 'assistant', 'user', 'assistant', 'user']
     assert 'JSON Schema' in gateway.schema_message['content']
 
 
@@ -211,6 +235,9 @@ def test_direct_start_without_summary_uses_human_turns(toy, monkeypatch):
     from mars import api, discussions, jobs
 
     ident = 'research-open'
+    template = toy / 'tasks/research.yaml'
+    template.parent.mkdir(exist_ok=True)
+    template.write_text(yaml.safe_dump({'targets': {'gates': [{'metric': 'val_mse', 'max_worse': 0.2}]}}))
     saved = discussions.begin(
         toy, 'Improve accuracy', {'action': 'answer', 'args': {'text': 'Unapproved idea'}}, scope=ident
     )
@@ -221,3 +248,4 @@ def test_direct_start_without_summary_uses_human_turns(toy, monkeypatch):
     assert api.start_study_draft(ident, text='Keep latency fixed', project_root=toy) == ident
     spec = yaml.safe_load((toy / 'runs' / ident / 'contract.yaml').read_text())
     assert spec['objective'] == 'Improve accuracy\nKeep latency fixed'
+    assert spec['targets']['gates'][0]['max_worse'] == 0.2

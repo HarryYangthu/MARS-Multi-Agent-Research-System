@@ -261,7 +261,18 @@ def _execute(data: dict[str, Any]) -> dict[str, Any]:
     from mars.task_schema import parse
 
     project, kind = data["project_root"], data["kind"]
-    params = parse(kind, data["params"], project, resolve=True)
+    submitted = data["params"]
+    continuation = submitted.get('continuation') if kind == 'research' else None
+    if continuation:
+        run_id = submitted['run_id']
+        if (not (data.get('command') or {}).get('confirmed') or continuation.get('id') != data['id']
+                or continuation.get('operation') != 'continue_study' or continuation.get('run_id') != run_id):
+            raise ValueError('研究续跑与已确认的指令不一致')
+        # A continuation reopens the existing contract, including when its worker is retried.
+        submitted = {'run_id': run_id, 'task': str(api._run_path(run_id, project) / 'contract.yaml')}
+    params = parse(kind, submitted, project, resolve=True)
+    if continuation:
+        params['continuation'] = continuation
     if kind in ("research", "refine", "survey"):
         return research(params, project, kind)
     if kind == "verify":
@@ -391,7 +402,8 @@ def evaluate(request_file: str) -> None:
                 width = int(kernel.cfg["evaluate"]["max_parallel"])
                 if kernel.environment == "remote":
                     width = min(width, int(kernel.cfg["remote"].get("max_parallel") or 1))
-                with jobs.evaluation_slot(kernel.scope.root, width):
+                stage = (workspace["job"].get("label") or {}).get("stage", "")
+                with jobs.evaluation_slot(kernel.scope.root, width, stage=stage):
                     try:
                         return kernel.evaluate(
                             EvalJob(**{**workspace["job"], "workdir": Path(workspace["job"]["workdir"])})
