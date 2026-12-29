@@ -13,7 +13,7 @@ from pathlib import Path
 import typer
 import yaml
 
-from mars import api, osutil
+from mars import api, osutil, workbench_cli
 from mars.run import Run
 from mars.project import Scope, resolve_path
 
@@ -23,6 +23,7 @@ app = typer.Typer(add_completion=False, help='MARS 研究工作台')
 @app.callback()
 def main(
     ctx: typer.Context,
+    workbench_url: str = typer.Option(None, '--workbench-url', envvar='MARS_WORKBENCH_URL', help='本机工作台地址'),
     environment: str = typer.Option(None, '--environment', '--env'),
     project: Path = typer.Option(None, '--project', '--project-root'),
     json_: bool = typer.Option(False, '--json'),
@@ -37,7 +38,13 @@ def main(
         if Path('.mars/project.yaml').is_file()
         else None
     )
-    ctx.obj = {'project_root': root, 'environment': environment, 'json': json_, 'yes': yes}
+    ctx.obj = {
+        'workbench_url': workbench_url,
+        'project_root': root,
+        'environment': environment,
+        'json': json_,
+        'yes': yes,
+    }
 
 
 def command(group, name=None, **options):
@@ -675,6 +682,7 @@ def _invoke(
         }
         if continuation:
             from mars.graph import resume_study
+
             resume_study(graph, config, run, continuation)
         if payload is None and not graph.get_state(config).values:
             payload = initial or {"round": 0}
@@ -740,6 +748,9 @@ def discuss(ctx: typer.Context, text: str = '', id: str = '', draft: bool = Fals
 def confirm_minutes(ctx: typer.Context, id: str, path: Path, sections: str, actor: str = 'human'):
     value = yaml.safe_load(_given(ctx, path).read_text(encoding='utf-8'))
     _emit(ctx, api.confirm_minutes(id, value, sections.split(','), actor=actor, project_root=ctx.obj['project_root']))
+
+
+workbench_cli.register(group('workbench', '工作台全部 API'), research_app, project_app, models_app, command, _emit)
 
 
 if __name__ == '__main__':
