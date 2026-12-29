@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import time
 import urllib.parse
 import urllib.request
@@ -64,13 +65,24 @@ def load_sources(path: Path | None = None) -> dict[str, Any]:
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _https_context() -> ssl.SSLContext:
+    # Keep site-installed intranet roots and the public roots bundled with the Python distribution.
+    context = ssl.create_default_context()
+    if not os.environ.get('SSL_CERT_FILE') and not os.environ.get('SSL_CERT_DIR'):
+        import certifi
+
+        context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
 def _get(url: str, timeout: float = 30, attempts: int = 4, *, authorize=None) -> bytes:
     """GET with backoff on rate limits and transient TLS/proxy failures."""
     for attempt in range(attempts):
         (authorize or _authorize)('http_get')
         try:
             request = urllib.request.Request(url, headers=HEADERS)
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout, context=_https_context()) as response:
                 return response.read()
         except Exception as error:  # noqa: BLE001 - retried, then re-raised
             _check_account(error)
@@ -148,7 +160,12 @@ def crossref(
                 "abstract": " ".join(abstract.split()),
                 "year": str((item.get("issued", {}).get("date-parts") or [[""]])[0][0]),
                 "url": "https://doi.org/" + item["DOI"],
-                "pdf_url": "",
+                "pdf_url": next(
+                    (link["URL"] for link in item.get("link") or []
+                     if link.get("URL") and link.get("content-type") == "application/pdf"
+                     and link.get("intended-application") != "similarity-checking"),
+                    "",
+                ),
             }
         )
     return items
@@ -318,8 +335,11 @@ class Library:
         unique: dict[str, dict[str, Any]] = {}
         for item in results:
             key = _norm_title(item["title"])
-            if key and (key not in unique or len(item.get("abstract", "")) > len(unique[key].get("abstract", ""))):
-                unique[key] = item
+            if not key:
+                continue
+            previous = unique.get(key, {})
+            best = item if len(item.get("abstract", "")) > len(previous.get("abstract", "")) or not previous else previous
+            unique[key] = {**best, "pdf_url": best.get("pdf_url") or item.get("pdf_url") or previous.get("pdf_url") or ""}
         items = list(unique.values())
         for index, item in enumerate(items):
             item["id"] = f"S{index:03d}"
@@ -328,16 +348,18 @@ class Library:
     def fetch(self, item: dict[str, Any], *, require_full_text: bool = False) -> str:
         """Full text when reachable (arXiv/OA PDF or web page); otherwise the abstract only."""
         self.authorize('read_pdf')
-        url = item.get("pdf_url") or item.get("url") or ""
+        url = item.get("url") or item.get("pdf_url") or ""
         key = hashlib.sha256(url.encode()).hexdigest()[:16]
         cached = self.cache / f"{key}.txt"
         fulltext_marker = cached.with_suffix(".fulltext")
-        if cached.exists():
-            text = cached.read_text(encoding="utf-8")
-            item["full_text"] = len(text) > len(item.get("title", "")) + len(item.get("abstract", "")) + 200
-            if require_full_text:
-                item["full_text"] = fulltext_marker.is_file()
-            if item["full_text"] or not require_full_text:
+        # Earlier caches used the download URL. A DOI should also find a paper supplied from an author's repository.
+        for address in dict.fromkeys([url, item.get("pdf_url") or url]):
+            prior = self.cache / (hashlib.sha256(address.encode()).hexdigest()[:16] + ".txt")
+            if prior.is_file() and (prior.with_suffix(".fulltext").is_file() or not require_full_text):
+                text = prior.read_text(encoding="utf-8")
+                item["full_text"] = prior.with_suffix(".fulltext").is_file() or (
+                    not require_full_text and len(text) > len(item.get("title", "")) + len(item.get("abstract", "")) + 200
+                )
                 return text
         text = ""
         try:
@@ -377,7 +399,7 @@ class Library:
             if doi and doi.group(0).lower().startswith(rule["doi_prefix"].lower()):
                 request = urllib.request.Request(rule["resolve"].format(doi=doi.group(0)), headers=HEADERS)
                 self.authorize('fulltext_resolve')
-                with urllib.request.urlopen(request, timeout=30) as response:
+                with urllib.request.urlopen(request, timeout=30, context=_https_context()) as response:
                     found = re.search(rule["match"], response.url)
                 if found:
                     return rule["pdf_url"].format(*found.groups(), doi=doi.group(0))

@@ -43,6 +43,31 @@ def test_long_literature_source_is_preserved_and_relevant_late_section_enters_th
     assert len(text) > 30000
 
 
+def test_author_pdf_is_reusable_by_doi_without_a_second_download(tmp_path, monkeypatch):
+    import pymupdf
+    from mars import research
+
+    doi = 'https://doi.org/10.1000/test'
+    pdf_url = 'https://example.org/author.pdf'
+    with pymupdf.open() as doc:
+        for i in range(12):
+            doc.new_page().insert_text((35, 80), f'Full text on numerical verification. Source page {i}.')
+        pdf = doc.tobytes()
+
+    downloads = []
+
+    def get(url, **kwargs):
+        downloads.append(url)
+        return pdf
+
+    monkeypatch.setattr(research, '_get', get)
+    library = Library(tmp_path)
+    first = library.fetch({'url': doi, 'pdf_url': pdf_url}, require_full_text=True)
+    metadata = {'url': doi}
+    assert library.fetch(metadata, require_full_text=True) == first
+    assert metadata['full_text'] and downloads == [pdf_url]
+
+
 def test_external_minimum_counts_verified_new_full_text_and_resumes(memory_run, monkeypatch):
     from mars.schemas import Screening, EvidenceCard
     from mars_memory import library

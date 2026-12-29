@@ -327,15 +327,21 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
         if forced:
             # Stable IDs keep successful per-paper checkpoints valid across retries.
             titles = {s['title'].strip().casefold() for s in sources}
-            urls = {library.key(s['url']) for s in sources if s.get('url')}
+            by_url = {library.key(s['url']): s for s in sources if s.get('url')}
             for source in incoming:
                 title = source['title'].strip().casefold()
                 url = library.key(source['url']) if source.get('url') else None
-                if not title or not url or title in titles or url in urls or source.get('source') == 'web':
+                if not title or not url or source.get('source') == 'web':
                     continue
-                sources.append({**source, 'id': f'S{len(sources):03d}'})
+                if url in by_url:
+                    if source.get('pdf_url') and not by_url[url].get('pdf_url'):
+                        by_url[url]['pdf_url'] = source['pdf_url']
+                    continue
+                if title in titles:
+                    continue
+                by_url[url] = {**source, 'id': f'S{len(sources):03d}'}
+                sources.append(by_url[url])
                 titles.add(title)
-                urls.add(url)
         else:
             sources = incoming
         library_log.extend(result['log'])

@@ -505,7 +505,7 @@ def collect(
         pinned = "\n".join(e.full for e in entries if e.required or e.kind in {'user_note', 'contract'})
         if project_material_ids is None and query:
             kinds = {c['kind'] for c in run.kb.chunks} - {'mars_history'}
-            project_material_ids = {hit['id'] for hit in run.kb.search(query, kinds=kinds)}
+            project_material_ids = {hit['id'] for hit in run.kb.search(query, kinds=kinds)} if kinds else set()
         for c in run.kb.chunks:
             if c["kind"] == "mars_history":
                 continue
