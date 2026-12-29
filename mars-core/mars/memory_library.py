@@ -682,6 +682,64 @@ def project_summary(root):
     }
 
 
+def browse_export(root, *, query='', category='', status='', experience=False, entry_id='', offset=0, limit=24):
+    """Browse the project's live library without importing cards into experiment memory."""
+    config, errors = project_settings(root)
+    if not config:
+        return {
+            'configured': False,
+            'items': [],
+            'total': 0,
+            'filtered': 0,
+            'categories': [],
+            'statuses': [],
+            'next_offset': None,
+            'error_count': len(errors),
+            'errors': errors,
+        }
+    data = load_export(root, config)
+
+    def card(row):
+        folders = Path(row['path']).parts[:-1]
+        group = next((part for part in folders if part != 'export'), '')
+        return {
+            **{key: row[key] for key in ('id', 'title', 'card', 'scope', 'status', 'confidence', 'tier', 'path')},
+            'category': group,
+        }
+
+    if entry_id:
+        row = data['cards'].get(entry_id)
+        if row is None:
+            return None
+        text = row['body'] or row['card']
+        return {**card(row), 'body': text[:20000], 'truncated': len(text) > 20000}
+
+    rows = [
+        card(row)
+        for row in data['cards'].values()
+        if not experience or row['head'].get('type') in ('经验', '经验记录', 'experience')
+    ]
+    query = query.strip().casefold()
+    matches = [
+        row
+        for row in rows
+        if (not category or row['category'] == category)
+        and (not status or row['status'] == status)
+        and (not query or any(query in row[key].casefold() for key in ('id', 'title', 'card', 'scope')))
+    ]
+    return {
+        'configured': True,
+        'items': matches[offset : offset + limit],
+        'total': len(rows),
+        'filtered': len(matches),
+        'categories': sorted({row['category'] for row in rows if row['category']}),
+        'statuses': [value for value in STATUSES if any(row['status'] == value for row in rows)],
+        'next_offset': offset + limit if offset + limit < len(matches) else None,
+        'error_count': len(data['errors']),
+        'errors': data['errors'][:5],
+    }
+
+
 def run_summary(directory):
     """Read receipts only. Unselected catalogue entries are never returned to the run view."""
     directory = Path(directory)

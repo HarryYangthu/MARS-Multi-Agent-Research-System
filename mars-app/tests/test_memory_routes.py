@@ -83,6 +83,57 @@ def test_experience_view_edit_disable_and_evidence_are_project_scoped(workspace)
     assert client.get("/api/insights/I1/evidence", headers=headers[1]).status_code == 400
 
 
+def test_linked_library_browses_live_cards_and_experience_only_in_the_selected_project(workspace):
+    client, roots, headers = workspace
+    library = roots[0] / 'knowledge'
+    export = library / 'export'
+    (export / 'packs').mkdir(parents=True)
+    (export / 'core.md').write_text('Core', encoding='utf-8')
+    (export / 'export.log').write_text('导出时间：2026-12-02T09:00:00+08:00', encoding='utf-8')
+    for stage in ('analysis', 'proposal', 'critique', 'review', 'coding', 'summary'):
+        (export / 'packs' / f'{stage}.md').write_text(stage, encoding='utf-8')
+    project_path = roots[0] / '.mars' / 'project.yaml'
+    project_path.write_text(
+        yaml.safe_dump({**yaml.safe_load(project_path.read_text()), 'memory_library': {'path': 'knowledge/export'}})
+    )
+    rows = []
+    for entry_id, title, entry_type in (
+        ('test-experience', 'Original retrospective', '经验记录'),
+        ('test-rule', 'Original rule', '规则'),
+    ):
+        meta = {'id': entry_id, 'title': title, 'type': entry_type}
+        path = library / entry_type / f'{entry_id}.md'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            f'---\n{yaml.safe_dump(meta, allow_unicode=True)}---\n## Evidence\nOriginal source\n', encoding='utf-8'
+        )
+        rows.append(
+            {
+                'id': entry_id,
+                'card': title,
+                'scope': 'Original project',
+                'status': '待复核',
+                'tier': 'ondemand',
+                'confidence': '推断',
+                'stages': [],
+                'path': path.relative_to(library).as_posix(),
+            }
+        )
+    (export / 'cards.jsonl').write_text(
+        '\n'.join(json.dumps(row, ensure_ascii=False) for row in rows), encoding='utf-8'
+    )
+
+    path = '/api/memory/library'
+    data = client.get(path, headers=headers[0], params={'limit': 1}).json()
+    assert data['total'] == 2 and data['next_offset'] == 1 and data['error_count'] == 0
+    experiences = client.get(path, headers=headers[0], params={'experience': True, 'query': 'RETRO'}).json()
+    assert [row['id'] for row in experiences['items']] == ['test-experience']
+    assert client.get(f'{path}/test-experience', headers=headers[0]).json()['body'].strip().endswith('Original source')
+    assert client.get(path, headers=headers[1]).json()['configured'] is False
+    assert client.get(f'{path}/test-experience', headers=headers[1]).status_code == 404
+    assert client.get('/api/insights', headers=headers[0]).json() == []
+
+
 def test_decision_context_is_available_via_api_and_path_escape_is_rejected(workspace):
     client, roots, headers = workspace
     data = seed_archive(roots[0])

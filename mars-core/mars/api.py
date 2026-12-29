@@ -343,6 +343,24 @@ def memory_library_status(*, project_root: str | Path | None = None) -> dict[str
     return project_summary(_scope(project_root).root)
 
 
+def memory_library_cards(
+    *, query='', category='', status='', experience=False, entry_id='', offset=0, limit=24, project_root=None
+):
+    """Read the current project's linked library for browsing."""
+    from mars.memory_library import browse_export
+
+    return browse_export(
+        _scope(project_root).root,
+        query=query,
+        category=category,
+        status=status,
+        experience=experience,
+        entry_id=entry_id,
+        offset=max(0, offset),
+        limit=min(96, max(1, limit)),
+    )
+
+
 def run_memory_library(run_id: str, *, project_root: str | Path | None = None) -> dict[str, Any]:
     """Frozen provenance, delivered entries and candidate receipts for one run only."""
     from mars.memory_library import run_summary

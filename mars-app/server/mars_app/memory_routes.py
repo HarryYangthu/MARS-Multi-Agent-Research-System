@@ -3,7 +3,7 @@
 from typing import Any, Callable
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from mars_app.presentation import output_view, task_view, experiment
 
@@ -144,6 +144,26 @@ def routes(api: Callable, named_evidence=None) -> APIRouter:
     @router.post('/api/memory/evidence')
     def evidence_table(proposal: dict[str, Any]):
         return api().evidence_table(proposal)
+
+    @router.get('/api/memory/library')
+    def memory_library(
+        query: str = Query('', max_length=240),
+        category: str = Query('', max_length=200),
+        status: str = Query('', max_length=50),
+        experience: bool = False,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(24, ge=1, le=96),
+    ):
+        return api().memory_library_cards(
+            query=query, category=category, status=status, experience=experience, offset=offset, limit=limit
+        )
+
+    @router.get('/api/memory/library/{id}')
+    def memory_library_card(id: str):
+        entry = api().memory_library_cards(entry_id=id)
+        if not entry or entry.get('configured') is False:
+            raise HTTPException(status_code=404, detail='当前项目知识库中没有这条记录')
+        return entry
 
     @router.post('/api/discussions')
     def discussion(body: DiscussionTurn):
