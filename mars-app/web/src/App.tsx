@@ -15,8 +15,9 @@ import { Models } from './pages/Models';
 import { Doctor } from './components/Doctor';
 import { Compute } from './pages/Compute';
 import { Files } from './pages/Files';
+import { DatasetManager } from './components/Datasets';
 import { NewProject, ProjectSwitch } from './pages/Projects';
-import { projectIdentity, readLocal, writeLocal, useProjects } from './projects';
+import { linkedProjectGroup, overviewHash, projectIdentity, readLocal, writeLocal, useProjects, type ProjectGroup } from './projects';
 import { needsAttention, useInbox } from './activity';
 import { ErrorNote, Splitter, useSplit, eventText, errorText, PopupMenu } from './components/ui';
 import { useAlertNotifications, useNotificationPermission } from './notify';
@@ -31,7 +32,7 @@ import { ResultLevel, TaskBadge } from './components/TaskBadge';
 import { startTime } from './experimentTable';
 
 type Route =
-  | { page: 'list' }
+  | { page: 'list'; linkedGroup?: ProjectGroup; editGroup?: boolean }
   | { page: 'run'; id: string }
   | { page: 'new' }
   | { page: 'research' }
@@ -45,6 +46,7 @@ type Route =
   | { page: 'models' }
   | { page: 'compute' }
   | { page: 'files' }
+  | { page: 'datasets' }
   | { page: 'projects' }
   | { page: 'project-new' }
   | { page: 'project-settings' }
@@ -64,6 +66,7 @@ function parse(hash: string): Route {
   if (parts[0] === 'projects') return { page: 'projects' };
   if (parts[0] === 'project' && parts[1] === 'settings') return { page: 'project-settings' };
   if (parts[0] === 'settings') return { page: 'settings' };
+  if (parts[0] === 'datasets' || (parts[0] === 'files' && new URLSearchParams(hash.split('?')[1]).get('tab') === 'datasets')) return { page: 'datasets' };
   if (parts[0] === 'files') return { page: 'files' };
   if (parts[0] === 'runs' && parts[1]) return { page: 'run', id: parts[1] };
   if (parts[0] === 'new') return { page: 'new' };
@@ -83,6 +86,12 @@ function parse(hash: string): Route {
   if (parts[0] === 'hpo' && parts[1] === 'new') return { page: 'hpo-new' };
   if (parts[0] === 'hpo' && parts[1]) return { page: 'hpo-view', id: parts[1] };
   if (parts[0] === 'hpo') return { page: 'hpo' };
+  const overview = overviewHash(hash);
+  if (overview.split('?')[0] === '#/') {
+    const linkedGroup = linkedProjectGroup(overview);
+    const editGroup = new URLSearchParams(overview.split('?')[1]).get('editGroup') === '1';
+    if (linkedGroup || editGroup) return { page: 'list', linkedGroup: linkedGroup ?? undefined, editGroup };
+  }
   return { page: 'list' };
 }
 
@@ -114,7 +123,9 @@ function Workspace() {
   useEffect(() => {
     let mounted = true;
     const onChange = async () => {
-      const hash = window.location.hash;
+      const locationHash = window.location.hash;
+      const hash = overviewHash(locationHash);
+      if (hash !== locationHash) window.history.replaceState(window.history.state, '', hash);
       const next = parse(hash);
       if (next.page === 'research-new' && !next.id && current && !current.demo) {
         if (!pendingDraft.current) {
@@ -191,7 +202,8 @@ function Workspace() {
         ) : (
           <div className="page">
             <BackLink route={route} />
-            {route.page === 'list' && <RunList runs={startedRuns} error={runsError} />}
+            {route.page === 'list' && <RunList runs={startedRuns} error={runsError}
+              linkedGroup={route.linkedGroup} editGroup={route.editGroup} refreshRuns={refreshRuns} />}
             {route.page === 'new' && <NewRun />}
             {route.page === 'research' && <ResearchList runs={runs} error={runsError} refresh={refreshRuns} />}
             {route.page === 'research-new' && <p>{t('演示项目（只读）')}</p>}
@@ -201,7 +213,8 @@ function Workspace() {
             {route.page === 'reports' && <Reports key={route.id ?? 'new'} id={route.id} />}
             {route.page === 'figures' && <Figures key={route.id ?? 'new'} id={route.id} runs={startedRuns} />}
             {route.page === 'refine' && <NewRun scenario="refine" />}
-            {route.page === 'files' && <Files readOnly={current?.demo} />}
+            {route.page === 'files' && <Files readOnly={current?.demo} memoryPath={current?.config.memory_library?.path} />}
+            {route.page === 'datasets' && <section className="stack"><h1>{t('数据集管理')}</h1><DatasetManager /></section>}
             {route.page === 'projects' && <ProjectSwitch />}
             {route.page === 'project-new' && <NewProject key="new" />}
             {route.page === 'project-settings' && <>{!current?.demo && <ProjectReadiness key={`ready-${current?.id}`} />}<NewProject key={current?.id} editing /></>}
@@ -278,8 +291,8 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   const nav: [string, string, boolean][] = [
     ['#/', '概览', route.page === 'list'],
     ['#/research', '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
-    ['#/files', 'Momery', route.page === 'files'],
-    ['#/settings', '设置', ['settings', 'models', 'project-settings', 'compute'].includes(route.page)],
+    ['#/files', 'Memory', route.page === 'files'],
+    ['#/settings', '设置', ['settings', 'models', 'project-settings', 'compute', 'datasets'].includes(route.page)],
   ];
   const themes: [Theme, string][] = [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']];
 
@@ -305,7 +318,7 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
       <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={studyHref(run)}
         aria-current={run.id === currentRun ? 'page' : undefined}>
         <strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="small muted">{startTime(run.started)}</span>
-        {run.state === 'finished' && !run.task_error ? <ResultLevel level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
+        {run.state === 'finished' && !run.task_error ? <ResultLevel stopReason={run.stop_reason} level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
         {run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}
         {note && <span className="small">{note}</span>}
       </a>{current && rowActions(current, run)}</div>
@@ -377,7 +390,7 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
 const PARENT: Partial<Record<Route['page'], [string, string]>> = {
   new: ['#/research', '研究'], 'research-new': ['#/research', '研究'], refine: ['#/experiments', '实验'], 'verify-new': ['#/experiments', '实验'], 'hpo-new': ['#/experiments', '实验'], 'batch-new': ['#/experiments', '实验'],
   files: ['#/', '返回首页'], compute: ['#/', '返回首页'], settings: ['#/', '返回首页'], projects: ['#/', '返回首页'],
-  'project-new': ['#/', '返回首页'], 'project-settings': ['#/settings', '返回设置'], models: ['#/settings', '返回设置'],
+  'project-new': ['#/', '返回首页'], 'project-settings': ['#/settings', '返回设置'], models: ['#/settings', '返回设置'], datasets: ['#/settings', '返回设置'],
   verify: ['#/', '返回首页'], hpo: ['#/', '返回首页'],
 };
 
@@ -397,6 +410,7 @@ export function SettingsHome() {
   useEffect(() => { api.jobSettings().then((value) => setAutoResume(value.auto_resume), (e: Error) => setError(e.message)); }, []);
   return <section className="stack"><h1>{t('设置')}</h1><div className="project-tiles">
     <a className="card run-card" href="#/project/settings"><h2>{t('项目设置')}</h2><span className="muted">{current?.name}</span></a>
+    <a className="card run-card" href="#/datasets"><h2>{t('数据集管理')}</h2></a>
     <a className="card run-card" href="#/models"><h2>{t('模型连接')}</h2></a>
     <a className="card run-card" href="#/compute"><h2>{t('算力')}</h2></a>
   </div>

@@ -31,7 +31,7 @@ export interface DoctorReport {
   checks: { name: string; label?: Label; ok: boolean; detail: string; fix: string; seconds: number }[];
 }
 export interface Task {
-  title?: string; kind_label?: Label; duration_seconds?: number; result_summary?: string; error_message?: string;
+  title?: string; kind_label?: Label; duration_seconds?: number; result_summary?: string; error_message?: string; stop_reason?: string | null;
   id: string; kind: string; state: TaskState; running: boolean; params: Record<string, unknown>;
   current_step: string | null; completed_steps: string[]; error: string | null; result_level: string | null;
   stage_seconds?: Record<string, number>; startup_seconds?: number; rounds?: number; current_activity?: Label;
@@ -60,7 +60,9 @@ export interface RunAlert {
 export interface TechnicalPoint { title: string; id: string; round: string; description?: string; diagram?: string; route?: string; iterations: number; iteration?: number; conclusion?: string; status?: string }
 
 export interface RunSummary {
+  stop_reason?: string | null;
   draft?: boolean;
+  discussion_id?: string | null;
   technical_points?: TechnicalPoint[];
   frontier_view?: Candidate[];
   goal_progress?: GoalProgress[]; result_summary?: string;
@@ -115,6 +117,7 @@ export interface StageEntry {
 }
 
 export interface IterationRow {
+  training?: { steps: number; limit: number } | null;
   step_status?: Record<string, string>;
   result_level?: 'expected' | 'acceptable' | 'not_reached';
   iteration: number;
@@ -137,6 +140,7 @@ export interface IterationRow {
   diagnostics?: { name?: string; question?: string; result?: Record<string, unknown>; error?: string }[];
   verify: Record<string, StageEntry>;
   plots: Record<string, string>;
+  baseline_plots?: Record<string, { route: string; name: string }>;
   parent_iteration: number | null;
   base_commit: string | null;
   datasets?: string[];
@@ -267,12 +271,13 @@ export interface RunDetail extends Omit<RunSummary, 'routes'> {
 
 export interface Candidate {
   display?: { label: string; label_en?: string; objectives: GoalProgress[]; constraints: { key: string; label: string; values: number[]; min?: number; max?: number }[] };
-  id: string; family: string; stage: string; card: string;
-  details: { feasible?: boolean; vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number; relative?: boolean }[] };
+  id: string; family: string; stage: string; card: string; commit_hash?: string;
+  details: { iteration?: number; feasible?: boolean; vector?: number[]; gates?: { metric?: string; check?: string; field?: string; values: number[]; min?: number; max?: number; max_worse?: number; acceptable?: number; relative?: boolean }[] };
 }
 
 export interface Followup {
   kind: 'seeds' | 'search' | 'paired';
+  title?: string;
   steps?: number;
   figures?: { title: string; artifact_id: string }[];
   files?: { title: string; artifact_id: string }[];
@@ -387,8 +392,8 @@ export interface ProjectOverview {
 
 let activeProject = 'current';
 export function setApiProject(id: string) { activeProject = id; }
-export function projectUrl(path: string): string {
-  return `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(activeProject)}`;
+export function projectUrl(path: string, projectId = activeProject): string {
+  return `${path}${path.includes('?') ? '&' : '?'}project=${encodeURIComponent(projectId)}`;
 }
 
 export interface SearchKey {
@@ -669,9 +674,9 @@ export interface ModelsView {
 const put = <T,>(path: string, body: unknown) =>
   request<T>(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit, projectId = activeProject): Promise<T> {
   const headers = new Headers(init?.headers);
-  if (!path.startsWith('/api/projects') && !path.startsWith('/api/filesystem')) headers.set('X-Mars-Project', activeProject);
+  if (!path.startsWith('/api/projects') && !path.startsWith('/api/filesystem')) headers.set('X-Mars-Project', projectId);
   const response = await fetch(path, { ...init, headers });
   const text = await response.text();
   if (!response.ok) {
@@ -754,12 +759,14 @@ export const api = {
   executionEnvironments: () => request<{ options: ExecutionOption[] }>('/api/execution-environments'),
   health: () => request<{ core_root: string; core_found: boolean; api_version: number | null; version?: string; error: string | null }>('/api/health'),
   saveStudyDraft: (id: string) => put<RunSummary>(`/api/study-drafts/${encodeURIComponent(id)}`, {}),
-  runs: (includeDrafts = false) => request<RunSummary[]>(includeDrafts ? '/api/runs?include_drafts=true' : '/api/runs'),
-  run: (id: string) => request<RunDetail>(`/api/runs/${encodeURIComponent(id)}?include_efficiency=false`),
+  runs: (includeDrafts = false, projectId?: string) =>
+    request<RunSummary[]>(includeDrafts ? '/api/runs?include_drafts=true' : '/api/runs', undefined, projectId),
+  run: (id: string, projectId?: string) =>
+    request<RunDetail>(`/api/runs/${encodeURIComponent(id)}?include_efficiency=false`, undefined, projectId),
   stageOutput: (id: string, round: string, stage: string) => request<unknown>(`/api/research/${encodeURIComponent(id)}/${round}/${stage}`),
   events: (id: string) => request<EventItem[]>(`/api/runs/${encodeURIComponent(id)}/events`),
-  record: (id: string, route: string, k: number) =>
-    request<Record<string, unknown>>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/iterations/${k}`),
+  record: (id: string, route: string, k: number, projectId?: string) =>
+    request<Record<string, unknown>>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/iterations/${k}`, undefined, projectId),
   report: (id: string) => request<string>(`/api/runs/${encodeURIComponent(id)}/report`),
   log: (id: string) => request<string>(`/api/runs/${encodeURIComponent(id)}/log`),
   approval: (id: string) => request<Approval>(`/api/runs/${encodeURIComponent(id)}/approval`),
@@ -784,8 +791,8 @@ export const api = {
     request<IterationDiff>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/iterations/${k}/diff`),
   coding: (id: string, route: string, k: number) =>
     request<CodingSummary>(`/api/runs/${encodeURIComponent(id)}/routes/${encodeURIComponent(route)}/iterations/${k}/coding`),
-  runPlotUrl: (id: string, route: string, name: string, k?: number) =>
-    projectUrl(`/api/runs/${encodeURIComponent(id)}/plots/${encodeURIComponent(route)}/${encodeURIComponent(name)}${k === undefined ? '' : `?iteration=${k}`}`),
+  runPlotUrl: (id: string, route: string, name: string, k?: number, projectId?: string) =>
+    projectUrl(`/api/runs/${encodeURIComponent(id)}/plots/${encodeURIComponent(route)}/${encodeURIComponent(name)}${k === undefined ? '' : `?iteration=${k}`}`, projectId),
   evolution: (id: string, route: string | null, iteration: number | null = null) =>
     request<import('./components/EvolutionStory').EvolutionData>(`/api/runs/${encodeURIComponent(id)}/evolution${route ? `?route=${encodeURIComponent(route)}${iteration ? `&iteration=${iteration}` : ''}` : ''}`),
   step1Story: (id: string, round: string) =>
@@ -842,9 +849,11 @@ export const api = {
   makeFolder: (parent: string, name: string) => post<{ path: string }>('/api/filesystem/folder', { parent, name }),
   folders: (path = '', files = false) => request<FolderEntries>(`/api/filesystem?path=${encodeURIComponent(path)}&files=${files}`),
   overview: () => request<ProjectOverview>('/api/project/overview'),
-  artifacts: () => request<Artifact[]>('/api/artifacts'),
-  artifactPreview: (id: string) => request<ArtifactPreview>(`/api/artifacts/${encodeURIComponent(id)}/preview`),
-  artifactUrl: (id: string, download = false) => projectUrl(`/api/artifacts/${encodeURIComponent(id)}/file${download ? '?download=true' : ''}`),
+  artifacts: (projectId?: string) => request<Artifact[]>('/api/artifacts', undefined, projectId),
+  artifactPreview: (id: string, projectId?: string) =>
+    request<ArtifactPreview>(`/api/artifacts/${encodeURIComponent(id)}/preview`, undefined, projectId),
+  artifactUrl: (id: string, download = false, projectId?: string) =>
+    projectUrl(`/api/artifacts/${encodeURIComponent(id)}/file${download ? '?download=true' : ''}`, projectId),
   artifactReveal: (id: string) => post<{ opened: boolean }>(`/api/artifacts/${encodeURIComponent(id)}/reveal`),
   checkContract: (body: { yaml?: string; contract?: Record<string, unknown>; environment?: ExecutionEnvironment }) => post<{ contract: Record<string, unknown>; yaml: string; errors: string[]; review?: ContractReview }>('/api/contracts/check', body),
   saveContract: (pid: string, run_id: string, contract_yaml: string, human_approval: boolean) => post<{ path: string; saved: boolean }>(`/api/projects/${encodeURIComponent(pid)}/contracts`, { run_id, contract_yaml, human_approval }),

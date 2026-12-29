@@ -77,7 +77,7 @@ export function DatasetPicker({ names, value, onChange, factor = 1, metadata: su
     return (!tag || row?.tags?.includes(tag)) && `${name} ${row?.label ?? ''} ${row?.data ?? ''} ${row?.tags?.join(' ') ?? ''}`.toLowerCase().includes(search.toLowerCase());
   });
   const tags = [...new Set(catalog.flatMap((row) => row.tags ?? []))].sort();
-  if (!names.length) return <a className="button primary" href="#/files?tab=datasets">{t('先导入数据')}</a>;
+  if (!names.length) return <a className="button primary" href="#/datasets">{t('先导入数据')}</a>;
   return <div className="stack dataset-picker" role="group" aria-label={t('数据集')}>
     <div className="section-head"><span>{t('已选 {n} 份', { n: value.length })}</span>{factor !== null && <span>{value.length * factor} {t('次评测')}</span>}</div>
     <div className="actions">

@@ -23,10 +23,12 @@ globalThis.localStorage = { getItem: (key) => preferences[key] ?? null, setItem:
 globalThis.window = { localStorage: globalThis.localStorage, innerWidth: 1440 };
 
 test('merged materials page retains skills and insight navigation in both languages', () => {
-  for (const [lang, labels] of [['zh', ['Momery', '项目资料', '经验']], ['en', ['Momery', 'Project materials', 'Insights']]]) {
+  for (const [lang, labels] of [['zh', ['Memory', '项目资料', '经验']], ['en', ['Memory', 'Project materials', 'Insights']]]) {
     preferences = { 'mars.lang': lang };
     const html = ui.files();
     for (const label of labels) assert.ok(html.includes(label), label);
+    assert.ok(html.includes(lang === 'zh' ? '知识库' : 'Knowledge library'));
+    assert.doesNotMatch(html, /<button[^>]*>(数据集|Datasets)<\/button>/);
   }
 });
 

@@ -17,6 +17,7 @@ export function Insights() {
     return () => { alive = false; };
   }, []);
   const current = items?.find((item) => item.id === selected);
+  if (items?.length === 0 && !error) return <p className="card muted small">{t('这个项目还没有沉淀经验')}</p>;
   return <div className="library-layout" style={{ gridTemplateColumns: `minmax(0, 1fr) 6px ${viewer.width}px` }}>
     <div className="card stack">
       {error && <ErrorNote error={error} />}
@@ -24,7 +25,6 @@ export function Insights() {
         {item.body} <span className="tag">{t(item.disabled ? '已停用' : STATUS[item.status])}</span>
       </button>)}
       {items === null && !error && <p>{t('正在读取…')}</p>}
-      {items?.length === 0 && !error && <p>{t('暂无经验')}</p>}
     </div>
     <Splitter dragging={viewer.dragging} handle={viewer.handle} label="查看器宽度" />
     <aside className="artifact-viewer">{current ? <InsightEditor key={current.id} item={current} onSave={(next) => setItems((previous) => (previous ?? []).map((item) => item.id === next.id ? next : item))} /> : <p>{t('选择一条经验')}</p>}</aside>

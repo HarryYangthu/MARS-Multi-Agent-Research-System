@@ -13,8 +13,8 @@ export function FollowupExperiments({ experiments, onSelect }: {
     const paired = experiment.kind === 'paired';
     const title = paired ? '独立配对复核' : search ? '超参对比' : '多种子复核';
     return <details className="card" key={`${experiment.kind}:${experiment.route}:${experiment.iteration}:${experiment.source?.file ?? i}`} open={i === 0}>
-      <summary>{experiment.route} · {t('第 {k} 轮', { k: experiment.iteration })} · {t(title)}
-        {experiment.dataset ? ` · ${experiment.dataset}` : ''}{experiment.epochs ? ` · ${experiment.epochs} epoch` : ''}{experiment.steps ? ` · ${t('{n} 步', { n: experiment.steps })}` : ''}</summary>
+      <summary>{experiment.title?.trim() || <>{experiment.route} · {t('第 {k} 轮', { k: experiment.iteration })} · {t(title)}
+        {experiment.dataset ? ` · ${experiment.dataset}` : ''}{experiment.epochs ? ` · ${experiment.epochs} epoch` : ''}{experiment.steps ? ` · ${t('{n} 步', { n: experiment.steps })}` : ''}</>}</summary>
       {!paired && <div className="actions" style={{ marginBlock: 12 }}>
         <button type="button" onClick={() => onSelect(experiment.route, experiment.iteration)}>{t('查看对应轮次')}</button>
       </div>}

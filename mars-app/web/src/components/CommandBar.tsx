@@ -16,7 +16,7 @@ import { ContractCard, ExternalPapers, ResearchAccess } from './ResearchContract
 import { ErrorNote, errorText } from './ui';
 import { useExecutionEnvironment, ExecutionEnvironmentPicker } from './ExecutionEnvironment';
 import { api, type Artifact, type Task, type DiscussionState, type ResearchContract } from '../api';
-import { MinutesReview, useMinutes } from './Discussion';
+import { Discussion, MinutesReview, useMinutes } from './Discussion';
 import { workbench } from '../workbench';
 import { TaskBadge, TaskIdentity, TaskFailure } from './TaskBadge';
 import { usePreparedChart } from '../usePreparedChart';
@@ -247,6 +247,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
   }, [draft, current?.id]);
   const draftPapers = !allowExternal || papers === 'auto' ? undefined : papers ?? (result?.action === 'research' ? result.args.external_papers : undefined);
   const targetId = draft ? objectId : chosenRun === '' ? '' : options.some(item => item.id === chosenRun) ? chosenRun : defaultId;
+  const originalDiscussion = !draft && (run?.id === targetId ? run : options.find(item => item.id === targetId))?.discussion_id;
   const targetRef = useRef(targetId);
   targetRef.current = targetId;
   const loadingTarget = runs === null && !draft && !onRun && chosenRun === null;
@@ -449,6 +450,10 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         <button type="button" className="link-button" onClick={() => setPanel(panel === 'full' ? 'open' : 'full')}>{t(panel === 'full' ? '还原' : '全屏')}</button></div></>}
     {(expanded || error || pending) && <div className="command-output" ref={stream} aria-live="polite">
       <div className="stack dialogue-messages">
+      {expanded && originalDiscussion && originalDiscussion !== discussion?.id && <details key={originalDiscussion} className="dialogue-discussion">
+        <summary>{t('研究前讨论')}</summary>
+        <Discussion id={originalDiscussion} readOnly />
+      </details>}
       {expanded && past.map((record, index) => <Fragment key={record.id}>
         {started > 0 && (record.created_at ?? 0) >= started && (index === 0 || (past[index - 1].created_at ?? 0) < started) && <p className="dialogue-divider">{t('新对话 · 以上内容不再带给主控')}</p>}
         <PastTurn record={record} studyId={draft ? objectId : undefined} reload={() => setReloads((n) => n + 1)} /></Fragment>)}

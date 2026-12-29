@@ -77,6 +77,18 @@ test('earlier instructions are shown as a conversation and the target follows th
   assert.deepEqual(contexts.map((c) => [c.page, c.object]), [['run', 'study-1'], ['list', undefined]]);
 });
 
+test('dialogue history reads the discussion frozen in the selected study', async () => {
+  const runs = ['a', 'b'].map(id => ({ id, title: id, state: 'finished', discussion_id: 'discussion-' + id }));
+  const h = harness({ api: { commands: { history: async () => [] } } });
+  const view = await h.mount(h.load('components/CommandBar.tsx').CommandBar, { page: 'run', objectId: 'a', run: runs[0], runs });
+  button(view, '对话记录').props.onClick(); await view.update();
+  const original = () => nodes(view.tree).find(node => node.type?.name === 'Discussion' && node.props.readOnly);
+  assert.equal(original().props.id, 'discussion-a');
+  nodes(view.tree).find(node => node.props?.className === 'dialogue-target').props.onChange({ target: { value: 'b' } });
+  await view.update();
+  assert.equal(original().props.id, 'discussion-b');
+});
+
 test('a stop instruction shows what, which research and the consequence, and runs only on confirmation', async () => {
   const confirmedJobs = [];
   const control = { job_id: 'job-9', action: 'control', args: { operation: 'pause_route', run_id: 'study-1', route: 'B' },

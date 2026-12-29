@@ -66,7 +66,7 @@ export function MinutesReview({ minutes, editing, onEditing, onChange, busy, con
     {children}
   </div>;
 }
-export function Discussion({ id = '', onConfirmed, onUpdated }: { id?: string; onConfirmed: (state: DiscussionState) => void; onUpdated?: (state: DiscussionState) => void }) {
+export function Discussion({ id = '', readOnly = false, onConfirmed, onUpdated }: { id?: string; readOnly?: boolean; onConfirmed?: (state: DiscussionState) => void; onUpdated?: (state: DiscussionState) => void }) {
   const t = useT();
   const [state, setState] = useState<DiscussionState | null>(null);
   const [text, setText] = useState('');
@@ -74,6 +74,7 @@ export function Discussion({ id = '', onConfirmed, onUpdated }: { id?: string; o
   const [error, setError] = useState('');
   useEffect(() => { let alive = true; (id ? api.discussionRead(id) : api.beginDiscussion()).then((value) => { if (alive) { setState(value); onUpdated?.(value); } }, (e: Error) => alive && setError(e.message)); return () => { alive = false; }; }, [id]);
   const review = useMinutes(state?.minutes);
+  const editable = !readOnly && state?.status !== 'confirmed';
   const act = async (operation: () => Promise<DiscussionState>) => {
     setBusy(true); setError('');
     try { const next = await operation(); setState(next); onUpdated?.(next); return next; }
@@ -81,15 +82,15 @@ export function Discussion({ id = '', onConfirmed, onUpdated }: { id?: string; o
     finally { setBusy(false); }
   };
   return <section className="stack discussion">
-    <h3>{t('研究前讨论')}</h3>{busy && <ActivityStream objectId="director" active />}{error && <ErrorNote error={error} />}
+    {!readOnly && <h3>{t('研究前讨论')}</h3>}{busy && <ActivityStream objectId="director" active />}{error && <ErrorNote error={error} />}
     {state?.turns.map((turn, index) => <article key={index}><p>{turn.text}</p><p>{String(turn.response?.args?.text ?? turn.response?.args?.objective ?? '')}</p></article>)}
-    {state?.status !== 'confirmed' && <><textarea aria-label={t('讨论内容')} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+    {editable && <><textarea aria-label={t('讨论内容')} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
       <div className="actions"><button disabled={busy || !text.trim()} onClick={() => void act(async () => {
         const value = await api.discussionTurn(text, state?.id ?? id); setText(''); return value;
       })}>{t('发送')}</button><button disabled={busy || !state?.turns.length} onClick={() => void act(() => api.draftMinutes(state!.id))}>{t('起草纪要')}</button></div></>}
-    {state?.minutes && review.value && <MinutesReview summaryOnly={state.status !== 'confirmed' || state.minutes_format === 'requirements'} minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={review.setValue} busy={busy} confirmed={state.status === 'confirmed'}>
-      {state.status !== 'confirmed' && <div className="actions"><button className="primary" disabled={busy} onClick={() => void act(async () => {
-        const next = await api.confirmMinutes(state.id, review.cleaned(), review.sections); onConfirmed(next); return next;
+    {state?.minutes && review.value && <MinutesReview summaryOnly={state.status !== 'confirmed' || state.minutes_format === 'requirements'} minutes={review.value} editing={review.editing} onEditing={review.setEditing} onChange={review.setValue} busy={busy} confirmed={!editable}>
+      {editable && <div className="actions"><button className="primary" disabled={busy} onClick={() => void act(async () => {
+        const next = await api.confirmMinutes(state.id, review.cleaned(), review.sections); onConfirmed?.(next); return next;
       })}>{t('确认纪要')}</button></div>}</MinutesReview>}
   </section>;
 }

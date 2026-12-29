@@ -1,0 +1,56 @@
+.project-group-source {
+  max-width: min(100%, 28ch);
+}
+
+.project-group-navigation {
+  gap: 10px;
+}
+
+.project-group .seg {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.project-group .seg button {
+  padding: 6px 12px;
+  white-space: normal;
+}
+
+.project-group-tabs {
+  align-self: flex-start;
+}
+
+.project-group-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+}
+
+.project-group-stats > div + div {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 12px;
+}
+
+.project-group-stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.project-group-stats dd {
+  margin: 4px 0 0;
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.project-group .run-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+
+.project-group-experiments > summary {
+  font-weight: 600;
+}
+
+.project-group-experiments[open] > summary {
+  margin-bottom: 12px;
+}

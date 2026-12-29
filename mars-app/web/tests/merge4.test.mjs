@@ -50,7 +50,7 @@ test('four navigation items retain research draft, editable insights, skills and
   const app = await readFile('src/App.tsx', 'utf8');
   const materials = await readFile('src/pages/Files.tsx', 'utf8');
   assert.ok(app.includes('<CommandBar') && app.includes('<CommandProvider'));
-  for (const title of ['概览', '研究', 'Momery', '设置']) assert.ok(app.includes(title));
+  for (const title of ['概览', '研究', 'Memory', '设置']) assert.ok(app.includes(title));
   assert.ok(materials.includes('<Insights') && materials.includes('<Skills'));
 });
 

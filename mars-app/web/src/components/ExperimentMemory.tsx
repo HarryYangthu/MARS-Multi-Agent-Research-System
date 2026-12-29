@@ -28,7 +28,7 @@ const EVALUATION_STATUS: Record<string, { zh: string; en: string }> = {
 };
 const EMPTY = { items: [], total: 0, offset: 0, limit: 24, next_offset: null };
 
-export function ExperimentMemory() {
+export function ExperimentMemory({ projectId }: { projectId?: string } = {}) {
   const t = useT();
   const { current } = useProjects();
   const [page, setPage] = useState<MemoryPage<MemoryExperiment>>(EMPTY);
@@ -44,12 +44,13 @@ export function ExperimentMemory() {
       limit: 24,
       offset,
       include_archived: archived,
+      ...(projectId ? { include_folded: archived } : {}),
       ...(component ? { component } : {}),
       ...(dataset ? { dataset } : {}),
       ...(category ? { conclusion_category: category } : {}),
     };
     const load = () =>
-      workbench.memoryQuery(options).then(
+      workbench.memoryQuery(options, projectId).then(
         (value) => {
           if (alive) {
             setPage(value);
@@ -59,12 +60,12 @@ export function ExperimentMemory() {
         (e: Error) => alive && setError(e.message),
       );
     load();
-    const timer = setInterval(load, 5000);
+    const timer = projectId ? null : setInterval(load, 5000);
     return () => {
       alive = false;
-      clearInterval(timer);
+      if (timer !== null) clearInterval(timer);
     };
-  }, [current?.id, offset, component, dataset, category, archived]);
+  }, [current?.id, projectId, offset, component, dataset, category, archived]);
   return (
     <div className="stack experiment-memory">
       <div className="actions">
@@ -122,7 +123,7 @@ export function ExperimentMemory() {
       </div>
       {error && <ErrorNote error={error} />}
       {page.items.map((item) => (
-        <ExperimentCard key={item.object_id} item={item} />
+        <ExperimentCard key={item.object_id} item={item} projectId={projectId} />
       ))}
       <div className="actions">
         <button
@@ -146,7 +147,7 @@ export function ExperimentMemory() {
   );
 }
 
-export function ExperimentCard({ item }: { item: MemoryExperiment }) {
+export function ExperimentCard({ item, projectId }: { item: MemoryExperiment; projectId?: string }) {
   const t = useT();
   const { lang } = usePrefs();
   const [open, setOpen] = useState(false);
@@ -174,9 +175,9 @@ export function ExperimentCard({ item }: { item: MemoryExperiment }) {
         <button aria-expanded={open} onClick={() => setOpen(!open)}>
           {t(open ? '收起评测' : '展开评测')}
         </button>
-        <button onClick={() => setEditing(!editing)}>
+        {!projectId && <button onClick={() => setEditing(!editing)}>
           {t({ zh: '修改结论', en: 'Edit conclusion' })}
-        </button>
+        </button>}
       </div>
       <details>
         <summary>
@@ -189,7 +190,7 @@ export function ExperimentCard({ item }: { item: MemoryExperiment }) {
           <dd className="mono">{record.change_signature}</dd>
         </dl>
       </details>
-      {editing && (
+      {!projectId && editing && (
         <ConclusionEditor
           item={record}
           onSaved={(value) => {
@@ -198,7 +199,7 @@ export function ExperimentCard({ item }: { item: MemoryExperiment }) {
           }}
         />
       )}
-      {open && <MemoryEvaluations id={item.id} />}
+      {open && <MemoryEvaluations id={item.id} projectId={projectId} />}
     </article>
   );
 }
@@ -303,7 +304,7 @@ export function ConclusionEditor({
   );
 }
 
-export function MemoryEvaluations({ id }: { id: string }) {
+export function MemoryEvaluations({ id, projectId }: { id: string; projectId?: string }) {
   const t = useT(),
     datasetName = useDatasetName();
   const [page, setPage] = useState<MemoryPage<Experiment>>(EMPTY);
@@ -314,7 +315,7 @@ export function MemoryEvaluations({ id }: { id: string }) {
     workbench
       .memoryRead<
         MemoryPage<Experiment>
-      >('evaluations', { id, limit: 24, offset })
+      >('evaluations', { id, limit: 24, offset }, projectId)
       .then(
         (data) => {
           if (alive) {
@@ -327,7 +328,7 @@ export function MemoryEvaluations({ id }: { id: string }) {
     return () => {
       alive = false;
     };
-  }, [id, offset]);
+  }, [id, offset, projectId]);
   return (
     <div className="stack">
       {error && <ErrorNote error={error} />}
@@ -343,7 +344,7 @@ export function MemoryEvaluations({ id }: { id: string }) {
           <tbody>
             {page.items.map((row) => (
               <tr key={row.id}>
-                <td>{datasetName(row.dataset)}</td>
+                <td>{projectId ? row.dataset : datasetName(row.dataset)}</td>
                 <td>{row.seed ?? '—'}</td>
                 <td>
                   {row.budget.steps === 0

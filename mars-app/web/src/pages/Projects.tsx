@@ -33,7 +33,8 @@ export function ProjectSwitch() {
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return <section className="stack project-switch-page">
-    <div className="page-head"><div><h1>{t('项目切换')}</h1><p className="muted">{t('最近打开')}</p></div></div>
+    <div className="page-head"><div><h1>{t('项目切换')}</h1><p className="muted">{t('最近打开')}</p></div>
+      <a className="button" href="#/?editGroup=1">{t('编辑项目汇总')}</a></div>
     {(error || loadError) && <ErrorNote error={error || loadError} />}
     {busy && <OperationProgress title={path || t('打开项目')} stage="正在打开…" />}
     <div className="project-tiles">{projects.map((project) => <div className="managed-item" key={project.id}><button type="button"
@@ -189,7 +190,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
             <button type="button" onClick={() => choosePath((p) => addDatasets([p]))}>{t('选择文件夹')}</button></div>
           {remote.enabled && <RemoteDatasetPicker remoteName={remote.name ?? ''} onAdd={(directory, entries) => patch({ datasets: addRemoteDatasets(datasets, directory, entries) })} />}
           <DatasetEditor rows={datasets} onChange={(rows) => patch({ datasets: rows })} />
-          {editing && <a href="#/files?tab=datasets">{t('数据集管理')} · {datasets.length} →</a>}
+          {editing && <a href="#/datasets">{t('数据集管理')} · {datasets.length} →</a>}
           <label>{t('原始数据上限 (GB)')}<input type="number" min={0} step="any" value={config.storage?.raw_data_limit_gb ?? ''}
             onChange={(e) => patch({ storage: e.target.value === '' ? null : { raw_data_limit_gb: Number(e.target.value) } })} /></label>
         </>}

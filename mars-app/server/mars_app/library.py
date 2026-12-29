@@ -46,6 +46,7 @@ EXTENSIONS = {
     ".npz",
     ".md",
     ".txt",
+    ".patch",
     ".json",
     ".yaml",
     ".yml",
@@ -185,7 +186,8 @@ def preview(item: dict[str, Any]) -> dict[str, Any]:
     if item["extension"] in {".docx", ".pptx", ".xlsx"}:
         return {"format": "download", "text": "请下载或用系统应用打开此文件。"}
     limit = 256 * 1024
-    raw = path.read_bytes()[: limit + 1]
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
     text = raw[:limit].decode("utf-8", errors="replace")
     if item["extension"] == ".json" and len(raw) <= limit:
         try:

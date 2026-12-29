@@ -1,5 +1,5 @@
 import { formatDuration } from '../format';
-import { publicText } from '../vocabulary';
+import { publicText, userStopped } from '../vocabulary';
 import { taskStepLabel } from '../experimentTable';
 import { api, type Task, type TaskState } from '../api';
 import { useT } from '../prefs';
@@ -10,8 +10,9 @@ export const TASK_LABEL: Record<TaskState, string> = {
   running: '运行中', waiting_model: '等待模型', awaiting_approval: '等你确认', interrupted: '已中断可继续', completed: '完成',
 };
 
-export function ResultLevel({ level }: { level?: string | null }) {
+export function ResultLevel({ level, stopReason }: { level?: string | null; stopReason?: string | null }) {
   const t = useT();
+  if (userStopped(stopReason)) return <span className="badge state-stopped">{t('已停止')}</span>;
   const labels: Record<string, string> = { expected: '达到期望', acceptable: '可接受', not_reached: '未达到' };
   return level && labels[level] ? <span className={`badge result-${level}`}>{t(labels[level])}</span> : null;
 }
@@ -35,7 +36,7 @@ export function TaskIdentity({ task, compact = false }: { task: Task; compact?: 
       {seconds != null && <span>{formatDuration(seconds, t)}</span>}
       {task.state !== 'completed' && task.current_step && <span>{task.current_activity ? publicText(t(task.current_activity)) : taskStepLabel(task.current_step, t)}</span>}
       {task.rounds !== undefined && <span>{t('{n} 轮', { n: task.rounds })}</span>}
-      <ResultLevel level={task.state === 'completed' && !task.error ? task.result_level : null} /></div>
+      <ResultLevel stopReason={task.stop_reason} level={task.state === 'completed' && !task.error ? task.result_level : null} /></div>
     {task.result_summary && <span className="result-summary">{task.result_summary}</span>}</div>;
 }
 

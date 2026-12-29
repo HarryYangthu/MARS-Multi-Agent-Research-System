@@ -10,6 +10,10 @@ export function metricLabel(metrics: MetricsDecl | undefined, name: string | nul
   return `${meta?.label ?? name}${meta?.unit ? ` (${meta.unit})` : ''}`;
 }
 
+export function verificationLabel(training: IterationRow['training'], t: (key: string, params?: Record<string, number>) => string) {
+  return training ? t('已训练 {steps} / {limit} 步', training) : t('完整验收');
+}
+
 export const primaryLabel = (metrics: MetricsDecl | undefined) => metricLabel(metrics, metrics?.primary);
 
 export function relativeText(gap: number | null | undefined, t: (key: string, params?: Record<string, string>) => string): string {

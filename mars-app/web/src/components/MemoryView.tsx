@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   workbench,
   type MemoryExperiment,
@@ -78,7 +78,7 @@ interface MemoryObject {
 }
 const EMPTY = { items: [], total: 0, offset: 0, limit: 24, next_offset: null };
 
-export function MemoryView() {
+export function MemoryView({ memoryPath }: { memoryPath?: string } = {}) {
   const t = useT();
   const { lang } = usePrefs();
   const [index, setIndex] = useState<Summary | null>(null);
@@ -91,6 +91,11 @@ export function MemoryView() {
   const [parameters, setParameters] = useState<Parameters | null>(null);
   const [parameterOffset, setParameterOffset] = useState(0);
   const [selected, setSelected] = useState<MemoryExperiment[]>([]);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [maintenanceOpened, setMaintenanceOpened] = useState(false);
+  const previewPanel = useRef<HTMLDivElement>(null);
+  const previewRequest = useRef(0);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -98,17 +103,11 @@ export function MemoryView() {
     Promise.all([
       workbench.memoryRead<Summary>("index"),
       workbench.memoryRead<Summary>("global"),
-      workbench.memoryRead<MemoryPage<{ direction: string; count: number }>>(
-        "directions",
-        { offset: directionOffset },
-      ),
     ]).then(
-      ([i, g, d]) => {
+      ([i, g]) => {
         if (alive) {
           setIndex(i);
           setGlobal(g);
-          setDirections(d);
-          setDirection((value) => value || d.items[0]?.direction || "");
         }
       },
       (e: Error) => alive && setError(e.message),
@@ -116,6 +115,18 @@ export function MemoryView() {
     return () => {
       alive = false;
     };
+  }, [revision]);
+  useEffect(() => {
+    let alive = true;
+    workbench.memoryRead<MemoryPage<{ direction: string; count: number }>>("directions", { offset: directionOffset }).then(
+      (page) => {
+        if (!alive) return;
+        setDirections(page);
+        setDirection(value => page.items.some(item => item.direction === value) ? value : page.items[0]?.direction ?? "");
+      },
+      (e: Error) => alive && setError(e.message),
+    );
+    return () => { alive = false; };
   }, [revision, directionOffset]);
   useEffect(() => {
     if (!direction) return;
@@ -139,7 +150,14 @@ export function MemoryView() {
       alive = false;
     };
   }, [direction, parameterOffset, revision]);
+  useEffect(() => {
+    if (selected.length || previewError) previewPanel.current?.scrollIntoView({ block: "nearest" });
+  }, [selected, previewError]);
   const openExperiment = async (reference: string | string[]) => {
+    const request = ++previewRequest.current;
+    setSelected([]);
+    setPreviewError("");
+    setPreviewBusy(true);
     try {
       const ids = Array.isArray(reference) ? reference : [reference];
       const records = await Promise.all(
@@ -149,15 +167,34 @@ export function MemoryView() {
           >("record", { id }),
         ),
       );
+      if (request !== previewRequest.current) return;
       setSelected(
         records.map((record) => ({
           ...record,
-          evaluation_count: record.results.evaluation_count,
+          evaluation_count: record.results?.evaluation_count ?? record.evaluation_count,
         })),
       );
     } catch (e) {
-      setError((e as Error).message);
+      if (request === previewRequest.current) setPreviewError((e as Error).message);
+    } finally {
+      if (request === previewRequest.current) setPreviewBusy(false);
     }
+  };
+  const closePreview = () => {
+    previewRequest.current++;
+    setPreviewBusy(false);
+    setPreviewError("");
+    setSelected([]);
+  };
+  const selectDirection = (value: string) => {
+    setDirection(value);
+    setParameterOffset(0);
+    setSummary(null);
+    setParameters(null);
+  };
+  const pageDirections = (offset: number) => {
+    selectDirection("");
+    setDirectionOffset(offset);
   };
   const pageValues = async (row: ParameterRow) => {
     try {
@@ -166,14 +203,16 @@ export function MemoryView() {
         id: row.parameter,
         value_offset: row.next_value_offset!,
       });
+      const replacement = next.rows[0];
+      if (!replacement) return;
       setParameters(
         (old) =>
-          old && {
+          old?.rows.includes(row) ? {
             ...old,
             rows: old.rows.map((item) =>
-              item.parameter === row.parameter ? next.rows[0] : item,
+              item === row ? replacement : item,
             ),
-          },
+          } : old,
       );
     } catch (e) {
       setError((e as Error).message);
@@ -182,53 +221,66 @@ export function MemoryView() {
   return (
     <div className="stack memory-view">
       {error && <ErrorNote error={error} />}
-      <details>
-        <summary>{t({ zh: "索引", en: "Index" })}</summary>
-        <pre className="artifact-text">{index?.text}</pre>
-      </details>
-      <section className="card stack">
-        <h2>{t({ zh: "全局摘要", en: "Global summary" })}</h2>
-        <MemorySummary summary={global} onOpen={openExperiment} />
-      </section>
-      <div className="actions">
-        <label>
-          {t({ zh: "方向", en: "Direction" })}
-          <select
-            value={direction}
-            onChange={(e) => {
-              setDirection(e.target.value);
-              setParameterOffset(0);
-            }}
-          >
-            {directions.items.map((item) => (
-              <option key={item.direction} value={item.direction}>
-                {item.direction} · {item.count}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          disabled={!directionOffset}
-          onClick={() => setDirectionOffset(Math.max(0, directionOffset - 24))}
-        >
-          {t("上一页")}
-        </button>
-        <button
-          disabled={directions.next_offset === null}
-          onClick={() => setDirectionOffset(directions.next_offset!)}
-        >
-          {t("下一页")}
-        </button>
-      </div>
-      {direction && (
-        <section className="card stack">
-          <h2>{t({ zh: "方向摘要", en: "Direction summary" })}</h2>
-          <MemorySummary summary={summary} onOpen={openExperiment} />
+      <div className="memory-overview-grid">
+        <section className="card stack memory-summary-panel">
+          <h2>{t({ zh: "全局摘要", en: "Global summary" })}</h2>
+          <dl className="memory-stats">
+            {([
+              [{ zh: "实验记录", en: "Experiments" }, global?.count],
+              [{ zh: "研究方向", en: "Research directions" }, global?.direction_count],
+              [{ zh: "外部实验", en: "External experiments" }, global?.external_count],
+            ] as const).map(([label, value]) => <div key={label.en}><dt>{t(label)}</dt><dd>{value ?? "—"}</dd></div>)}
+          </dl>
+          <details className="memory-disclosure">
+            <summary>{t({ zh: "全局观测与评测条件", en: "Global observations and evaluation conditions" })}</summary>
+            <MemorySummary summary={global} onOpen={openExperiment} showTotals={false} />
+          </details>
         </section>
-      )}
-      <section className="card stack">
-        <h2>{t({ zh: "参数响应表", en: "Parameter responses" })}</h2>
-        <div className="table-wrap">
+        <section className="card stack memory-source-panel">
+          <h2>{t({ zh: "绑定的知识库", en: "Linked knowledge library" })}</h2>
+          {memoryPath ? <code className="memory-library-path" title={memoryPath}>{memoryPath}</code>
+            : <p className="muted small">{t({ zh: "项目尚未绑定知识库", en: "No knowledge library linked to this project" })}</p>}
+          <div className="actions">
+            {memoryPath && <a className="small" href="#/files?tab=library">{t("查看知识库")}</a>}
+            <a className="small" href="#/files?tab=insights">{t("查看经验")}</a>
+            <a className="small" href="#/project/settings">{t({ zh: "项目设置", en: "Project settings" })}</a>
+          </div>
+          <details className="memory-disclosure">
+            <summary>{t({ zh: "实验记忆索引", en: "Experiment memory index" })}</summary>
+            <pre className="artifact-text">{index?.text}</pre>
+          </details>
+        </section>
+      </div>
+      {(previewBusy || previewError || selected.length > 0) && <div className="card stack memory-preview" ref={previewPanel}>
+        <div className="section-head"><h2>{t({ zh: "实验预览", en: "Experiment preview" })}</h2>
+          <button type="button" onClick={closePreview}>{t({ zh: "关闭预览", en: "Close preview" })}</button></div>
+        {previewBusy && <p className="muted small" role="status">{t("正在读取…")}</p>}
+        {previewError && <ErrorNote error={previewError} />}
+        {selected.map((item) => <ExperimentCard key={item.id} item={item} />)}
+      </div>}
+      <section className="card stack memory-direction-panel">
+        <div className="section-head memory-toolbar">
+          <h2>{t({ zh: "实验记忆", en: "Experiment memory" })}</h2>
+          {!!directions.items.length && <div className="actions">
+            <select aria-label={t({ zh: "研究方向", en: "Research directions" })} value={direction} onChange={e => selectDirection(e.target.value)}>
+              {directions.items.map(item => <option key={item.direction} value={item.direction}>{item.direction} · {item.count}</option>)}
+            </select>
+            {(directionOffset > 0 || directions.next_offset != null) && <>
+              <button type="button" disabled={!directionOffset} onClick={() => pageDirections(Math.max(0, directionOffset - 24))}>{t("上一页")}</button>
+              <button type="button" disabled={directions.next_offset == null} onClick={() => pageDirections(directions.next_offset!)}>{t("下一页")}</button>
+            </>}
+          </div>}
+        </div>
+        {!direction && <p className="small muted">{t({ zh: "暂无可选研究方向", en: "No research directions available" })}</p>}
+        {direction && <>
+        <details className="memory-disclosure">
+          <summary>{t({ zh: "方向摘要", en: "Direction summary" })}</summary>
+          <MemorySummary summary={summary} onOpen={openExperiment} />
+        </details>
+        <h3>{t({ zh: "参数响应表", en: "Parameter responses" })}</h3>
+        {!parameters ? <p className="small muted" role="status">{t("正在读取…")}</p>
+          : !parameters.rows?.some(row => row.values.length) ? <p className="small muted">{t({ zh: "本方向暂无参数响应记录", en: "No parameter responses for this direction" })}</p>
+          : <div className="table-wrap">
           <table>
             <thead>
               <tr>
@@ -293,8 +345,8 @@ export function MemoryView() {
               )}
             </tbody>
           </table>
-        </div>
-        <div className="actions">
+        </div>}
+        {(parameterOffset > 0 || parameters?.next_offset != null || parameters?.rows.some(row => row.next_value_offset != null)) && <div className="actions">
           {parameters?.rows
             .filter((row) => row.next_value_offset !== null)
             .map((row) => (
@@ -316,14 +368,14 @@ export function MemoryView() {
           >
             {t("下一页")}
           </button>
-        </div>
+        </div>}
+        </>}
       </section>
-      {selected.map((item) => (
-        <ExperimentCard key={item.id} item={item} />
-      ))}
       <MemoryObjects onChanged={() => setRevision((value) => value + 1)} />
-      <MemoryImport onImported={() => setRevision((value) => value + 1)} />
-      <MemoryQuotas />
+      <details className="card memory-maintenance" onToggle={event => { if (event.currentTarget.open) setMaintenanceOpened(true); }}>
+        <summary>{t({ zh: "记忆维护", en: "Memory maintenance" })}</summary>
+        {maintenanceOpened && <div className="stack"><MemoryImport onImported={() => setRevision(value => value + 1)} /><MemoryQuotas /></div>}
+      </details>
     </div>
   );
 }
@@ -331,9 +383,11 @@ export function MemoryView() {
 export function MemorySummary({
   summary,
   onOpen,
+  showTotals = true,
 }: {
   summary: Summary | null;
   onOpen: (id: string) => unknown;
+  showTotals?: boolean;
 }) {
   const t = useT();
   const { lang } = usePrefs();
@@ -349,17 +403,17 @@ export function MemorySummary({
   return (
     <div className="stack">
       <div className="actions">
-        <span>
+        {showTotals && <span>
           {t({ zh: "实验", en: "Experiments" })} {summary.count}
-        </span>
-        {summary.direction_count !== undefined && (
+        </span>}
+        {showTotals && summary.direction_count !== undefined && (
           <span>
             {t({ zh: "方向", en: "Directions" })} {summary.direction_count}
           </span>
         )}
-        <span>
+        {showTotals && <span>
           {t({ zh: "外部", en: "External" })} {summary.external_count ?? 0}
-        </span>
+        </span>}
         {Object.entries(summary.counts?.category ?? {}).map(
           ([category, count]) => (
             <span key={category}>
@@ -424,7 +478,7 @@ export function MemorySummary({
               {t({ zh: "适用范围", en: "Scope" })} · {item.conclusion.scope}
             </div>
           )}
-          {item.conclusion.caveats.length > 0 && (
+          {Boolean(item.conclusion.caveats?.length) && (
             <div>
               {t({ zh: "保留意见", en: "Caveats" })} ·{" "}
               {Array.isArray(item.conclusion.caveats)
@@ -608,22 +662,34 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
   const [source, setSource] = useState("manual");
   const [page, setPage] = useState<MemoryPage<MemoryObject>>(EMPTY);
   const [offset, setOffset] = useState(0);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     let alive = true;
+    setLoading(true);
+    setReadError("");
     workbench
-      .memoryRead<MemoryPage<MemoryObject>>("objects", { kind, offset })
+      .memoryRead<MemoryPage<MemoryObject>>("objects", { kind, offset, ...(query ? { text: query } : {}) })
       .then(
         (value) => {
-          if (alive) setPage(value);
+          if (!alive) return;
+          setPage(value);
+          setLoading(false);
         },
-        (e: Error) => alive && setError(e.message),
+        (e: Error) => {
+          if (!alive) return;
+          setReadError(e.message);
+          setLoading(false);
+        },
       );
     return () => {
       alive = false;
     };
-  }, [kind, offset, revision]);
+  }, [kind, offset, query, revision]);
   const save = async () => {
     const payload = {
       source,
@@ -680,10 +746,11 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
     }
   };
   return (
-    <section className="card stack">
-      <div className="actions">
-        <h2>{t({ zh: "方向与假设", en: "Directions and hypotheses" })}</h2>
+    <section className="card stack memory-objects">
+      <h2>{t({ zh: "研究条目", en: "Research entries" })}</h2>
+      <div className="memory-object-tools">
         <select
+          aria-label={t({ zh: "条目类型", en: "Entry type" })}
           value={kind}
           onChange={(e) => {
             setKind(e.target.value);
@@ -703,15 +770,34 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
             </option>
           ))}
         </select>
+        <form className="memory-search" role="search" onSubmit={event => {
+          event.preventDefault();
+          setQuery(search.trim());
+          setOffset(0);
+        }}>
+          <input type="search" aria-label={t({ zh: "搜索研究条目", en: "Search research entries" })}
+            placeholder={t({ zh: "搜索当前类型", en: "Search this entry type" })}
+            value={search} onChange={event => setSearch(event.target.value)} />
+          <button type="submit">{t({ zh: "搜索", en: "Search" })}</button>
+          {query && <button type="button" onClick={() => { setSearch(""); setQuery(""); setOffset(0); }}>
+            {t({ zh: "清除搜索", en: "Clear search" })}
+          </button>}
+        </form>
       </div>
-      {page.items.map((item) => (
-        <article key={item.object_id} className="stack">
-          <div>{item.content}</div>
+      {loading && <p className="small muted" role="status">{t("正在读取…")}</p>}
+      {readError && <ErrorNote error={readError} />}
+      {!loading && !readError && (page.total
+        ? <p className="small muted" role="status">{t({ zh: "条目", en: "Entries" })} {(page.offset ?? offset) + 1}–{(page.offset ?? offset) + page.items.length} / {page.total}</p>
+        : <p className="small muted" role="status">{t(query ? { zh: "没有匹配的条目", en: "No matching entries" } : { zh: "暂无条目", en: "No entries yet" })}</p>)}
+      {!loading && !readError && page.items.map((item) => (
+        <article key={item.object_id} className="stack memory-object-row">
+          <div className="memory-object-content">{item.content}</div>
           {item.url && <a href={item.url} target="_blank" rel="noreferrer">{item.url}</a>}
           {item.retrieved_at && <span>{t({ zh: "获取时间", en: "Retrieved" })} · {new Date(item.retrieved_at * 1000).toLocaleString()}</span>}
           {item.confirmed_by && <span>{item.confirmed_by} · {item.confirmed_at ? new Date(item.confirmed_at * 1000).toLocaleString() : "—"}</span>}
           {Boolean(item.sections || item.uses || item.reading) && <details><summary>{t("记录")}</summary><pre>{JSON.stringify({ sections: item.sections, uses: item.uses, reading: item.reading }, null, 2)}</pre></details>}
-          <span>
+          <div className="memory-object-meta">
+          <span className="small muted">
             {t({
               zh:
                 (
@@ -724,8 +810,7 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
                 )[item.source] ?? item.source,
               en: item.source,
             })}{" "}
-            ·{" "}
-            {t({
+            {item.status && <> · {t({
               zh:
                 (
                   {
@@ -736,14 +821,13 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
                   } as Record<string, string>
                 )[item.status ?? ""] ?? "",
               en: item.status ?? "",
-            })}
+            })}</>}
           </span>
           {item.status_override && (
             <span className="tag">
               {t({ zh: "人工覆盖", en: "Manually overridden" })}
             </span>
           )}
-          {item.conclusion?.scope && <span>{item.conclusion.scope}</span>}
           {kind === "hypothesis" && (
             <select
               aria-label={t({
@@ -767,24 +851,27 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
               ))}
             </select>
           )}
+          </div>
+          {item.conclusion?.scope && <span className="small muted">{item.conclusion.scope}</span>}
         </article>
       ))}
-      <div className="actions">
+      {!loading && !readError && (offset > 0 || page.next_offset != null) && <div className="actions">
         <button
           disabled={!offset}
           onClick={() => setOffset(Math.max(0, offset - 24))}
         >
           {t("上一页")}
         </button>
-        <span>{page.total}</span>
         <button
           disabled={page.next_offset === null}
           onClick={() => setOffset(page.next_offset!)}
         >
           {t("下一页")}
         </button>
-      </div>
-      {!['literature', 'decision'].includes(kind) && <>
+      </div>}
+      {!['literature', 'decision'].includes(kind) && <details className="memory-disclosure memory-editor">
+      <summary>{t({ zh: "新增与更正", en: "Add or correct an entry" })}</summary>
+      <div className="stack">
       <label>
         {t({ zh: "来源", en: "Source" })}
         <select value={source} onChange={(e) => setSource(e.target.value)}>
@@ -869,7 +956,8 @@ export function MemoryObjects({ onChanged }: { onChanged: () => void }) {
       >
         {t("添加")}
       </button>
-      </>}
+      </div>
+      </details>}
       {error && <ErrorNote error={error} />}
     </section>
   );

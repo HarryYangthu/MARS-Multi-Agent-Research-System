@@ -35,8 +35,10 @@ export interface RawSeries { name: string; label?: string; kind?: string }
 export interface FigureItem { id: string; title: string; type: ChartType }
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const workbench = {
-  memoryQuery: (options: Record<string, string | number | boolean>) => request<MemoryPage<MemoryExperiment>>(`/api/memory/experiments?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
-  memoryRead: <T,>(layer: string, options: Record<string, string | number> = {}) => request<T>(`/api/memory/${layer}?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),
+  memoryQuery: (options: Record<string, string | number | boolean>, projectId?: string) =>
+    request<MemoryPage<MemoryExperiment>>(`/api/memory/experiments?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`, undefined, projectId),
+  memoryRead: <T,>(layer: string, options: Record<string, string | number> = {}, projectId?: string) =>
+    request<T>(`/api/memory/${layer}?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`, undefined, projectId),
   correctMemory: (id: string, conclusion: MemoryExperiment['conclusion'], reason: string) => request<MemoryExperiment>(`/api/memory/experiments/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: { conclusion }, actor: 'human', reason }) }),
   importMemory: (manifest: string, dryRun: boolean) => request<{ added: number; skipped: number; conflicts: number }>('/api/memory/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manifest, dry_run: dryRun }) }),
   memoryObjects: (options: Record<string, string | number>) => request<MemoryPage<Record<string, unknown>>>(`/api/memory/objects?${new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]))}`),

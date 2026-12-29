@@ -2,7 +2,8 @@ import { normalizeEvolution } from '../payload';
 import { formatNumber } from '../format';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import './EvolutionStory.css';
-import type { Pretest } from '../api';
+import { verificationLabel } from '../metrics';
+import type { IterationRow, Pretest } from '../api';
 import { pretestLabel } from './PretestResult';
 
 // ----- data (server/mars_app/evolution.py) -----
@@ -29,6 +30,7 @@ export interface Step1Story {
   proposals: Proposal[]; approved: string[];
 }
 interface Round {
+  training?: IterationRow['training'];
   iteration: number; summary: string; assessment: string; decision: string | null; stopped_at: string | null;
   modules: Record<string, string[]>; prequick_passed: boolean | null;
   screen_gap: Record<string, number | null>; verify_gap: Record<string, number | null>;
@@ -355,7 +357,7 @@ function RoundView({ round, prev, ms, edit, route, t }: { round: Round; prev: Ro
           {phase !== 'think' && phase !== 'edit' && <div className="es-ladder">
             {ladder.map(([name, value, ok], i) => {
               const on = ms >= train0 + i * 700;
-              return <div key={name} className={`es-rung${on ? (ok === true ? ' is-good' : ok === false ? ' is-bad' : '') : ''}`}><span>{t(name)}</span><span className="mono">{on ? value : '…'}</span></div>;
+              return <div key={name} className={`es-rung${on ? (ok === true ? ' is-good' : ok === false ? ' is-bad' : '') : ''}`}><span>{name === '完整验收' && Object.keys(round.ladder.verify).length ? verificationLabel(round.training, t) : t(name)}</span><span className="mono">{on ? value : '…'}</span></div>;
             })}
           </div>}
           {phase === 'judge' && <p className="es-text es-judgement">

@@ -7,6 +7,7 @@ import { api, type RunDetail, type GoalProgress, type ResearchContract } from '.
 import { ErrorNote, Identifier } from './ui';
 import { formatNumber, startTime } from '../experimentTable';
 import { useT } from '../prefs';
+import { userStopped } from '../vocabulary';
 import { useProjects } from '../projects';
 import { ContractCard, ResearchAccess } from './ResearchContract';
 
@@ -40,7 +41,7 @@ export function TrainingTarget({ run, refresh }: { run: RunDetail; refresh: () =
     finally { setBusy(false); }
   };
   return <section className="card stack">
-    <strong>{t('验证性能已达标')} · {t('已训练 {steps} / {limit} 步', { steps, limit })}</strong>
+    <strong>{t('当前检查点达到性能门槛')} · {t('已训练 {steps} / {limit} 步', { steps, limit })}</strong>
     <div className="table-wrap"><table><thead><tr>{['数据集', '指标', '实测', '基线'].map(label => <th key={label}>{t(label)}</th>)}</tr></thead>
       <tbody>{readings.map(row => <tr key={row.dataset + ':' + row.metric}><td>{datasetName(row.dataset)}</td><td>{row.metric} {row.unit}</td>
         <td>{formatNumber(row.value)}</td><td>{row.baseline == null ? '—' : formatNumber(row.baseline)}</td></tr>)}</tbody></table></div>
@@ -95,7 +96,7 @@ export function ResearchPanel({ run, refresh }: { run: RunDetail; refresh: () =>
       <td>{JSON.stringify(row.cost_account)}</td><td>{row.remaining}</td><td>{row.attempts}</td><td>{row.wins}</td><td>{row.success_rate}</td><td>{row.priority}</td>
     </tr>)}</tbody></table></details>}
     <div className="section-head">
-      <strong>{run.result_level && run.state === 'finished' && !run.task_error ? t(levels[run.result_level]) : t('研究')}</strong>
+      <strong>{userStopped(run.stop_reason) ? t('已停止') : run.result_level && run.state === 'finished' && !run.task_error ? t(levels[run.result_level]) : t('研究')}</strong>
       {current?.connected && run.state !== 'finished' && run.task_state !== 'completed' && <div className="actions">
         <select aria-label={t('审批方式')} disabled={busy} value={run.approval_mode ?? 'key'} onChange={(e) => act(() => api.researchControl(run.id, { action: 'mode', mode: e.target.value, timeout_hours: timeout ? Number(timeout) : null }))}>
           <option value="key">{t('关键节点审批')}</option><option value="step">{t('逐步审批')}</option><option value="ai">{t('AI 接管')}</option>

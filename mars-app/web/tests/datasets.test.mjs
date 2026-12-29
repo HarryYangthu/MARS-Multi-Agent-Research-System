@@ -65,7 +65,7 @@ test('empty shared picker gives a direct import entry in both languages', async 
   for (const lang of ['zh', 'en']) {
     const h = harness({ lang });
     const view = await h.mount(h.load('components/Datasets.tsx').DatasetPicker, { names: [], value: [], onChange() {} });
-    assert.match(view.html(), /#\/files\?tab=datasets/);
+    assert.match(view.html(), /#\/datasets/);
     assert.match(view.html(), lang === 'zh' ? /先导入数据/ : /Import data first/);
   }
 });

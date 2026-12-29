@@ -173,6 +173,39 @@ test("parameter response values and both statistics open the originating experim
       .map((call) => call.options.id),
     ["R1", "R2", "R3", "R1"],
   );
+  assert.ok(view.html().includes("Experiment preview"));
+  nodes(view.tree).find(node => node.type === "button" && node.props.children === "Close preview").props.onClick();
+  await view.update();
+  assert.ok(!view.html().includes("Experiment preview"));
+  view.unmount();
+});
+
+test("entry search starts at the beginning and queries the whole selected category", async () => {
+  const calls = [];
+  const h = harness({
+    lang: "en",
+    workbench: {
+      memoryRead: async (layer, options) => {
+        calls.push({ layer, ...options });
+        return {
+          items: options.text ? [{ object_id: "M2", content: "Matched entry", source: "manual" }] : [],
+          total: options.text ? 1 : 25,
+          offset: options.offset,
+          next_offset: !options.text && options.offset === 0 ? 24 : null,
+        };
+      },
+    },
+  });
+  const view = await h.mount(h.load("components/MemoryView.tsx").MemoryObjects, { onChanged() {} });
+  nodes(view.tree).find(node => node.type === "button" && node.props.children === "Next page").props.onClick();
+  await view.update();
+  assert.equal(calls.at(-1).offset, 24);
+  nodes(view.tree).find(node => node.type === "input" && node.props.type === "search").props.onChange({ target: { value: "  gain  " } });
+  await view.update();
+  nodes(view.tree).find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
+  await view.update();
+  assert.deepEqual(calls.at(-1), { layer: "objects", kind: "hypothesis", offset: 0, text: "gain" });
+  assert.ok(view.html().includes("Matched entry"));
   view.unmount();
 });
 
@@ -336,8 +369,11 @@ test("an empty memory library finishes loading without an empty direction placeh
     },
   });
   const view = await h.mount(h.load("components/MemoryView.tsx").MemoryView);
-  assert.ok(view.html().includes("Global summary"));
-  assert.ok(!view.html().includes("Direction summary"));
-  assert.ok(!view.html().includes("Loading"));
+  const html = view.html();
+  const [summary] = html.match(/<section class="card stack memory-summary-panel">.*?<\/section>/s);
+  assert.ok(summary.includes("Global summary"));
+  assert.ok(!summary.includes("Loading"));
+  assert.ok(html.includes("No research directions available"));
+  assert.ok(!html.includes("Direction summary"));
   view.unmount();
 });

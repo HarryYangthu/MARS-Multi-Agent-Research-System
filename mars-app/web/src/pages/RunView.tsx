@@ -28,7 +28,7 @@ import { markSeen } from '../activity';
 import { TrainingLoss } from '../components/TrainingLoss';
 import { MermaidView } from '../components/StructureView';
 import { MetricTable } from '../components/Metrics';
-import { checkLines, metricLabel } from '../metrics';
+import { checkLines, metricLabel, verificationLabel } from '../metrics';
 
 type Tab = 'progress' | 'replay' | 'followups' | 'contract' | 'log';
 const TABS: [Tab, string][] = [['progress', '进展'], ['followups', '补充实验'], ['contract', '研究约定'], ['log', '轨迹'], ['replay', '进化回放']];
@@ -51,7 +51,6 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
   const [step1Shown, setStep1Shown] = useState(false); // the replay is on its Step1 part: no round to show beside it
   const [viewerTab, setViewerTab] = useState<ViewerTab>('eval');
   const [stage, setStage] = useState<'verify' | 'screen' | null>(null);
-  const refreshTimer = useRef<number | undefined>(undefined);
   const pendingRequest = useRef<symbol | null>(null);
   const viewer = useSplit('mars.viewer', 520, 300, () => Math.max(300, window.innerWidth - sidebarWidth - 12 - (window.innerWidth < 1100 ? 300 : 420)), 'after');
 
@@ -79,16 +78,23 @@ export function RunView({ id, sidebarWidth = 248 }: { id: string; sidebarWidth?:
     const nextViewer = params.get('viewer') ?? (previous?.id === id ? previous.viewer : null);
     if (VIEWER_TABS.some(([key]) => key === nextViewer)) setViewerTab(nextViewer as ViewerTab);
     refresh();
+    let refreshTimer: number | undefined;
     const source = new EventSource(api.streamUrl(id));
     source.onmessage = () => {
-      window.clearTimeout(refreshTimer.current);
-      refreshTimer.current = window.setTimeout(refresh, 800); // a burst of events → one detail reload
+      if (refreshTimer === undefined) {
+        refreshTimer = window.setTimeout(() => {
+          refreshTimer = undefined;
+          refresh();
+        }, 800);
+      }
     };
+    window.addEventListener('focus', refresh);
     const poll = window.setInterval(refresh, 30000); // process state (running/stopped) has no event of its own
     return () => {
       source.close();
       window.clearInterval(poll);
-      window.clearTimeout(refreshTimer.current);
+      window.clearTimeout(refreshTimer);
+      window.removeEventListener('focus', refresh);
       pendingRequest.current = null;
     };
   }, [id, refresh]);
@@ -371,7 +377,7 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
         <div className="seg" role="group" aria-label={t('阶段')}>
           {stages.map((s) => (
             <button key={s} type="button" className={s === current ? 'on' : ''} onClick={() => setStage(s)}>
-              {s === 'verify' ? t('完整验收') : t('筛选')}
+              {s === 'verify' ? verificationLabel(it.training, t) : t('筛选')}
             </button>
           ))}
         </div>
@@ -382,21 +388,23 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
         </div>
       </div>
       <MetricTable entry={entry} metrics={metrics} />
-      {images.map((name) => (
-        <div key={name} className="plots side-by-side">
-          <figure className="eval-figure">
-            <a href={api.runPlotUrl(runId, route, name, it.iteration)} target="_blank" rel="noreferrer">
-              <img src={api.runPlotUrl(runId, route, name, it.iteration)} alt={t('{route} 第 {k} 轮 {d} 候选', { route, k: it.iteration, d: dataset })} />
-            </a>
-            <figcaption>{t('候选')} · {name.endsWith('model-structure.svg') ? t('验证批次模型结构') : name.slice(current.length + dataset.length + 2)}</figcaption>
-          </figure>
-          <figure className="eval-figure">
-            <img src={api.runPlotUrl(runId, 'baseline', name.startsWith(`${current}/`) ? `baseline/${name}` : `baseline_${name}`)} alt={t('{d} 基线', { d: dataset })}
-              onError={(e) => ((e.currentTarget.parentElement as HTMLElement).style.display = 'none')} />
-            <figcaption>{t('基线')}</figcaption>
-          </figure>
-        </div>
-      ))}
+      {images.map((name) => {
+        const baseline = it.baseline_plots?.[name];
+        return (
+          <div key={name} className="plots side-by-side">
+            <figure className="eval-figure">
+              <a href={api.runPlotUrl(runId, route, name, it.iteration)} target="_blank" rel="noreferrer">
+                <img src={api.runPlotUrl(runId, route, name, it.iteration)} alt={t('{route} 第 {k} 轮 {d} 候选', { route, k: it.iteration, d: dataset })} />
+              </a>
+              <figcaption>{t('候选')} · {name.endsWith('model-structure.svg') ? t('验证批次模型结构') : name.slice(current.length + dataset.length + 2)}</figcaption>
+            </figure>
+            {baseline && <figure className="eval-figure">
+              <img src={api.runPlotUrl(runId, baseline.route, baseline.name, it.iteration)} alt={t('{d} 基线', { d: dataset })} />
+              <figcaption>{t('基线')}</figcaption>
+            </figure>}
+          </div>
+        );
+      })}
     </>
   );
 }

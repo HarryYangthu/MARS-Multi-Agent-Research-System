@@ -1,33 +1,68 @@
-import { useState } from 'react';
-import { api, studyHref, type Artifact, type RunDetail, type RunSummary, type TechnicalPoint } from '../api';
+import { useEffect, useState } from 'react';
+import { api, studyHref, type RunSummary } from '../api';
 import { ErrorNote, KindBadge, StateBadge, errorText } from '../components/ui';
 import { TaskBadge, ResultLevel } from '../components/TaskBadge';
 import { ChartView } from '../components/ChartView';
 import { projectProgress, researchCharts } from '../researchCharts';
 import { GoalTable } from '../components/ResearchPanel';
 import { startTime } from '../experimentTable';
-import { useProjects } from '../projects';
-import { useEffect } from 'react';
-import { MermaidView } from '../components/StructureView';
-import { MetricTable } from '../components/Metrics';
-import { ArtifactView } from './Files';
+import { groupHref, useProjects, type ProjectGroup } from '../projects';
+import { OverviewCandidates } from './OverviewCandidates';
+import { GroupEditor, GroupOverview } from './ProjectGroup';
 import { RemoveDialog } from '../components/RemoveDialog';
 import { useT } from '../prefs';
+import { userStopped } from '../vocabulary';
 
-export function RunList({ runs, error }: { runs: RunSummary[] | null; error: string }) {
-  const t = useT();
-  const progress = projectProgress(runs ?? []);
-  const goalRows = progress.rows;
-  const charts = researchCharts(progress.frontier, t, goalRows);
+export function RunList({ runs, error, linkedGroup, editGroup, refreshRuns }: {
+  runs: RunSummary[] | null; error: string; linkedGroup?: ProjectGroup; editGroup?: boolean; refreshRuns?: () => void;
+}) {
+  const { current, projects, group, saveGroup } = useProjects();
+  const [editing, setEditing] = useState(false);
+  const selectedGroup = linkedGroup ?? (current && group?.ids.includes(current.id) ? group : null);
+  if (editGroup || editing) return <GroupEditor key={selectedGroup?.name} group={selectedGroup ?? group ?? null}
+    projects={projects.filter(project => project.connected && !project.missing)}
+    cancel={() => {
+      setEditing(false);
+      if (editGroup) window.location.hash = linkedGroup ? groupHref(linkedGroup) : '#/';
+    }}
+    save={value => {
+      saveGroup(value);
+      setEditing(false);
+      window.location.hash = current && value.ids.includes(current.id) ? '#/' : groupHref(value);
+    }} />;
+  const progress = <OverviewProgress runs={runs} label={selectedGroup ? current?.name : undefined} />;
+  if (selectedGroup) return <section className="stack overview-page">
+    <GroupOverview key={selectedGroup.ids.join(',')} group={selectedGroup} projects={projects}
+      edit={() => setEditing(true)} currentId={current?.id} currentRuns={runs} currentError={error}
+      refreshRuns={refreshRuns} tools={<SandboxSwitch />} currentProgress={progress} />
+  </section>;
   return <section className="stack overview-page">
     <TechnicalOverview runs={runs} />
     {error && <ErrorNote error={error} />}
-    {goalRows.length > 0 && <section className="stack overview-block"><h2>{t('目标进度与折中前沿')}</h2>
-      {progress.frontier.length > 0 && <div className="overview-charts">
-        {charts.progress && <div className="card"><ChartView data={charts.progress} height={300} /></div>}
-        {charts.frontier && <div className="card"><ChartView data={charts.frontier} height={300} /></div>}
-      </div>}
-      <GoalTable rows={goalRows} />{!progress.frontier.length && <span className="muted">{t('候选尚未产生')}</span>}</section>}
+    {progress}
+  </section>;
+}
+
+function TechnicalOverview({ runs }: { runs: RunSummary[] | null }) {
+  const t = useT();
+  return <section className="stack overview-block">
+    <OverviewCandidates runs={runs} title={t('方案总览')} tools={<SandboxSwitch />} />
+  </section>;
+}
+
+function OverviewProgress({ runs, label }: { runs: RunSummary[] | null; label?: string }) {
+  const t = useT();
+  const progress = projectProgress((runs ?? []).filter(run => !userStopped(run.stop_reason) && run.result_level !== 'not_reached' && !run.task_error));
+  const goalRows = progress.rows;
+  if (!goalRows.length) return null;
+  const charts = researchCharts(progress.frontier, t, goalRows);
+  return <section className="stack overview-block">
+    <h2>{[label, t('目标进度与折中前沿')].filter(Boolean).join(' · ')}</h2>
+    {progress.frontier.length > 0 && <div className="overview-charts">
+      {charts.progress && <div className="card"><ChartView data={charts.progress} height={300} /></div>}
+      {charts.frontier && <div className="card"><ChartView data={charts.frontier} height={300} /></div>}
+    </div>}
+    <GoalTable rows={goalRows} />{!progress.frontier.length && <span className="muted">{t('候选尚未产生')}</span>}
   </section>;
 }
 
@@ -49,57 +84,6 @@ function SandboxSwitch() {
         catch (err) { setError((err as Error).message); }
         finally { setBusy(false); }
       }} /> {t('本机执行沙箱')}</label>{error && <ErrorNote error={error} />}</div>;
-}
-
-function TechnicalOverview({ runs }: { runs: RunSummary[] | null }) {
-  const t = useT();
-  const [selected, select] = useState('');
-  const [files, setFiles] = useState<Artifact[]>([]);
-  const [error, setError] = useState('');
-  const [preview, setPreview] = useState<Artifact | null>(null);
-  useEffect(() => {
-    if (!selected) return;
-    let live = true;
-    api.artifacts().then(rows => { if (live) { setFiles(rows); setError(''); } }, e => { if (live) setError(e.message); });
-    return () => { live = false; };
-  }, [selected]);
-  const groups = new Map<string, { run: RunSummary; point: TechnicalPoint }[]>();
-  for (const run of runs ?? []) for (const point of run.technical_points ?? []) {
-    const key = point.title === point.id ? run.id + '/' + point.id : point.title.trim();
-    const list = groups.get(key) ?? [];
-    list.push({ run, point }); groups.set(key, list);
-  }
-  return <section className="stack overview-block"><div className="section-head"><h1>{t('项目概览')}</h1><SandboxSwitch /></div><h2>{t('技术点')}</h2>
-    {!groups.size ? <p className="muted">{t(runs ? '暂无提案或仿真记录' : '正在读取…')}</p> : <table><thead><tr>
-      {['技术点', '研究', '仿真轮次', '结论'].map(k => <th key={k}>{t(k)}</th>)}</tr></thead><tbody>
-      {[...groups].map(([key, rows]) => <tr key={key}><td><button onClick={() => { select(key); setPreview(null); }}>{rows[0].point.title}</button></td>
-        <td>{new Set(rows.map(r => r.run.id)).size}</td><td>{rows.reduce((n,r) => n + r.point.iterations, 0)}</td>
-        <td>{rows.find(r => r.point.conclusion)?.point.conclusion || '—'}</td></tr>)}</tbody></table>}
-    {error && <ErrorNote error={error} />}
-    {groups.get(selected)?.map(({run, point}) => <article className="card stack" key={[run.id,point.round,point.id].join('/')}>
-      <h3>{point.title}</h3><a href={`#/runs/${encodeURIComponent(run.id)}?route=${encodeURIComponent(point.route ?? '')}&iteration=${point.iteration ?? 0}`}>{run.title || run.id} · {point.round} {point.id}</a>
-      {point.description && <p>{point.description}</p>}{point.conclusion && <p>{point.conclusion}</p>}
-      {point.diagram && <MermaidView text={point.diagram} />}
-      {point.iteration && <MeasuredResults id={run.id} point={point} />}
-      {files.filter(f => f.run_id === run.id && Boolean(point.route) && f.route === point.route).map(f => <button key={f.id} onClick={() => setPreview(f)}>{f.title}</button>)}
-    </article>)}
-    {preview && <ArtifactView item={preview} />}</section>;
-}
-
-function MeasuredResults({ id, point }: { id: string; point: TechnicalPoint }) {
-  const [run, setRun] = useState<RunDetail | null>(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let live = true;
-    api.run(id).then(value => { if (live) setRun(value); }, e => { if (live) setError(e.message); });
-    return () => { live = false; };
-  }, [id, point.iteration]);
-  if (error) return <ErrorNote error={error} />;
-  const row = run?.routes.find(r => r.id === point.route)?.iterations.find(i => i.iteration === point.iteration);
-  if (!run || !row) return null;
-  const measurements = Object.keys(row.verify ?? {}).length ? row.verify : row.screen;
-  return <>{Object.entries(measurements ?? {}).map(([dataset, entry]) => <div key={dataset}>
-    <strong>{dataset}</strong><MetricTable metrics={run.metrics} entry={entry} /></div>)}</>;
 }
 
 export function ResearchList({ runs, error, refresh }: {
@@ -127,5 +111,5 @@ export function ResearchList({ runs, error, refresh }: {
 }
 function RunCard({ run }: { run: RunSummary }) {
   const t = useT();
-  return <a className="card run-card" href={studyHref(run)}><div className="section-head"><strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="chips"><ResultLevel level={run.state === 'finished' && !run.task_error ? run.result_level : null} /><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} error={run.task_error} /> : <StateBadge state={run.state} />}</span></div><span className="small muted">{startTime(run.started)} · {run.draft ? t('未启动') : t('{n} 轮', { n: run.routes.reduce((n, route) => n + route.iterations, 0) })}</span>{run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}{run.result_summary && <span className="result-summary">{run.result_summary}</span>}</a>;
+  return <a className="card run-card" href={studyHref(run)}><div className="section-head"><strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="chips"><ResultLevel stopReason={run.stop_reason} level={run.state === 'finished' && !run.task_error ? run.result_level : null} /><KindBadge kind={run.kind} />{run.task_state ? <TaskBadge state={run.task_state} error={run.task_error} /> : <StateBadge state={run.state} />}</span></div><span className="small muted">{startTime(run.started)} · {run.draft ? t('未启动') : t('{n} 轮', { n: run.routes.reduce((n, route) => n + route.iterations, 0) })}</span>{run.task_error && <span className="small tone-bad-text">{errorText(run.task_error)}</span>}{run.result_summary && <span className="result-summary">{run.result_summary}</span>}</a>;
 }

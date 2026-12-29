@@ -6,16 +6,17 @@ import { api, type Artifact, type ArtifactPreview } from '../api';
 import { ErrorNote, Splitter, useSplit } from '../components/ui';
 import { useT } from '../prefs';
 import { ProjectMaterials } from '../components/ProjectMaterials';
-import { DatasetManager } from '../components/Datasets';
 import { Skills } from '../components/Skills';
 import { Insights } from '../components/Insights';
 import { MemoryView } from '../components/MemoryView';
+import { MemoryLibrary } from '../components/MemoryLibrary';
 import { MermaidView, StructureView } from '../components/StructureView';
+import './memory.css';
 
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
 
-export function Files({ readOnly = false }: { readOnly?: boolean }) {
+export function Files({ readOnly = false, memoryPath }: { readOnly?: boolean; memoryPath?: string }) {
   const t = useT();
   const [items, setItems] = useState<Artifact[] | null>(null);
   const [kind, setKind] = useState('all');
@@ -50,8 +51,19 @@ export function Files({ readOnly = false }: { readOnly?: boolean }) {
     return [...byRun.entries()];
   }, [filtered]);
   return <section className="library-page">
-    <div className="page-head"><h1>Momery</h1><div className="pills"><button type="button" aria-pressed={tab === 'materials'} onClick={() => setTab('materials')}>{t('项目资料')}</button><button type="button" aria-pressed={tab === 'datasets'} onClick={() => setTab('datasets')}>{t('数据集')}</button><button type="button" aria-pressed={tab === 'memory'} onClick={() => setTab('memory')}>{t({ zh: '记忆', en: 'Memory' })}</button><button type="button" aria-pressed={tab === 'insights'} onClick={() => setTab('insights')}>{t('经验')}</button></div><button type="button" onClick={() => ['insights', 'memory'].includes(tab) ? setContentRevision((v) => v + 1) : refresh()}>{t('刷新')}</button></div>
-    {tab === 'memory' ? <MemoryView key={contentRevision} /> : tab === 'datasets' ? <DatasetManager /> : tab === 'insights' ? <Insights key={contentRevision} /> : <>
+    <header className="memory-page-header">
+      <div className="section-head"><h1>Memory</h1><button type="button" onClick={() => tab === 'materials' ? refresh() : setContentRevision(v => v + 1)}>{t('刷新')}</button></div>
+      <div className="seg" role="group" aria-label={t({ zh: 'Memory 页面', en: 'Memory pages' })}>
+        {([['memory', { zh: '记忆', en: 'Memory' }], ['library', '知识库'], ['insights', '经验'], ['materials', '项目资料']] as const).map(([value, label]) =>
+          <button type="button" key={value} className={tab === value ? 'on' : ''} aria-pressed={tab === value} onClick={() => setTab(value)}>{t(label)}</button>)}
+      </div>
+    </header>
+    {tab === 'memory' ? <MemoryView key={contentRevision} memoryPath={memoryPath} />
+      : tab === 'library' ? <MemoryLibrary key={contentRevision} />
+      : tab === 'insights' ? <div className="stack" key={contentRevision}>
+        <MemoryLibrary experience />
+        <section className="stack"><h2>{t('项目沉淀的经验')}</h2><Insights /></section>
+      </div> : <>
     <ProjectMaterials readOnly={readOnly} />
     {error && <ErrorNote error={error} />}
     <Skills />
