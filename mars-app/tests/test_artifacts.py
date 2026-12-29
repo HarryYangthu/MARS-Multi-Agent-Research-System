@@ -37,6 +37,14 @@ def _item(pid: str, precheck: list[str] | None = None) -> dict:
 GATES = {"gates": [{"metric": "error", "max_worse": 0.0}, {"metric": "band", "max_worse": 0.0}]}
 
 
+def test_accepted_short_training_retains_actual_and_planned_steps():
+    from mars_app.artifacts import iteration_row
+
+    evidence = {"verify": {"passed": True}, "training": {"steps": 80, "limit": 15200, "accepted_at": 80}}
+    assert iteration_row({"evidence": evidence})["training"] == {"steps": 80, "limit": 15200}
+    assert iteration_row({"evidence": {"verify": {"passed": True}}})["training"] is None
+
+
 def test_recommendation_uses_complete_verification_and_the_worst_dataset() -> None:
     def row(k, error, band, screen):
         return {"iteration": k, "datasets": ["a", "b"],

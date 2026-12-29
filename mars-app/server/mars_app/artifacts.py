@@ -442,6 +442,15 @@ def followups(reports: Path, run_id: str) -> list[dict[str, Any]]:
     )
 
 
+def training_extent(evidence: dict[str, Any]) -> dict[str, int] | None:
+    training = evidence.get("training")
+    if isinstance(training, dict):
+        steps, limit = training.get("steps"), training.get("limit")
+        if type(steps) is int and type(limit) is int and 0 < steps <= limit:
+            return {"steps": steps, "limit": limit}
+    return None
+
+
 def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
     """One table row per Step2 iteration: the gates and metrics the core recorded, as the project declared them."""
     evidence, decision = record.get("evidence") or {}, record.get("decision") or {}
@@ -463,6 +472,7 @@ def iteration_row(record: dict[str, Any]) -> dict[str, Any]:
         "screen_gap": {d: _primary_gap(screen.get(d)) for d in datasets},
         "screen_passed": evidence.get("screen_passed"),
         "verify_passed": verify.get("passed"),
+        "training": training_extent(evidence),
         "result_level": record.get("result_level"),
         "verdict": decision.get("verdict"),
         "assessment": assessment,
@@ -554,7 +564,16 @@ def routes(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for item in directory.glob("i*/record.json"):
             record = _iteration_record(item)
             if isinstance(record, dict):
-                records.append(iteration_row(record))
+                row = iteration_row(record)
+                # Direct training measures its baseline at this iteration's step count.
+                per_iteration = 'training_baseline' in (record.get('evidence') or {}) or row['training'] is not None
+                baseline_route = directory.name if per_iteration else 'baseline'
+                row['baseline_plots'] = {}
+                for name in row['plots']:
+                    baseline_name = 'baseline/' + name if '/' in name else 'baseline_' + name
+                    if plot_file(run_dir, baseline_route, row['iteration'], baseline_name):
+                        row['baseline_plots'][name] = {'route': baseline_route, 'name': baseline_name}
+                records.append(row)
         records.sort(key=lambda r: r["iteration"] or 0)
         rid = directory.name
         route_final = final.get(rid, {})
@@ -720,8 +739,10 @@ def summary(run_dir: Path, status: dict[str, Any], events: list[dict[str, Any]])
     level = status.get('result_level') if state == 'finished' and not status.get('task_error') else None
     return {
         "id": run_dir.name,
+        "discussion_id": spec.get("discussion_id"),
         **{k: status.get(k) for k in ("frontier", "frontier_view", "controls", "goal_progress", "result_summary")},
         "result_level": level,
+        "stop_reason": status.get("stop_reason") if state == "finished" else None,
         "task_state": status.get("task_state"),
         "task_error": status.get("task_error"),
         "title": spec.get("title", ""),

@@ -325,7 +325,7 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
     for route in ctx["routes"]:
         best = route["best"]
         if best:
-            stage = "完整验收" if best["verify"] else "筛选"
+            stage = best["evaluation_stage"]
             measured = best["verify"] or best["screen"]
             deck.table(
                 f"{route['id']} 第 {best['iteration']} 轮 · {stage}",

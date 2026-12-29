@@ -17,11 +17,14 @@ def _fmt(value: Any, digits: int = 4) -> str:
 
 
 def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
+    result = run.load("result.json") if run.has("result.json") else {}
+    measured = LEVELS.get(outcome, outcome)
+    stopped = result.get("stop_reason") in ("gate:stop", "user_stop")
     lines = [
         f"# MARS 运行报告：{run.contract['title']}",
         "",
         f"- 运行目录 `{run.run_dir}`",
-        f"- 结果 **{LEVELS.get(outcome, outcome)}**",
+        f"- 已停止。停止前的评测档位 **{measured}**" if stopped else f"- 结果 **{measured}**",
         "",
     ]
     if run.has("step2/frontier.json"):

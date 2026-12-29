@@ -13,7 +13,7 @@ from test_research_control import research_api as research_api
 def test_overview_and_research_use_the_same_saved_frontier_and_budget_suggestions(research_api, monkeypatch):
     root, client = research_api
     get_project = main.project_store.get
-    monkeypatch.setattr(main.project_store, 'get', lambda id: {**get_project(id), 'reports_dir': str(root / 'reports')})
+    monkeypatch.setattr(main.project_store, 'get', lambda id, **options: {**get_project(id, **options), 'reports_dir': str(root / 'reports')})
     frontier = [
         {
             'id': 'measured',

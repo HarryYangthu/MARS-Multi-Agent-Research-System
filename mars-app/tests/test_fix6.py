@@ -62,7 +62,7 @@ def test_demo_can_prepare_axes_but_cannot_persist_a_scale(archive, monkeypatch):
     from fastapi.testclient import TestClient
     from mars_app import main
     scoped, _, _ = archive
-    monkeypatch.setattr(main.project_store, 'get', lambda _id: {'connected': True, 'demo': True,
+    monkeypatch.setattr(main.project_store, 'get', lambda _id, *, include_activity=True: {'connected': True, 'demo': True,
         'path': scoped.project_root, 'builtin': False})
     monkeypatch.setattr(main, '_api_for', lambda _root: scoped)
     client = TestClient(main.app, base_url='http://127.0.0.1')

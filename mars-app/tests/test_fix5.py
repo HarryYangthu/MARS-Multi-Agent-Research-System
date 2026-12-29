@@ -12,10 +12,10 @@ from test_research_control import research_api
                                        ('awaiting_approval', None), ('completed', 'ValueError: old failure'), ('completed', None)])
 def test_research_badges_and_inbox_respect_current_task_state(research_api, monkeypatch, state, error):
     root, client = research_api
-    monkeypatch.setattr(main.project_store, 'get', lambda pid: {'connected': True, 'demo': False, 'path': str(root),
+    monkeypatch.setattr(main.project_store, 'get', lambda pid, *, include_activity=True: {'connected': True, 'demo': False, 'path': str(root),
                                                               'builtin': False, 'reports_dir': str(root / 'reports')})
     run = root / 'runs/research'
-    (run / 'result.json').write_text(json.dumps({'result_level': 'not_reached', 'frontier': []}))
+    (run / 'result.json').write_text(json.dumps({'result_level': 'not_reached', 'stop_reason': 'gate:stop', 'frontier': []}))
     (run / 'report.md').write_text('A historical report does not determine the task state.')
     job = jobs.submit('research', {'run_id': 'research'}, project_root=root, launch=False)
     (run / 'job_id').write_text(job)
@@ -28,14 +28,17 @@ def test_research_badges_and_inbox_respect_current_task_state(research_api, monk
         if isinstance(data, list):
             data = next(row for row in data if row['id'] == 'research')
         assert data['result_level'] == expected
+        assert data.get('stop_reason') == ('gate:stop' if expected else None)
         if error or state == 'interrupted':
             assert data['state'] == 'stopped' and data['task_state'] == 'interrupted'
             assert data['task_error'] == error
     task = next(row for row in client.get('/api/jobs').json()['tasks'] if row['id'] == job)
     assert task['result_level'] == expected
+    assert task.get('stop_reason') == ('gate:stop' if expected else None)
     assert task['error_message'] == ('missing key' if error and 'missing' in error else 'old failure' if error else '')
     saved = artifacts.summary(run, projects.saved_status(run), [])
     assert saved['result_level'] == expected
+    assert saved.get('stop_reason') == ('gate:stop' if expected else None)
     assert json.loads((run / 'result.json').read_text())['result_level'] == 'not_reached'
 
 

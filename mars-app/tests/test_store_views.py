@@ -16,6 +16,27 @@ def put(path, text):
     path.write_text(text)
 
 
+def test_comparison_uses_the_registered_baseline_for_each_training_length(tmp_path):
+    step2 = tmp_path / 'step2'
+    key = 'verify/set-08/spectrum.png'
+    legacy = 'screen_set-08_curve.png'
+    for i, evidence in enumerate([
+        {'plots': {legacy: 'plots/' + legacy}},
+        {'training_baseline': {}, 'plots': {key: 'plots/' + key}},
+        {'training_baseline': {}, 'plots': {key: 'plots/' + key}},
+    ], 1):
+        put(step2 / f'P00/i{i}/record.json', json.dumps({'iteration': i, 'evidence': evidence}))
+    put(step2 / 'plots' / ('baseline_' + legacy), 'shared legacy baseline')
+    put(step2 / 'plots/baseline' / key, 'different training length')
+    put(step2 / 'P00/i2/plots/baseline' / key, 'same-step baseline')
+    rows = artifacts.routes(tmp_path, [])[0]['iterations']
+    assert [r['baseline_plots'] for r in rows] == [
+        {legacy: {'route': 'baseline', 'name': 'baseline_' + legacy}},
+        {key: {'route': 'P00', 'name': 'baseline/' + key}},
+        {},
+    ]
+
+
 def test_declared_dataset_names_and_arbitrary_nested_images(tmp_path):
     put(
         tmp_path / '.mars/project.yaml',

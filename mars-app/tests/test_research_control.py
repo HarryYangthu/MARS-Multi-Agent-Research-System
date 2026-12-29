@@ -36,7 +36,7 @@ def research_api(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "_runs_root", lambda: root / "runs")
     monkeypatch.setattr(main, "_connected", lambda: True)
     monkeypatch.setattr(main, "_project_root", lambda: str(root))
-    monkeypatch.setattr(main.project_store, "get", lambda pid: {"connected": True, "demo": False, "path": str(root), "builtin": False})
+    monkeypatch.setattr(main.project_store, "get", lambda pid, *, include_activity=True: {"connected": True, "demo": False, "path": str(root), "builtin": False})
     return root, TestClient(main.app, base_url="http://127.0.0.1")
 
 

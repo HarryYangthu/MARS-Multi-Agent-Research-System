@@ -186,6 +186,7 @@ def task(row: dict, root: Path) -> dict:
         'duration_seconds': seconds,
         'error_message': clean_error(row.get('error')),
         'result_level': level if row['state'] == 'completed' and not row.get('error') else None,
+        'stop_reason': (result.get('stop_reason') or summary.get('stop_reason')) if row['state'] == 'completed' and not row.get('error') else None,
         'result_summary': result.get('result_summary', ''),
     }
 

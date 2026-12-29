@@ -131,6 +131,11 @@ def _iteration(run_dir: Path, route_id: str, row: dict[str, Any]) -> dict[str, A
         **row,
         "screen": screen,
         "screen_mean_gap": _mean([x["gap"] for x in screen.values()]),
+        "evaluation_stage": (
+            f"已训练 {row['training']['steps']} / {row['training']['limit']} 步"
+            if verify and row.get("training")
+            else "完整验收" if verify else "筛选"
+        ),
         "verify": verify,
         "verify_passed": (evidence.get("verify") or {}).get("passed"),
         "evidence_for": decision.get("evidence_for") or [],

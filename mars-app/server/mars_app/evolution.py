@@ -305,6 +305,7 @@ def build_evolution(
                         if isinstance(c, dict)
                     ],
                     "ladder": _ladder(record),
+                    "training": artifacts.training_extent(ev),
                 }
             )
     route_name = lineage["route"] if lineage else None

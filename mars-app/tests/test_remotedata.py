@@ -93,7 +93,7 @@ def test_directory_is_available_before_creation_and_from_a_read_only_project(off
 
     store, _, server, _ = offline
     monkeypatch.setattr(main.project_store, 'core_root', store.core_root)
-    monkeypatch.setattr(main.project_store, 'get', lambda _: {'connected': False, 'demo': demo, 'builtin': True})
+    monkeypatch.setattr(main.project_store, 'get', lambda _, *, include_activity=True: {'connected': False, 'demo': demo, 'builtin': True})
     with TestClient(main.app, base_url='http://127.0.0.1') as client:
         response = client.post('/api/projects/remote-directory', json={'name': 'offline', 'path': str(server)})
     assert response.status_code == 200, response.text

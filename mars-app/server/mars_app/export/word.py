@@ -214,7 +214,7 @@ def write(path: Path, ctx: dict[str, Any]) -> None:
             document.add_paragraph(clip(text, 900))
         best = route["best"]
         if best:
-            stage = "完整验收" if best["verify"] else "筛选"
+            stage = best["evaluation_stage"]
             document.add_heading(f"重点查看：第 {best['iteration']} 轮（按{stage}结果）", level=3)
             _table(document, [METRIC_HEADER, *metric_rows(best["verify"] or best["screen"], ctx["metrics"])])
             for dataset, s in (best["verify"] or best["screen"]).items():
