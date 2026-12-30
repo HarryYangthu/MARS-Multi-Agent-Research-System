@@ -2,6 +2,7 @@
 
 研究目标：{{problem}}
 调研问题：{{question}}
+来源编号（原样填写 source_id）：{{source_id}}
 来源：{{title}}（{{url}}）
 
 # 文献内容

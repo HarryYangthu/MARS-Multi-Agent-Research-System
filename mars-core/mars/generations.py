@@ -38,12 +38,11 @@ def second(run, round_, analysis, cards, revised, ranking):
             run.save(prefix + '/ranking.json', saved['ranking'])
             return saved['revised'], saved['ranking']
         return revised, ranking
-    if len(eligible(ranking)) >= int(run.contract['budget']['routes']) or run.budget.step1_exhausted():
+    deficit = int(run.contract['budget']['routes']) - len(eligible(ranking))
+    if deficit <= 0 or run.budget.step1_exhausted():
         manifest.update(
             complete=True,
-            reason='enough_candidates'
-            if len(eligible(ranking)) >= int(run.contract['budget']['routes'])
-            else 'step1_budget',
+            reason='enough_candidates' if deficit <= 0 else 'step1_budget',
         )
         run.save(manifest_path, manifest)
         return revised, ranking
@@ -88,9 +87,11 @@ def second(run, round_, analysis, cards, revised, ranking):
         if failed:
             plans.append({'operation': 'rewrite', 'parents': [failed['proposal']['id']], 'status': 'pending'})
         covered = {p.get('direction_id') for p in proposals}
-        direction = next((d.model_dump() for d in analysis.directions if d.id not in covered), None)
-        if direction:
-            plans.append({'operation': 'new', 'parents': [], 'direction': direction, 'status': 'pending'})
+        unused = [d for d in step1._directions(analysis) if d.id not in covered]
+        plans = [
+            {'operation': 'new', 'parents': [], 'direction': d.model_dump(), 'status': 'pending'}
+            for d in unused[:deficit]
+        ] + plans[::-1]
         manifest.update(generations=[1, 2], operations=plans)
         run.save(manifest_path, manifest)
         run.event('step1', '入选不足，准备第二代提案', operations=plans)
@@ -102,6 +103,9 @@ def second(run, round_, analysis, cards, revised, ranking):
         path = root + f'/parts/operation-{index}.json'
         if run.has(path):
             result = run.load(path)
+        elif len(generated) >= deficit:
+            plan['status'] = 'not_needed'
+            continue
         else:
             if run.budget.step1_exhausted():
                 break
@@ -112,7 +116,6 @@ def second(run, round_, analysis, cards, revised, ranking):
                         'operation': plan,
                         'parents': [by_id[pid] for pid in plan['parents']],
                         'failures': ranking,
-                        'directions': [d.model_dump() for d in analysis.directions],
                     },
                     ensure_ascii=False,
                 )
@@ -127,6 +130,8 @@ def second(run, round_, analysis, cards, revised, ranking):
                     draft=True,
                 )
                 value.id = f'G{round_}_{index}'
+                if plan.get('direction'):
+                    value.direction_id = plan['direction']['id']
                 value = step1.normalize_overrides(value, run)
                 register_proposal(run, value)
                 result = {

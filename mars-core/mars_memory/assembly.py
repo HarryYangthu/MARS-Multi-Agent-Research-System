@@ -28,6 +28,34 @@ def reference_label(references):
     return '引用 ' + ', '.join(references) + '\n'
 
 
+FOCUSED = frozenset({'paper_selection', 'paper_reading', 'implementation_check', 'diagnostic_repair'})
+
+
+def route_for(tag, role=''):
+    """Classify real call sites before generic compatibility tags, including split/repair calls."""
+    name = tag.split(':', 1)[0]
+    if role == 'coder' or name.startswith('coder.'):
+        return 'coding'
+    if name in DEFAULT_QUOTAS or name in FOCUSED or name in {'decision', 'revision', 'change'}:
+        return name
+    if name.startswith('director.'):
+        return 'director'
+    for prefix, route in (
+        ('context.summary', 'context_summary'),
+        ('step1.screen', 'paper_selection'),
+        ('step1.card', 'paper_reading'),
+        ('step1.memory.revise', 'revision'),
+        ('step1.revise', 'revision'),
+        ('step2.pretrain', 'implementation_check'),
+        ('step2.diagnostics', 'diagnostic_repair'),
+        ('step2.change', 'change'),
+        ('step2.decide', 'decision'),
+    ):
+        if name == prefix or name.startswith(prefix + '.'):
+            return route
+    return stage_for(tag, role)
+
+
 def stage_for(tag, role=''):
     if 'predict' in tag:
         return 'prediction'

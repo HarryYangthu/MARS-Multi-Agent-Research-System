@@ -762,3 +762,145 @@ def test_legacy_diagnostic_task_repairs_requests_and_preserves_every_other_field
     assert calls == ['step2.diagnostics.repair'] * 3
     assert restored == {**task, 'diagnostics': []}
     assert task['diagnostics']
+
+
+def test_baseline_compaction_keeps_thresholds_sign_and_metadata():
+    from mars.readings import baseline_prompt, reading
+
+    aux = reading('check.aux', {}, None, 1.125, [])
+    gated = reading('cost', {'better': 'lower'}, None, 10.25, [{'max': 8}])
+    missing = reading('unknown', {}, None, None, [])
+    facts = {'readings': [gated, missing], 'checks': {'extra': [aux] * 8, 'ok': False, 'note': 'estimate'}}
+    original = deepcopy(facts)
+    text = baseline_prompt(facts)
+    packed = json.loads(text)
+    defaults = packed.pop('基线读数中省略的字段均取以下值')
+    packed['checks']['extra'] = [{**defaults, **item} for item in packed['checks']['extra']]
+    assert packed == facts == original
+    assert len(text) < len(json.dumps(facts, ensure_ascii=False))
+
+
+def test_only_the_proposal_part_that_can_request_tools_receives_the_catalog(run, monkeypatch):
+    monkeypatch.setattr(run.llm, 'profile', lambda role: {'tier': 'weak'})
+    calls = []
+
+    def text(role, messages, **kw):
+        schema = json.loads(messages[-1]['content'].split('JSON Schema：\n')[-1])
+        menu = [item for item in messages if '可用诊断工具要求' in item['content']]
+        assert len(menu) == int('diagnostics' in schema['properties'])
+        calls.append(kw['tag'])
+        value = schema_value(schema)
+        if 'evidence' in value:
+            value['evidence'] = []
+        if 'diagnostics' in value:
+            value['diagnostics'] = []
+        return json.dumps(value)
+
+    monkeypatch.setattr(run.llm, 'text', text)
+    structured(run, 'strong', [{'role': 'user', 'content': 'one proposal'}], Proposal, tag='step1.propose')
+    assert calls == ['step1.propose.part1', 'step1.propose.part2']
+
+
+def test_offline_research_loads_only_verified_reused_cards(run):
+    from mars import context
+    from mars.program_gate import seen
+    from mars_memory import library
+
+    root = run.kernel.scope.root
+    run.contract.update(external_papers=0, objective='local mechanism pruning')
+    run.contract['strategy'].update(literature_memory=True)
+    library.remember(
+        root,
+        {'url': 'https://example.org/local', 'title': 'local mechanism pruning', 'full_text': True},
+        {
+            'mechanism': 'local mechanism pruning',
+            'verified': True,
+            'full_text': True,
+            'quote': 'local mechanism pruning',
+        },
+        run.contract['objective'],
+    )
+    analysis = ProblemAnalysis.model_validate(schema_value(ProblemAnalysis.model_json_schema()))
+    cards = step1.research(run, 0, analysis)
+    assert cards[0]['verified'] and cards[0]['reused']
+    run.save(
+        'step1/r0/cards.json',
+        [*cards, {**cards[0], 'id': 'E01', 'reused': False}, {**cards[0], 'id': 'E02', 'verified': False}],
+    )
+    run.llm._local.context_request = {'query': run.contract['objective'], 'project_material_ids': set()}
+    _, manifest = context.prepare_call(run.llm, 'strong', [{'role': 'user', 'content': 'pruning'}], 'step1.propose', {})
+    assert seen(run, manifest) & {'E00', 'E01', 'E02'} == {'E00'}
+    run.contract['strategy']['literature_memory'] = False
+    assert all(row.kind != 'literature' for row in context.collect(root, run=run))
+
+
+def test_revision_preserves_valid_diagnostics_and_unscored_fallback_is_visible(run, monkeypatch):
+    from mars import gates
+    from mars.schemas import Critique, Judgement, Revision, RevisionReview
+
+    run.contract['budget']['debate_rounds'] = 1
+    run.contract['strategy']['predictions'] = False
+    name = diagnostics.catalog(run)[0]['name']
+
+    def answer(role, messages, schema, tag):
+        if schema is Critique:
+            return schema(proposal_id='P00', issues=[{'severity': 'major', 'issue': 'needs checks'}])
+        if schema is Judgement:
+            return schema(scores=[])
+        if schema is RevisionReview:
+            return schema(fixes=[])
+        assert issubclass(schema, Revision)
+        return schema(fields={'diagnostics': [{'name': k, 'question': 'why'} for k in (name, 'undeclared')]})
+
+    monkeypatch.setattr(run.llm, 'structured', answer)
+    revised = step1.debate(run, 0, [{'proposal': proposal().model_dump(), 'kb_context': [], 'precheck': []}], [])
+    assert [d['name'] for d in revised[0]['proposal']['diagnostics']] == [name]
+    run.save('step1/r0/cards.json', [])
+    ranking = step1.judge(run, 0, revised)
+    assert '未评分' in step1.summarize_for_approval(ranking, revised)
+    records = [
+        r
+        for r in gates.records(run.run_dir)
+        if r.get('check') == 'judgement' or str(r.get('check')).startswith('step1.judge')
+    ]
+    assert records and all(r['decision'] == 'return' for r in records)
+    assert step1.handoff(run, 0, revised, ranking)[0]['ranking_status'] == 'default_order'
+    assert '未评分' in run.path('step1/r0/handoff.md').read_text()
+
+
+def test_forecast_interruption_reuses_every_review_and_sends_one_body(run, monkeypatch):
+    from mars.schemas import Judgement
+
+    run.contract['strategy'].update(predictions=True)
+    run.save('step1/r0/cards.json', [])
+    p = proposal().model_dump()
+    item = {'proposal': p, 'critiques': [], 'rebuttals': [], 'kb_context': []}
+    calls = []
+
+    def answer(role, messages, schema, tag):
+        calls.append(tag)
+        if schema is Judgement:
+            score = schema_value(schema.model_json_schema())['scores'][0]
+            return schema(scores=[{**score, 'proposal_id': 'P00'}])
+        assert tag == 'step1.predict'
+        assert set(run.load('step1/r0/judgements.json')) == {'strong', 'fast'}
+        entries = [e for e in run.llm._local.context_request['entries'] if e.id == 'predict:P00']
+        assert len(entries) == 1 and entries[0].required
+        assert json.loads(entries[0].full)['implementation_spec'] == p['implementation_spec']
+        assert p['implementation_spec'] not in str(messages)
+        if calls.count(tag) == 1:
+            raise ModelStopped('interrupted')
+        return schema(
+            start_probability=0.5,
+            screen_probability=0.5,
+            target_probability=0.5,
+            delta_quantiles=[-1, 0, 1],
+            failure_mode='resource',
+        )
+
+    monkeypatch.setattr(run.llm, 'structured', answer)
+    with pytest.raises(ModelStopped):
+        step1.judge(run, 0, [item])
+    assert step1.judge(run, 0, [item])[0]['ranking_status'] == 'reviewed'
+    assert calls == ['step1.judge.strong', 'step1.judge.fast', 'step1.predict', 'step1.predict']
+    assert run.load('step1/r0/predictions.json')['P00']['status'] == 'predicted'

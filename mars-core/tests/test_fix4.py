@@ -232,6 +232,8 @@ def test_debate_uses_fast_peer_and_checked_fragment_schema(memory_run, monkeypat
     def answer(run, role, messages, schema, *, tag, subject, **options):
         subjects.append(subject)
         calls.append((role, tag))
+        if tag.endswith('.peer'):
+            return schema(reviews=[Critique(proposal_id=p, verdict='accept') for p in ('P1', 'P0')])
         if schema is Critique:
             return Critique(proposal_id='', strengths=[], issues=[], verdict='accept')
         return schema.model_validate({'rebuttals': [], 'edits': []})
@@ -240,7 +242,9 @@ def test_debate_uses_fast_peer_and_checked_fragment_schema(memory_run, monkeypat
     proposals = [{'proposal': {**schema_value(Proposal.model_json_schema()), 'id': f'P{i}'}} for i in range(2)]
     result = step1.debate(run, 0, proposals, [])
     assert len(result) == 2
-    assert [role for role, tag in calls if tag.endswith('.peer')] == ['fast', 'fast']
+    assert [role for role, tag in calls if tag.endswith('.peer')] == ['fast']
+    assert all(c['proposal_id'] == item['proposal']['id'] for item in result for c in item['critiques'])
+    assert len(calls) == 3 and all(item['revision_status'] == 'unchanged' for item in result)
     assert [role for role, tag in calls if tag.endswith('.reviewer')] == ['strong', 'strong']
 
     assert subjects and all(subject in {item['proposal']['title'] for item in proposals} for subject in subjects)

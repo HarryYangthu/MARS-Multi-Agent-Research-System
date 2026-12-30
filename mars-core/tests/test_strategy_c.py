@@ -353,8 +353,9 @@ def test_second_generation_uses_normal_small_tests_and_caches_the_bounded_result
 
     monkeypatch.setattr(run.llm, 'structured', answer)
     revised, ranked = second(run, 0, analysis(), [], original, ranking)
-    assert operations[0] == 'step1.generation.combine'
-    assert len(operations) <= 3 and len(revised) > len(original)
+    assert operations == ['step1.generation.new', 'step1.generation.rewrite']
+    assert len(revised) == len(original) + 2
+    assert run.load('step1/r0/generations.json')['operations'][-1]['status'] == 'not_needed'
     assert run.load('step1/r0/generations.json')['generations'] == [1, 2]
     assert run.has('step1/r0/g2/pretest.json') and not agents
     assert any(row.get('pretest', {}).get('passed') for row in ranked)

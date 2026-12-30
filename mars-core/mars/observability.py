@@ -90,7 +90,7 @@ def calls(directory):
     for activity in _activities(directory):
         inputs = activity.get('inputs') or {}
         manifest = inputs.get('context_manifest') if isinstance(inputs, dict) else None
-        if not manifest or ('messages' not in inputs and not inputs.get('input_sha256')):
+        if not manifest or not (activity.get('role') or 'messages' in inputs):
             continue
         row = by_manifest.get(manifest, {})
         seen.add(manifest)

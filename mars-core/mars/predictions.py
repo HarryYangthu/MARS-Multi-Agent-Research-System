@@ -105,6 +105,14 @@ def remember(run, kind, identity, data):
         return {'memory_ref': None, 'memory_status': 'unavailable', 'memory_error': str(error)}
 
 
+def prediction_instruction(proposal, baseline):
+    """The proposal body is already a mandatory entry. Only refer to it by ID in the task."""
+    return (
+        f'只预测上下文 predict:{proposal["id"]} 中的方案「{proposal["title"]}」。'
+        f'差值按主指标方向取越大越差；分位数按 10/50/90%。\n历史成功率：{baseline}'
+    )
+
+
 def forecast(run, round_, revised):
     if not policy(run)['predictions']:
         return {}
@@ -135,33 +143,26 @@ def forecast(run, round_, revised):
                 if hasattr(run.llm, 'interactive')
                 else nullcontext()
             ):
+                body = json.dumps(proposal, ensure_ascii=False)
                 result = structured(
                     run,
                     role,
                     [
                         {
                             'role': 'user',
-                            'content': '只预测当前一个方案，差值按主指标方向取越大越差；分位数按 10/50/90%。\n'
-                            + json.dumps(proposal, ensure_ascii=False)
-                            + '\n历史成功率：'
-                            + str(baseline),
+                            'content': prediction_instruction(proposal, baseline),
                         }
                     ],
                     Prediction,
                     tag='step1.predict',
+                    query=body,
                     subject=proposal['title'],
                     project_material_ids=set(item.get('kb_context', ()))
                     | {ref['id'] for ref in proposal.get('evidence', [])},
+                    required_ids={ref['id'] for ref in proposal.get('evidence', [])},
                     memory_options=options(proposal),
                     entries=[
-                        Entry(
-                            'predict:' + pid,
-                            'current_evidence',
-                            json.dumps(proposal, ensure_ascii=False),
-                            card=json.dumps(proposal, ensure_ascii=False),
-                            index=pid,
-                            required=True,
-                        ),
+                        Entry('predict:' + pid, 'current_evidence', body, required=True),
                         *evidence_table(run, round_, proposal, required=True),
                     ],
                 ).model_dump()

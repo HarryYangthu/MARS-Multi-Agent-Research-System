@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from mars.objectives import field_entries, gate_result, gates, numeric
 from mars.workspace import worse_by
 
@@ -103,6 +105,32 @@ def rows(targets, metrics, results, baseline, *, checks=None, baseline_checks=No
                 }
             )
     return output
+
+
+def baseline_prompt(facts):
+    """Factor out identical defaults from baseline-only readings. Keep every threshold row explicit."""
+    defaults = {
+        'direction': '未声明',
+        'candidate_absolute': None,
+        'difference': None,
+        'difference_convention': SIGN,
+        'thresholds': [],
+        'passed': None,
+    }
+
+    def pack(value):
+        if isinstance(value, list):
+            return [pack(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if 'metric' in value and 'baseline_absolute' in value and defaults.items() <= value.items():
+            return {k: v for k, v in value.items() if k not in defaults}
+        return {k: pack(v) for k, v in value.items()}
+
+    packed = pack(facts)
+    if packed != facts:
+        packed = {'基线读数中省略的字段均取以下值': defaults, **packed}
+    return json.dumps(packed, ensure_ascii=False, separators=(',', ':'), default=str)
 
 
 def baseline_facts(run, facts):

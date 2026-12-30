@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -24,10 +26,12 @@ from mars_memory.workflow import (
 )
 from mars.knowledge import KnowledgeBase, tokenize
 from mars.research import quote_found
-from mars.run import Run, render
+from mars.run import Run, render as render_template
 from mars.schemas import (
     Critique,
+    PeerComparison,
     EvidenceCard,
+    RevisionReview,
     Judgement,
     ProblemAnalysis,
     LocalProblemAnalysis,
@@ -50,6 +54,46 @@ CRITERIA = ("innovation", "evidence", "constraints_feasible", "mechanism_clarity
 
 def _dir(round_: int) -> str:
     return f"step1/r{round_}"
+
+
+def _read_paper(run, role, messages, schema, *, entries, query, **kwargs):
+    """Produce one evidence card per paper, with separate resumable source-grounded readings."""
+    from mars.context_policy import VERSION, paper_batches
+    from mars.project import digest
+
+    if getattr(run, 'context_policy', None) != VERSION:
+        return structured(run, role, messages, schema, entries=entries, query=query, **kwargs)
+    batches = paper_batches(entries, run.llm.context_budget(role))
+    if not batches:
+        raise ValueError('未取得论文正文块，不能制卡')
+    if len(batches) == 1:
+        return structured(run, role, messages, schema, entries=entries, query=query, **kwargs)
+    topic = set(tokenize(query))
+    candidates = []
+    tag = kwargs.pop('tag')
+    for i, batch in enumerate(batches, 1):
+        note = f'当前只读第 {i}/{len(batches)} 部分。仅凭本批正文提取机制和引句，无法判断全文时注明范围。'
+        part_messages = [*messages, {'role': 'user', 'content': note}]
+        key = digest([VERSION, part_messages, [(e.id, e.source, e.full) for e in batch]])
+        path = f'step1/paper-parts/{key}.json'
+
+        def extract():
+            part = structured(
+                run, role, part_messages, schema, entries=batch, query=query, tag=f'{tag}.part{i}', **kwargs
+            )
+            return {'chunks': [e.id for e in batch], 'card': part.model_dump()}
+
+        record = _cached(run, path, extract)
+        part = schema.model_validate(record['card'])
+        if quote_found(part.quote, '\n'.join(e.full for e in batch)):
+            score = len(topic.intersection(tokenize(part.mechanism + ' ' + part.relevance_to_problem)))
+            candidates.append((score, i, part))
+    if not candidates:
+        raise ValueError('所有分批引句均未在对应原文中核实')
+    _, index, card = max(candidates, key=lambda row: (row[0], -row[1]))
+    return card.model_copy(
+        update={'limitations': f'分批阅读，主引句来自第 {index}/{len(batches)} 批。' + card.limitations}
+    )
 
 
 def _cached(run, path, call):
@@ -101,6 +145,14 @@ def _kb_excerpts(run: Run, queries: list[str], limit: int = 14) -> list[dict[str
         {"id": c["id"], "source": Path(c["source"]).name, "kind": c["kind"], "title": c["title"]}
         for c in run.kb.search_many(queries, k=4, limit=limit)
     ]
+
+
+def render(name, **values):
+    from mars.readings import baseline_prompt
+
+    if 'baseline_facts' in values:
+        values['baseline_facts'] = baseline_prompt(values['baseline_facts'])
+    return render_template(name, **values)
 
 
 def _common_context(run: Run) -> dict[str, Any]:
@@ -197,6 +249,10 @@ def analyze(run: Run, round_: int, feedback: str = "") -> ProblemAnalysis:
         {**analysis.model_dump(), **({} if external else {'research_questions': []})}
     )
     valid = {c["id"] for c in excerpts}
+    if getattr(run, 'context_ids', None) and analysis.history_lessons:
+        from mars.program_gate import seen
+
+        valid |= run.context_ids & seen(run, getattr(run.llm._local, 'context_manifest', ''))
     for lesson in analysis.history_lessons:
         lesson.kb_ids = [i for i in lesson.kb_ids if i in valid]
     run.save(target, analysis)
@@ -220,6 +276,41 @@ def pick_sources(selected: list[Any], valid_ids: set[str], limit: int) -> list[A
     remaining = [source_id for source_id in unique if source_id not in kept]
     kept.extend(remaining[: max(0, limit - len(kept))])
     return [sel for source_id, sel in unique.items() if source_id in kept]
+
+
+def _screen_batches(sources, evaluate):
+    """On overflow only, cover both halves and rerank all finalists together if possible."""
+    from mars.context import ContextBudgetExceeded
+    from itertools import zip_longest
+
+    counter = 0
+
+    def call(batch, tag):
+        allowed = {s['id'] for s in batch}
+        result = evaluate(batch, tag)
+        return pick_sources(result.selected, allowed, len(batch))
+
+    def one(batch):
+        nonlocal counter
+        counter += 1
+        try:
+            return call(batch, 'step1.screen' if counter == 1 else f'step1.screen.part{counter}')
+        except ContextBudgetExceeded:
+            if len(batch) < 2:
+                raise
+        middle = len(batch) // 2
+        left = one(batch[:middle])
+        right = one(batch[middle:])
+        return [v for pair in zip_longest(left, right) for v in pair if v is not None]
+
+    ranked = one(sources)
+    if counter > 1 and 1 < len(ranked) < len(sources):
+        by_id = {s['id']: s for s in sources}
+        try:
+            ranked = call([by_id[item.source_id] for item in ranked], f'step1.screen.part{counter + 1}')
+        except ContextBudgetExceeded:
+            pass  # keep balanced, question-aware order if the shortlist still cannot fit
+    return Screening(selected=ranked)
 
 
 def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bool = False) -> list[dict[str, Any]]:
@@ -369,10 +460,9 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
     limit = len(sources) if forced else int(run.contract["budget"]["research_sources"])
 
     def screen():
-        return optional(
-            run,
-            'step1.screen',
-            lambda: structured(
+        def evaluate(batch, tag):
+            ids = {s['id'] for s in batch}
+            return structured(
                 run,
                 "fast",
                 [
@@ -382,21 +472,21 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
                             "screen",
                             problem=goal(run),
                             questions=[q.model_dump() for q in questions],
-                            sources=listing,
+                            sources=[row for row in listing if row['id'] in ids],
                             limit=(
-                                str(limit)
+                                str(min(limit, len(batch)))
                                 if not forced
                                 else (
-                                    f'{limit}；由你决定值得精读的篇数'
+                                    f'{len(batch)}；由你决定值得精读的篇数'
                                     if requested == 'model'
-                                    else f'{limit}；需要至少 {minimum} 篇，按相关性排序并列出可替补的来源'
+                                    else f'{len(batch)}；需要至少 {min(minimum, len(batch))} 篇，按相关性排序并列出可替补的来源'
                                 )
                             ),
                         ),
                     }
                 ],
                 Screening,
-                tag="step1.screen",
+                tag=tag,
                 query=goal(run),
                 project_material_ids=set(),
                 entries=[
@@ -408,9 +498,16 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
                         index=s["title"],
                         source=s.get("url", ""),
                     )
-                    for s in sources
+                    for s in batch
                 ],
-            ),
+            )
+
+        return optional(
+            run,
+            'step1.screen',
+            lambda: _screen_batches(sources, evaluate)
+            if getattr(run, 'context_draft', None)
+            else evaluate(sources, 'step1.screen'),
             lambda: Screening(
                 selected=[]
                 if forced
@@ -447,7 +544,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
         )
     question_text = {q.id: q.question for q in questions}
 
-    def read(selection: Any) -> dict[str, Any]:
+    def fetch(selection):
         source = by_id[selection.source_id]
         fetched = optional(
             run,
@@ -460,20 +557,25 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
             '此来源正文读取失败，使用已有摘要',
             subject=source['title'],
         )
-        text = fetched['text']
         source.update(fetched['source'])
         library_log.extend(fetched['log'])
+        return fetched['text'] if not forced or fetched['source'].get('full_text') else ''
+
+    def read(selection, text=None):
+        source = by_id[selection.source_id]
+        if text is None:
+            text = fetch(selection)
         if len(text) < 400:
             return {
                 "source_id": source["id"],
                 "title": source["title"],
-                "error": "无可阅读的正文或摘要",
+                "error": "无可阅读的正文" if forced else "无可阅读的正文或摘要",
                 "verified": False,
             }
         source_path = run.save(f"{_dir(round_)}/sources/{source['id']}.md", text)
         chunks = KnowledgeBase([(source_path, "literature")]).chunks
         try:
-            card = structured(
+            card = _read_paper(
                 run,
                 "fast",
                 [
@@ -483,6 +585,7 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
                             "card",
                             problem=goal(run),
                             question=question_text.get(selection.question_id, ""),
+                            source_id=source["id"],
                             title=source["title"],
                             url=source.get("url", ""),
                             text="",
@@ -538,11 +641,11 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
     def qualified(card):
         return card.get('full_text') and card.get('verified') and not card.get('error')
 
-    def read_part(selection):
+    def read_part(selection, text=None):
         path = f"{_dir(round_)}/parts/card-{selection.source_id}.json"
         if forced and prior.get('shortfall') and run.has(path) and not qualified(run.load(path)):
-            run.save(path, read(selection))
-        return _cached(run, path, lambda: read(selection))
+            run.save(path, read(selection, text))
+        return _cached(run, path, lambda: read(selection, text))
 
     if forced:
         run.save(status_path, {**prior, 'requested': requested, 'minimum': minimum})
@@ -558,15 +661,35 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
                     cards.append(card)
             finished = {card['source_id'] for card in cards}
             priority = {sel.source_id: sel for sel in [*chosen, *eligible]}
-            remaining = (sel for sel in priority.values() if sel.source_id not in finished)
+            remaining = (
+                sel
+                for sel in priority.values()
+                if sel.source_id not in finished
+                and (prior.get('shortfall') or not run.has(f'{_dir(round_)}/parts/card-{sel.source_id}.json'))
+            )
             completed = len(cards)
+            ready = []
+            replacing = False
             while completed < minimum:
-                batch = list(islice(remaining, minimum - completed))
-                if not batch:
-                    break
-                new_cards = list(pool.map(read_part, batch))
+                need = min(4, minimum - completed)
+                if not ready:
+                    # Only probe extra candidates after a miss. Preserve relevance order and never
+                    # spend a model call on a fallback abstract or more full texts than still needed.
+                    batch = list(islice(remaining, max(3, need) if replacing else need))
+                    if not batch:
+                        break
+                    for sel, text in zip(batch, pool.map(fetch, batch)):
+                        if len(text) >= 400:
+                            ready.append((sel, text))
+                        else:
+                            read_part(sel, text)
+                    replacing = len(ready) < need
+                new_cards = list(pool.map(lambda pair: read_part(*pair), ready[:need]))
+                del ready[:need]
                 cards.extend(new_cards)
-                completed += sum(1 for card in new_cards if qualified(card))
+                passed = sum(1 for card in new_cards if qualified(card))
+                replacing |= passed < len(new_cards)
+                completed += passed
             missing = max(0, minimum - completed)
             run.save(
                 status_path,
@@ -648,7 +771,7 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
             materials.update(row[0] for row in db.execute('SELECT name FROM summaries'))
     except (OSError, ValueError, sqlite3.DatabaseError) as error:
         logging.getLogger(__name__).warning('记忆证据索引不可用，保留原证据校验：%s', error)
-    valid_ids = valid_ids | materials
+    valid_ids = valid_ids | materials | getattr(run, 'context_ids', frozenset())
     unknown = [e.id for e in proposal.evidence if e.id not in valid_ids]
     if unknown:
         problems.append(f"引用了不存在的证据：{unknown}")
@@ -656,7 +779,17 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
 
 
 def normalize_overrides(proposal: Proposal, run: Run) -> Proposal:
-    """Training overrides outside the project's editable_config_keys cannot be applied; they are dropped."""
+    """Check merged proposals too, since revision fields can bypass the original diagnostic enum."""
+    if proposal.diagnostics:
+        from mars import diagnostics
+
+        names = {item['name'] for item in diagnostics.catalog(run)}
+        removed = [d.model_dump() for d in proposal.diagnostics if d.name not in names]
+        if removed:
+            proposal.diagnostics = [d for d in proposal.diagnostics if d.name in names]
+            run.event(
+                'diagnostics', '诊断工具越界，已去掉该诊断请求', proposal_id=proposal.id, removed=removed, repairs=0
+            )
     allowed = set(run.kernel.cfg["editable_config_keys"])
     if set(proposal.training_overrides) - allowed:
         audit_proposal(
@@ -668,6 +801,20 @@ def normalize_overrides(proposal: Proposal, run: Run) -> Proposal:
     return normalize(run, normalize_topics(proposal, run))
 
 
+def _directions(analysis):
+    """Stable order for old analyses. Keep constraints and repeated mechanisms out of independent slots."""
+    selected = {}
+    seeds = set()
+    priority = {'main': 0, 'alternative': 1}
+    for d in sorted(analysis.directions, key=lambda d: priority.get(d.slot, 2)):
+        seed = ''.join((d.hypothesis_seed or d.name).casefold().split())
+        if d.slot in ('constraint', 'test') or d.id in selected or (seed and seed in seeds):
+            continue
+        selected[d.id] = d
+        seeds.add(seed)
+    return list(selected.values())
+
+
 def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     run.check_integrity('stage:step1.propose')
     target = f"{_dir(round_)}/proposals.json"
@@ -676,19 +823,42 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
     verified_cards = [c for c in cards if c.get("verified")]
     count = int(run.contract["budget"]["proposers"])
     weak = run.llm.profile("strong")["tier"] == "weak"
-    directions = [analysis.directions[i % len(analysis.directions)] for i in range(count)]
+    ordered = _directions(analysis)
+    if not ordered:
+        raise ValueError('分析只有约束或验证步骤，请退回分析，补充可检验的机制方向')
+    directions = [ordered[i % len(ordered)] for i in range(count)]
     context = _common_context(run)
 
     def one(index_direction: tuple[int, Any]) -> dict[str, Any]:
         index, direction = index_direction
+        # Disjoint reserves let each author respond to new evidence without another selection call.
+        reserves = ordered[count + (index - 1) % count :: count]
+        query = f'只设计 {direction.id}「{direction.name}」{direction.hypothesis_seed}。写出核心操作、可行依据和能证伪它的读数。'
+        brief = direction.model_dump()
+        if count > 1:
+            other = directions[0 if index else 1]
+            contrast = other.hypothesis_seed if other.id != direction.id else '同一机制下检验不同失效原因'
+            brief['仅供比较，禁止照搬'] = contrast
+            if index:
+                query += f'仅作比较，勿实现：{contrast}。给一个相同输入，说明本案在哪个读数上与对照不同，为什么。'
+                if reserves:
+                    query += f'若等价或只增加了检查，改选 {reserves[0].id}：{reserves[0].hypothesis_seed}'
+        if reserves:
+            brief['备用'] = {d.id: d.hypothesis_seed for d in reserves}
         excerpts = _kb_excerpts(run, [direction.name, direction.hypothesis_seed, direction.risks], limit=10)
+        topic = set(tokenize(direction.name + ' ' + direction.hypothesis_seed))
+        paper = max(
+            verified_cards, key=lambda c: len(topic.intersection(tokenize(c.get('mechanism', '')))), default=None
+        )
         prompt = render(
             "propose",
             **context,
-            analysis=analysis.model_dump(exclude={'directions'}),
-            direction=direction.model_dump(),
-            cards=[],
-            kb_excerpts=excerpts,
+            # A previous reader's citation IDs are not evidence available to this author.
+            analysis=analysis.model_dump(
+                exclude={'directions': True, 'research_questions': True, 'history_lessons': {'__all__': {'kb_ids'}}}
+            ),
+            direction=brief,
+            cards=[paper['id']] if paper else [],
             proposal_id=f"P{round_}{index}",
         )
         messages = [{"role": "user", "content": prompt}]
@@ -703,9 +873,12 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
                 subject=direction.name,
                 draft=correction == 0,
                 project_material_ids={entry["id"] for entry in excerpts},
-                query=direction.name + " " + direction.hypothesis_seed,
+                required_ids=[paper['id']] if paper else (),
+                query=query,
             )
-            proposal.id, proposal.direction_id = f"P{round_}{index}", direction.id
+            proposal.id = f"P{round_}{index}"
+            if proposal.direction_id not in {d.id for d in reserves}:
+                proposal.direction_id = direction.id
             with tracking(run, round_, proposal.id, proposal.model_dump()):
                 if not any(e.id.startswith('E') for e in proposal.evidence):
                     audit_proposal(
@@ -779,10 +952,11 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
             audit_proposal('skipped', error, stage='step1.propose')
             return None
 
-    if weak:
+    capacity = int(run.llm.roles.get('strong', {}).get('concurrency', 1))
+    if weak and (capacity < 2 or len(ordered) < 2):
         proposals = [saved(item) for item in enumerate(directions)]
     else:
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=2 if weak else 4) as pool:
             proposals = list(pool.map(saved, enumerate(directions)))
     proposals = [p for p in proposals if p]
     if not proposals:
@@ -799,16 +973,98 @@ def _similarity(a: dict[str, Any], b: dict[str, Any]) -> float:
 
 
 def _settled(critiques: list[dict[str, Any]]) -> bool:
-    """No critic raised a fatal or major issue: one more revision handles the minor ones, then the debate ends."""
+    """Only a complete review can dismiss a proposal's remaining issues as minor."""
     return (
         bool(critiques)
-        and not any(c.get('status') == 'skipped' for c in critiques)
+        and not any(c.get('status') == 'skipped' or c.get('verdict') == 'reject' for c in critiques)
         and not any(i["severity"] in ("fatal", "major") for c in critiques for i in c["issues"])
     )
 
 
 def _proposal_materials(proposal, kb_context):
     return set(kb_context) | {entry["id"] for entry in proposal.get("evidence", [])}
+
+
+def _review_revisions(run, round_, revised, elapsed):
+    """One bounded peer pass over the actual revisions, before either judge sees them."""
+    candidates = {}
+    for item in revised:
+        p = item['proposal']
+        issues = [i for c in item['critiques'] for i in c['issues'] if i['severity'] in ('major', 'fatal')]
+        if issues and not item['precheck'] and item['revision_status'] in ('revised', 'field_replacement'):
+            candidates[p['id']] = (item, issues)
+            if len(candidates) == 2:
+                break
+    if not candidates:
+        return
+    path = f'{_dir(round_)}/parts/revision-review.json'
+    if not run.has(path):
+        status = run.budget.snapshot()
+        remaining = 60 * (status['limits']['step1_minutes'] - status['used']['step1_minutes'])
+        if remaining <= max(30, 2 * elapsed) or run.llm.context_budget('fast') < 4096:
+            return
+        brief, entries = [], []
+        for item, issues in candidates.values():
+            p = item['proposal']
+            entries.extend(evidence_table(run, round_, p, quota=500))
+            brief.append(
+                {
+                    'id': p['id'],
+                    'mechanism_hypothesis': p['mechanism_hypothesis'][:450],
+                    'implementation_spec': p['implementation_spec'][:1500],
+                    'falsification': p['falsification'][:500],
+                    '异议': [i['issue'][:160] for i in issues[:2]],
+                }
+            )
+        prompt = (
+            '独立复核实际修订稿。用最小边界例代入方程、初始化和索引，核对实现与机理。质询本身可能有误。'
+            '逐案最多修一处会改变取舍的问题，优先处理可证明的矛盾，其次修正证据外推，最后才补判别实验。'
+            '实验需在原有基线与方案间固定输入和预算，指出唯一变化、已有读数、竞争解释和推翻本案的结果。'
+            '沿用原 id。gap 给可复核依据，old 逐字摘取字段中唯一的短句，new 给能直接替换的最小修正。'
+            '修正方程或计数时，check 必须用非退化边界例代入修正后的原式，左边逐项保留运算，右边写独立预期。'
+            '限数字、括号、+ - * / 和一个等号。禁止用答案等于自身代替检验。非算术修改留空。'
+            '不改原机制、验收与训练配置，不加分支，不编造结果、探针、引用或阈值。'
+            '已解决、证据不足或需要联动多处才能解决时跳过。fixes 可为空。\n' + json.dumps(brief, ensure_ascii=False)
+        )
+        try:
+            result = structured(
+                run,
+                'fast',
+                [{'role': 'user', 'content': prompt}],
+                RevisionReview,
+                tag='step1.revise.review',
+                round_=round_,
+                subject=','.join(candidates),
+                entries=entries,
+                project_material_ids=set(),
+            )
+        except (RuntimeError, ValueError, OSError) as error:
+            if isinstance(error, ModelStopped) and not isinstance(error, StageBudgetExhausted):
+                raise
+            degraded(run, 'step1.revise.review', error, '复核未完成，保留修订稿')
+            result = RevisionReview()
+        run.save(path, result.model_dump())
+    fixes = RevisionReview.model_validate(run.load(path)).fixes
+    seen = set()
+    for fix in fixes:
+        pid = fix.proposal_id
+        if pid in seen or pid not in candidates:
+            continue
+        seen.add(pid)
+        item, _ = candidates[pid]
+        p = item['proposal']
+        try:
+            patch = Revision(edits=[fix.model_dump(include={'field', 'old', 'new'})])
+            candidate = patch.apply(p)
+            # A valid numeric example cannot certify an equation or an implementation.
+            # Leave substantive changes to the author. Only a test clarification can be applied here.
+            if fix.field == 'falsification':
+                item['proposal'] = candidate.model_dump()
+            else:
+                item['review_concern'] = fix.field
+            item['review_gap'] = fix.gap
+        except ValueError:
+            run.event('step1', '复核补丁未能唯一匹配，保留修订稿', proposal_id=pid)
 
 
 def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -828,18 +1084,22 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
     history: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
     open_ids = list(ids)
 
-    def critique(pair: tuple[dict[str, Any], str, dict[str, Any] | None]) -> dict[str, Any]:
-        proposal, role, peer = pair
-        previous = [
+    def previous_issues(pid):
+        return [
             {
                 "round": h["round"],
                 "issues": [i for c in h["critiques"] for i in c["issues"]],
                 "rebuttals": h["rebuttals"],
             }
-            for h in history[proposal["id"]]
+            for h in history[pid]
         ]
+
+    def critique(proposal, role, peer=None, *, both=False):
         proposal_ref, proposal_entry = transfer(run, "proposal", proposal)
-        peer_ref = transfer(run, "proposal", peer)[0] if peer else {}
+        previous = previous_issues(proposal['id'])
+        peer_ref, peer_entry = transfer(run, 'proposal', peer) if peer else ({}, None)
+        if both:
+            previous = {proposal['id']: previous, peer['id']: previous_issues(peer['id'])}
         prompt = render(
             "critique",
             **context,
@@ -850,13 +1110,24 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             others=[
                 {"id": o["id"], "title": o["title"], "one_sentence": o["one_sentence"]}
                 for o in current.values()
-                if o["id"] != proposal["id"]
+                if o["id"] != proposal["id"] and o is not peer
             ],
         )
         materials = _proposal_materials(proposal, retrieved[proposal["id"]])
         if peer:
             materials.update(_proposal_materials(peer, retrieved[peer["id"]]))
+            if both:
+                prompt += (
+                    f"\n双向对照。reviews 分别包含 {proposal['id']}、{peer['id']} 各一份，按 proposal_id 归属意见。"
+                    "先核对两案是否等价，若等价只要求替代案调整。每案仅写最能改变取舍的 1–2 项分歧和判别实验，"
+                    "每项不超过两句，无问题则 issues 留空。"
+                )
         reviewer = ("judge" if "judge" in run.llm.roles else "strong") if role == "reviewer" else "fast"
+        entries = [proposal_entry]
+        if peer:
+            entries.append(peer_entry)
+        else:
+            entries.extend(evidence_table(run, round_, proposal, quota=800))
         result = optional(
             run,
             f'step1.critique.{proposal["id"]}.{role}',
@@ -864,27 +1135,38 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 run,
                 reviewer,
                 [{"role": "user", "content": prompt}],
-                Critique,
+                PeerComparison if both else Critique,
                 tag=f"step1.critique.{role}",
                 project_material_ids=materials,
-                entries=[proposal_entry, *evidence_table(run, round_, proposal, quota=800)],
+                required_ids=_proposal_materials(proposal, ()) | (_proposal_materials(peer, ()) if peer else set()),
+                entries=entries,
                 memory_options=memory_options(proposal),
                 subject=proposal['title'],
             ),
             lambda: None,
             '此提案的补充质询未完成，继续评审',
         )
+        if both:
+            if result is not None and {c.proposal_id for c in result.reviews} == {proposal['id'], peer['id']}:
+                return [{'role': role, **c.model_dump()} for c in result.reviews]
+            if result is not None:
+                run.event('step1', '同行返回的提案编号不匹配，逐案重试', status='degraded')
+                return [critique(proposal, role, peer), critique(peer, role, proposal)]
+            return [skipped(p, role) for p in (proposal, peer)]
         if result is None:
-            return {
-                'role': role,
-                'proposal_id': proposal['id'],
-                'strengths': [],
-                'issues': [],
-                'verdict': 'revise',
-                'status': 'skipped',
-            }
+            return skipped(proposal, role)
         result.proposal_id = proposal["id"]
         return {"role": role, **result.model_dump()}
+
+    def skipped(proposal, role):
+        return {
+            'role': role,
+            'proposal_id': proposal['id'],
+            'strengths': [],
+            'issues': [],
+            'verdict': 'revise',
+            'status': 'skipped',
+        }
 
     def revise(item: tuple[dict[str, Any], list[dict[str, Any]]]) -> dict[str, Any]:
         with tracking(run, round_, item[0]['id'], item[0]):
@@ -892,6 +1174,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
 
     def revise_tracked(item):
         proposal, mine = item
+        if _settled(mine) and all(c['issues'] or c.get('verdict') == 'accept' for c in mine):
+            return {'proposal': proposal, 'rebuttals': [], 'revision_status': 'unchanged'}
 
         def checked(value):
             added = (
@@ -927,6 +1211,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 Revision.for_proposal(proposal),
                 tag="step1.revise",
                 project_material_ids=_proposal_materials(proposal, retrieved[proposal["id"]]),
+                required_ids=_proposal_materials(proposal, ()),
                 entries=[proposal_entry, critique_entry],
                 memory_options=memory_options(proposal),
                 subject=proposal['title'],
@@ -941,12 +1226,15 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             if not isinstance(error, StageBudgetExhausted):
                 degraded(run, f'step1.patch.{proposal["id"]}', error, '局部补丁未采纳，尝试整字段替换')
                 audit_proposal('degraded', error, stage='step1.revise')
+                mentioned = set(re.findall(r'[a-z_]+', str(error)))
+                fields = {key: value for key, value in proposal.items() if key in mentioned}
                 correction = (
                     '局部补丁无法应用，请只返回 fields（需修改字段的完整新值）与 rebuttals，不要输出 old。'
-                    '未修改字段不要输出。具体错误：'
+                    '省略未变字段，保留原验收与训练配置，不输出 behavior_checks 或未声明的诊断。具体错误：'
                     + str(error)
-                    + '\n当前全部原文：'
-                    + json.dumps(proposal, ensure_ascii=False)
+                    + '\n当前完整原文见上下文条目 '
+                    + proposal_entry.id
+                    + ('\n报错字段原值：' + json.dumps(fields, ensure_ascii=False) if fields else '')
                 )
 
                 def replace():
@@ -957,6 +1245,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         Revision.replacement_schema(proposal),
                         tag='step1.revise.replace',
                         project_material_ids=_proposal_materials(proposal, retrieved[proposal["id"]]),
+                        required_ids=_proposal_materials(proposal, ()),
                         entries=[proposal_entry, critique_entry],
                         memory_options=memory_options(proposal),
                     )
@@ -985,46 +1274,74 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
     for k in range(1, rounds + 1):
         if not open_ids:
             break
+        started = time.monotonic()
         suffix = "" if k == 1 else f"_r{k}"  # round 1 keeps the original file name; saved rounds are replayed on resume
-        if run.has(f"{_dir(round_)}/critiques{suffix}.json"):
-            critiques = run.load(f"{_dir(round_)}/critiques{suffix}.json")
-        else:
-            pairs = []
-            for pid in open_ids:
-                peer = current[ids[(ids.index(pid) + 1) % len(ids)]] if len(ids) > 1 else None
-                pairs.append((current[pid], "reviewer", None))
-                if peer is not None:
-                    pairs.append((current[pid], "peer", peer))
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                critiques = list(
-                    pool.map(
-                        lambda pair: _cached(
+        critique_path = f"{_dir(round_)}/critiques{suffix}.json"
+        revision_path = f"{_dir(round_)}/revisions{suffix}.json"
+        parts = f"{_dir(round_)}/parts"
+        mine = {pid: [] for pid in open_ids}
+        # All readers see the same version until every revision has finished.
+        jobs = {}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+
+            def ready(pid):
+                mine[pid].sort(key=lambda c: c['role'] != 'reviewer')
+                if not run.has(revision_path):
+                    jobs[pid] = pool.submit(
+                        _cached, run, f"{parts}/revision-{pid}-{k}.json", lambda: revise((current[pid], mine[pid]))
+                    )
+
+            if run.has(critique_path):
+                for c in run.load(critique_path):
+                    mine[c['proposal_id']].append(c)
+                for pid in open_ids:
+                    ready(pid)
+            else:
+                futures = []
+                joint = len(ids) == len(open_ids) == 2 and not any(
+                    run.has(f'{parts}/critique-{pid}-peer-{k}.json') for pid in ids
+                )
+                if joint:
+                    futures.append(
+                        pool.submit(
+                            _cached,
                             run,
-                            f"{_dir(round_)}/parts/critique-{pair[0]['id']}-{pair[1]}-{k}.json",
-                            lambda: critique(pair),
-                        ),
-                        pairs,
+                            f'{parts}/comparison-{k}.json',
+                            lambda: critique(current[ids[0]], 'peer', current[ids[1]], both=True),
+                        )
                     )
-                )
-            run.save(f"{_dir(round_)}/critiques{suffix}.json", critiques)
-            run.event("step1", f"辩论第 {k} 轮：{len(critiques)} 份质询（审稿人 + 同行），{len(open_ids)} 个提案在辩论")
-        mine = {pid: [c for c in critiques if c["proposal_id"] == pid] for pid in open_ids}
-        if run.has(f"{_dir(round_)}/revisions{suffix}.json"):
-            revisions = run.load(f"{_dir(round_)}/revisions{suffix}.json")
-        else:
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                revisions = dict(
-                    zip(
-                        open_ids,
-                        pool.map(
-                            lambda item: _cached(
-                                run, f"{_dir(round_)}/parts/revision-{item[0]['id']}-{k}.json", lambda: revise(item)
-                            ),
-                            [(current[pid], mine[pid]) for pid in open_ids],
-                        ),
+                for pid in open_ids:
+                    futures.append(
+                        pool.submit(
+                            _cached,
+                            run,
+                            f'{parts}/critique-{pid}-reviewer-{k}.json',
+                            lambda pid=pid: critique(current[pid], 'reviewer'),
+                        )
                     )
+                    if len(ids) > 1 and not joint:
+                        other = max((p for p in ids if p != pid), key=lambda p: _similarity(current[pid], current[p]))
+                        futures.append(
+                            pool.submit(
+                                _cached,
+                                run,
+                                f'{parts}/critique-{pid}-peer-{k}.json',
+                                lambda pid=pid, other=other: critique(current[pid], 'peer', current[other]),
+                            )
+                        )
+                for future in as_completed(futures):
+                    result = future.result()
+                    for c in result if isinstance(result, list) else [result]:
+                        pid = c['proposal_id']
+                        mine[pid].append(c)
+                        if len(mine[pid]) == min(len(ids), 2):
+                            ready(pid)
+                critiques = [c for pid in open_ids for c in mine[pid]]
+                run.save(critique_path, critiques)
+                run.event(
+                    "step1", f"辩论第 {k} 轮：{len(critiques)} 份质询（审稿人 + 同行），{len(open_ids)} 个提案在辩论"
                 )
-            run.save(f"{_dir(round_)}/revisions{suffix}.json", revisions)
+            revisions = _cached(run, revision_path, lambda: {pid: jobs[pid].result() for pid in open_ids})
         for pid in open_ids:
             history[pid].append(
                 {
@@ -1041,9 +1358,13 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         settled = [pid for pid in open_ids if history[pid][-1]["settled"]]
         open_ids = [pid for pid in open_ids if pid not in settled]
         run.event("step1", f"答辩与修订第 {k} 轮完成" + (f"：{settled} 已无致命/重要问题，结束辩论" if settled else ""))
-        if run.budget.step1_exhausted():
-            run.event('step1', '因时长预算提前收尾，跳过后续辩论轮次')
-            break
+        if k < rounds and open_ids and not run.has(f'{_dir(round_)}/critiques_r{k + 1}.json'):
+            status = run.budget.snapshot()
+            remaining = 60 * (status['limits']['step1_minutes'] - status['used']['step1_minutes'])
+            # Use this round as a local estimate. Leave one comparable window for review.
+            if remaining <= 2 * (time.monotonic() - started):
+                run.event('step1', '剩余时间优先用于评审，跳过追加辩论', remaining_seconds=max(0, remaining))
+                break
     revised = []
     for p in proposals:
         pid, last = p["proposal"]["id"], history[p["proposal"]["id"]][-1]
@@ -1061,6 +1382,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 'revision_reason': last['reason'],
             }
         )
+    if open_ids and k == rounds:
+        _review_revisions(run, round_, revised, time.monotonic() - started)
     run.save(target, revised)
     automatic(
         run,
@@ -1105,8 +1428,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
     # Debate checkpoints created before material IDs were carried forward retain them in the original proposals.
     if any("kb_context" not in item for item in revised) and run.has(f"{_dir(round_)}/proposals.json"):
         retrieved = {
-            item["proposal"]["id"]: item.get("kb_context", [])
-            for item in run.load(f"{_dir(round_)}/proposals.json")
+            item["proposal"]["id"]: item.get("kb_context", []) for item in run.load(f"{_dir(round_)}/proposals.json")
         }
         for item in revised:
             item.setdefault("kb_context", retrieved.get(item["proposal"]["id"], []))
@@ -1149,6 +1471,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                         Proposal,
                         tag='step1.memory.revise',
                         project_material_ids=_proposal_materials(original, item.get('kb_context', [])),
+                        required_ids=_proposal_materials(original, ()),
                         entries=[entry],
                         memory_options=memory_options(original),
                     ),
@@ -1194,8 +1517,8 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                     )
     from mars.predictions import forecast
 
-    forecast(run, round_, revised)
     if run.has(target):
+        forecast(run, round_, revised)
         if run.has(f'{_dir(round_)}/judgements.json'):
             return rank(run, round_, revised, run.load(f'{_dir(round_)}/judgements.json'))
         return rank(run, round_, revised, {})
@@ -1205,12 +1528,16 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
             "id": r["proposal"]["id"],
             "memory_check": r.get('memory_check'),
             "unresolved_fatal": [i["issue"] for c in r["critiques"] for i in c["issues"] if i["severity"] == "fatal"],
+            "major": [i['issue'][:180] for c in r["critiques"] for i in c["issues"] if i["severity"] == "major"][:3],
+            **({'review_gap': r['review_gap']} if r.get('review_gap') else {}),
+            **({'unapplied_concern': r['review_concern']} if r.get('review_concern') else {}),
             "rebuttals": r["rebuttals"],
         }
         for r in revised
     ]
     judgements = run.load(f"{_dir(round_)}/judgements.json") if run.has(f"{_dir(round_)}/judgements.json") else {}
-    full_prompt = render("judge", **context, proposals=proposals, debates=debates)
+    roles = ('judge',) if 'judge' in run.llm.roles else ('strong', 'fast')
+    compact = any(run.llm.context_budget(role) < 4096 for role in roles)
     panels = [
         Entry(
             f"judge:{p['id']}",
@@ -1226,19 +1553,20 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                 },
                 ensure_ascii=False,
             ),
-            card=json.dumps(
-                {
-                    key: str(p[key])[:240]
-                    for key in (
-                        "id",
-                        "one_sentence",
-                        "mechanism_hypothesis",
-                        "resource_estimate",
-                        "constraints_argument",
-                        "evidence",
-                    )
-                },
-                ensure_ascii=False,
+            card=(
+                f"{p['mechanism_hypothesis'][:76]}\n约束 {p['constraints_argument'][:54]}\n"
+                f"证据 {[ref['id'] for ref in p['evidence']]}\n实验 {p.get('falsification', '')[-96:]}"
+                + (f"\n致命 {str(d['unresolved_fatal'])[:100]}" if d['unresolved_fatal'] else '')
+                + (f"\n历史冲突 {d['memory_check']}" if not (d['memory_check'] or {}).get('allowed', True) else '')
+            )
+            if compact
+            else (
+                f"{p['one_sentence'][:120]}\n机理 {p['mechanism_hypothesis'][:120]}\n"
+                f"资源 {p['resource_estimate'][:160]}\n约束 {p['constraints_argument'][:160]}\n"
+                f"证据 {[ref['id'] for ref in p['evidence']]}\n致命意见 {d['unresolved_fatal']}\n"
+                f"实验与否定条件 {p.get('falsification', '')[-280:]}\n"
+                f"重大异议 {str(d['major'])[:140]}\n答辩 {str(d['rebuttals'])[:120]}"
+                + (f"\n历史冲突 {d['memory_check']}" if not (d['memory_check'] or {}).get('allowed', True) else '')
             ),
             index=p['id'] + " " + p['one_sentence'][:120],
             source=f"{_dir(round_)}/judged_proposals.json",
@@ -1269,26 +1597,60 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                 )
             )
         panels.extend(evidence_table(run, round_, proposal, quota=800))
-    materials = {
-        ref for item in revised for ref in _proposal_materials(item["proposal"], item.get("kb_context", []))
-    }
-    for role in ("judge",) if "judge" in run.llm.roles else ("strong", "fast"):
-        # Older runs saved successful calls before per-reviewer checkpoints existed. Reuse only an exact input match.
-        if role not in judgements:
-            from mars.llm import extract_json
-            from mars.observability import logged_prompt
-            from mars.store import records
+    materials = {ref for item in revised for ref in _proposal_materials(item["proposal"], item.get("kb_context", []))}
+    # Legacy calls predate reviewer checkpoints. Match the original, uncompressed prompt exactly.
+    missing = {f'step1.judge.{role}': role for role in roles if role not in judgements}
+    legacy = getattr(run, 'context_policy', 'legacy') == 'legacy'
+    if missing and legacy:
+        from mars.llm import extract_json
+        from mars.observability import logged_prompt
+        from mars.store import records
 
-            for _, call in records(run.run_dir / "llm_calls.jsonl"):
-                if (
-                    call.get("ok")
-                    and call.get("tag") == f"step1.judge.{role}"
-                    and any(str(m.get('content', '')).startswith(full_prompt) for m in logged_prompt(run.run_dir, call))
-                ):
-                    try:
-                        judgements[role] = Judgement.model_validate(extract_json(call['output'])).model_dump()
-                    except (ValueError, KeyError):
-                        continue
+        full_prompt = None
+        for _, call in records(run.run_dir / 'llm_calls.jsonl'):
+            role = missing.get(call.get('tag'))
+            if not role or not call.get('ok'):
+                continue
+            if full_prompt is None:
+                full_prompt = render_template('judge', **context, proposals=proposals, debates=debates)
+            if any(str(m.get('content', '')).startswith(full_prompt) for m in logged_prompt(run.run_dir, call)):
+                try:
+                    judgements[role] = Judgement.model_validate(extract_json(call['output'])).model_dump()
+                except (ValueError, KeyError):
+                    continue
+
+    def judge_prompt(role):
+        if not legacy and run.llm.context_budget(role) < 4096:
+            from mars.readings import baseline_prompt
+
+            facts = context['baseline_facts']
+            # Only remove exact repeats of complete check readings, including thresholds and direction.
+            checks = json.dumps(facts['checks'], sort_keys=True)
+            readings = [
+                row
+                for row in facts['readings']
+                if row.get('dataset')
+                or json.dumps({k: v for k, v in row.items() if k not in ('dataset', 'stage')}, sort_keys=True)
+                not in checks
+            ]
+            return (
+                '逐案按创新、证据、可行性、机理、历史差异各打 1–10 整数分并说明。'
+                '核对原致命意见，fatal_verdict 用 resolved、conflict 或 test，无则留空。'
+                'experiment 按同条件对照、可测读数和否定条件的可执行性打分。历史冲突须裁决。\n'
+                + context['domain']
+                + '\n'
+                + context['lessons']
+                + '\n基线\n'
+                + baseline_prompt({**facts, 'readings': readings})
+            )
+        return render(
+            "judge",
+            **context,
+            proposals=[{"id": p['id'], "entry": f"judge:{p['id']}"} for p in proposals],
+            debates="见对应方案上下文条目",
+        )
+
+    for role in roles:
         try:
             result = (
                 Judgement.model_validate(judgements[role])
@@ -1299,20 +1661,11 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                     lambda: structured(
                         run,
                         role,
-                        [
-                            {
-                                "role": "user",
-                                "content": render(
-                                    "judge",
-                                    **context,
-                                    proposals=[{"id": p['id'], "entry": f"judge:{p['id']}"} for p in proposals],
-                                    debates="见对应方案上下文条目",
-                                ),
-                            }
-                        ],
+                        [{"role": "user", "content": judge_prompt(role)}],
                         Judgement,
                         tag=f"step1.judge.{role}",
                         project_material_ids=materials,
+                        required_ids={ref for p in proposals for ref in _proposal_materials(p, ())},
                         entries=panels,
                     ),
                 )
@@ -1322,6 +1675,8 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
             result = Judgement(scores=[])
         judgements[role] = result.model_dump()
         run.save(f"{_dir(round_)}/judgements.json", judgements)
+    # Preserve the review budget. Forecasts remain blind to scores and precede any pretest.
+    forecast(run, round_, revised)
     return rank(run, round_, revised, judgements)
 
 
@@ -1339,12 +1694,15 @@ def rank(run, round_, revised, judgements):
     for role, value in judgements.items():
         for score in Judgement.model_validate(value).scores:
             if score.proposal_id in scores:
-                scores[score.proposal_id].append(sum(getattr(score, c) for c in CRITERIA) / len(CRITERIA))
+                dimensions = {c: getattr(score, c) for c in CRITERIA}
+                if getattr(score, 'experiment', None) is not None:
+                    dimensions['experiment'] = score.experiment
+                scores[score.proposal_id].append(sum(dimensions.values()) / len(dimensions))
                 reviewers[score.proposal_id].append(
                     {
                         'reviewer': role,
                         'score': scores[score.proposal_id][-1],
-                        'raw': {'proposal_id': score.proposal_id, **{c: getattr(score, c) for c in CRITERIA}},
+                        'raw': {'proposal_id': score.proposal_id, **dimensions},
                     }
                 )
     ranking = []
@@ -1358,23 +1716,41 @@ def rank(run, round_, revised, judgements):
                 "title": item["proposal"]["title"],
                 'one_sentence': item['proposal'].get('one_sentence', ''),
                 "score": sum(values) / len(values),
-                "judge_scores": values,
+                "judge_scores": values if any(values) else [],
                 'reviewer_scores': reviewers[pid] or prior.get(pid, {}).get('reviewer_scores', []),
                 'review_disagreement': max(values) - min(values) > float(policy(run)['review_disagreement_threshold']),
                 "precheck": item["precheck"],
-                'ranking_status': 'reviewed' if scores.get(pid) else 'default_order',
+                'ranking_status': 'reviewed'
+                if scores.get(pid)
+                else prior.get(pid, {}).get('ranking_status', 'legacy' if any(values) else 'default_order'),
                 'revision_status': item.get('revision_status', 'unchanged'),
             }
         )
     for row in ranking:
         item = next(item for item in revised if item['proposal']['id'] == row['id'])
+        # A revision may add checks. Replacing the original acceptance criteria needs explicit review.
+        original = (item.get('original') or {}).get('behavior_checks', [])
+        checks = item['proposal'].get('behavior_checks', [])
+        if any(check not in checks for check in original):
+            problem = '修订删除或替换了原行为验收条件，需核对后选择'
+            if problem not in row['precheck']:
+                row['precheck'] = [*row['precheck'], problem]
+        rulings = [
+            score
+            for judgement in judgements.values()
+            for score in judgement.get('scores', [])
+            if score.get('proposal_id') == row['id']
+        ]
+        if any(i['severity'] == 'fatal' for c in item.get('critiques', []) for i in c['issues']):
+            verdicts = [score.get('fatal_verdict', '') for score in rulings]
+            row['fatal_verdicts'] = verdicts
+            if verdicts and all(v == 'conflict' for v in verdicts):
+                problem = '评审确认修订后仍有致命冲突'
+                if problem not in row['precheck']:
+                    row['precheck'] = [*row['precheck'], problem]
+            elif 'conflict' in verdicts:
+                row['review_disagreement'] = True
         if not item.get('memory_check', {}).get('allowed', True):
-            rulings = [
-                score
-                for judgement in judgements.values()
-                for score in judgement.get('scores', [])
-                if score.get('proposal_id') == row['id']
-            ]
             accepted = bool(rulings) and all(
                 score.get('memory_verdict') == 'accept' and score.get('memory_rationale', '').strip()
                 for score in rulings
@@ -1439,19 +1815,20 @@ def rank(run, round_, revised, judgements):
                 not measured_order or pa.get('config_change') == pb.get('config_change')
             ):
                 a["duplicate_of"] = b["id"]
-    if measured_order:
-        selected = default_selection(ranking, revised, int(run.contract['budget']['routes']))
-        for row in ranking:
-            row['selected_by_default'] = row['id'] in selected
+    selected = default_selection(ranking, revised, int(run.contract['budget']['routes']))
+    for row in ranking:
+        row['selected_by_default'] = row['id'] in selected
     run.save(f"{_dir(round_)}/judgements.json", judgements)
     run.save(f'{_dir(round_)}/ranking.json', ranking)
     if judgements:
+        missing = [row['id'] for row in ranking if not row['precheck'] and not scores[row['id']]]
         automatic(
             run,
             'ranking',
             'model',
-            'pass',
+            'pass' if any(scores.values()) and not missing else 'return',
             json.dumps(judgements, ensure_ascii=False),
+            unscored=missing,
             artifacts=[f'{_dir(round_)}/judgements.json', f'{_dir(round_)}/ranking.json'],
             tags=('step1.judge',),
             check='judgement',
@@ -1469,6 +1846,8 @@ def default_selection(ranking, revised, routes):
         and not row.get('duplicate_of')
         and (not row.get('pretest') or row['pretest'].get('passed'))
     ]
+    if routes <= 1:
+        return eligible[:routes]
     chosen = []
     for pid in eligible:
         if len(chosen) >= routes - 1:
@@ -1500,6 +1879,7 @@ def default_selection(ranking, revised, routes):
         )
         if len(main) == 1 and alternative:
             chosen[-1] = alternative
+    chosen.extend(pid for pid in eligible if pid not in chosen)
     return chosen[:routes]
 
 
@@ -1514,25 +1894,19 @@ def handoff(
 ) -> list[dict[str, Any]]:
     run.check_integrity('stage:step1.handoff')
     routes = int(run.contract["budget"]["routes"])
-    eligible = [r["id"] for r in ranking if not r["precheck"] and "duplicate_of" not in r]
     if approved_ids is not None and (
         not approved_ids
         or len(set(approved_ids)) != len(approved_ids)
         or any(pid not in {r["id"] for r in ranking} for pid in approved_ids)
     ):
         raise ValueError("人工确认只能包含当前轮次中不重复的方案 ID")
-    from mars.strategy import policy, task_type
-
-    chosen = approved_ids or (
-        default_selection(ranking, revised, routes)
-        if policy(run)['pretest'] or task_type(run) == 'configuration'
-        else eligible[:routes]
-    )
+    chosen = approved_ids or default_selection(ranking, revised, routes)
     tests_path = f'{_dir(round_)}/pretest.json'
     tests = {item['id']: item for item in run.load(tests_path).get('items', [])} if run.has(tests_path) else {}
     packages = []
     for pid in chosen:
         item = next(r for r in revised if r["proposal"]["id"] == pid)
+        row = next(r for r in ranking if r['id'] == pid)
         packages.append(
             {
                 "id": pid,
@@ -1540,10 +1914,9 @@ def handoff(
                 "proposal": item["proposal"],
                 "rebuttals": item["rebuttals"],
                 "critiques": item["critiques"],
-                "score": next(r["score"] for r in ranking if r["id"] == pid),
-                'manual_override': bool(
-                    approved_ids is not None and next(r['precheck'] for r in ranking if r['id'] == pid)
-                ),
+                "score": row['score'],
+                'ranking_status': row.get('ranking_status'),
+                'manual_override': bool(approved_ids is not None and row['precheck']),
                 **(
                     {
                         'pretested': tests[pid]['prepared'],
@@ -1554,7 +1927,7 @@ def handoff(
                 ),
                 "proposal_ref": transfer(run, "proposal", item["proposal"])[0],
                 "critique_ref": transfer(run, "critique", item["critiques"])[0],
-                "review_ref": transfer(run, "review", next(r for r in ranking if r["id"] == pid))[0],
+                "review_ref": transfer(run, "review", row)[0],
             }
         )
     run.save(f"{_dir(round_)}/handoff.json", packages)
@@ -1585,8 +1958,9 @@ def handoff(
     lines = [f"# Step1 交接包（第 {round_} 轮）\n"]
     for package in packages:
         p = package["proposal"]
+        score = '未评分' if package['ranking_status'] == 'default_order' else f"评分 {package['score']}"
         lines += [
-            f"## {p['id']} {p['title']}（评分 {package['score']}）",
+            f"## {p['id']} {p['title']}（{score}）",
             f"- 一句话：{p['one_sentence']}",
             f"- 机制假设：{p['mechanism_hypothesis']}",
             f"- 改动的基线部分：{p['removed_or_shrunk']}",
@@ -1626,7 +2000,7 @@ def structure_user_proposal(run: Run, text: str, proposal_id: str = "U00") -> li
     from mars.behavior import complete
 
     complete(run, proposal, 0)
-    valid = {c["id"] for c in run.kb.chunks}
+    valid = {c["id"] for c in run.kb.chunks} | getattr(run, 'context_ids', frozenset())
     proposal.evidence = [e for e in proposal.evidence if e.id in valid]  # drop invented ids
     precheck = _check_proposal(proposal, run, valid)
     item = {
@@ -1651,5 +2025,6 @@ def summarize_for_approval(ranking: list[dict[str, Any]], revised: list[dict[str
     for r in ranking:
         p = next(x["proposal"] for x in revised if x["proposal"]["id"] == r["id"])
         flags = "；".join(r["precheck"]) or "通过"
-        rows.append(f"{r['id']} [{r['score']}] {p['title']} — {p['one_sentence']}（预检：{flags}）")
+        score = '未评分' if r.get('ranking_status') == 'default_order' else r['score']
+        rows.append(f"{r['id']} [{score}] {p['title']} — {p['one_sentence']}（预检：{flags}）")
     return "\n".join(rows)

@@ -134,6 +134,8 @@ def records(directory, since=0):
 
 
 def calls(directory, tags=(), family=None, iteration=None):
+    if not tags:
+        return []
     return [
         row['call_id']
         for _, row in json_records(directory / 'llm_calls.jsonl')
@@ -246,7 +248,10 @@ def validate_decision(directory, gate, answer, payload, *, actor='human'):
     decision, comment = answer.get('decision'), answer.get('comment', '')
     if decision not in ('pass', 'return', 'select', 'stop') or not isinstance(comment, str):
         raise ValueError('decision 必须为 pass/return/select/stop，comment 必须是文本')
-    if payload.get('limit_reached') and decision not in ('pass', 'stop'):
+    explicit = gate == 'ranking' and payload.get('require_selection')
+    if explicit and (decision == 'pass' or actor != 'human'):
+        raise ValueError('没有有效评分或通过的小测，请人工选择具体方案、退回或停止')
+    if payload.get('limit_reached') and decision not in ('pass', 'stop') and not (explicit and decision == 'select'):
         raise ValueError('退回次数已达上限，只能 pass 或 stop')
     if actor == 'director':
         authority = cfg['director_authority']
@@ -484,6 +489,11 @@ def review(run, gate, identity, payload, *, auto=False):
         clear_pending(run.run_dir, key)
         return saved
     actors = [actor for actor in ('director', 'human') if actor in cfg['effective_gates'][gate]]
+    reason = ''
+    if gate == 'ranking' and payload.get('require_selection'):
+        actors = ['human']
+        reason = '可选方案均未取得有效评分，也没有通过的小测。请人工选择方案或停止，等待期间不会自动通过。'
+        payload['allowed_decisions'] = ['select', 'stop'] if payload['limit_reached'] else ['select', 'return', 'stop']
     result = {'decision': 'pass', 'comment': ''}
     human_done = False
     for actor in actors:
@@ -625,7 +635,7 @@ def review(run, gate, identity, payload, *, auto=False):
                 )
                 human_done = True
         else:
-            result = _human(run, gate, actor_key, payload)
+            result = _human(run, gate, actor_key, payload, reason=reason)
         if result['decision'] == 'pass' and previous_result.get('selected'):
             result = {**result, 'decision': 'select', 'selected': previous_result['selected']}
         if previous_result.get('drop_routes'):
@@ -815,6 +825,12 @@ def model_result(run, tag, value, request):
         gate = gate_for_tag(tag)
         verdict = value.get('verdict')
         decision = 'return' if verdict in ('revise', 'reject', 'refuted') or value.get('passed') is False else 'pass'
+        if tag == 'step1.critique.peer' and any(c['verdict'] != 'accept' for c in value.get('reviews', [])):
+            decision = 'return'
+        if tag.startswith('step1.judge'):
+            panel = {entry.id for entry in request.get('entries', ()) if entry.id.startswith('judge:')}
+            if not any('judge:' + score['proposal_id'] in panel for score in value.get('scores', [])):
+                decision = 'return'
         if verdict == 'stop' or gate == 'evaluation' and verdict == 'refuted':
             decision = 'stop'
         manifest = getattr(run.llm._local, 'context_manifest', '')

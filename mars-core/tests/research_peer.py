@@ -70,7 +70,11 @@ class ResearchPeer(Upstream):
         identity = match[1] if match else 'P00'
         compact = identity.endswith('1')
         value = schema_value(Proposal.model_json_schema())
-        knowledge = re.search(r'\bK[0-9a-f]{8}\b', prompt)[0]
+        # A truncated context may have no project excerpt. Cite only visible identifiers.
+        knowledge = re.search(r'\bK[0-9a-f]{8}\b', prompt)
+        evidence = [{'id': 'E00', 'how_used': 'Feature count'}] if re.search(r'\bE00\b', prompt) else []
+        if knowledge:
+            evidence.append({'id': knowledge[0], 'how_used': 'Project interface'})
         title = 'Coupled compact coordinate' if compact else 'Independent polynomial expansion'
         value.update(
             id=identity,
@@ -80,7 +84,7 @@ class ResearchPeer(Upstream):
             implementation_spec='COMPACT_MAP' if compact else 'FULL_MAP',
             diagnostics=[],
             training_overrides={},
-            evidence=[{'id': 'E00', 'how_used': 'Feature count'}, {'id': knowledge, 'how_used': 'Project interface'}],
+            evidence=evidence,
         )
         return value
 

@@ -63,10 +63,41 @@ class Run:
             )
         self.kernel.ensure_base()
         self.refresh_kb()
-        from mars.memory_library import initialize
+        from mars.memory_library import for_call
         from mars.memory_library_writeback import start_tracking
 
-        initialize(self.kernel.scope.root, self.run_dir)
+        from mars.context_policy import VERSION
+        from mars.context_draft import VERSION as DRAFT_VERSION
+
+        execution_path = self.run_dir / 'execution.json'
+        execution = (
+            json.loads(execution_path.read_text(encoding='utf-8'))
+            if execution_path.is_file()
+            else {'context_policy': VERSION, 'context_draft': DRAFT_VERSION}
+        )
+        self.context_draft = execution.get('context_draft')
+        if self.context_draft not in (None, DRAFT_VERSION):
+            raise ValueError('无法恢复未知装配草稿版本')
+        self.context_policy = execution.get('context_policy', 'legacy')
+        if self.context_policy not in ('legacy', VERSION):
+            raise ValueError('不能使用不同版本的装配策略恢复运行')
+        self.context_format = execution.get('context_format')
+        self.context_snapshot_hash = execution.get('context_snapshot_hash')
+        if self.context_format == 'context' and not (self.run_dir / 'memory_library/snapshot.json').is_file():
+            raise ValueError('运行的 Context 快照丢失，不能切换到当前目录')
+        self._context_snapshot = {}
+        library = for_call(self.kernel.scope.root, self.run_dir, cache=self._context_snapshot)
+        if self.context_format == 'context' and not library.get('context_project'):
+            raise ValueError('运行的 Context 快照损坏或项目类型已改变')
+        if self.context_snapshot_hash and library.get('manifest', {}).get('total_hash') != self.context_snapshot_hash:
+            raise ValueError('运行的 Context 快照已被替换')
+        self.context_ids = frozenset(library['cards']) if library.get('context_project') else frozenset()
+        if self.context_draft:
+            from mars.context_cache import ContextCache, prefetch_library
+
+            self.draft_cache = ContextCache(self.kernel.scope.root, (library.get('manifest') or {}).get('total_hash'))
+            self.draft_cache.warm(c['text'] for c in self.kb.chunks if c['kind'] != 'mars_history')
+            prefetch_library(library, self._context_snapshot)
         start_tracking(self.kernel.scope.root, self.run_dir)
         from mars.control import Budget
 
@@ -166,6 +197,8 @@ class Run:
         }
         for chunk in self.kb.chunks:
             chunk['source'] = sources.get(chunk['source'], chunk['source'])
+        if getattr(self, 'draft_cache', None):
+            self.draft_cache.warm(c['text'] for c in self.kb.chunks if c['kind'] != 'mars_history')
 
     def distill(self, trigger: str, *, family: str = "", round_: int | None = None) -> dict:
         from mars.insights import distill
@@ -199,13 +232,13 @@ class Run:
             value = value.model_dump()
         if isinstance(value, list):
             value = [v.model_dump() if isinstance(v, BaseModel) else v for v in value]
-        if relative.endswith(".md"):
-            target.write_text(str(value), encoding="utf-8")
-        else:
-            from mars.jobs import atomic_json
+        from mars.jobs import atomic_text
 
-            serialized = json.loads(json.dumps(value, ensure_ascii=False, default=str))
-            atomic_json(target, serialized)
+        if relative.endswith(".md"):
+            atomic_text(target, str(value))
+        else:
+            style = {'separators': (',', ':')} if relative.startswith('step1/') else {'indent': 1}
+            atomic_text(target, json.dumps(value, ensure_ascii=False, default=str, **style))
         names = {
             'analysis': ('问题分析', 'Problem analysis'),
             'sources': ('检索来源', 'Search sources'),

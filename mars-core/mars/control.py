@@ -228,6 +228,32 @@ class Budget:
         self.run = run
         self.started = time.monotonic()
         self.waited = run.llm.waiting_seconds
+        self._usage = None
+
+    def _token_usage(self):
+        """Keep only totals across budget polls. Re-read changed logs, including replaced files."""
+        from mars.store import records
+
+        path = self.run.run_dir / 'llm_calls.jsonl'
+        if not path.is_file():
+            self._usage = None
+            return 0, 0
+        stat = path.stat()
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        cached = self._usage
+        if cached and cached[0] == key:
+            return cached[1]
+        tokens = unknown = 0
+        for _, row in records(path):
+            tokens += (row.get('input_tokens') or 0) + (row.get('output_tokens') or 0)
+            if (
+                row.get('ok') is True
+                and row.get('role')
+                and (row.get('input_tokens') is None or row.get('output_tokens') is None)
+            ):
+                unknown += 1
+        self._usage = key, (tokens, unknown)
+        return tokens, unknown
 
     def snapshot(self) -> dict:
         controls = read(self.run.run_dir)
@@ -264,21 +290,7 @@ class Budget:
             if not item.get('result') and item.get('status') != 'cancelled'
         )
         used['unknown_training_steps'] = sum(bool(item.get('training_steps_unknown')) for item in evaluations)
-        log = self.run.run_dir / "llm_calls.jsonl"
-        calls = []
-        if log.is_file():
-            for line in log.read_text(encoding="utf-8").splitlines():
-                try:
-                    calls.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        used["tokens"] = sum((c.get("input_tokens") or 0) + (c.get("output_tokens") or 0) for c in calls)
-        unknown = sum(
-            c.get("ok") is True
-            and bool(c.get("role"))
-            and (c.get("input_tokens") is None or c.get("output_tokens") is None)
-            for c in calls
-        )
+        used["tokens"], unknown = self._token_usage()
         exhausted = [
             key
             for key in ("hours", "evaluations", "training_steps", "tokens")

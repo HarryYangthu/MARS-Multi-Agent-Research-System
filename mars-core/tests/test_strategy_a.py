@@ -558,7 +558,7 @@ def test_measured_sorting_ignores_model_scores_and_has_a_stable_id_tiebreak(conf
     assert all(row['selection_order'] == 'measured' for row in first)
 
 
-def test_default_selection_reserves_the_last_slot_for_a_new_direction_even_with_one_route():
+def test_default_selection_protects_top_route_and_explores_only_with_extra_slots():
     from mars.step1 import default_selection
 
     ranking = [{'id': pid, 'precheck': [], 'pretest': {'passed': True}} for pid in ['A', 'B', 'C', 'D']]
@@ -568,7 +568,7 @@ def test_default_selection_reserves_the_last_slot_for_a_new_direction_even_with_
         {'proposal': {'id': 'C', 'components': ['c'], 'new_components': []}},
         {'proposal': {'id': 'D', 'components': ['d'], 'new_components': ['d']}},
     ]
-    assert default_selection(ranking, revised, 1) == ['D']
+    assert default_selection(ranking, revised, 1) == ['A']
     assert default_selection(ranking, revised, 3) == ['A', 'C', 'D']
 
 

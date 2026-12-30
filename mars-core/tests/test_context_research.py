@@ -8,7 +8,9 @@ from mars.knowledge import KnowledgeBase
 from mars.research import Library
 from mars.schemas import ProblemAnalysis
 from model_upstream import schema_value
-from test_context import memory_run
+from test_context import memory_run as memory_fixture
+
+memory_run = memory_fixture
 
 
 def test_long_literature_source_is_preserved_and_relevant_late_section_enters_the_model(
@@ -118,6 +120,45 @@ def test_external_minimum_counts_verified_new_full_text_and_resumes(memory_run, 
     assert sum(bool(c.get('reused')) for c in cards) == 2
     assert reads.count('Paper 3') == 1
     assert run.load('step1/r0/research_status.json')['completed'] == 10
+
+
+def test_probe_fallbacks_concurrently_but_only_read_one_full_text(memory_run, monkeypatch):
+    from threading import Barrier
+    from mars.schemas import EvidenceCard, Screening
+
+    run, _ = memory_run
+    run.contract.update(external_papers=1, external_research=True)
+    analysis = ProblemAnalysis.model_validate(schema_value(ProblemAnalysis.model_json_schema()))
+    sources = [
+        {'title': str(i), 'id': f'S{i}', 'year': '2026', 'source': 'paper', 'url': f'https://example.org/{i}'}
+        for i in range(6)
+    ]
+    run.save('step1/r0/sources.json', sources)
+    barrier = Barrier(3, timeout=8)
+    probes, reads = [], []
+    quote = 'The effect disappeared after controlling for observation noise in the held-out cohort.'
+
+    def fetch(self, source, *, require_full_text):
+        assert require_full_text
+        probes.append(source['id'])
+        source['full_text'] = source['id'] != 'S0'
+        if source['full_text']:
+            barrier.wait()
+        return (quote + '\n') * 9  # Even a long abstract cannot fulfill a full-text request.
+
+    def model(run, role, messages, schema, **kwargs):
+        if schema is Screening:
+            return Screening(selected=[{'source_id': s['id'], 'question_id': 'Q', 'reason': 'fit'} for s in sources])
+        assert schema is EvidenceCard
+        reads.append(kwargs['subject'])
+        return EvidenceCard(source_id='paper', quote=quote)
+
+    monkeypatch.setattr(Library, 'fetch', fetch)
+    monkeypatch.setattr(step1, 'structured', model)
+    cards = step1.research(run, 0, analysis)
+    assert [c['source_id'] for c in cards] == ['S1']
+    assert step1.research(run, 0, analysis) == cards
+    assert sorted(probes) == ['S0', 'S1', 'S2', 'S3'] and reads == ['1']
 
 
 def test_external_zero_and_model_selected_count(memory_run, monkeypatch):

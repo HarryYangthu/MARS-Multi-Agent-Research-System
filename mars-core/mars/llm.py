@@ -133,7 +133,12 @@ def without_disabled_thinking(params: dict) -> dict:
 
 def schema_message(schema):
     instruction = "只输出一个 JSON 对象，不要输出其他文字。思考与字段表述保持简洁，优先完成所有必填字段。JSON 必须符合下面的 JSON Schema：\n"
-    return {"role": "user", "content": instruction + json.dumps(schema.model_json_schema(), ensure_ascii=False)}
+    spec = schema.model_json_schema()
+    # Score field names carry their own labels. Keep required fields, enums and bounds intact.
+    if schema.__name__ == 'Judgement':
+        for field in spec.get('$defs', {}).get('Score', {}).get('properties', {}).values():
+            field.pop('title', None)
+    return {"role": "user", "content": instruction + json.dumps(spec, ensure_ascii=False)}
 
 
 def extract_json(text: str) -> Any:
@@ -704,8 +709,11 @@ class LLM:
             return {'context_manifest': '', 'messages': messages}, []
         run = getattr(self, 'context_run', None)
         if run is not None and not getattr(getattr(run.kernel, 'context', None), 'artifact_policy', None):
-            return inline, sources
-        inputs = {'context_manifest': manifest, 'input_sha256': digest(messages)}
+            if not (tag.startswith('step1.') and sources):
+                return inline, sources
+            inputs = {'context_manifest': manifest}
+        else:
+            inputs = {'context_manifest': manifest, 'input_sha256': digest(messages)}
         return inputs, [
             {k: row[k] for k in ('id', 'kind', 'source', 'precision', 'tokens') if k in row} for row in sources
         ]
@@ -1056,13 +1064,21 @@ class LLM:
             for current in chain:
                 if time.monotonic() >= getattr(self._local, 'recovery_deadline', float('inf')):
                     raise ModelUnavailable('当前步骤的自动重试时间已用完')
-                from mars.context import prepare_call
+                from mars.context import ContextBudgetExceeded, prepare_call
 
                 try:
                     current_params = self._call_params(current, tag, params, messages)
                     packed, manifest = prepare_call(self, current, messages, tag, current_params, requested_role=role)
                 except Exception as error:
-                    self._fail_configuration(current, error)
+                    # A local oversized paper list is recoverable by partitioning the batch.
+                    # Do not poison the shared LLM for all of its subsequent subrequests.
+                    split = (
+                        isinstance(error, ContextBudgetExceeded)
+                        and tag.split(':', 1)[0].split('.part', 1)[0] == 'step1.screen'
+                        and getattr(getattr(self, 'context_run', None), 'context_draft', None)
+                    )
+                    if not split:
+                        self._fail_configuration(current, error)
                     raise
                 from mars.activity import Action, current as activity_directory, label as activity_label, next_step
 
@@ -1284,7 +1300,11 @@ class LLM:
                         for name in names
                     },
                 )
-                answer = self._structured(role, history, part, tag=f"{tag}.part{index}", repairs=repairs)
+                part_messages = history
+                menu = getattr(self._local, 'context_request', {}).get('diagnostic_message')
+                if menu and tag.startswith('step1.') and not {'diagnostics', 'next_change'}.intersection(names):
+                    part_messages = [message for message in history if message is not menu]
+                answer = self._structured(role, part_messages, part, tag=f"{tag}.part{index}", repairs=repairs)
                 result.update(answer.model_dump(by_alias=True))
                 history.append(
                     {"role": "assistant", "content": json.dumps(answer.model_dump(by_alias=True), ensure_ascii=False)}

@@ -34,7 +34,8 @@ def head(entry, reason):
 
 
 class Summaries:
-    def __init__(self, llm, root):
+    def __init__(self, llm, root, *, max_new=None):
+        self.max_new = MAX_NEW_PER_CALL if max_new is None else max_new
         self.llm, self.root, self.results, self.generated = llm, root, {}, 0
 
     def __call__(self, entry):
@@ -53,6 +54,23 @@ class Summaries:
         if key in self.results:
             return self.results[key]
         folder = self.root / 'runs/context-summaries'
+        if getattr(self, 'draft_cache', None):
+            # Read only completed atomic summaries. Never wait on a model or a writer lock.
+            path = folder / (key + '.json')
+            try:
+                if not path.is_symlink() and path.stat().st_size < 65536:
+                    record = json.loads(path.read_text(encoding='utf-8'))
+                    cached = record['summary']
+                    if (
+                        record['identity'] == identity
+                        and isinstance(cached, str)
+                        and 0 < len(cached) <= entry.summary_limit
+                    ):
+                        return self._result(cached, record['summarizer'], path, True)
+            except (KeyError, TypeError, OSError, ValueError):
+                pass
+            self.results[key] = self.draft_cache.excerpt(entry)
+            return self.results[key]
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (key + '.json')
         with (folder / f'.{key}.lock').open('a+', encoding='utf-8') as handle:
@@ -71,6 +89,8 @@ class Summaries:
                 return self._result(text, cached['summarizer'], path, True)
         except (OSError, ValueError):
             pass
+        if self.max_new == 0:
+            return head(entry, '本节点仅使用缓存摘要或原文摘录')
         messages = [
             {
                 'role': 'user',
@@ -100,8 +120,8 @@ class Summaries:
                 or (getattr(run.budget, 'phase', '') == 'step1' and run.budget.step1_exhausted(status))
             ):
                 reason = '研究预算不足以支付摘要调用'
-        if not reason and self.generated >= MAX_NEW_PER_CALL:
-            reason = f'本次调用新生成摘要已达 {MAX_NEW_PER_CALL} 条上限，其余先程序截取，后续调用补摘要'
+        if not reason and self.generated >= self.max_new:
+            reason = f'本次调用新生成摘要已达 {self.max_new} 条上限，其余先程序截取，后续调用补摘要'
         if reason:
             return self._fallback(entry, reason)
         self.generated += 1
@@ -174,7 +194,13 @@ class Summaries:
 def prepare_summary_call(llm, role, messages, params, directory, root):
     """Summary calls receive only their source, avoiding recursive collection/summarization."""
     used = sum(call_tokens(dump(m)) + 16 for m in messages) + call_tokens(dump(params)) + 32
-    if used > llm.context_budget(role):
+    from mars.context_policy import VERSION as policy_version, input_budget
+
+    enabled = getattr(getattr(llm, 'context_run', None), 'context_policy', policy_version) == policy_version
+    capacity, budget = (
+        input_budget(llm, role, params) if enabled else (llm.context_budget(role), llm.context_budget(role))
+    )
+    if used > budget:
         raise ContextBudgetExceeded('摘要输入超过 fast 上下文预算')
     entry = llm._local.context_request['summary_entry']
     row = {
@@ -198,9 +224,34 @@ def prepare_summary_call(llm, role, messages, params, directory, root):
         'downgraded': [],
         'messages': messages,
         'tokens': used,
-        'budget': llm.context_budget(role),
+        'budget': budget,
+        **(
+            {
+                'policy': {
+                    'version': policy_version,
+                    'agent': 'summary_helper',
+                    'limit': 0,
+                    'supplement_tokens': 0,
+                    'capacity': capacity,
+                    'safety_margin': capacity - budget,
+                }
+            }
+            if enabled
+            else {}
+        ),
         'accounting': 'local_token_estimate_with_utf8_floor',
     }
+    from mars.context_draft import VERSION as DRAFT_VERSION
+
+    if enabled and getattr(getattr(llm, 'context_run', None), 'context_draft', DRAFT_VERSION) == DRAFT_VERSION:
+        value['draft'] = {
+            'version': DRAFT_VERSION,
+            'agent': 'summary_helper',
+            'tokens': used,
+            'budget': budget,
+            'changes': [],
+            'isolated': True,
+        }
     for provider in llm.providers.values():
         value = redact(value, llm._key(provider))
     path = directory / 'context' / (uuid.uuid4().hex + '.json')

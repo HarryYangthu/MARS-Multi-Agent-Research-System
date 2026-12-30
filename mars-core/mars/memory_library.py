@@ -30,9 +30,24 @@ def settings(value):
     if value is None or value == {}:
         return None
     if not isinstance(value, dict) or not isinstance(value.get('path'), str) or not value['path'].strip():
-        raise ValueError('memory_library.path 必须是非空导出目录路径')
+        raise ValueError('memory_library.path 必须是非空目录路径')
+    mode = value.get('format', 'export')
+    if mode not in ('context', 'export'):
+        raise ValueError('memory_library.format 必须为 context 或 export')
+    if mode == 'context':
+        project = value.get('project')
+        if (
+            not isinstance(project, str)
+            or not project.strip()
+            or project.startswith('.')
+            or any(c in project for c in '/\\:')
+            or project.casefold() in ('common', 'memory', 'knowledge', 'code', 'references')
+        ):
+            raise ValueError('memory_library.project 必须为课题下一个子项目的目录名')
+        if value.get('writeback') and not value.get('inbox'):
+            raise ValueError('Context 候选写回需要单独指定 inbox')
     result = {
-        'writeback': True,
+        'writeback': mode == 'export',
         'analysis_only_prefixes': ['paper-', 'search-'],
         'dedup_threshold': 0.88,
         'retrieval_limit': 6,
@@ -144,6 +159,10 @@ def load_export(root, config):
     root = Path(root).resolve()
     errors = []
     export = _absolute(config['path'], root)
+    if config.get('format') == 'context':
+        from mars.context_sources import load_context
+
+        return load_context(export, config, Path(root))
     ancestor = next((p for p in (export, *export.parents) if p.name == 'export'), export)
     library = _absolute(config['library_root'], root) if config.get('library_root') else ancestor.parent
     prefix = export.relative_to(ancestor).as_posix() + '/' if export != ancestor else ''
@@ -225,6 +244,11 @@ def load_export(root, config):
         'losses': export_log(log_text, prefix),
         'errors': errors,
     }
+    return with_manifest(payload, exported_at, basis)
+
+
+def with_manifest(payload, exported_at=None, basis='content'):
+    rows, core = payload['cards'], payload['core']
     total_hash = hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()
     ).hexdigest()
@@ -233,15 +257,15 @@ def load_export(root, config):
         'total_hash': total_hash,
         'exported_at': exported_at,
         'exported_at_basis': basis,
-        'task': task,
-        'path': str(export),
+        'task': payload['task'],
+        'path': payload['path'],
         'counts': {
             'core': int(bool(core.strip())),
             **{tier: sum(r['tier'] == tier for r in rows.values()) for tier in ('stage', 'ondemand', 'archive')},
         },
         'status_counts': dict(Counter(r['status'] for r in rows.values())),
         'core_chars': chars(core),
-        'errors': errors,
+        'errors': payload['errors'],
     }
     return payload
 
@@ -260,6 +284,14 @@ def _initialize(root, directory, config=None):
             if not path.exists():
                 if config is None:
                     config, errors = project_settings(root)
+                    execution = directory.parent / 'execution.json'
+                    if config and config.get('format') == 'context' and execution.is_file():
+                        identity = json.loads(execution.read_text(encoding='utf-8'))
+                        if not isinstance(identity, dict):
+                            raise ValueError('运行声明格式无效')
+                        if identity.get('context_format') != 'context':
+                            # Runs predating library snapshots must not acquire today's rules on resume.
+                            return {'configured': False, 'errors': [], 'legacy_without_context': True}
                 else:
                     errors = []
                     try:
@@ -305,9 +337,36 @@ def initialize(root, directory, config=None):
         return {'configured': False, 'errors': [message]}
 
 
-def stage_for(tag, role=''):
-    from mars_memory.assembly import stage_for as working_stage
+def for_call(root, directory, *, cache=None):
+    """Never run without the required project rules when a native library fails to load."""
+    path = Path(directory) / 'memory_library/snapshot.json'
 
+    def stamp():
+        s = path.stat()
+        return (str(path.resolve()), s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+    old = stamp() if cache is not None and path.is_file() else None
+    previous = cache.get('verified') if cache is not None else None
+    if old is not None and previous and old == previous[0]:
+        return previous[1]
+    data = initialize(root, directory)
+    if old is not None and old == stamp() and data.get('context_project'):
+        cache['verified'] = (old, data)
+    if not data.get('configured') and data.get('errors'):
+        from mars.materials import declaration
+
+        spec = declaration(root).get('memory_library') or {}
+        if isinstance(spec, dict) and spec.get('format') == 'context':
+            raise ValueError('Context 装配失败：' + '；'.join(data['errors']))
+    return data
+
+
+def stage_for(tag, role=''):
+    from mars_memory.assembly import FOCUSED, route_for, stage_for as working_stage
+
+    route = route_for(tag, role)
+    if route in FOCUSED:
+        return route
     if tag.startswith('director.'):
         return DIALOGUE
     stage = working_stage(tag, role)
@@ -365,6 +424,14 @@ def entries(data, stage, query):
     result = []
     if not data.get('configured'):
         return result
+    if data.get('context_project'):
+        from mars.context_sources import select
+
+        return select(data, 'director' if stage == DIALOGUE else stage, query)
+    from mars_memory.assembly import FOCUSED
+
+    if stage in FOCUSED:
+        return []
     if data['core'].strip():
         core_path = _export_path(data, 'core.md')
         result.append(
@@ -372,6 +439,7 @@ def entries(data, stage, query):
                 'memlib:core',
                 'memory_library_core',
                 data['core'],
+                label='记忆库·历史背景，历史任务的验收目标不适用于本次研究，以当前约定为准',
                 source=core_path,
                 required=True,
                 metadata={
@@ -509,6 +577,11 @@ def read_entry(root, name, *, max_chars=20000):
             'nearest': [{'id': h['source'], 'card': pool[h['source']]['card']} for h in kb.search(str(name), k=6)],
         }
     body = row['body'] or row['card']
+    if row.get('kind') in ('reading', 'history') and len(body) > max_chars:
+        body = '仅索引，不得据此引用。请按数据集和实验编号核对完整读数。'
+        truncated = True
+    else:
+        truncated = len(body) > max_chars
     return {
         'id': row['id'],
         'title': row['title'],
@@ -516,7 +589,7 @@ def read_entry(root, name, *, max_chars=20000):
         'confidence': row['confidence'],
         'path': row['path'],
         'body': body[:max_chars],
-        'truncated': len(body) > max_chars,
+        'truncated': truncated,
     }
 
 
@@ -561,7 +634,9 @@ def _working_entries(entries_):
     for entry in entries_:
         spans = entry.references
         if (
-            entry.source != 'runs/memory/memory.sqlite'
+            entry.tier == 'must'
+            or entry.metadata.get('review_share')
+            or entry.source != 'runs/memory/memory.sqlite'
             or not spans
             or not all(isinstance(s, dict) and 'start' in s for s in spans)
         ):
@@ -609,7 +684,7 @@ def reconcile(entries_, library_entries, data):
             'failed_attempt',
             'evidence_table',
         )
-        if not working or entry.kind in ('parent_card', 'frontier'):
+        if not working or entry.tier == 'must' or entry.kind in ('parent_card', 'frontier'):
             result.append(entry)
             continue
         text = entry.metadata.get('comparison_text') or entry.full
@@ -652,7 +727,7 @@ def call_metadata(data, stage):
         'total_hash': manifest.get('total_hash'),
         'exported_at': manifest.get('exported_at'),
         'task': data.get('task', ''),
-        'pack': f'packs/{stage}.md' if stage in STAGES else None,
+        'pack': f'packs/{stage}.md' if stage in STAGES and not data.get('context_project') else None,
         'truncated_ids': list(dict.fromkeys(item['entry_id'] for item in losses)),
         'export_losses': losses,
         'core_truncated_ids': [item['entry_id'] for item in data.get('losses', {}).get('core', [])],
@@ -701,7 +776,7 @@ def browse_export(root, *, query='', category='', status='', experience=False, e
 
     def card(row):
         folders = Path(row['path']).parts[:-1]
-        group = next((part for part in folders if part != 'export'), '')
+        group = row.get('kind') or next((part for part in folders if part != 'export'), '')
         return {
             **{key: row[key] for key in ('id', 'title', 'card', 'scope', 'status', 'confidence', 'tier', 'path')},
             'category': group,

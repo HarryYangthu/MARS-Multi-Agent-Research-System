@@ -297,19 +297,36 @@ def apply_drops(routes, answer):
 
 @guarded
 def node_approve(state, config, run):
+    from mars.generations import eligible
+
     round_ = state.get("round", 0)
     ranking = run.load(f"step1/r{round_}/ranking.json")
     judged = f"step1/r{round_}/judged_proposals.json"
     revised = run.load(judged if run.has(judged) else f"step1/r{round_}/debate.json")
+    choices = eligible(ranking)
+    require_selection = (
+        state.get('mode') != 'refine'
+        and task_type(run) != 'configuration'
+        and bool(choices)
+        and all(
+            r.get('ranking_status') == 'default_order' and not (r.get('pretest') or {}).get('passed') for r in choices
+        )
+    )
+    if require_selection:
+        ranking = [{**row, 'selected_by_default': False} for row in ranking]
     answer = (
         approval(
             run,
             "proposals",
             f"proposals-{round_}",
-            {"ranking": step1.summarize_for_approval(ranking, revised), "choices": ranking},
+            {
+                "ranking": step1.summarize_for_approval(ranking, revised),
+                "choices": ranking,
+                'require_selection': require_selection,
+            },
             auto=state.get("auto_approve", False),
         )
-        if not state.get("approved")
+        if require_selection or not state.get("approved")
         else None
     )
     chosen = answer.get("approve") if isinstance(answer, dict) else answer if isinstance(answer, list) else None

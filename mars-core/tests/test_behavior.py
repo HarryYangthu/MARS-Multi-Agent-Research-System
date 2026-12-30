@@ -124,7 +124,7 @@ def test_no_evidence_is_never_equal_to_success(missing):
     assert not diagnose(spec(), [], {'info': {}}, {}, 2)['ok']
 
 
-def test_failed_training_reaches_coder_and_still_respects_budget(monkeypatch):
+def test_failed_training_reaches_coder_and_still_respects_budget(monkeypatch, tmp_path):
     from mars.training_loop import coding_task, measure
 
     ev = Evolver.__new__(Evolver)
@@ -140,10 +140,14 @@ def test_failed_training_reaches_coder_and_still_respects_budget(monkeypatch):
     ev.primary, ev.targets, ev.stage_datasets = 'loss', {}, {'verify': ['data']}
     monkeypatch.setattr(ev, '_evaluation', lambda *args, **kwargs: {})
     monkeypatch.setattr(ev, '_label', lambda *args: 'test')
-    monkeypatch.setattr('mars.workspace.git', lambda *args: 'tree')
+    # A global git stub leaks into pretrain when measure imports it lazily.
+    from mars.workspace import git
+
+    git(tmp_path, 'init', '-q')
+    tree = git(tmp_path, 'write-tree')
     route = {'id': 'test', 'history': [], 'proposal': {}, 'status': 'active'}
     for i in (1, 2):
-        prepared = dict(workdir='.', task={}, checks={}, commit=str(i))
+        prepared = dict(workdir=str(tmp_path), task={}, checks={}, commit=tree)
         evidence = measure(ev, route, f'i{i}', prepared)
         record = dict(iteration=i, evidence=evidence, decision={'verdict': 'continue'}, commit=str(i))
         route['history'].append(record)

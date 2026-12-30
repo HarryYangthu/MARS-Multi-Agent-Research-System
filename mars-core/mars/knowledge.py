@@ -49,8 +49,15 @@ def _split_code(text: str) -> list[tuple[str, str]]:
 
 
 class KnowledgeBase:
-    def __init__(self, files: list[tuple[Path, str]], extra_records: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        files: list[tuple[Path, str]],
+        extra_records: list[dict[str, Any]] | None = None,
+        *,
+        record_limit: int | None = MAX_CHARS,
+    ) -> None:
         self.chunks: list[dict[str, Any]] = []
+        self._id_counts = Counter()
         for path, kind in files:
             from mars.project import read_stable
 
@@ -70,7 +77,7 @@ class KnowledgeBase:
                             }
                         )
         for record in extra_records or []:
-            text = record["text"][:MAX_CHARS]
+            text = record["text"][:record_limit]
             self.chunks.append(
                 {
                     "id": self._id(record.get("source", "mars_history"), record.get("title", ""), text),
@@ -88,10 +95,9 @@ class KnowledgeBase:
         """Content-derived id (source file name, section, text): editing or reordering knowledge files never makes an
         id cited by an earlier proposal point at different content; a changed chunk gets a new id."""
         base = "K" + hashlib.sha1(f"{source}|{title}|{text}".encode()).hexdigest()[:8]
-        taken = {c["id"] for c in self.chunks}
-        return (
-            base if base not in taken else next(f"{base}-{n}" for n in range(2, 10_000) if f"{base}-{n}" not in taken)
-        )
+        self._id_counts[base] += 1
+        count = self._id_counts[base]
+        return base if count == 1 else f"{base}-{count}"
 
     def get(self, chunk_id: str) -> dict[str, Any] | None:
         return next((c for c in self.chunks if c["id"] == chunk_id), None)

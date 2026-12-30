@@ -22,6 +22,17 @@ from mars.strategy import protocol
 from mars.workspace import git
 
 
+CONSISTENCY_QUESTION = (
+    '检查代码是否实现所述结构、形状、参数与资源规格。以 researcher_updates 的明确修订为准。'
+    '若有条件分支，按本次评测入口的实参和默认值判断实际分支。'
+    'change 是待核验声明，只有 diff 和 checks 是实现证据。空 diff 不能推出源码现状。'
+    '按规格逐项核对，尤其要检查实际构造的形状和维度、前后向依赖与参数更新是否一致、明确要求的测试和资源变化有无证据。'
+    '区分 diff 中新增、删除和保留行。不能用注释、符号名或检查的 ok 代替实现证据。'
+    '只要一项必需条件矛盾或缺证，passed=false。在 reason 中优先指出首个可定位的反例或缺证项，'
+    '原样引用代码或检查字段并对照具体要求，禁止推断未展示的源码。全部符合才可通过。'
+)
+
+
 class CheckVerdict(BaseModel):
     passed: bool = Field(description='true only when the proposed distinction or implementation is substantiated')
     reason: str = ''
@@ -112,7 +123,7 @@ def consistency(run, workdir, task, implementation, checks):
         run,
         'step2.pretrain.consistency',
         {
-            'question': '检查代码是否实现所述结构、形状、参数与资源规格。若有条件分支，核对本次评测入口的实参和默认值，说明实际执行哪一支。按 researcher_updates 中的修订核验代码和项目检查。',
+            'question': CONSISTENCY_QUESTION,
             'change': task,
             'checks': checks,
             'diff': git(workdir, 'diff', 'mars/base', 'HEAD'),

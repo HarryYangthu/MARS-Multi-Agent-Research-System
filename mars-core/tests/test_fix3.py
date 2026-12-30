@@ -14,8 +14,10 @@ from mars import api, jobs, step1, worker
 from mars.schemas import Critique, Judgement, Proposal, Revision
 from mars.context import call_tokens
 from model_upstream import schema_value
-from test_context import memory_run
+from test_context import memory_run as memory_fixture
 from job_helpers import configure, finish, records, wait_for
+
+memory_run = memory_fixture
 
 
 def test_missing_credentials_for_all_roles_rejected_before_launch(toy, monkeypatch):
@@ -152,7 +154,8 @@ def test_large_judge_context_and_per_reviewer_checkpoint(memory_run, monkeypatch
         run.llm.roles[role].update(context_length=8192, tier='weak')
     proposals = []
     for n in range(3):
-        p = schema_value(Proposal.model_json_schema()); p.update(id=f'P0{n}', direction_id=f'D{n}')
+        p = schema_value(Proposal.model_json_schema())
+        p.update(id=f'P0{n}', direction_id=f'D{n}')
         p['mechanism_hypothesis'] = 'measured mechanism ' * 6000
         proposals.append({'proposal': p, 'critiques': [], 'rebuttals': []})
     run.save('step1/r0/cards.json', [])
@@ -180,6 +183,15 @@ def test_large_judge_context_and_per_reviewer_checkpoint(memory_run, monkeypatch
     broken = False
     assert len(step1.judge(run, 0, proposals)) == 3 and observed == ['strong', 'fast']
     assert all(json.loads(p.read_text())['tokens'] <= 3276 for p in (run.run_dir / 'context').glob('*.json'))
+    for path in (run.run_dir / 'context').glob('*.json'):
+        receipt = json.loads(path.read_text())
+        if receipt['tag'].startswith('step1.judge.'):
+            panel = [e for e in receipt['entries'] if e['id'].startswith('judge:')]
+            assert len(panel) == 3
+            assert all(e['precision'] == 'card' and 'measured mechanism' in e['content'] for e in panel)
+            contract = json.loads(next(e['content'] for e in receipt['entries'] if e['id'] == 'contract'))
+            assert contract['targets'] == run.contract['targets']
+            assert contract['budget']['prequick'] == run.contract['budget']['prequick']
 
 
 def test_partial_revision_preserves_original_fields(memory_run, monkeypatch):
@@ -189,7 +201,7 @@ def test_partial_revision_preserves_original_fields(memory_run, monkeypatch):
     monkeypatch.setattr(step1, '_common_context', lambda run: {})
     def answer(run, role, messages, schema, **kwargs):
         if schema is Critique:
-            return Critique(proposal_id='P00', strengths=[], issues=[], verdict='accept')
+            return Critique(proposal_id='P00', issues=[{'severity': 'major', 'issue': 'clarify implementation'}])
         return Revision(rebuttals=[], edits=[{'field': 'implementation_spec', 'old': p['implementation_spec'], 'new': 'A precise local change'}])
     monkeypatch.setattr(step1, 'structured', answer)
     result = step1.debate(run, 0, [{'proposal': p}], [])

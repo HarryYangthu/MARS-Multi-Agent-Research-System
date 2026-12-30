@@ -290,3 +290,20 @@ def test_interrupted_legacy_append_keeps_valid_rows_and_original_bytes(tmp_path)
     path.write_text(original)
     assert len(Store(tmp_path).rows()) == 1
     assert path.read_text() == original
+
+
+def test_records_streams_a_snapshot_and_only_tolerates_interrupted_final_append(tmp_path):
+    from mars.store import records
+
+    path = tmp_path / 'calls.jsonl'
+    path.write_bytes('{"s":"a\u2028b"}\n\n{"s":"two"}\n'.encode())
+    stream = records(path)
+    assert next(stream) == (0, {'s': 'a\u2028b'})
+    with path.open('ab') as handle:
+        handle.write(b'{"s":"three"}\n{"s":"\xe4')
+    assert list(stream) == [(2, {'s': 'two'})]
+    assert list(records(path, since=3)) == [(3, {'s': 'three'})]
+    with path.open('ab') as handle:
+        handle.write(b'\n')
+    with pytest.raises(ValueError, match='第 5 行'):
+        list(records(path))

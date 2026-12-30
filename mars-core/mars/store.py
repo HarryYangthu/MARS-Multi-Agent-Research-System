@@ -63,17 +63,23 @@ def _wal(db) -> None:
 
 def records(path: Path, *, since=0):
     """An interrupted final append is preserved on disk but cannot become an experiment."""
-    text = path.read_text(encoding='utf-8') if path.is_file() else ''
-    lines = text.splitlines()
-    for index in range(max(0, since), len(lines)):
-        line = lines[index]
-        if not line.strip():
-            continue
-        try:
-            yield index, json.loads(line)
-        except json.JSONDecodeError:
-            if index != len(lines) - 1 or text.endswith('\n'):
-                raise ValueError(f'历史文件第 {index + 1} 行不是有效 JSON：{path}') from None
+    if not path.is_file():
+        return
+    with path.open('rb') as stream:
+        # Bound this read to the current log, even if a worker keeps appending.
+        remaining = stream.seek(0, 2)
+        stream.seek(0)
+        index = -1
+        while remaining and (line := stream.readline(remaining)):
+            remaining -= len(line)
+            index += 1
+            if index < since or not line.strip():
+                continue
+            try:
+                yield index, json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                if remaining or line.endswith(b'\n'):
+                    raise ValueError(f'历史文件第 {index + 1} 行不是有效 JSON：{path}') from None
 
 
 def conditions(context) -> str:

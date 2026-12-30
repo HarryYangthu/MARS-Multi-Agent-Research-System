@@ -1,12 +1,14 @@
-# 本机配置：复制为 configs/machine.yaml（不进仓库）。项目未指定 python 时使用这里的 python。
-python: /usr/bin/python3
-# 远程 GPU（可选）：项目 remote.name 与这里的 name 一致时启用；只用专用密钥登录。
-remote:
-  name: gpu1
-  host: gpu.example.invalid
-  port: 22
-  user: <ssh-user>
-  key: <ssh-key-path>
-  root: /srv/mars
-  device: "cuda:0"
-  max_parallel: 2
+# 将此模板复制到本机的 machine.yaml。可用 MARS_MACHINE_CONFIG 指定其位置。
+# 留空时使用启动 MARS 的解释器。项目声明中的 python 设置优先。
+python: null
+
+# 可选的远程执行配置。取消注释后在本机填写远程主机与凭据路径。
+# remote:
+#   name: <server-name>
+#   host: gpu.example.invalid
+#   port: 22
+#   user: <ssh-user>
+#   key: <ssh-key-path>
+#   root: /srv/mars
+#   device: "cuda:0"
+#   max_parallel: 2

@@ -12,6 +12,7 @@ task_type、configuration 项目声明、resource 输出与 resume 命令占位�
 运行保护、读数上下文和决策恢复的新增字段及旧运行恢复规则见 [研究运行恢复](research-recovery.md)。status 保留可选 valid、invalidated、invalidation，原有公开签名不变。
 
 ```python
+context_loading_policy() -> dict[str, Any]
 remote_data(name: str, path: str, *, action='list', limit=200, project_root=None) -> dict
 save_domain(text: str, *, project_root=None) -> dict
 compare_verification(job: dict, contract: dict, *, historical: bool = False) -> dict

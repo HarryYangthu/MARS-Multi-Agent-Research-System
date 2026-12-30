@@ -16,7 +16,9 @@ DIRECTOR_TIMEOUT = 900
 
 def structured(llm, role, messages, schema, *, tag):
     deadline = getattr(llm._local, 'recovery_deadline', time.monotonic() + DIRECTOR_TIMEOUT)
-    prompt = '你是 MARS 科研主控。根据以下消息和证据回答，遵守指定的输出格式。\n' + json.dumps(messages, ensure_ascii=False)
+    prompt = '你是 MARS 科研主控。根据以下消息和证据回答，遵守指定的输出格式。\n' + json.dumps(
+        messages, ensure_ascii=False
+    )
     with tempfile.TemporaryDirectory(prefix='mars-director-') as temp:
         root = Path(temp)
         work = root / 'workspace'
@@ -53,11 +55,15 @@ def structured(llm, role, messages, schema, *, tag):
                             if attempt == 2:
                                 raise StructuredOutputError(tag, str(error), result.final_text) from error
                             gateway.prompt_json = True
+                            # A schema-only retry has no new retrieval intent.
+                            gateway.tag = tag + ':repair'
                             message = '保留上一条回复的含义，按要求修正 JSON 格式。校验反馈：' + str(error)[:1600]
-                            gateway.structured_messages.extend((
-                                {'role': 'assistant', 'content': result.final_text},
-                                {'role': 'user', 'content': message},
-                            ))
+                            gateway.structured_messages.extend(
+                                (
+                                    {'role': 'assistant', 'content': result.final_text},
+                                    {'role': 'user', 'content': message},
+                                )
+                            )
                 finally:
                     await session.close()
 

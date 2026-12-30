@@ -7,7 +7,39 @@
 | `insights` | 项目内增量经验及 add/update/refute 操作；`mars_memory` 装配成功时替换旧 insights 注入，失败时仍可回退 |
 | 项目资料 | 项目声明中的代码、资料和背景上下文；按原有检索及预算规则供给 |
 
-## 配置
+## 按课题与项目读取 Context
+
+项目可在 `.mars/project.yaml` 中选择目录模式。路径相对项目根解析，`project` 必须指定课题下的单个子目录。
+
+```yaml
+memory_library:
+  format: context
+  path: ../topic/context
+  project: study-a
+  retrieval_limit: 6
+  writeback: false
+```
+
+在工作台的背景资料中添加 `topic/context/study-a`，系统保留原目录引用并自动填写配置。选择整个课题或只选 `Common` 会提示改选项目。
+
+公共资料放在 `topic/context/Common/`，与 `study-a/` 并列。没有 `Common/` 时兼容直接把公共文件放在根目录的旧布局。公共层与所选项目各有 `Rules.md` 和 `Background.md`。两级规则必须非空，合计超出 `core_max_chars` 时中断。背景供主控与问题分析按预算装入。两级的 `Knowledge/`、`Memory/`、`References/` 按 Markdown 章节检索，`Code/` 只提供定位。请保留原有基线代码绑定。普通 `context_sources` 会跳过已登记的课题目录。
+
+只读访问所选项目 `Memory/memory.sqlite` 的活跃实验，有配套 `mars.db` 时经成员关系读取已完成的读数，否则读取外部结果表。如果有 `history` 视图，按来源指纹组织历史记录，保留采集、数据段、支路、指标原字段和复核状态。同一来源的多行指标合为一条资料。请使用不含未合并日志的一致副本。单个可选来源失败时查看收据的 `memory_library.errors`。本模式默认不回写，启用候选回写需显式指定课题目录以外的 `inbox`。运行中的评测和工作记忆仍写原项目。
+
+```sh
+mars memory preview step1.analyze --topic ../topic/context --subproject study-a --query "baseline" --json
+mars --project /path/to/project memory preview step2.decide --query "dataset-A" --budget 12000
+```
+
+预览按当前目录和指定预算装配外部资料，不创建运行。检查某个历史调用时应读取当时的运行快照和 [上下文收据](context-management.md)。新运行与预览通过 [context_policy.resolve](../mars/context_policy.py) 解析具体职责。兼容运行使用原有路由。目录模式直接生成条目，不读取阶段包。
+
+### 公共规则与快照
+
+公共层可附加 `Rules.scope.json`。其中 `sha256` 取 `Rules.md` 经 UTF-8 解码、移除开头 BOM 和首尾空白后重新编码的摘要，`paragraphs` 依次对应按双换行切分的全部段落。维护者要把适用于所有节点的边界放在 `always`。数值比较专用条款使用 `comparison`，知识治理职责和存储说明分别使用 `governance` 与 `storage`。立项、主控答疑、把关、分析读取完整公共规则。项目规则总是完整保留。分类文件缺失、字段或段数无效、正文哈希变化时回到全文，不得猜测条款。
+
+同一次运行的读取缓存按路径、文件身份、时间及大小校验，按总哈希复用分类索引。运行声明记录的总哈希与快照不符时停止装配。显式引用可按条目 ID 精确读取，仍受当前子项目与允许的数据集约束。对历史读数组不得用短摘录代替必要数值。
+
+## 旧导出目录配置
 
 在项目 `.mars/project.yaml` 添加可选段，不放到任务约定或模型配置中。
 
@@ -40,9 +72,9 @@ memory_library:
 
 不配置时保留原注入行为。配置错误、缺文件、坏 JSONL 行、源码缺失或头部错误进入可读 errors；坏行跳过，缺源码时使用导出卡片。源码 path 必须是库根内的相对 Markdown 路径，拒绝越界及越界链接。
 
-## 注入规则
+## 旧导出目录的注入规则
 
-- 核心卡每次必带，包括 director、编码和草稿。模型总预算容不下时沿用预算错误并保存失败清单，不静默丢弃。
+- 论文筛选、论文制卡、训练前检查、诊断修复跳过外部导出和常规工作记忆。摘要子调用只处理待摘要原文。其他调用保留非空核心卡，包括 director、编码和草稿。固定内容放不下时按预算错误处理。
 - 阶段包按 `## ` 条目和单独卡片行切分，保留文字、空白和包内顺序；proposal 否定清单是独立第一节，必带且不降级。阶段包优先于一般可选材料，仍受模型总预算限制。
 - cards 用于 BM25 检索。仅 `tier: ondemand` 的活跃条目参与，取冻结源码正文并去掉 YAML 头部；archive、过时、已合并不注入。
 - 子任务只读自己的导出，不继承其他任务条目或核心卡，可以没有核心卡。
@@ -52,7 +84,7 @@ memory_library:
 
 | 内核阶段 | 外部包 |
 | --- | --- |
-| director | 无，仅核心卡 |
+| director | 无阶段包，核心卡与相关单行卡 |
 | analysis | analysis |
 | proposal、prediction | proposal |
 | critique | critique |

@@ -64,6 +64,14 @@ ALLOWED_COMMANDS = [
 ]
 
 
+def decision_choice_instruction(options):
+    return (
+        "本次仅从程序提供的选项中选择一个并写理由。只按 DecisionChoice 输出 option、reason 和必要的可选字段。"
+        "前文的完整决策要求仅作判断依据，禁止输出 next_change、conclusion 或其他未列入 Schema 的字段。"
+        "不得自主发起寻优。\n" + json.dumps(options, ensure_ascii=False)
+    )
+
+
 class Evolver:
     def __init__(self, run: Run) -> None:
         self.run, self.kernel, self.budget = run, run.kernel, run.contract["budget"]
@@ -2077,6 +2085,7 @@ class Evolver:
         diagnostics = catalog(self.run)
         readings = self._readings(record)
         record_ref = {key: record[key] for key in ('iteration', 'branch', 'parents', 'diff_files') if key in record}
+        context_datasets = sorted({row['dataset'] for row in readings if row.get('dataset')})
         record_ref['task'] = record.get('task', {})
         record_ref['evidence'] = {
             key: value
@@ -2133,7 +2142,12 @@ class Evolver:
         for refinement in range(3):
             if weak:
                 decision = self._weak_decision(
-                    messages, route, record, remaining=remaining > 0, entries=diagnostic_entries
+                    messages,
+                    route,
+                    record,
+                    remaining=remaining > 0,
+                    entries=diagnostic_entries,
+                    context_datasets=context_datasets,
                 )
             else:
                 decision = structured(
@@ -2142,6 +2156,7 @@ class Evolver:
                     messages,
                     Decision,
                     tag="step2.decide",
+                    context_datasets=context_datasets,
                     iteration=record["iteration"],
                     family=route["id"],
                     parent=record.get("parents", []),
@@ -2322,6 +2337,7 @@ class Evolver:
         *,
         remaining: bool | None = None,
         entries=(),
+        context_datasets=(),
     ) -> dict[str, Any]:
         remaining = self._remaining(record["iteration"]) > 0 if remaining is None else remaining
         options = {"refuted": "机制被实测否定", "stop": "结束本路线"}
@@ -2345,12 +2361,12 @@ class Evolver:
                 *messages,
                 {
                     "role": "user",
-                    "content": "从程序提供的选项中选择一个并写理由。不得自主发起寻优。\n"
-                    + json.dumps(options, ensure_ascii=False),
+                    "content": decision_choice_instruction(options),
                 },
             ],
             choice_schema,
             tag="step2.decide.choice",
+            context_datasets=context_datasets,
             iteration=record["iteration"],
             family=route.get("id", ""),
             parent=route.get("parent", ""),
@@ -2373,6 +2389,7 @@ class Evolver:
                 ],
                 NextChange,
                 tag="step2.decide.change",
+                context_datasets=context_datasets,
                 iteration=record["iteration"],
                 family=route.get("id", ""),
                 parent=route.get("parent", ""),

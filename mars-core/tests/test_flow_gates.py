@@ -417,6 +417,44 @@ def test_code_return_before_measurement_then_recode_only_the_chosen_family(confi
     assert agents == []
 
 
+def test_no_scores_or_pretest_requires_selection_and_survives_restart(research, monkeypatch):
+    from mars import step1
+
+    run, _, implementations = research
+    run.contract['strategy']['pretest'] = False
+    run.contract['approval_timeout_hours'] = 0.000001
+    calls = []
+
+    def no_scores(run, round_, revised):
+        calls.append(round_)
+        return step1.rank(run, round_, revised, {'judge': {'scores': []}})
+
+    monkeypatch.setattr(step1, 'judge', no_scores)
+    config = {'configurable': {'thread_id': 'no-scores', 'run_dir': str(run.run_dir)}, 'recursion_limit': 200}
+    engine, db = graph.build(run.run_dir)
+    try:
+        result = engine.invoke({'round': 0, 'auto_approve': True, 'contract_confirmed': True}, config)
+        assert result['__interrupt__'] and not implementations and not run.has('step1/r0/handoff.json')
+        pending = run.load('pending.json')
+        assert pending['reason'] and not pending['payload']['choices'][0]['selected_by_default']
+        assert pending['payload']['allowed_decisions'] == ['select', 'return', 'stop']
+        with pytest.raises(ValueError, match='人工选择'):
+            gates.submit(run.run_dir, pending, {'decision': 'pass'})
+        with pytest.raises(ValueError, match='人工选择'):
+            gates.submit(run.run_dir, pending, ['P00'], actor='director')
+        answer = gates.submit(run.run_dir, pending, ['P00'])
+    finally:
+        db.close()
+    engine, db = graph.build(run.run_dir)
+    try:
+        engine.invoke(Command(resume=answer), config)
+        assert calls == [0]
+        assert run.load('step1/r0/handoff.json')[0]['ranking_status'] == 'default_order'
+        assert any(r['actor'] == 'human' and r.get('selected') == ['P00'] for r in gates.records(run.run_dir))
+    finally:
+        db.close()
+
+
 def test_ranking_return_reopens_checkpoint_and_reuses_analysis_and_evidence(research, monkeypatch):
     from mars import step1
 

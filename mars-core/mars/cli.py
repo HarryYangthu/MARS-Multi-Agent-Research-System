@@ -515,6 +515,68 @@ def memory_assemble(ctx: typer.Context, stage: str, quota: int = typer.Option(No
     _emit(ctx, api.assemble_memory(stage, quota=quota, project_root=ctx.obj['project_root']))
 
 
+@command(memory, 'preview')
+def memory_preview(
+    ctx: typer.Context,
+    tag: str,
+    query: str = '',
+    topic: Path = typer.Option(None, help='课题目录，与 --subproject 配合使用'),
+    subproject: str = '',
+    budget: int = 12000,
+):
+    """只读预览外部 Context 的选材与装配，不含运行时约定、工作记忆和工具。"""
+    from mars import memory_library
+    from mars.context import assemble, call_tokens
+    from mars.context_sources import select
+
+    if topic is not None or subproject:
+        if topic is None or not subproject:
+            raise ValueError('请同时指定 --topic 和 --subproject')
+        root = Path.cwd()
+        config = memory_library.settings({'format': 'context', 'path': str(topic), 'project': subproject})
+    else:
+        root = _scope(ctx).root
+        config, errors = memory_library.project_settings(root)
+        if not config:
+            raise ValueError('；'.join(errors) or '项目未配置 memory_library')
+    role = 'coder' if tag.startswith('coder.') else ''
+    from mars.context_policy import resolve, VERSION
+
+    plan = resolve(tag, role)
+    route = plan.route
+    stage = memory_library.stage_for(tag, role)
+    if route == 'context_summary':
+        # prepare_summary_call deliberately bypasses all other sources.
+        data, entries = {}, []
+    else:
+        data = memory_library.load_export(root, config)
+        entries = (
+            select(data, route, query, fixed_only=plan.draft, plan=plan)
+            if data.get('context_project')
+            else memory_library.entries(data, stage, query)
+        )
+    if plan.limit == 0:
+        entries = [e for e in entries if e.kind == 'memory_library_core']
+    result = assemble(entries, budget, query=query, measure=call_tokens, supplement_limit=plan.limit)
+    result['policy'] = {
+        'version': VERSION,
+        'agent': plan.agent,
+        'limit': plan.limit,
+        'supplement_tokens': result['supplement_tokens'],
+    }
+    info = memory_library.call_metadata(data, stage)
+    if ctx.obj.get('json'):
+        _emit(ctx, {**result, 'scope': 'library_only', 'tag': tag, 'route': route, 'library': info})
+    else:
+        _emit(
+            ctx,
+            f"外部资料预览 · {tag} → {route} · {result['tokens']}/{budget} 估算 token · 舍弃 {len(result['dropped'])} 条",
+        )
+        for error in info['errors']:
+            _emit(ctx, error)
+        _emit(ctx, result['text'])
+
+
 @command(app, 'update')
 def update(ctx: typer.Context, path: Path = typer.Argument(None), rollback: bool = False):
     from mars.update import apply_update, rollback as undo

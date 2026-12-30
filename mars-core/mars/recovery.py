@@ -141,13 +141,15 @@ def attempt(run, tag, call):
     """Only repeat operations with durable receipts or without side effects."""
     config, started = limits(run), time.monotonic()
     previous = getattr(run.llm._local, 'recovery_deadline', float('inf'))
-    run.llm._local.recovery_deadline = min(previous, started + float(config['step_retry_seconds']))
+    deadline = min(previous, started + float(config['step_retry_seconds']))
+    # Step1 contains independently timed steps. Only the phase budget spans the entire first pass.
+    run.llm._local.recovery_deadline = previous if tag == 'step1' else deadline
     try:
         for index in range(int(config["step_retries"]) + 1):
             try:
                 return call()
             except Exception as error:
-                remaining = run.llm._local.recovery_deadline - time.monotonic()
+                remaining = deadline - time.monotonic()
                 if not transient(error) or index >= config["step_retries"] or remaining <= 0:
                     error.mars_retries = index
                     raise

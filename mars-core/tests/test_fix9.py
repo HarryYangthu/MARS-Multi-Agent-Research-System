@@ -399,7 +399,9 @@ def test_b04_reviewer_ranking_does_not_round_close_scores(monkeypatch):
     )
     monkeypatch.setattr(step1.Judgement, "model_validate", lambda value: panel)
     monkeypatch.setattr(step1, "_similarity", lambda left, right: 0)
-    run = SimpleNamespace(save=lambda *args: None, event=lambda *args, **kwargs: None)
+    run = SimpleNamespace(
+        contract={"budget": {"routes": 1}}, save=lambda *args: None, event=lambda *args, **kwargs: None
+    )
     ranking = step1.rank(run, 0, revised, {"reviewer": {}})
     assert [row["id"] for row in ranking] == ["B", "A"]
     assert ranking[0]["score"] == sum([0.102] * len(step1.CRITERIA)) / len(step1.CRITERIA)

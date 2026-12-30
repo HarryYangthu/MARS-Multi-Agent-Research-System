@@ -195,8 +195,15 @@ def direction_summary(db, direction):
             record = json.loads(row[0])
             conclusions.append({'experiment': record['id'], 'conclusion': record['conclusion']})
     tally = counts(db, where, args)
+    external_count = db.execute(
+        'SELECT count(*) FROM heads h JOIN records r ON r.id=h.record_id WHERE '
+        + where
+        + " AND json_extract(r.payload,'$.origin.kind')='external'",
+        args,
+    ).fetchone()[0]
     lines = [
-        f'方向：{clip(direction, 64)}；实验：{count}；外部：{db.execute("SELECT count(*) FROM heads h JOIN records r ON r.id=h.record_id WHERE " + where + " AND json_extract(r.payload,'$.origin.kind')='external'", args).fetchone()[0]}；结论：{encode(tally["category"])}；状态：{encode(tally["status"])}。'
+        f'方向：{clip(direction, 64)}；实验：{count}；外部：{external_count}；'
+        f'结论：{encode(tally["category"])}；状态：{encode(tally["status"])}。'
     ]
     for item in statistics:
         lines.append(
@@ -213,12 +220,7 @@ def direction_summary(db, direction):
         'direction': direction,
         'count': count,
         'counts': tally,
-        'external_count': db.execute(
-            'SELECT count(*) FROM heads h JOIN records r ON r.id=h.record_id WHERE '
-            + where
-            + " AND json_extract(r.payload,'$.origin.kind')='external'",
-            args,
-        ).fetchone()[0],
+        'external_count': external_count,
         'refuted_history_count': db.execute(
             'SELECT count(*) FROM heads h WHERE ' + in_direction() + ' AND archived=0 AND category="refuted"',
             (direction,),

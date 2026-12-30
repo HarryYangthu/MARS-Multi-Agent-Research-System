@@ -155,3 +155,25 @@ def test_live_state_follows_replaced_and_removed_actions(tmp_path):
     assert observability.state(tmp_path)['current_node'] == 'step1.analyze'
     a.unlink()
     assert observability.state(tmp_path)['current_node'] == 'orchestrator.evolve'
+
+
+def test_step1_activity_is_small_and_full_detail_uses_only_its_own_receipt(toy, monkeypatch):
+    run = Run.open(toy / 'runs/receipt', toy / 'tasks/research.yaml', project_root=toy)
+    marker = 'original source content ' * 200
+    run.llm._local.context_request = {'entries': [Entry('src', 'current_evidence', marker, required=True)]}
+    monkeypatch.setattr(run.llm, '_retry', lambda *a, **kw: ({'choices': [{'message': {'content': 'done'}}]}, None, 0))
+    run.llm.text('strong', [{'role': 'user', 'content': 'ask using fixture-credential'}], tag='step1.analyze')
+    row = api.run_calls('receipt', project_root=toy)[0]
+    path = run.path(f"activity/{row['activity_id']}.json")
+    stored = json.loads(path.read_text())
+    assert 'messages' not in stored['inputs'] and marker not in path.read_text()
+    receipt = json.loads((toy / row['context_manifest']).read_text())
+    full = api.activity('receipt', row['activity_id'], project_root=toy)
+    assert full['inputs']['messages'] == receipt['messages'] and full['sources'] == receipt['entries']
+    assert marker in str(full['inputs']) and 'fixture-credential' not in str(full)
+    (toy / row['context_manifest']).unlink()
+    assert 'context_error' in api.activity('receipt', row['activity_id'], project_root=toy)['inputs']
+    stored['inputs']['context_manifest'] = 'runs/other/context/receipt.json'
+    path.write_text(json.dumps(stored))
+    with pytest.raises(ValueError, match='本次运行'):
+        api.activity('receipt', row['activity_id'], project_root=toy)

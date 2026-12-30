@@ -16,7 +16,7 @@ def seen(run, manifest):
     value = json.loads(path.read_text(encoding='utf-8'))
     ids = set()
     for item in value.get('entries', []):
-        if item.get('precision') not in ('full', 'card', 'summary'):
+        if item.get('locator_only') or item.get('precision') not in ('full', 'card', 'summary'):
             continue
         ids.add(item['id'])
         for reference in item.get('references', []):

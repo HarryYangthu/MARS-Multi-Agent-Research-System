@@ -234,11 +234,21 @@ def read(root, object_id, id=None):
             raise ValueError('无效的活动记录')
         item = json.loads((path / 'activity' / (id + '.json')).read_text(encoding='utf-8'))
         inputs = item.get('inputs')
-        if isinstance(inputs, dict) and inputs.get('input_sha256') and 'messages' not in inputs:
-            from mars.observability import context
-
+        if (
+            item.get('role')
+            and isinstance(inputs, dict)
+            and inputs.get('context_manifest')
+            and 'messages' not in inputs
+        ):
+            receipt = Scope(root).path(inputs['context_manifest']).resolve()
+            if receipt.parent != path.resolve() / 'context' or receipt.suffix != '.json':
+                raise ValueError('活动引用的上下文不属于本次运行')
             try:
-                data = context(root, inputs['context_manifest'], directory=path, input_sha256=inputs['input_sha256'])
+                data = json.loads(receipt.read_text(encoding='utf-8'))
+                from mars.project import digest
+
+                if inputs.get('input_sha256') and digest(data['messages']) != inputs['input_sha256']:
+                    raise ValueError('模型输入摘要不一致')
                 inputs['messages'] = data['messages']
                 item['sources'] = data['entries']
             except (OSError, ValueError, KeyError, TypeError):

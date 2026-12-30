@@ -20,6 +20,22 @@ ROOT = Path(__file__).resolve().parents[1]
 API_VERSION = 16  # Evidence tables, efficiency, memory assets; read-only remote data and remote-only datasets.
 
 
+def context_loading_policy() -> dict[str, Any]:
+    """Return the current assembly rules for the workbench, independently of historical call receipts."""
+    from mars.context_policy import PLANS, VERSION, resolve as resolve_policy
+
+    routes = {}
+    for tag in (*PLANS, 'coder.patch', 'director.gate.code', 'director.gate.ranking', 'coder.gateway:next'):
+        plan = resolve_policy(tag, continuation=tag.endswith(':next'))
+        routes[tag] = {
+            'sources': builtins.list(plan.sources),
+            'limit': plan.limit,
+            'background': plan.background,
+            'working': plan.working,
+        }
+    return {'version': VERSION, 'routes': routes}
+
+
 def trash_research(run_id: str, *, project_root: str | Path) -> None:
     """Recycle a saved research run and its own job records together."""
     from mars.recycle import recycle

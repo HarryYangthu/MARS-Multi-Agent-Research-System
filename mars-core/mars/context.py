@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
+from mars.context_policy import VERSION
 from mars.knowledge import KnowledgeBase
 from mars.store import Store, records
 from mars.project import digest
@@ -113,11 +114,15 @@ class Entry:
         return self.priority or ("must" if self.required or self.kind in FIXED else "should")
 
     def forms(self):
+        if self.precision == 'index':
+            return (('index', self.index),)
         if self.precision == 'card':
             forms = (("card", self.card or self.full), ("index", self.index or self.id))
             return forms[:1] if self.tier == 'must' else forms
         if self.tier == "must":
             return (("full", self.full),)
+        if self.metadata.get('atomic'):
+            return (('full', self.full), ('index', self.index))
         return (
             ("full", self.full),
             ("card", self.card or self.index),
@@ -125,6 +130,10 @@ class Entry:
         )
 
     def render(self, value: str) -> str:
+        if self.metadata.get('draft_source_row'):
+            return value + '\n'
+        if self.metadata.get('shared_source'):
+            return f"[{self.id}]\n{value}\n"
         return f"[{self.label or LABELS.get(self.kind, self.kind)} {self.id}]\n{value}\n路径: {self.source}\n"
 
 
@@ -141,6 +150,7 @@ def assemble(
     reserve: int = 0,
     measure=tokens,
     summarize=None,
+    supplement_limit=None,
 ) -> dict:
     """Required facts are indivisible; preferred material precedes optional material."""
     if budget < 1 or reserve < 0 or reserve > budget:
@@ -151,13 +161,21 @@ def assemble(
         e.kind not in KINDS or e.tier not in {"must", "should", "may"} for e in entries
     ):
         raise ValueError("上下文条目类型或 ID 无效")
-    kb = KnowledgeBase([], [{"source": e.id, "title": e.id, "text": e.full} for e in entries])
+    kb = KnowledgeBase(
+        [],
+        [
+            {"source": e.id, "title": e.id, "text": e.full}
+            for e in entries
+            if e.tier != 'must' or supplement_limit is None
+        ],
+    )
     scores = {x["source"]: x["score"] for x in kb.search(query, k=len(entries))}
     fixed = sorted(
         (e for e in entries if e.tier == "must"),
         key=lambda e: (
             FIXED.index(e.kind) if e.kind in FIXED else len(FIXED),
             e.recency if e.kind == "user_note" else 0,
+            e.metadata.get('source_order', 0),
             e.id,
         ),
     )
@@ -168,11 +186,23 @@ def assemble(
             0 if e.kind == 'memory_library_stage' else 1,
             e.metadata.get('export_order', 0) if e.kind == 'memory_library_stage' else 0,
             0 if e.kind == "failed_attempt" and e.family == family and family else 1,
+            # Current evidence precedes historical readings. Preserve dataset/target/control
+            # order for the latter, instead of re-ranking long numeric JSON with BM25.
+            e.metadata.get('retrieval_rank', 0) + 1 if e.metadata.get('category') in ('reading', 'history') else 0,
             -scores.get(e.id, 0) * e.strength * e.recency,
             e.id,
         ),
     )
     minimum = sum(measure(e.render(e.forms()[-1][1])) for e in fixed)
+    optional_cost = 0
+    reviewers = sum(bool(e.metadata.get('review_share')) for e in optional)
+    review_allowance = (
+        0
+        if supplement_limit is None or not reviewers
+        else min(supplement_limit, max(0, budget - reserve - minimum)) // reviewers
+    )
+    if review_allowance:
+        optional.sort(key=lambda e: not e.metadata.get('review_share'))
     if reserve + minimum > budget:
         raise ContextBudgetExceeded("固定上下文超过模型预算；请缩短约定、批注或必带 Skill")
     used, selected, dropped, text, downgraded = reserve, [], [], [], []
@@ -181,6 +211,10 @@ def assemble(
         if is_fixed:
             minimum -= measure(e.render(e.forms()[-1][1]))
         available = budget - used - minimum
+        if not is_fixed and supplement_limit is not None:
+            available = min(available, supplement_limit - optional_cost)
+            if e.metadata.get('review_share'):
+                available = min(available, review_allowance)
         summary_info = {}
         for precision, value in e.forms():
             if precision == 'card' and e.summary_limit:
@@ -194,9 +228,15 @@ def assemble(
             if not value.strip():
                 continue
             payload_chars = len(value)
-            if precision != "full" and (e.tier == "should" or e.summary_limit):
+            if (
+                precision != "full"
+                and (e.tier == "should" or e.summary_limit)
+                and not (precision == 'index' and e.metadata.get('atomic'))
+            ):
                 value = (
-                    '程序截取开头 / Program head excerpt\n'
+                    '程序摘录 / Extractive excerpt\n'
+                    if summary_info.get('summarizer') == 'program:extract'
+                    else '程序截取开头 / Program head excerpt\n'
                     if summary_info.get('summarizer') == 'program:head' and precision == 'card'
                     else '索引 / Index only\n'
                     if e.summary_limit and precision == 'index'
@@ -227,6 +267,8 @@ def assemble(
                 )
                 text.append(rendered)
                 used += cost
+                if not is_fixed:
+                    optional_cost += cost
                 if precision != "full":
                     if e.precision == 'card':
                         downgraded.append(
@@ -234,7 +276,11 @@ def assemble(
                                 'id': e.id,
                                 'from': 'full',
                                 'to': 'card',
-                                'reason': 'deduplication' if e.metadata.get('deduplicated') else 'export',
+                                'reason': 'budget'
+                                if e.metadata.get('budget_card')
+                                else 'deduplication'
+                                if e.metadata.get('deduplicated')
+                                else 'export',
                             }
                         )
                     if precision != e.precision:
@@ -263,11 +309,67 @@ def assemble(
         "budget": budget,
         "tokens": used,
         "reserved_tokens": reserve,
+        "supplement_tokens": optional_cost,
         "accounting": "utf8_byte_upper_bound",
         "entries": selected,
         "dropped": dropped,
         "downgraded": downgraded,
     }
+
+
+def _instructions(project_root, run, family, query, contract, *, required_only=False):
+    """Preserve explicit instructions even when a node needs no general retrieval."""
+    entries = []
+    if run:
+        from mars.control import notes, read
+
+        through = read(run.run_dir).get("notes_seen", {}).get(family, 0)
+        for n, note in enumerate(notes(run.run_dir, family)):
+            if note["created"] > through:
+                entries.append(
+                    Entry(
+                        f"control_note:{n:08d}",
+                        "user_note",
+                        note["text"],
+                        index=note["text"],
+                        recency=note["created"],
+                        source=f"runs/{run.run_dir.name}/control.json#notes/{n}",
+                    )
+                )
+        note_paths = [run.run_dir / "notes.jsonl"]
+        if family:
+            note_paths.append(run.run_dir / "step2" / family / "notes.jsonl")
+        for path in note_paths:
+            seen_path = path.with_name("notes.seen")
+            seen = int(seen_path.read_text()) if seen_path.is_file() else 0
+            for n, note in records(path):
+                if n >= seen:
+                    entries.append(
+                        Entry(
+                            f"note:{path.parent.name}:{n:08d}",
+                            "user_note",
+                            note["text"],
+                            index=note["text"],
+                            source=str(path.relative_to(project_root)),
+                        )
+                    )
+    from mars.skills import context_items
+
+    for item in context_items(query, required=contract.get("skills", []), project_root=project_root):
+        if required_only and not item["required"]:
+            continue
+        entries.append(
+            Entry(
+                item["id"],
+                "skill",
+                item["description"] + "\n" + item["text"],
+                card=item["description"],
+                index=item["name"],
+                source=item["source"],
+                required=item["required"],
+            )
+        )
+    return entries
 
 
 def collect(
@@ -432,53 +534,7 @@ def collect(
         entries.append(
             Entry("parent:" + missing, "parent_card", missing, index=missing, source="runs/mars.db#candidates")
         )
-    if run:
-        from mars.control import notes, read
-
-        through = read(run.run_dir).get("notes_seen", {}).get(family, 0)
-        for n, note in enumerate(notes(run.run_dir, family)):
-            if note["created"] > through:
-                entries.append(
-                    Entry(
-                        f"control_note:{n:08d}",
-                        "user_note",
-                        note["text"],
-                        index=note["text"],
-                        recency=note["created"],
-                        source=f"runs/{run.run_dir.name}/control.json#notes/{n}",
-                    )
-                )
-        note_paths = [run.run_dir / "notes.jsonl"]
-        if family:
-            note_paths.append(run.run_dir / "step2" / family / "notes.jsonl")
-        for path in note_paths:
-            seen_path = path.with_name("notes.seen")
-            seen = int(seen_path.read_text()) if seen_path.is_file() else 0
-            for n, note in records(path):
-                if n >= seen:
-                    entries.append(
-                        Entry(
-                            f"note:{path.parent.name}:{n:08d}",
-                            "user_note",
-                            note["text"],
-                            index=note["text"],
-                            source=str(path.relative_to(project_root)),
-                        )
-                    )
-    from mars.skills import context_items
-
-    for item in context_items(query, required=contract.get("skills", []), project_root=project_root):
-        entries.append(
-            Entry(
-                item["id"],
-                "skill",
-                item["description"] + "\n" + item["text"],
-                card=item["description"],
-                index=item["name"],
-                source=item["source"],
-                required=item["required"],
-            )
-        )
+    entries.extend(_instructions(project_root, run, family, query, contract))
     if fixed_only:
         return [e for e in entries if e.kind in FIXED or e.required]
     for insight in store.rows("insights", limit=10000):
@@ -503,6 +559,7 @@ def collect(
     if run:
         # The stage has already retrieved relevant sources. Also keep materials explicitly cited by the user.
         pinned = "\n".join(e.full for e in entries if e.required or e.kind in {'user_note', 'contract'})
+        named = "\n".join([str(contract.get('objective', '')), *(e.full for e in entries if e.kind == 'user_note')])
         if project_material_ids is None and query:
             kinds = {c['kind'] for c in run.kb.chunks} - {'mars_history'}
             project_material_ids = {hit['id'] for hit in run.kb.search(query, kinds=kinds)} if kinds else set()
@@ -520,22 +577,26 @@ def collect(
                     summary_limit=600,
                     index=c["title"] or c["id"],
                     source=c["source"],
-                    priority="may",
+                    priority="must"
+                    if (
+                        getattr(run, 'context_policy', None) == VERSION
+                        and (c["id"] in named or Path(c["source"]).name in named)
+                    )
+                    else 'may',
                 )
             )
         from mars.api import review_contract
+        from mars.strategy import policy
 
-        paths = (
-            sorted((run.run_dir / 'step1').glob('r*/cards.json'))
-            if review_contract(contract, project_root=project_root)['external_research']
-            else []
-        )
+        external = review_contract(contract, project_root=project_root)['external_research']
+        local = contract.get('external_papers') == 0 and policy(run)['literature_memory']
+        paths = sorted((run.run_dir / 'step1').glob('r*/cards.json')) if external or local else []
         latest_cards = max(
             paths, key=lambda path: int(path.parent.name[1:]) if path.parent.name[1:].isdigit() else -1, default=None
         )
         for path in paths:
             for card in json.loads(path.read_text(encoding="utf-8")):
-                if card.get("verified"):
+                if card.get('verified') and (external or card.get('reused') and card.get('literature_ref')):
                     entries.append(
                         Entry(
                             f"literature:{path.parent.name}:{card['id']}",
@@ -555,7 +616,7 @@ def collect(
     return entries
 
 
-def _sections(messages, directory, root):
+def _sections(messages, directory, root, *, analysis_only=False):
     """Move bulky evidence panels into the same deterministic precision ladder as project material."""
     packed, entries = [], []
     for number, message in enumerate(messages):
@@ -568,6 +629,10 @@ def _sections(messages, directory, root):
         parts = re.split(r'(?m)^(#{1,6} [^\n]+\n)', content)
         for index in range(1, len(parts), 2):
             heading, body = parts[index], parts[index + 1]
+            if analysis_only and (
+                message.get('role') != 'user' or heading.strip('# \n') not in ('问题分析', '历史经验', '相关工作')
+            ):
+                continue
             if tokens(body) < 256 or any(
                 word in heading.casefold()
                 for word in ('要求', '任务', '指令', '用户', 'schema', 'requirements', 'instructions', 'task', 'user')
@@ -636,6 +701,7 @@ def _compact_tool_history(messages: list[dict], archived: dict[str, str]) -> lis
         ):
             history = ['[历史工具操作记录]', message.get('content') or '']
             for call in calls:
+                history.append('工具 ID ' + call['id'])
                 if call['function']['name'] == 'Bash':
                     history.append(f"Bash {call['function'].get('arguments', '')}")
                 history.append(archived[call['id']])
@@ -660,11 +726,33 @@ def prepare_call(
         from mars.context_summary import prepare_summary_call
 
         return prepare_summary_call(llm, role, messages, params, directory, root)
+    from mars.context_policy import compact_coding, input_budget, resolve, supplement
+
     messages = list(messages)
     request = getattr(llm._local, "context_request", {})
     if tag.partition(':')[0] in ('coder.patch', 'step1.propose.behavior'):
         # Exact source and measurements are already in the user message. Retain required rules and gate feedback.
         request = {**request, 'fixed_only': True}
+    enabled = getattr(run, 'context_policy', VERSION) == VERSION
+    continuation = any(m.get('role') == 'tool' for m in messages)
+    plan = resolve(tag, requested_role or role, continuation=continuation) if enabled else None
+    if plan and plan.agent == 'unregistered' and tag.startswith(('step1.', 'step2.', 'director.gate.')):
+        raise ValueError('未登记研究调用的上下文策略：' + tag)
+    if plan and plan.agent == 'answer' and request.get('facts_only'):
+        plan = replace(plan, limit=0, sources=())
+    from mars.context_draft import ContextDraft, VERSION as DRAFT_VERSION
+
+    draft = None
+    draft_cache = getattr(run, 'draft_cache', None)
+    if plan and plan.agent != 'unregistered' and getattr(run, 'context_draft', DRAFT_VERSION) == DRAFT_VERSION:
+        draft = ContextDraft(plan, messages, params, request.get('entries', ())).prepare()
+        messages = draft.messages
+        request = {**request, 'entries': draft.entries}
+    if plan:
+        capacity, budget = input_budget(llm, role, params)
+    else:
+        capacity = budget = llm.context_budget(role)
+    coding_info = {}
     coding = (requested_role or role) == "coder"
     tool_dir = request.get("tool_output_dir") if coding else None
     if tool_dir:
@@ -700,13 +788,20 @@ def prepare_call(
                 if source and re.match(r'^\s*\d+\t', raw):
                     # Re-archiving Read results makes the coder read copies of its own numbered output.
                     path = None
-                    notice = f"先前 Read 使用了 {source}"
-                    archived[message['tool_call_id']] = source
+                    stamp = ' 内容指纹 ' + digest(raw) if plan else ''
+                    notice = f"先前 Read 使用了 {source}" + stamp
+                    archived[message['tool_call_id']] = source + stamp
                 elif source and len(raw) < 512:
                     continue  # Keep short responses, including file errors, verbatim.
                 else:
                     path = Path(tool_dir) / (digest(raw) + ".txt")
                     notice = f"完整工具输出共 {len(raw)} 字符，可用 Read 按行读取 {path}"
+                    if plan:
+                        errors = re.findall(
+                            r'(?im)^.*(?:error|failed|exception|traceback|失败|报错|异常|exit code [1-9]).*$', raw
+                        )
+                        if errors:
+                            notice = errors[-1][:320] + '\n' + notice
                 if remaining_reads >= 512:
                     excerpt = raw[: min(remaining_reads // 2, 2000)]
                     notice = excerpt + "\n…\n" + notice
@@ -723,14 +818,44 @@ def prepare_call(
             messages[index] = {**message, "content": notice}
     if archived:
         messages = _compact_tool_history(messages, archived)
-    query = request.get("query") or " ".join(str(m.get("content", "")) for m in messages)
+    if plan and coding and tool_dir:
+        messages, coding_info = compact_coding(
+            messages, tool_dir, budget, extra=call_tokens(dump(params)) + 32, compact_index=bool(draft)
+        )
+    query = (
+        request.get("query")
+        or request.get("library_query")
+        or " ".join(str(m.get("content", "")) for m in messages if not plan or m.get('role') == 'user')
+    )
     family, parent = request.get("family", ""), request.get("parent", "")
     if not parent and run and family:
         rows = Store(root).rows("candidates", family=family, limit=10000)
         parent = rows[-1]["id"] if rows else "mars/base"
     from mars.skills import coding_entries
+    from mars_memory.assembly import FOCUSED, route_for
 
-    if coding:
+    route = plan.route if plan else route_for(tag, requested_role or role)
+    focused = route in FOCUSED or bool(
+        plan
+        and not plan.working
+        and not coding
+        and not tag.startswith('director.')
+        and not plan.draft
+        and not plan.repair
+        and plan.agent not in ('next_change', 'rework')
+    )
+    if focused:
+        # The node already supplies its own sources, diff or diagnostic. In particular a
+        # paper screen must never be mistaken for a training screen.
+        contract = getattr(run, 'contract', {})
+        fields = ('objective', 'constraints', 'targets', 'editable_files', 'task_type')
+        task = {k: contract[k] for k in fields if k in contract}
+        entries = [Entry('contract', 'contract', dump(task), required=True)] if task else []
+        skill_lookup = bool(plan and plan.agent == 'skill_lookup' and not plan.repair)
+        entries.extend(
+            _instructions(root, run, family, query if skill_lookup else '', contract, required_only=not skill_lookup)
+        )
+    elif coding:
         entries = (
             list(request['skill_entries'])
             if 'skill_entries' in request
@@ -739,22 +864,33 @@ def prepare_call(
     elif tag.startswith('director.'):
         entries = []
     else:
+        repair_ids = set(request.get('required_ids') or ()) if plan and plan.repair else set()
         entries = collect(
             root,
             run=run,
             family=family,
             parent=parent,
-            fixed_only=request.get("fixed_only", False),
+            fixed_only=request.get("fixed_only", False)
+            or bool(plan and (plan.repair and not repair_ids or plan.agent in ('next_change', 'rework'))),
             query=query,
-            project_material_ids=request.get('project_material_ids'),
+            project_material_ids=repair_ids or request.get('project_material_ids'),
         )
+        if repair_ids:
+            # On a format repair, reuse only the exact source IDs of the current object.
+            entries = [
+                e
+                for e in entries
+                if e.tier == 'must'
+                or e.id in repair_ids
+                or any(isinstance(r, str) and r in repair_ids for r in e.references)
+            ]
     for index, entry in enumerate(entries):
         if entry.kind == 'frontier':
             current = json.loads(entry.full)[:3]
             text = dump(current)
             entries[index] = replace(entry, full=text, card=text, index=dump([item['id'] for item in current]))
     memory = None
-    if not tag.startswith('director.') and not request.get('fixed_only'):
+    if not focused and not tag.startswith('director.') and not request.get('fixed_only') and (not plan or plan.working):
         from mars_memory.assembly import stage_for
         from mars_memory.integration import stage_material
         from mars.strategy import policy
@@ -818,57 +954,163 @@ def prepare_call(
     from mars import memory_library
 
     library_directory = directory if run else directory / 'calls' / uuid.uuid4().hex
-    library = memory_library.initialize(root, library_directory)
+    if (
+        getattr(run, 'context_format', None) == 'context'
+        and not (library_directory / 'memory_library/snapshot.json').is_file()
+    ):
+        raise ValueError('缺少冻结的 Context 快照，拒绝重新装载')
+    snapshot_cache = getattr(run, '_context_snapshot', None)
+    library = memory_library.for_call(root, library_directory, cache=snapshot_cache)
+    if getattr(run, 'context_format', None) == 'context' and not library.get('context_project'):
+        raise ValueError('无法验证冻结的 Context 快照')
+    expected_hash = getattr(run, 'context_snapshot_hash', None)
+    if expected_hash and library.get('manifest', {}).get('total_hash') != expected_hash:
+        raise ValueError('运行的 Context 快照已被替换，拒绝跨库装配')
     library_stage = memory_library.stage_for(tag, requested_role or role)
     library_info = memory_library.call_metadata(library, library_stage)
     library_info['snapshot_path'] = str((library_directory / 'memory_library/snapshot.json').relative_to(root))
     library_info['manifest'] = library.get('manifest')
-    library_entries = memory_library.entries(library, library_stage, request.get('library_query') or query)
-    if coding:
+    library_info['route'] = route
+    library_info['working_stage'] = memory.get('stage') if memory else None
+    library_info['format'] = (
+        'context' if library.get('context_project') else 'export' if library.get('configured') else None
+    )
+    lookup = request.get('library_query') or query
+    if library.get('context_project'):
+        from mars.context_sources import select
+
+        library_entries = select(
+            library,
+            route,
+            lookup,
+            cited=request.get('project_material_ids'),
+            required=request.get('required_ids'),
+            datasets=request.get('context_datasets', ()),
+            plan=plan,
+            cache=snapshot_cache,
+            fixed_only=request.get('fixed_only', False),
+        )
+    else:
+        library_entries = memory_library.entries(library, library_stage, lookup)
+        if plan and not plan.limit:
+            library_entries = [e for e in library_entries if e.kind == 'memory_library_core']
+    if coding and not library.get('context_project'):
         # The task already carries the selected design. Supply optional background as its authored card.
         library_entries = [
             replace(e, full=e.card, precision='card') if e.kind == 'memory_library_card' and e.card else e
             for e in library_entries
         ]
+    # Unregistered read-only clients may supply their own panels but never auto-retrieve.
+    extra_limit = plan.limit if plan and plan.agent != 'unregistered' else None
+    redundant = []
+    if plan:
+        entries, redundant = supplement(
+            entries, plan, supplied=request.get('entries', ()), cited=request.get('required_ids')
+        )
+        library_entries, duplicates = supplement(library_entries, plan, cited=request.get('required_ids'))
+        redundant.extend(duplicates)
+    gaps = []
+    if plan and not plan.draft and request.get('required_ids'):
+        required = set(request['required_ids'])
+        for item in [*entries, *library_entries]:
+            if (
+                item.tier == 'must'
+                and item.precision == 'full'
+                and item.full.strip()
+                and not item.metadata.get('locator_only')
+            ):
+                required.discard(item.id)
+                required.difference_update(r for r in item.references if isinstance(r, str))
+        gaps = sorted(required)
+        if gaps:
+            entries.append(
+                Entry(
+                    'missing_references',
+                    'current_evidence',
+                    '下列原始引用未在当前范围取得正文，须标记证据不足，不可据其确认结论或补写数值。' + dump(gaps),
+                    required=True,
+                )
+            )
     original_entries = entries
     entries = [*entries, *library_entries]
-    budget = llm.context_budget(role)
 
+    # All rendered entries are concatenated into one message. Charge its envelope only once.
     def message_tokens(text):
+        if extra_limit is not None:
+            return call_tokens(dump(text))
         return call_tokens(dump({'role': 'user', 'content': text})) + 16
 
-    reserve = (
-        sum(
-            (4096 * len(m['content']) if isinstance(m.get('content'), list) else call_tokens(dump(m))) + 16
-            for m in messages
-        )
-        + call_tokens(dump(params))
-        + 32
-    )
-    minimum = sum(message_tokens(e.render(e.full)) for e in entries if e.tier == 'must')
-    if run is not None and not coding and reserve + minimum > budget:
-        messages, panels = _sections(messages, directory, root)
-        entries.extend(panels)
-        original_entries.extend(panels)
-        reserve = (
+    def overhead():
+        envelope = call_tokens(dump({'role': 'user', 'content': ''})) + 16 if extra_limit is not None and entries else 0
+        return (
             sum(
                 (4096 * len(m['content']) if isinstance(m.get('content'), list) else call_tokens(dump(m))) + 16
                 for m in messages
             )
             + call_tokens(dump(params))
             + 32
+            + envelope
         )
-    if not coding and llm.profile(role).get('supports_images'):
+
+    reserve = overhead()
+    minimum = sum(message_tokens(e.render(e.full)) for e in entries if e.tier == 'must')
+    if plan and plan.agent == 'judge' and reserve + minimum > budget:
+        # Keep every proposal at the same precision. Never compare a full proposal with just an ID.
+        for index, e in enumerate(original_entries):
+            if e.id.startswith('judge:') and e.kind == 'current_evidence' and e.card:
+                card = '摘要（节选）\n' + e.card
+            elif e.id == 'contract' and budget < 4096:
+                omit = {'id', 'title', 'budget', 'strategy', 'execution', 'human_approval', 'external_research'}
+                contract = json.loads(e.full)
+                review = {k: v for k, v in contract.items() if k not in omit}
+                if prequick := (contract.get('budget') or {}).get('prequick'):
+                    review['budget'] = {'prequick': prequick}
+                card = json.dumps(review, ensure_ascii=False, separators=(',', ':'))
+            else:
+                continue
+            original_entries[index] = replace(
+                e, card=card, precision='card', metadata={**e.metadata, 'budget_card': True}
+            )
+        entries = [*original_entries, *library_entries]
+        minimum = sum(message_tokens(e.render(e.forms()[-1][1])) for e in entries if e.tier == 'must')
+    if (
+        run is not None
+        and not coding
+        and reserve + minimum > budget
+        and (not plan or plan.agent in ('unregistered', 'propose'))
+    ):
+        messages, panels = _sections(messages, directory, root, analysis_only=bool(plan and plan.agent == 'propose'))
+        entries.extend(panels)
+        original_entries.extend(panels)
+        reserve = overhead()
+    if (
+        not coding
+        and not focused
+        and (not plan or plan.agent in ('analysis', 'requirements', 'answer'))
+        and llm.profile(role).get('supports_images')
+    ):
         from mars.materials import image_messages
 
-        images = image_messages(root, limit=max(0, (budget - reserve - minimum) // 8192), query=query)
+        count = max(0, (budget - reserve - minimum) // 8192)
+        images = image_messages(root, limit=min(count, extra_limit // 4096) if plan else count, query=query)
         if images:
             messages.insert(0, {'role': 'user', 'content': images})
             reserve += 4096 * len(images) + 16
+            if plan:
+                extra_limit -= 4096 * len(images)
     try:
         from mars.context_summary import Summaries
 
-        summarize = Summaries(llm, root)
+        summarize = Summaries(
+            llm, root, max_new=None if extra_limit is None else (1 if plan.agent in ('analysis', 'propose') else 0)
+        )
+        if draft:
+            from mars.context_cache import ContextCache
+
+            if draft_cache is None:
+                draft_cache = ContextCache(root, (library.get('manifest') or {}).get('total_hash'))
+            summarize = Summaries(llm, root, max_new=0)
+            summarize.draft_cache = draft_cache
         if library.get('configured'):
             # A working card may defer only to an external entry actually delivered in this call.
             eligible = library_entries
@@ -882,6 +1124,7 @@ def prepare_call(
                     reserve=reserve,
                     measure=message_tokens,
                     summarize=summarize,
+                    supplement_limit=extra_limit,
                 )
                 selected_ids = {e['id'] for e in result['entries'] if e['precision'] in ('full', 'card', 'summary')}
                 remaining = [e for e in eligible if e.id in selected_ids]
@@ -897,12 +1140,13 @@ def prepare_call(
                 reserve=reserve,
                 measure=message_tokens,
                 summarize=summarize,
+                supplement_limit=extra_limit,
             )
     except ContextBudgetExceeded as error:
         model = getattr(llm, 'roles', {}).get(role, {}).get('model', '未知')
         label = '编码角色' if coding else '模型角色'
         message = (
-            f'{label} {role}（模型 {model}）上下文预算 {budget} token，固定内容需要约 {reserve + minimum}；'
+            f'{label} {role}（模型 {model}）上下文预算 {capacity} token，预留后可用 {budget}，固定内容需要约 {reserve + minimum}；'
             '请对该角色做模型体检或配置更大上下文的模型，修正后从检查点继续。'
         )
         error.args = (message,)
@@ -915,6 +1159,9 @@ def prepare_call(
                     'tag': tag,
                     'role': role,
                     'error': str(error),
+                    'policy': {'version': VERSION, 'agent': plan.agent, 'capacity': capacity, 'limit': plan.limit}
+                    if plan
+                    else {},
                     'budget': budget,
                     'reserved_tokens': reserve,
                     'required_tokens': minimum,
@@ -939,11 +1186,28 @@ def prepare_call(
             )
         )
         raise
+    if plan:
+        from dataclasses import asdict
+
+        if extra_limit is not None:
+            result['supplement_tokens'] += plan.limit - extra_limit
+        result['policy'] = {
+            'version': VERSION,
+            **asdict(plan),
+            'capacity': capacity,
+            'safety_margin': capacity - budget,
+            'duplicates': redundant,
+            'unavailable_references': gaps,
+            'coding': coding_info,
+            'supplement_tokens': result['supplement_tokens'],
+        }
     result['accounting'] = 'local_token_estimate_with_utf8_floor'
     # Keep JSON schema last (and native tool protocol messages in their original order).
-    packed = list(messages)
-    if result["text"]:
-        packed.insert(0, {"role": "user", "content": result["text"]})
+    packed = draft.render(messages, result, budget, draft_cache) if draft else list(messages)
+    if not draft and result["text"]:
+        # Preserve the leading system/developer instructions of native coding clients.
+        start = next((i for i, msg in enumerate(packed) if msg.get('role') not in ('system', 'developer')), len(packed))
+        packed.insert(start, {"role": "user", "content": result["text"]})
     result["entries"].insert(
         0,
         {
@@ -977,7 +1241,9 @@ def prepare_call(
     receipt = {k: v for k, v in result.items() if k != 'text'}
     for provider in getattr(llm, 'providers', {}).values():
         receipt = redact(receipt, llm._key(provider))
-    path.write_text(dump(receipt), encoding="utf-8")
+    from mars.jobs import atomic_text
+
+    atomic_text(path, dump(receipt))
     return packed, str(path.relative_to(root))
 
 
@@ -1009,6 +1275,8 @@ def structured(
     subject="",
     memory_options=None,
     project_material_ids=None,
+    required_ids=(),
+    context_datasets=(),
 ):
     """Attach task-local retrieval options; weak proposal/change calls expand a fixed-context draft first."""
     llm = run.llm
@@ -1025,16 +1293,20 @@ def structured(
         "subject": subject,
         "memory_options": memory_options or {},
         "project_material_ids": project_material_ids,
+        "required_ids": tuple(required_ids),
+        "context_datasets": context_datasets,
     }
     try:
         llm._local.context_request = request
         from mars import diagnostics
 
         tool_output = bool({'diagnostics', 'next_change'} & schema.model_fields.keys())
-        menu = diagnostics.catalog(run) if tool_output else []
         if tool_output:
+            menu = diagnostics.catalog(run)
             request['diagnostic_names'] = [item['name'] for item in menu]
-            messages = [*messages, {'role': 'user', 'content': diagnostics.instruction(menu)}]
+            instruction = {'role': 'user', 'content': diagnostics.instruction(menu)}
+            request['diagnostic_message'] = instruction
+            messages = [*messages, instruction]
         if (
             draft
             and ('propos' in tag or tag == 'proposal')
@@ -1070,9 +1342,26 @@ def structured(
             model_result(run, tag, value, request)
             citation_value = value.get('fields', value)
             references = citation_value.get('evidence', []) if isinstance(citation_value, dict) else []
+            # Revision.fields is an untyped patch. Reject malformed entries before checking visibility.
+            if not isinstance(references, list) or any(
+                not isinstance(ref, dict) or not isinstance(ref.get('id'), str) or not ref['id'].strip()
+                for ref in references
+            ):
+                from mars.llm import StructuredOutputError
+
+                raise StructuredOutputError(tag, 'evidence 必须是含非空 id 和 how_used 的对象数组')
             manifest = getattr(llm._local, 'context_manifest', '')
-            visible = seen(run, manifest) if references and policy(run)['program_gate'] else None
-            unseen = [item['id'] for item in references if visible is not None and item['id'] not in visible]
+            # Even compatibility runs without the optional program gate must not treat
+            # a native index, or an unselected snapshot entry, as a visible citation.
+            checked = (
+                references
+                if policy(run)['program_gate']
+                else [
+                    item for item in references if isinstance(item, dict) and str(item.get('id', '')).startswith('Kctx')
+                ]
+            )
+            visible = seen(run, manifest) if checked else None
+            unseen = [item['id'] for item in checked if item['id'] not in visible]
             if visible is not None:
                 from mars.gates import automatic, gate_for_tag
 

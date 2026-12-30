@@ -168,7 +168,7 @@ def rebase(value: Any, old: str, new: str) -> Any:
             return new
         if not source.startswith(prefix.rstrip(separator) + separator):
             return value
-        tail = value[len(prefix.rstrip(separator)):]
+        tail = value[len(prefix.rstrip(separator)) :]
         if new == '<project>':
             return new + tail  # Keep the recorded spelling used to compute existing binding IDs.
         parts = (PureWindowsPath if windows else PurePosixPath)(tail.lstrip(separator + '/')).parts
@@ -1071,14 +1071,28 @@ def prepare_run(
     context.validate()
     from mars.memory_library import check_core
 
+    from mars.context_policy import VERSION
+    from mars.context_draft import VERSION as DRAFT_VERSION
+
     check_core(scope.root)
+    library_format = (project.get('memory_library') or {}).get('format', 'export')
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
         run_dir.mkdir()
     except FileExistsError:
         raise ValueError(f"运行 {run_dir.name} 已存在；请使用 resume 或新的 run_id") from None
     (run_dir / "execution.json").write_text(
-        json.dumps({**context.snapshot(), "contract_hash": digest(contract)}, ensure_ascii=False, indent=1),
+        json.dumps(
+            {
+                **context.snapshot(),
+                "contract_hash": digest(contract),
+                "context_policy": VERSION,
+                "context_draft": DRAFT_VERSION,
+                "context_format": library_format,
+            },
+            ensure_ascii=False,
+            indent=1,
+        ),
         encoding="utf-8",
     )
     (run_dir / "contract.yaml").write_text(
@@ -1093,7 +1107,14 @@ def prepare_run(
     from mars.memory_library import initialize
     from mars.memory_library_writeback import start_tracking
 
-    initialize(scope.root, run_dir)
+    library = initialize(scope.root, run_dir)
+    if library_format == 'context':
+        if not library.get('context_project') or not library.get('manifest', {}).get('total_hash'):
+            raise ValueError('新运行未能冻结 Context 目录，停止启动')
+        frozen = run_dir / 'execution.json'
+        identity = json.loads(frozen.read_text(encoding='utf-8'))
+        identity['context_snapshot_hash'] = library['manifest']['total_hash']
+        atomic_json(frozen, identity)
     start_tracking(scope.root, run_dir)
 
 

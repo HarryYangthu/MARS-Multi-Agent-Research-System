@@ -14,8 +14,11 @@ from mars.research import Library
 from mars.schemas import Critique, ProblemAnalysis, Proposal, Revision
 from mars.step2 import Evolver
 from model_upstream import schema_value
-from test_context import memory_run as memory_run
-from test_research_kernel import research as research, invoke_all
+from test_context import memory_run as memory_fixture
+from test_research_kernel import research as research_fixture, invoke_all
+
+memory_run = memory_fixture
+research = research_fixture
 
 
 def proposal(pid='P00'):
@@ -126,7 +129,7 @@ def test_revision_uses_whole_field_then_retains_original_with_marker(memory_run,
             assert subject == original['title']
         calls.append(tag)
         if tag.startswith('step1.critique'):
-            return Critique(proposal_id='P00', strengths=[], issues=[], verdict='accept')
+            return Critique(proposal_id='P00', issues=[{'severity': 'major', 'issue': 'recompute cost'}])
         if tag == 'step1.revise':
             raise StructuredOutputError(tag, 'resource_estimate: old is ambiguous')
         assert original['resource_estimate'] in messages[-1]['content']
@@ -155,7 +158,7 @@ def test_resume_only_repeats_failed_parallel_revision_shard(memory_run, monkeypa
     def answer(run, role, messages, schema, *, tag, subject=None, **options):
         assert subject in {item['proposal']['title'] for item in originals}
         if tag.startswith('step1.critique'):
-            return Critique(proposal_id='', strengths=[], issues=[], verdict='accept')
+            return Critique(proposal_id='', issues=[{'severity': 'major', 'issue': 'fix implementation'}])
         # Only revision prompts contain the full original as a JSON block.
         pid = next(p['proposal']['id'] for p in originals if f'"id": "{p["proposal"]["id"]}"' in messages[0]['content'])
         calls.append(pid)
@@ -192,6 +195,252 @@ def test_proposal_failure_is_local_and_all_failed_requires_help(memory_run, monk
     else:
         result = step1.propose(run, 0, analysis, [])
         assert [r['proposal']['id'] for r in result] == ['P00', 'P02']
+
+
+def test_slots_ignore_constraints_and_repeat_seeds_and_preserve_evidence_swap(memory_run, monkeypatch):
+    from threading import Barrier
+
+    run, _ = memory_run
+    run.contract['budget']['proposers'] = 2
+    run.llm.roles['strong']['concurrency'] = 2
+    monkeypatch.setattr(run.llm, 'profile', lambda role: {'tier': 'weak'})
+    monkeypatch.setattr(step1, '_common_context', lambda _: {})
+    barrier = Barrier(2, timeout=8)
+    analysis = ProblemAnalysis(
+        history_lessons=[{'claim': 'prior observation', 'kb_ids': ['K-unseen']}],
+        directions=[
+            {'id': key, 'slot': slot, 'name': key, 'hypothesis_seed': seed}
+            for key, slot, seed in [
+                ('D0', 'constraint', 'bound'),
+                ('D3', 'reserve', 'backup'),
+                ('D2', 'alternative', 'counterexample'),
+                ('D1', 'main', 'first mechanism'),
+                ('D4', 'reserve', 'First mechanism'),
+                ('D5', 'test', 'diagnose'),
+            ]
+        ],
+    )
+    assert [d.id for d in step1._directions(analysis)] == ['D1', 'D2', 'D3']
+
+    def answer(run, role, messages, schema, *, subject, required_ids, **kwargs):
+        assert required_ids == ['E00']
+        text = messages[0]['content']
+        assert 'K-unseen' not in text and 'prior observation' in text
+        assert ('backup' in text) == (subject == 'D2')
+        assert kwargs['query'].startswith(f'只设计 {subject}')
+        assert ('counterexample' in kwargs['query']) == (subject == 'D2')
+        barrier.wait()
+        return Proposal.model_validate({**proposal(), 'direction_id': 'D3'})
+
+    monkeypatch.setattr(step1, 'structured', answer)
+    cards = [{'id': 'E00', 'verified': True}, {'id': 'E01', 'verified': False}]
+    items = step1.propose(run, 0, analysis, cards)
+    assert [item['proposal']['direction_id'] for item in items] == ['D1', 'D3']
+    assert step1.propose(run, 0, analysis, cards) == items
+
+
+def test_invalid_patch_reference_is_repairable_not_a_key_error(memory_run, monkeypatch):
+    run, _ = memory_run
+
+    def answer(role, messages, schema, tag):
+        return Revision(fields={'evidence': [{'source_id': 'E00', 'use': 'claim'}]})
+
+    monkeypatch.setattr(run.llm, 'structured', answer)
+    with pytest.raises(StructuredOutputError, match='evidence'):
+        step1.structured(run, 'strong', [], Revision, tag='step1.revise')
+
+
+def test_two_way_review_revises_one_candidate_while_the_other_is_blocked(memory_run, monkeypatch):
+    from threading import Event
+    from mars.schemas import PeerComparison
+
+    run, _ = memory_run
+    run.contract['budget']['debate_rounds'] = 1
+    monkeypatch.setattr(step1, '_common_context', lambda _: {})
+    revised = Event()
+    proposals = [{'proposal': {**proposal(pid), 'title': pid}} for pid in ('P00', 'P01')]
+
+    def model(run, role, messages, schema, *, subject, **kwargs):
+        if schema is PeerComparison:
+            return schema(reviews=[Critique(proposal_id=p, verdict='accept') for p in ('P01', 'P00')])
+        if schema is Critique:
+            if subject == 'P01':
+                assert revised.wait(8)
+                return Critique(proposal_id=subject, verdict='accept')
+            return Critique(proposal_id=subject, issues=[{'severity': 'major', 'issue': 'correct cost'}])
+        assert subject == 'P00'
+        revised.set()
+        return schema(fields={'resource_estimate': 'updated'})
+
+    monkeypatch.setattr(step1, 'structured', model)
+    first, second = step1.debate(run, 0, proposals, [])
+    assert first['proposal']['resource_estimate'] == 'updated'
+    assert second['revision_status'] == 'unchanged'
+    assert first['original'] == proposals[0]['proposal']
+    assert run.has('step1/r0/parts/comparison-1.json')
+
+
+def test_reviewer_acceptance_cannot_clear_precheck(memory_run, monkeypatch):
+    run, _ = memory_run
+    run.contract['budget']['debate_rounds'] = 1
+    monkeypatch.setattr(step1, '_common_context', lambda _: {})
+    item = {**proposal(), 'evidence': [], 'behavior_checks': [{'module': 'A', 'signal': 'counter', 'expected': 1}]}
+
+    def model(run, role, messages, schema, **kwargs):
+        assert schema is Critique
+        return Critique(proposal_id='P00', verdict='accept')
+
+    monkeypatch.setattr(step1, 'structured', model)
+    revised = step1.debate(run, 0, [{'proposal': item}], [])
+    assert revised[0]['proposal']['behavior_checks'][0]['signal'] == 'counter'
+    assert any('A.counter' in reason for reason in revised[0]['precheck'])
+    assert not step1.rank(run, 0, revised, {})[0]['selected_by_default']
+
+
+def test_revision_may_extend_but_not_silently_replace_acceptance_checks(memory_run):
+    run, _ = memory_run
+    run.contract['strategy']['pretest'] = False
+    goal = {'module': 'A', 'signal': 'counter', 'step': 3, 'op': 'eq', 'expected': 3}
+    original = {**proposal(), 'behavior_checks': [goal]}
+    extra = {**goal, 'step': 1, 'expected': 1}
+    for checks, allowed in [([goal], True), ([extra, goal], True), ([extra], False), ([], False)]:
+        item = {'original': original, 'proposal': {**original, 'behavior_checks': checks}, 'precheck': []}
+        row = step1.rank(run, 0, [item], {})[0]
+        assert row['selected_by_default'] is allowed
+        assert bool(row['precheck']) is not allowed
+        item['precheck'] = row['precheck']
+        assert step1.rank(run, 0, [item], {})[0]['precheck'] == row['precheck']
+
+
+def test_revision_review_limits_scope_and_reuses_checkpoint(memory_run, monkeypatch):
+    run, _ = memory_run
+    calls = []
+    monkeypatch.setattr(run.llm, 'context_budget', lambda _: 8192)
+
+    def drafts():
+        return [
+            {
+                'proposal': {
+                    **proposal(pid),
+                    'id': pid,
+                    'implementation_spec': 'ablate A',
+                    'mechanism_hypothesis': 'A',
+                    'falsification': 'keep threshold',
+                },
+                'critiques': [{'issues': [{'severity': severity, 'issue': f'objection {pid}'}]}],
+                'precheck': ['conflict'] if pid == 'P02' else [],
+                'revision_status': 'field_replacement',
+            }
+            for pid, severity in [('P00', 'major'), ('P01', 'fatal'), ('P02', 'fatal'), ('P03', 'minor')]
+        ]
+
+    def answer(run, role, messages, schema, *, tag, **kwargs):
+        calls.append(tag)
+        assert role == 'fast' and kwargs['subject'] == 'P00,P01'
+        assert 'P02' not in messages[0]['content'] and 'P03' not in messages[0]['content']
+        fix = dict(gap='confounder', field='falsification', old='keep threshold', new='same input, keep threshold')
+        return schema(fixes=[dict(proposal_id=pid, **fix) for pid in ['P01', 'unknown']])
+
+    monkeypatch.setattr(step1, 'structured', answer)
+    for _ in range(2):
+        items = drafts()
+        original = items[1]['proposal']
+        step1._review_revisions(run, 0, items, 1)
+        assert original['falsification'] == 'keep threshold'
+        assert items[1]['proposal']['falsification'].count('same input') == 1
+        assert items[1]['review_gap'] == 'confounder'
+        for index in (0, 2, 3):
+            assert items[index] == drafts()[index]
+    assert calls == ['step1.revise.review']
+
+
+def test_revision_review_skips_deadline_and_keeps_draft_on_failure(memory_run, monkeypatch):
+    run, _ = memory_run
+    monkeypatch.setattr(run.llm, 'context_budget', lambda _: 8192)
+    item = {
+        'proposal': dict(proposal(), falsification='original'),
+        'critiques': [{'issues': [{'severity': 'major', 'issue': 'control'}]}],
+        'precheck': [],
+        'revision_status': 'revised',
+    }
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(kwargs['tag'])
+        raise StructuredOutputError('step1.revise.review', 'invalid')
+
+    monkeypatch.setattr(step1, 'structured', unavailable)
+    step1._review_revisions(run, 0, [item], 999999)
+    assert not calls
+    step1._review_revisions(run, 0, [item], 1)
+    assert calls == ['step1.revise.review']
+    assert item['proposal']['falsification'] == 'original'
+    assert run.load('step1/r0/parts/revision-review.json') == {'fixes': []}
+
+
+def test_revision_review_rejects_unknown_fields_and_ambiguous_text(memory_run):
+    from mars.schemas import RevisionReview
+
+    run, _ = memory_run
+    fix = dict(proposal_id='P00', gap='inconsistent', old='Keep', new='Remove', field='behavior_checks')
+    with pytest.raises(ValueError):
+        RevisionReview(fixes=[fix])
+    run.save('step1/r0/parts/revision-review.json', {'fixes': [{**fix, 'field': 'implementation_spec'}]})
+    item = {
+        'proposal': proposal(),
+        'critiques': [{'issues': [{'severity': 'major', 'issue': 'inconsistent'}]}],
+        'precheck': [],
+        'revision_status': 'revised',
+    }
+    step1._review_revisions(run, 0, [item], 0)
+    assert item['proposal'] == proposal() and 'review_gap' not in item
+
+    # Correct arithmetic does not establish that the example matches the proposed equation.
+    fix.update(field='implementation_spec', old='local features', new='shared features', check='2*3/(2*3)=1')
+    run.save('step1/r0/parts/revision-review.json', {'fixes': [fix]})
+    step1._review_revisions(run, 0, [item], 0)
+    assert item['proposal'] == proposal() and item['review_concern'] == 'implementation_spec'
+
+
+@pytest.mark.parametrize('check', ['1*1/(32*1)=1', '1/0=0', '2**100=5', 'abs(-1)+1=2', '1e999+1=1e999', '1=1'])
+def test_revision_review_rejects_bad_arithmetic(check):
+    from mars.schemas import ReviewFix
+
+    fix = dict(proposal_id='P00', gap='scale', field='implementation_spec', old='sum', new='mean')
+    with pytest.raises(ValueError):
+        ReviewFix(**fix, check=check)
+    assert ReviewFix(**fix, check='1 * 1 / ((32 * 1) / 32) = 1').check
+
+
+def test_experiment_score_counts_once_and_old_reviews_replay(memory_run):
+    run, _ = memory_run
+    run.contract['strategy']['pretest'] = False
+    items = [{'proposal': proposal(), 'critiques': [], 'precheck': []}]
+    old = dict.fromkeys(step1.CRITERIA, 8)
+    old['proposal_id'] = 'P00'
+    scores = {'strong': {'scores': [old]}, 'fast': {'scores': [{**old, 'experiment': 2}]}}
+    row = step1.rank(run, 0, items, scores)[0]
+    assert row['judge_scores'] == [8, 7] and row['score'] == 7.5
+    assert 'experiment' not in row['reviewer_scores'][0]['raw']
+    assert row['reviewer_scores'][1]['raw']['experiment'] == 2
+
+
+def test_only_confirmed_conflict_blocks_a_previously_fatal_proposal(memory_run):
+    run, _ = memory_run
+    run.contract['strategy']['pretest'] = False
+    items = [{'proposal': proposal(), 'critiques': [{'issues': [{'severity': 'fatal'}]}], 'precheck': []}]
+    score = dict.fromkeys(step1.CRITERIA, 10)
+    for ruling in ('resolved', 'test', 'conflict'):
+        judgement = {'scores': [{**score, 'proposal_id': 'P00', 'fatal_verdict': ruling}]}
+        row = step1.rank(run, 0, items, {'strong': judgement})[0]
+        assert bool(row['precheck']) == (ruling == 'conflict')
+        assert row['selected_by_default'] == (ruling != 'conflict')
+    items[0]['precheck'] = row['precheck']
+    assert step1.rank(run, 0, items, {'strong': judgement})[0]['precheck'] == row['precheck']
+    items[0]['precheck'] = []
+    other = {'scores': [{**score, 'proposal_id': 'P00', 'fatal_verdict': 'test'}]}
+    split = step1.rank(run, 0, items, {'strong': judgement, 'fast': other})[0]
+    assert not split['precheck'] and split['review_disagreement']
 
 
 def test_timeout_recovers_in_place_without_redoing_successful_work(memory_run):
@@ -380,7 +629,7 @@ def test_revision_cannot_replace_valid_evidence_with_invented_references(memory_
         if tag != 'step1.revise.replace':
             assert subject == original['title']
         if tag.startswith('step1.critique'):
-            return Critique(proposal_id='P00', strengths=[], issues=[], verdict='accept')
+            return Critique(proposal_id='P00', issues=[{'severity': 'major', 'issue': 'verify evidence'}])
         if tag == 'step1.revise':
             return schema.model_validate({'edits': [{'field': 'evidence', 'old': original['evidence'], 'new': bad}]})
         return schema.model_validate({'fields': {'evidence': bad}})
@@ -398,6 +647,73 @@ def test_retry_deadline_limits_model_work_and_is_restored(memory_run):
     with pytest.raises(ModelUnavailable):
         attempt(run, 'bounded', lambda: run.llm.text('strong', [{'role': 'user', 'content': 'pong'}]))
     assert peer.requests == [] and run.llm._local.recovery_deadline == float('inf')
+
+
+def test_step1_review_gets_its_own_retry_window_after_a_long_phase(memory_run, monkeypatch):
+    from types import SimpleNamespace
+    from mars import recovery
+
+    run, _ = memory_run
+    run.contract['budget']['step_retry_seconds'] = 7
+    now = [100]
+    monkeypatch.setattr(recovery, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+
+    def phase():
+        now[0] += 60
+        return attempt(run, 'step1.judge.strong', lambda: run.llm._local.recovery_deadline)
+
+    assert attempt(run, 'step1', phase) == 167
+    assert run.llm._local.recovery_deadline == float('inf')
+
+
+def test_budget_poll_reuses_totals_but_detects_append_and_replacement(memory_run, monkeypatch):
+    from mars import store
+
+    run, _ = memory_run
+    log = run.path('llm_calls.jsonl')
+    entry = json.dumps({'ok': True, 'role': 'strong', 'input_tokens': 3, 'output_tokens': 4}) + '\n'
+    log.write_text(entry)
+    original, reads = store.records, []
+
+    def trace(path, **options):
+        if path == log:
+            reads.append(path)
+        return original(path, **options)
+
+    monkeypatch.setattr(store, 'records', trace)
+    assert run.budget.snapshot()['used']['tokens'] == 7
+    assert run.budget.snapshot()['used']['tokens'] == 7 and len(reads) == 1
+    with log.open('a') as stream:
+        stream.write(entry)
+    assert run.budget.snapshot()['used']['tokens'] == 14
+    replacement = log.with_suffix('.tmp')
+    replacement.write_text(entry.replace('3', '4') * 2)
+    replacement.replace(log)
+    assert run.budget.snapshot()['used']['tokens'] == 16 and len(reads) == 3
+    log.write_text('{"role":"strong","ok":true}\n')
+    assert run.budget.snapshot()['used']['tokens'] is None
+
+
+def test_debate_leaves_time_for_judges_when_an_extra_round_is_too_costly(memory_run, monkeypatch):
+    from types import SimpleNamespace
+
+    run, _ = memory_run
+    run.contract['budget']['debate_rounds'] = 3
+    clock = iter([0.0, 10.0])
+    monkeypatch.setattr(step1, 'time', SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(
+        run.budget, 'snapshot', lambda: {'limits': {'step1_minutes': 1}, 'used': {'step1_minutes': 0.75}}
+    )
+
+    def respond(run, role, messages, schema, *, tag, **options):
+        if tag.startswith('step1.critique'):
+            return Critique(proposal_id='P00', issues=[{'severity': 'major', 'issue': 'check cost'}])
+        return Revision(fields={})
+
+    monkeypatch.setattr(step1, 'structured', respond)
+    result = step1.debate(run, 0, [{'proposal': proposal()}], [])[0]
+    assert len(result['debate_rounds']) == 1 and not result['settled']
+    assert '剩余时间优先用于评审' in run.path('events.jsonl').read_text()
 
 
 def test_research_uses_existing_panel_when_optional_reviewer_context_fails(research, monkeypatch):

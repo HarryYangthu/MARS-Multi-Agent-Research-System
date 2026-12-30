@@ -65,6 +65,7 @@ class Direction(ContentModel):
     hypothesis_seed: str
     why_promising: str
     risks: str
+    slot: Literal['main', 'alternative', 'reserve', 'constraint', 'test', ''] = ''
 
 
 class ProblemAnalysis(ContentModel):
@@ -279,6 +280,55 @@ class Critique(ContentModel):
     verdict: str = 'revise'
 
 
+class PeerComparison(BaseModel):
+    reviews: list[Critique] = Field(min_length=2, max_length=2)
+
+
+class ReviewFix(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    proposal_id: str
+    gap: str = Field(min_length=1, max_length=140)
+    field: Literal['implementation_spec', 'mechanism_hypothesis', 'falsification']
+    old: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=1, max_length=360)
+    check: str = Field(default='', max_length=120, description='数值修正给出代入后的等式，非算术修正留空')
+
+    @model_validator(mode='after')
+    def verify_substitution(self):
+        """Check a bounded arithmetic example. Never execute model text."""
+        if not self.check:
+            return self
+        import ast
+        import math
+        import operator
+
+        ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+        def number(node):
+            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+                return float(node.value)
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+                return -number(node.operand)
+            if isinstance(node, ast.BinOp) and type(node.op) in ops:
+                return ops[type(node.op)](number(node.left), number(node.right))
+            raise ValueError('只允许数值、括号和 + - * /')
+
+        try:
+            lhs, rhs = (ast.parse(side.strip(), mode='eval').body for side in self.check.split('='))
+            if not isinstance(lhs, ast.BinOp) or ast.dump(lhs) == ast.dump(rhs):
+                raise ValueError('应给出代入过程')
+            left, right = number(lhs), number(rhs)
+        except (ArithmeticError, SyntaxError, ValueError) as exc:
+            raise ValueError('请给出能复算的数值等式，使用 + - * /，或省略这项修改') from exc
+        if not all(map(math.isfinite, [left, right])) or not math.isclose(left, right, rel_tol=1e-8, abs_tol=1e-12):
+            raise ValueError(f'代入后左边 {left} 与右边 {right} 不等，请同时修正方案与代入或舍弃此修改')
+        return self
+
+
+class RevisionReview(BaseModel):
+    fixes: list[ReviewFix] = Field(default_factory=list, max_length=2)
+
+
 class Rebuttal(ContentModel):
     issue: str
     response: str
@@ -373,7 +423,8 @@ class Revision(ContentModel):
     model_config = ConfigDict(extra='ignore')
     rebuttals: list[Rebuttal] = Field(default_factory=list)
     fields: dict[str, Any] = Field(
-        default_factory=dict, description='Only changed fields with their complete new values'
+        default_factory=dict,
+        description='最小修订，通常只含 implementation_spec、falsification 或 evidence 的完整新值。保留机器验收和训练配置。',
     )
     edits: list[ProposalEdit] = Field(
         default_factory=list, description='Legacy surgical replacements; prefer fields without repeating old text'
@@ -472,6 +523,7 @@ class Revision(ContentModel):
 
 
 class Score(ContentModel):
+    fatal_verdict: Literal['resolved', 'conflict', 'test', ''] = ''
     memory_verdict: Literal['', 'accept', 'reject'] = ''
     memory_rationale: str = ''
     proposal_id: str
@@ -480,6 +532,7 @@ class Score(ContentModel):
     constraints_feasible: int = Field(ge=1, le=10)
     mechanism_clarity: int = Field(ge=1, le=10)
     history_distinct: int = Field(ge=1, le=10)
+    experiment: int | None = Field(default=None, ge=1, le=10, description='对照、观测与否定条件的可执行性')
     rationale: str
 
 

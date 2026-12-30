@@ -150,9 +150,19 @@ def listing(root, spec=None):
     included = set(settings.get('included', []))
     labels = settings.get('labels', {})
     descriptions = settings.get('descriptions', {})
+    library = spec.get('memory_library') or {}
+    topic = None
+    if isinstance(library, dict) and library.get('format') == 'context':
+        from mars.memory_library import settings as validate_library, _absolute
+
+        topic = _absolute(validate_library(library)['path'], root)
     found = {}
     for value in spec.get('context_sources', []):
         path = resolve_path(value, root)
+        # Only the scoped reader can enumerate the governed tree, even if a parent
+        # was also registered as a legacy context_sources path.
+        if topic and path.resolve().is_relative_to(topic):
+            continue
         for file in sorted(path.rglob('*')) if path.is_dir() else [path]:
             if (
                 file.is_file()
@@ -167,7 +177,7 @@ def listing(root, spec=None):
     result = []
     for path, automatic in found.items():
         file = Path(path)
-        if '.private' in file.resolve().parts:
+        if '.private' in file.resolve().parts or (topic and file.resolve().is_relative_to(topic)):
             continue
         key = str(file.relative_to(root)) if file.is_relative_to(root) else path
         image = file.suffix.lower() in IMAGES

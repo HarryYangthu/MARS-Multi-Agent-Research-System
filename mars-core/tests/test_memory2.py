@@ -257,7 +257,7 @@ def test_external_preview_atomic_idempotence_concurrency_unknowns_and_rebuild(pr
     )
     assert api.memory_read('global', project_root=project)['epoch'] == epoch
     direction = api.memory_read('direction', direction='encoder', project_root=project)
-    assert direction['external_count'] == 20 and '外部' in direction['text']
+    assert direction['external_count'] == 20 and '外部：20；' in direction['text']
     values = direction['parameters']['rows'][0]['values']
     assert any(value['external'] and value['median_worse_by'] is not None for value in values)
     for value in values:

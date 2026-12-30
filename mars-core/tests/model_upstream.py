@@ -20,6 +20,9 @@ def schema_value(schema: dict, definitions: dict | None = None, name: str = "") 
     if name == "config_change" and schema.get("default") is None:
         # These code-edit fixtures declare no configuration file assignments.
         return None
+    if name == "behavior_checks" and schema.get("type") == "array" and not schema.get("minItems"):
+        # Generic loopback projects have no declared probe signals to select.
+        return []
     if "const" in schema:
         return schema["const"]
     if "$ref" in schema:
