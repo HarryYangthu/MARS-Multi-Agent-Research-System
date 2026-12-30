@@ -308,7 +308,7 @@ def call_context(id: str, *, project_root: str | Path | None = None) -> dict[str
         raise ValueError("调用没有上下文清单")
     from mars.observability import context
 
-    return context(scope.root, found[0]['context_manifest'])
+    return context(scope.root, found[0]['context_manifest'], input_sha256=found[0]['details'].get('input_sha256'))
 
 
 def run_calls(run_id: str, *, project_root=None) -> builtins.list[dict]:
@@ -1753,8 +1753,11 @@ def codingagent_summary(
     """Read or cache coding turns, file changes, tool usage and permission denials."""
     from mars.codingagent import summarize_log
 
-    cache = _route_path(run_id, route, project_root) / f"i{iteration}" / "codingagent_summary.json"
-    if cache.is_file():
+    directory = _route_path(run_id, route, project_root) / f"i{iteration}"
+    cache = directory / "codingagent_summary.json"
+    log = _artifact(run_id, f"step2/{route}/i{iteration}/codingagent/codingagent.jsonl", project_root)
+    source = log if log.is_file() else log.with_suffix('.jsonl.gz')
+    if cache.is_file() and (not source.is_file() or cache.stat().st_mtime_ns >= source.stat().st_mtime_ns):
         return json.loads(cache.read_text(encoding="utf-8"))
     record = _record(run_id, route, iteration, project_root)
     turns = []
@@ -1781,15 +1784,15 @@ def codingagent_summary(
                 "denials": t.get("denials") or [],
             }
         )
-    log = _route_path(run_id, route, project_root) / f"i{iteration}" / "codingagent" / "codingagent.jsonl"
-    session = summarize_log(log) if log.exists() else {}
+    available = source.is_file()
+    session = summarize_log(log) if available else {}
     workdir = _candidate_dir(record.get("branch"), project_root, run_id)
     if workdir and session.get("files_touched"):
         session["files_touched"] = [
             f[len(workdir) + 1 :] if f.startswith(workdir + "/") else f for f in session["files_touched"]
         ]
     result = {"turns": turns, **session}
-    if log.exists():
+    if available:
         cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result
 

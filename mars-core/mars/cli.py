@@ -700,12 +700,17 @@ def _invoke(
                         if name not in data["completed_steps"]:
                             data["completed_steps"].append(name)
                         data["current_step"] = ",".join(snapshot.next) or node
-        result = graph.get_state(config).values
-        pending = graph.get_state(config).tasks
+        final = graph.get_state(config)
+        result = final.values
+        pending = final.tasks
         interrupts = [i.value for t in pending for i in (t.interrupts or [])]
         if interrupts:
             typer.echo(json.dumps(interrupts[0], ensure_ascii=False, indent=1))
         else:
+            if not final.next and result.get('result_level'):
+                from mars.artifact_storage import finish_coding_records
+
+                finish_coding_records(run)
             typer.echo(f"\n结束：{result.get('outcome')}；报告：{run_dir / 'report.md'}")
         return result
     finally:

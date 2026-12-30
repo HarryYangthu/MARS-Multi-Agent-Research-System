@@ -287,7 +287,11 @@ class Store:
                     usage=usage,
                     context_manifest=record.get('context_manifest') or '',
                     created=record.get('ts') or time.time(),
-                    details={k: record[k] for k in ('tag', 'ok', 'seconds', 'family', 'iteration') if k in record},
+                    details={
+                        k: record[k]
+                        for k in ('tag', 'ok', 'seconds', 'family', 'iteration', 'input_sha256')
+                        if k in record
+                    },
                 ),
             )
         return id
@@ -446,6 +450,7 @@ class Store:
                         model=item['model'],
                         usage={k: item.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')},
                         context_manifest=item.get('context_manifest', ''),
+                        details={'input_sha256': item['input_sha256']} if item.get('input_sha256') else {},
                         created=item.get('ts') or calls.stat().st_mtime,
                     ),
                 )

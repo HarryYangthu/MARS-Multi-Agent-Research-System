@@ -3,6 +3,7 @@
 由 mars_prompt_editor.py 挂在 /flow 下，只读；改文件回编辑器。
 代码位置记函数全名与锚点文字，行号在请求时按 当前内核检出的源码现算（路径相对 mars-core/）。
 """
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -292,8 +293,35 @@ def _read(p):
 
 
 def _calls(run):
-    f = run / 'llm_calls.jsonl'
-    return [json.loads(l) for l in open(f, encoding='utf-8')] if f.exists() else []
+    from mars_app.sysview import trace
+
+    return [row for _, row in trace._calls(run)]
+
+
+def has_input(row):
+    return bool(row.get('prompt') or row.get('input_sha256'))
+
+
+def receipt(project, row, run=None):
+    """Load one requested receipt. Keep the run-wide line index free of hydrated prompts."""
+    if not row.get('context_manifest'):
+        return {}
+    try:
+        path = (project / row['context_manifest']).resolve()
+        if path.suffix != '.json' or not path.is_relative_to(project.resolve()) or '.private' in path.parts:
+            return {}
+        if run is not None and path.parent != run.resolve() / 'context':
+            return {}
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            return {}
+        if row.get('input_sha256'):
+            encoded = json.dumps(data['messages'], ensure_ascii=False, sort_keys=True).encode()
+            if hashlib.sha256(encoded).hexdigest() != row['input_sha256']:
+                return {}
+        return data
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def _material(project, run):
@@ -421,7 +449,7 @@ def flow(project, run, writable):
             continue
         s = stats.setdefault(c['tag'], dict(n=0, logged=0, tokens=0, model=c.get('model')))
         s['n'] += 1
-        s['logged'] += 1 if c.get('prompt') else 0
+        s['logged'] += int(has_input(c))
         s['tokens'] = max(s['tokens'], c.get('input_tokens') or 0)
     order = ['contract', 'project', 'prompts', 'kernel', 'inline', 'schema', 'ctool', 'memlib',
              'material', 'baseline', 'memory', 'artifacts', 'notes', 'userprop', 'skills', 'literature']
@@ -563,7 +591,7 @@ def used_files(run, source):
     project, files = run.parent.parent, {}
     if source == 'kernel':
         for _, c in mars_trace._calls(run):
-            tpl = mars_trace.node_of(c.get('tag'))[1] if c.get('prompt') else None
+            tpl = mars_trace.node_of(c.get('tag'))[1] if has_input(c) else None
             if tpl:
                 row = files.setdefault(str(KERNEL_PROMPTS / tpl), dict(entries=0, calls=0))
                 row['calls'] += 1
@@ -643,18 +671,18 @@ def call_detail(run, tag):
             return None
         return mars_trace.activity(run.parent / name, act)
     project = run.parent.parent
-    c = next((c for c in _calls(run) if c['tag'] == tag and c.get('prompt')), None)   # 失败的调用不记输入
+    c = next((c for c in _calls(run) if c.get('tag') == tag and has_input(c)), None)   # 失败的调用不记输入
     if not c:
         return None
     msgs = []
-    for m in c['prompt']:
+    man = receipt(project, c, run)
+    for m in c.get('prompt', man.get('messages', [])):
         t = m.get('content') or ''
         if isinstance(t, list):
             t = '\n'.join(x.get('text', '') for x in t if isinstance(x, dict))
         msgs.append(dict(role=m['role'], text=t))
     entries = []
-    if c.get('context_manifest') and (project / c['context_manifest']).exists():
-        man = json.load(open(project / c['context_manifest'], encoding='utf-8'))
+    if man.get('entries'):
         entries = [dict(kind=e['kind'], id=e['id'], precision=e.get('precision'), source=e.get('source', ''), tokens=e.get('tokens'))
                    for e in man['entries']]
         entries += [dict(kind=e.get('kind'), id=e.get('id'), precision='丢弃', source=e.get('source', ''), tokens=e.get('tokens'))

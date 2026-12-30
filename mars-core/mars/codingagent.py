@@ -398,6 +398,7 @@ class CodingAgentSession:
         self.context_window, self.paused_seconds = context_window, paused_seconds or (lambda: 0.0)
         self.check_provider = check_provider
         self.process: asyncio.subprocess.Process | None = None
+        self._readers: tuple[asyncio.Task, ...] = ()
         self.pending: dict[int, asyncio.Future[Any]] = {}
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.counter = 0
@@ -491,8 +492,7 @@ class CodingAgentSession:
             stderr=asyncio.subprocess.PIPE,
             start_new_session=not bool(os.environ.get("MARS_JOB_DIR")),
         )
-        asyncio.create_task(self._read())
-        asyncio.create_task(self._drain_stderr())
+        self._readers = (asyncio.create_task(self._read()), asyncio.create_task(self._drain_stderr()))
         await self.call("runtime/capabilities", {})
         result = await self.call(
             "session/create",
@@ -739,16 +739,28 @@ class CodingAgentSession:
         self._finish_tools()
         if getattr(self, 'activity', None) and self.activity.record['status'] == 'running':
             self.activity.finish(self.activity.record.get('output'), error='编码会话已结束')
-        if self.process is None:
-            return
-        with suppress(Exception):
-            if self.session_id:
-                await asyncio.wait_for(self.call("session/stop", {"sessionId": self.session_id}), 3)
-        self._terminate(signal.SIGTERM)
-        with suppress(Exception):
-            await asyncio.wait_for(self.process.wait(), 5)
-        self._terminate(getattr(signal, "SIGKILL", signal.SIGTERM))
-        (self.runtime_root / "provider.json").unlink(missing_ok=True)
+        try:
+            if self.process is None:
+                return
+            with suppress(Exception):
+                if self.session_id:
+                    await asyncio.wait_for(self.call("session/stop", {"sessionId": self.session_id}), 3)
+            self._terminate(signal.SIGTERM)
+            try:
+                await asyncio.wait_for(self.process.wait(), 5)
+            except TimeoutError:
+                self._terminate(getattr(signal, "SIGKILL", signal.SIGTERM))
+                await asyncio.wait_for(self.process.wait(), 5)
+            # Process.wait() may finish before _read writes process_exit. Never leave a writer
+            # behind when the caller starts archiving or reopens the same runtime.
+            if self._readers:
+                _, pending = await asyncio.wait(self._readers, timeout=3)
+                for reader in pending:
+                    reader.cancel()
+                await asyncio.gather(*self._readers, return_exceptions=True)
+                self._readers = ()
+        finally:
+            (self.runtime_root / "provider.json").unlink(missing_ok=True)
 
     def _terminate(self, sig: int) -> None:
         assert self.process is not None
@@ -794,7 +806,9 @@ def summarize_log(path: Path) -> dict[str, Any]:
     tools: dict[str, int] = {}
     names: dict[str, str] = {}
     errors, approved, denied, touched, first, last = 0, 0, 0, set(), None, None
-    with path.open(errors="replace", encoding="utf-8") as handle:
+    from mars.artifact_storage import open_record
+
+    with open_record(path) as handle:
         for line in handle:
             try:
                 item = json.loads(line)

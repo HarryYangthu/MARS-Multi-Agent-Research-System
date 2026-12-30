@@ -16,7 +16,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -35,14 +35,14 @@ def git(cwd: Path, *args: str) -> str:
     return result.stdout if '-z' in args else result.stdout.strip()
 
 
-def sparse_checkout_args(repo):
+def sparse_checkout_args(repo, extra=()):
     # Git wildmatch accepts a backslash before a literal metacharacter in a filename.
     return [
         'sparse-checkout',
         'set',
         '--no-cone',
         '/*',
-        *('!/' + re.sub(r'([\\*?\[\] ])', r'\\\1', name) for name in repo['checkout_exclude']),
+        *('!/' + re.sub(r'([\\*?\[\] ])', r'\\\1', name) for name in (*repo.get('checkout_exclude', []), *extra)),
     ]
 
 
@@ -120,7 +120,7 @@ class Workspace:
         if environment not in (None, "local", "remote"):
             raise ValueError("执行环境必须是 local（本地）或 remote（远程 GPU）")
         if environment and environment != context.environment:
-            context = ExecutionContext(context.scope, context.binding, environment, context.moved_from)
+            context = replace(context, environment=environment)
             self.context = context
         self.cfg = context.config()
         self.environment = "remote" if self.cfg["remote"].get("enabled") else "local"
@@ -210,6 +210,13 @@ class Workspace:
             *(f':!{p}' for p in self.cfg['editable_files']),
         )
 
+    def _checkout_args(self, *, baseline=False):
+        repo = self.cfg['repo']
+        policy = self.context.artifact_policy or {}
+        if not baseline and policy.get('sparse_checkout'):
+            return sparse_checkout_args(repo, policy['candidate_exclude'])
+        return sparse_checkout_args(repo) if repo.get('checkout_exclude') else []
+
     def create_candidate(self, name: str, parent: str = "mars/base") -> Path:
         path = self.candidates / name
         if not path.resolve().is_relative_to(self.workspace.resolve()):
@@ -218,7 +225,19 @@ class Workspace:
             if path.exists():
                 return path
             self.candidates.mkdir(parents=True, exist_ok=True)
-            git(self.base, "worktree", "add", "-q", "-b", f"cand/{name}", str(path), parent)
+            sparse = self._checkout_args() if self.context.artifact_policy else []
+            options = ['--no-checkout'] if sparse else []
+            branch = f"cand/{name}"
+            git(self.base, "worktree", "add", "-q", *options, "-b", branch, str(path), parent)
+            if sparse:
+                # Never reapply a sparse spec to an existing (possibly dirty) candidate.
+                try:
+                    git(path, *sparse)
+                    git(path, 'read-tree', '-mu', 'HEAD')
+                except Exception:
+                    git(self.base, 'worktree', 'remove', '--force', str(path))
+                    git(self.base, 'branch', '-D', branch)
+                    raise
         from mars.store import Store
 
         store = Store(self.scope.root)
@@ -873,8 +892,8 @@ class Workspace:
         )
         # reached only without a valid local result, so a remote run dir left by an interrupted attempt is stale
         checkout = f'git -C repo.git worktree add -q --detach ../wt/{commit} {commit}'
-        if self.cfg['repo'].get('checkout_exclude'):
-            sparse = shlex.join(sparse_checkout_args(self.cfg['repo']))
+        if rules := self._checkout_args(baseline=job.baseline):
+            sparse = shlex.join(rules)
             checkout = (
                 f'git -C repo.git worktree add -q --no-checkout --detach ../wt/{commit} {commit}; '
                 f'(git -C wt/{commit} {sparse} && git -C wt/{commit} reset --hard -q HEAD) || '

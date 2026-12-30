@@ -682,6 +682,34 @@ class LLM:
                 return
             self.stop_event.wait(min(remaining, 0.25))
 
+    def _record_inputs(self, directory, manifest, packed, tag):
+        """Reference only a durable, same-run receipt identical to the redacted request."""
+        from mars.project import digest
+
+        messages = packed
+        for provider in self.providers.values():
+            messages = redact(messages, self._key(provider))
+        inline = {'context_manifest': manifest, 'messages': messages}
+        if not (manifest and directory and self.project_root):
+            return inline, []
+        path = (Path(self.project_root) / manifest).resolve()
+        try:
+            if path.parent != directory.resolve() / 'context' or path.suffix != '.json':
+                return inline, []
+            receipt = json.loads(path.read_text(encoding='utf-8'))
+            sources = receipt['entries']
+            if receipt['messages'] != messages or not isinstance(sources, list):
+                return {'context_manifest': '', 'messages': messages}, []
+        except (OSError, ValueError, KeyError, TypeError):
+            return {'context_manifest': '', 'messages': messages}, []
+        run = getattr(self, 'context_run', None)
+        if run is not None and not getattr(getattr(run.kernel, 'context', None), 'artifact_policy', None):
+            return inline, sources
+        inputs = {'context_manifest': manifest, 'input_sha256': digest(messages)}
+        return inputs, [
+            {k: row[k] for k in ('id', 'kind', 'source', 'precision', 'tokens') if k in row} for row in sources
+        ]
+
     def _log(self, record: dict[str, Any]) -> None:
         if self.log_path is None:
             return
@@ -1036,22 +1064,14 @@ class LLM:
                 except Exception as error:
                     self._fail_configuration(current, error)
                     raise
-                self._local.context_manifest = manifest
                 from mars.activity import Action, current as activity_directory, label as activity_label, next_step
 
-                inputs = {'messages': packed, 'context_manifest': manifest}
-                for provider in self.providers.values():
-                    inputs = redact(inputs, self._key(provider))
-                try:
-                    sources = (
-                        json.loads((Path(self.project_root) / manifest).read_text(encoding='utf-8')).get('entries', [])
-                        if manifest and self.project_root
-                        else []
-                    )
-                except (ValueError, OSError):
-                    sources = []
+                run = getattr(self, 'context_run', None)
+                directory = activity_directory(self.project_root, run)
+                inputs, sources = self._record_inputs(directory, manifest, packed, tag)
+                self._local.context_manifest = inputs['context_manifest']
                 activity = Action(
-                    activity_directory(self.project_root, getattr(self, 'context_run', None)),
+                    directory,
                     activity_label(tag),
                     inputs=inputs,
                     subject=getattr(self._local, 'context_request', {}).get('subject')
@@ -1179,7 +1199,9 @@ class LLM:
                         "status": status,
                         "reasoning_chars": len(message.get("reasoning_content") or ""),
                         **usage,
-                        "prompt": packed,
+                        **(
+                            {'input_sha256': inputs['input_sha256']} if 'input_sha256' in inputs else {'prompt': packed}
+                        ),
                         "output": message.get("content") or "",
                     }
                 )

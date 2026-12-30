@@ -224,7 +224,10 @@ def in_pretest(wins, ts):
     return any(a <= ts <= b for a, b in wins)
 
 
-def _summary(project, n, c, nxt, wins=()):
+def _summary(project, n, c, nxt, wins=(), run=None):
+    man = _cf.receipt(project, c, run)
+    if c.get('input_sha256') and 'prompt' not in c:
+        c = {**c, 'prompt': man.get('messages')}
     node, tpl = node_of(c.get('tag'), c.get('role'))
     coder = is_coder(c.get('tag'))
     if coder and in_pretest(wins, _ts(c.get('ts'))):
@@ -238,9 +241,6 @@ def _summary(project, n, c, nxt, wins=()):
     if not c.get('prompt'):
         item.update(kind='fail', ok=False)
         return item
-    man = None
-    if c.get('context_manifest') and (project / c['context_manifest']).exists():
-        man = json.load(open(project / c['context_manifest'], encoding='utf-8'))
     pack = dict(collect_skipped=coder)   # 编码智能体不走收集
     if man:
         ents, drop = man.get('entries', []), man.get('dropped', [])
@@ -295,7 +295,7 @@ def trace(project, run, since=0):
         if n < since or 'tag' not in c or not ('prompt' in c or 'ok' in c):
             continue
         nxt = next((x for _, x in calls[k + 1:k + 4] if x.get('tag')), None)
-        items.append(_summary(project, n, c, nxt, wins))
+        items.append(_summary(project, n, c, nxt, wins, run))
     # 非模型动作与阶段标记（来自 events.jsonl）
     markers, acts, step2_started = [], [], False
     for f in sorted((run / 'step1').glob('r*/research_log.json')):     # 调研问题在文献记忆里已有答案时不联网，直接复用证据卡
@@ -378,7 +378,9 @@ def call_view(project, n, c, man=None):
     """一次调用的完整内容：消息原文、上下文条目清单（来源、精度、谁做的摘要）、预算、输出。c 是调用记录。"""
     m = c.get('context_manifest')
     if man is None:
-        man = json.load(open(project / m, encoding='utf-8')) if m and (project / m).exists() else {}
+        man = _cf.receipt(project, c)
+    if c.get('input_sha256') and 'prompt' not in c:
+        c = {**c, 'prompt': man.get('messages')}
     entries = [_entry(e) for e in man.get('entries', [])] + [_entry(e, True) for e in man.get('dropped', [])]
     texts = [_text(x) for x in c.get('prompt') or []]
     node, tpl = node_of(c.get('tag'), c.get('role'))
@@ -398,7 +400,10 @@ def call_view(project, n, c, man=None):
 def call_messages(run, n):
     for k, c in _calls(run):
         if k == n:
-            return call_view(run.parent.parent, n, c)
+            manifest = _cf.receipt(run.parent.parent, c, run)
+            if c.get('input_sha256') and not manifest:
+                return None
+            return call_view(run.parent.parent, n, c, manifest)
     return None
 
 
@@ -550,6 +555,11 @@ def activity(run, act):
     if not f.exists():
         return None
     d = json.load(open(f, encoding='utf-8'))
+    inputs = d.get('inputs')
+    if d.get('role') and isinstance(inputs, dict) and inputs.get('context_manifest') and 'messages' not in inputs:
+        data = _cf.receipt(run.parent.parent, inputs, run)
+        if 'messages' in data:
+            inputs['messages'] = data['messages']
     lab = d.get('label')
     return dict(kind='activity', file=str(f), label=lab.get('zh') if isinstance(lab, dict) else lab, status=d.get('status'),
                 started=d.get('started'), finished=d.get('finished'), seconds=d.get('seconds'), error=d.get('error'),

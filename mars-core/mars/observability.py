@@ -6,7 +6,7 @@ import copy
 import json
 from functools import lru_cache
 
-from mars.project import Scope
+from mars.project import Scope, digest
 from mars.store import records
 
 
@@ -43,12 +43,27 @@ def normalize_context(value):
     return result
 
 
-def context(root, relative):
+def context(root, relative, *, directory=None, input_sha256=None):
     scope = Scope(root)
     path = scope.path(relative)
     if not path.resolve().is_relative_to(scope.runs.resolve()) or not path.is_file():
         raise ValueError('上下文清单不在项目运行目录内')
-    return normalize_context(json.loads(path.read_text(encoding='utf-8')))
+    if directory and (path.resolve().parent != directory.resolve() / 'context' or path.suffix != '.json'):
+        raise ValueError('上下文清单不属于本次运行')
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if input_sha256 and digest(data.get('messages')) != input_sha256:
+        raise ValueError('模型输入与上下文回执摘要不一致')
+    return normalize_context(data)
+
+
+def logged_prompt(directory, row):
+    if 'prompt' in row:
+        return row['prompt']
+    if not row.get('input_sha256'):
+        return []
+    return context(
+        directory.parent.parent, row['context_manifest'], directory=directory, input_sha256=row['input_sha256']
+    )['messages']
 
 
 def _activities(directory):
@@ -75,7 +90,7 @@ def calls(directory):
     for activity in _activities(directory):
         inputs = activity.get('inputs') or {}
         manifest = inputs.get('context_manifest') if isinstance(inputs, dict) else None
-        if not manifest or 'messages' not in inputs:
+        if not manifest or ('messages' not in inputs and not inputs.get('input_sha256')):
             continue
         row = by_manifest.get(manifest, {})
         seen.add(manifest)
@@ -93,6 +108,7 @@ def calls(directory):
                 'finished': activity.get('finished'),
                 'error': activity.get('error'),
                 'context_manifest': manifest,
+                'input_sha256': row.get('input_sha256') or inputs.get('input_sha256'),
                 'family': activity.get('family'),
                 'iteration': activity.get('iteration'),
                 'usage': {k: row.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')},
@@ -116,6 +132,7 @@ def calls(directory):
                 'started': row.get('ts'),
                 'finished': None,
                 'context_manifest': row.get('context_manifest', ''),
+                'input_sha256': row.get('input_sha256'),
                 'family': row.get('family'),
                 'iteration': row.get('iteration'),
                 'usage': {k: row.get(k) for k in ('input_tokens', 'output_tokens', 'cached_tokens')},
@@ -131,7 +148,12 @@ def call_context(directory, identifier):
     if found is None:
         raise ValueError('此运行中没有这次调用')
     result = (
-        context(directory.parent.parent, found['context_manifest'])
+        context(
+            directory.parent.parent,
+            found['context_manifest'],
+            directory=directory,
+            input_sha256=found.get('input_sha256'),
+        )
         if found['context_manifest']
         else normalize_context({})
     )

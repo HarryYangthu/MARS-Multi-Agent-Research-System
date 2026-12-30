@@ -370,7 +370,9 @@ class Evolver:
                     if note.get('text') and note['text'] not in initial_notes
                 ]
 
-            with LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
+            from mars.artifact_storage import coding_storage
+
+            with coding_storage(self.run, runtime), LocalGateway(self.run.llm, "coder", runtime / "gateway") as gateway:
                 gateway.operator_updates = operator_updates
                 gateway.context_request = {
                     'tool_output_dir': str((runtime / 'tool-output').resolve()),

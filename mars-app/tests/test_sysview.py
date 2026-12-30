@@ -285,3 +285,34 @@ def test_draft_highlight_tracks_only_the_current_proposal_and_discussion(tmp_pat
     job.update(params={'run_id': draft})
     job['command']['confirmed'] = True
     assert state()['run_id'] == draft
+
+
+def test_referenced_coder_input_uses_same_run_receipt_and_preserves_line_number(tmp_path):
+    import hashlib
+    from mars_app.sysview import context_flow, trace
+
+    c = client(tmp_path)
+    project = tmp_path / 'project'
+    run = project / 'runs/r1'
+    (run / 'context').mkdir()
+    messages = [{'role': 'user', 'content': 'unique coding input'}]
+    checksum = hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    receipt = run / 'context/request.json'
+    receipt.write_text(json.dumps({'messages': messages, 'entries': [], 'dropped': []}))
+    reference = {'context_manifest': 'runs/r1/context/request.json', 'input_sha256': checksum}
+    row = {'tag': 'coder.gateway', 'role': 'coder', 'ok': True, 'ts': 1.0, **reference}
+    with (run / 'llm_calls.jsonl').open('a') as f:
+        f.write(json.dumps({'event': 'notice'}) + '\n' + json.dumps(row) + '\n')
+    params = {'run': 'r1', 'i': 2}
+    items = c.get('/api/sysview/trace', params={'run': 'r1'}).json()['items']
+    assert any(item.get('i') == 2 and item['ok'] and item['kind'] == 'llm' for item in items)
+    assert c.get('/api/sysview/callx', params=params).json()['messages'][0]['text'] == 'unique coding input'
+    assert context_flow.call_detail(run, 'coder.gateway')['messages'][0]['text'] == 'unique coding input'
+    assert 'prompt' not in trace._calls(run)[-1][1]
+    (run / 'activity').mkdir()
+    (run / 'activity/activity-abc.json').write_text(json.dumps({'role': 'coder', 'inputs': reference}))
+    assert trace.activity(run, 'activity-abc')['inputs']['messages'] == messages
+    receipt.write_text(json.dumps({'messages': [{'role': 'user', 'content': 'tampered'}]}))
+    assert c.get('/api/sysview/callx', params=params).status_code == 404
+    assert context_flow.receipt(project, {'context_manifest': 'runs/r1/context/request.json'}, run.parent / 'r2') == {}
+    assert c.get('/api/sysview/callx', params={**params, 'i': 0}).json()['messages'][0]['text'] == 'hello'

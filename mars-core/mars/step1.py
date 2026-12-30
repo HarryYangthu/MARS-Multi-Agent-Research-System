@@ -1259,13 +1259,14 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
         # Older runs saved successful calls before per-reviewer checkpoints existed. Reuse only an exact input match.
         if role not in judgements:
             from mars.llm import extract_json
+            from mars.observability import logged_prompt
             from mars.store import records
 
             for _, call in records(run.run_dir / "llm_calls.jsonl"):
                 if (
                     call.get("ok")
                     and call.get("tag") == f"step1.judge.{role}"
-                    and any(m.get("content", "").startswith(full_prompt) for m in call.get("prompt", []))
+                    and any(str(m.get('content', '')).startswith(full_prompt) for m in logged_prompt(run.run_dir, call))
                 ):
                     try:
                         judgements[role] = Judgement.model_validate(extract_json(call['output'])).model_dump()

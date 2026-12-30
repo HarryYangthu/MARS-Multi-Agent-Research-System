@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import fnmatch
 import hashlib
 import inspect as source_inspect
 import json
@@ -12,7 +13,7 @@ import shlex
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -300,6 +301,7 @@ class ExecutionContext:
     binding: dict[str, Any]
     environment: str
     moved_from: str | None = None  # the project root recorded in the snapshot, when the folder has been moved
+    artifact_policy: dict | None = None  # absent on legacy snapshots; independent of evaluation/cache identity
 
     @property
     def workspace(self) -> Path:
@@ -308,6 +310,7 @@ class ExecutionContext:
     def snapshot(self) -> dict[str, Any]:
         return {
             "snapshot_version": 2,
+            **({"artifact_policy": self.artifact_policy} if self.artifact_policy else {}),
             "project_root": str(self.scope.root),
             "environment": self.environment,
             "binding": self.binding,
@@ -401,7 +404,10 @@ class ExecutionContext:
         moved = recorded != str(scope.root)
         if moved:  # project-internal paths follow the folder; external data and code are re-checked by validate()
             binding = {**rebase(binding, recorded, str(scope.root)), "id": binding["id"]}
-        ctx = cls(scope, binding, environment or data["environment"], recorded if moved else None)
+        policy = data.get("artifact_policy")
+        if policy is not None and (not isinstance(policy, dict) or policy.get("version") != 1):
+            raise ValueError("无法恢复未知版本的产物策略")
+        ctx = cls(scope, binding, environment or data["environment"], recorded if moved else None, policy)
         if ctx.environment not in ("local", "remote"):
             raise ValueError("执行环境必须是 local 或 remote")
         if validate:
@@ -526,6 +532,37 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         )
         for file in [*(repo.get("required_files") or []), *context_files]:
             git_read(source, "cat-file", "-e", f"{commit}:{file}")
+        # Candidate-only exclusions never change the baseline, source tree or evaluation binding.
+        sparse = repo.get('sparse_checkout', True)
+        excluded = repo.get('candidate_exclude', [])
+        require('repo.sparse_checkout', isinstance(sparse, bool), 'repo.sparse_checkout 必须是布尔值')
+        require('repo.candidate_exclude', isinstance(excluded, list), 'repo.candidate_exclude 必须是路径列表')
+        for name in excluded:
+            require(
+                'repo.candidate_exclude',
+                isinstance(name, str)
+                and name not in ('', '.')
+                and name == str(PurePosixPath(name))
+                and not PurePosixPath(name).is_absolute()
+                and '..' not in PurePosixPath(name).parts
+                and not any(c in name for c in '\\\n\r\x00')
+                and git_read(source, 'cat-file', '-t', f'{commit}:{name}') in ('tree', 'blob'),
+                'repo.candidate_exclude 需要仓内已跟踪的归档目录或文件路径',
+            )
+        if excluded:
+            archived = git_read(source, '--literal-pathspecs', 'ls-tree', '-rz', '--name-only', commit, '--', *excluded)
+            required = [*context_files, *(repo.get('required_files') or [])]
+            require(
+                'repo.candidate_exclude',
+                not any(
+                    file == item or file.startswith(item + '/') or item.startswith(file + '/')
+                    for file in required
+                    for item in excluded
+                )
+                and not any(fnmatch.fnmatch(f, pattern) for f in archived.split('\0') if f for pattern in patterns),
+                'repo.candidate_exclude 与必需、上下文或可编辑文件重叠',
+            )
+        policy = {'version': 1, 'sparse_checkout': sparse, 'candidate_exclude': excluded}
         archives = repo.get('checkout_exclude', [])
         if archives:
             required = {*context_files, *(repo.get('required_files') or [])}
@@ -803,7 +840,7 @@ def inspect(project_root: str | Path, *, metadata_only=False) -> tuple[dict[str,
         )
         check("models.connectivity", "not_checked", "未测试模型服务或凭据", ["rsi", "refine", "implement"])
         binding["id"] = binding_id(binding, scope.root)
-        ctx = ExecutionContext(scope, binding, "remote" if remote.get("enabled") else "local")
+        ctx = ExecutionContext(scope, binding, "remote" if remote.get("enabled") else "local", artifact_policy=policy)
         check("evaluation", "not_checked", "未执行评测命令；评测有效性在首次运行基线时验证")
     except (ValueError, OSError, TypeError, KeyError, subprocess.TimeoutExpired, yaml.YAMLError) as error:
         if not checks or checks[-1]["status"] != "fail":
@@ -854,7 +891,7 @@ def resolve(project_root: str | Path, environment: str | None = None) -> Executi
     if selected not in ("local", "remote") or not report["ready"].get(selected):
         errors = [c["message"] for c in report["checks"] if c["status"] == "fail" and selected in c["required_for"]]
         raise ValueError("项目不能执行：" + "；".join(errors or ["执行环境必须是 local 或 remote"]))
-    return ExecutionContext(ctx.scope, ctx.binding, selected)
+    return replace(ctx, environment=selected)
 
 
 def prepare_source(project_root) -> None:

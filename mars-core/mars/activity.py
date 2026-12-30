@@ -232,7 +232,18 @@ def read(root, object_id, id=None):
             return result
         if not RUN_ID.fullmatch(id):
             raise ValueError('无效的活动记录')
-        return json.loads((path / 'activity' / (id + '.json')).read_text(encoding='utf-8'))
+        item = json.loads((path / 'activity' / (id + '.json')).read_text(encoding='utf-8'))
+        inputs = item.get('inputs')
+        if isinstance(inputs, dict) and inputs.get('input_sha256') and 'messages' not in inputs:
+            from mars.observability import context
+
+            try:
+                data = context(root, inputs['context_manifest'], directory=path, input_sha256=inputs['input_sha256'])
+                inputs['messages'] = data['messages']
+                item['sources'] = data['entries']
+            except (OSError, ValueError, KeyError, TypeError):
+                inputs['context_error'] = '上下文回执缺失或损坏，保留活动记录及来源索引'
+        return item
     from mars.inspection import load
 
     declaration = Scope(root).path('.mars/project.yaml')
