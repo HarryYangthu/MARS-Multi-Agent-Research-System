@@ -197,11 +197,13 @@ def test_proposal_failure_is_local_and_all_failed_requires_help(memory_run, monk
         assert [r['proposal']['id'] for r in result] == ['P00', 'P02']
 
 
-def test_slots_ignore_constraints_and_repeat_seeds_and_preserve_evidence_swap(memory_run, monkeypatch):
+@pytest.mark.parametrize('explore', [True, False])
+def test_slots_ignore_constraints_and_repeat_seeds_and_preserve_evidence_swap(memory_run, monkeypatch, explore):
     from threading import Barrier
 
     run, _ = memory_run
     run.contract['budget']['proposers'] = 2
+    run.contract['strategy']['step1_exploration'] = explore
     run.llm.roles['strong']['concurrency'] = 2
     monkeypatch.setattr(run.llm, 'profile', lambda role: {'tier': 'weak'})
     monkeypatch.setattr(step1, '_common_context', lambda _: {})
@@ -228,6 +230,10 @@ def test_slots_ignore_constraints_and_repeat_seeds_and_preserve_evidence_swap(me
         assert 'K-unseen' not in text and 'prior observation' in text
         assert ('backup' in text) == (subject == 'D2')
         assert kwargs['query'].startswith(f'只设计 {subject}')
+        task = step1._explore(0 if subject == 'D1' else 1)
+        assert step1._explore(0) != step1._explore(1)
+        assert (task in kwargs['query']) == (task in text) == explore
+        assert ('verification_example' in schema.model_fields) == explore
         assert ('counterexample' in kwargs['query']) == (subject == 'D2')
         barrier.wait()
         return Proposal.model_validate({**proposal(), 'direction_id': 'D3'})

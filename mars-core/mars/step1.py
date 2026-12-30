@@ -10,6 +10,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import islice
 from pathlib import Path
@@ -32,6 +33,9 @@ from mars.schemas import (
     PeerComparison,
     EvidenceCard,
     RevisionReview,
+    RevisionSelection,
+    ExploratoryProposal,
+    proposal_type,
     Judgement,
     ProblemAnalysis,
     LocalProblemAnalysis,
@@ -41,6 +45,7 @@ from mars.schemas import (
     ResearchQuestion,
 )
 from mars.project import research_settings
+from mars.program_gate import verify_example
 from mars.materials import declaration
 from mars.control import StageBudgetExhausted
 from mars.llm import ModelStopped, ModelUnavailable, StructuredOutputError
@@ -815,6 +820,23 @@ def _directions(analysis):
     return list(selected.values())
 
 
+def _explore(index):
+    return (
+        '从基线最容易失败的具体输入反推缺失的能力。用最小结构变化消除原因，给出不应改善的负对照。',
+        '挑战主案依赖的一个隐含前提。改变信息流或迁移异领域操作，指出主案做不到而本案能做到的输入。仅调参或增加验证不算新机制。',
+        '从硬约束倒推可利用的不变量，移除一个通常认为必需的操作，说明何时等价、何时失效。',
+    )[index % 3]
+
+
+_CHECK_GUIDE = (
+    'verification_example 优先验核心操作。更新算法代入初值算第一步，索引变换检查全覆盖或置换，勿只核对节省比例。'
+    '语法示意勿照抄：保持常量 eq (x+x)/2=x（x 取 0.5、1、2、4），'
+    '验证双射 perm 8 (i%2)*4+i//2（i 从 0 到 7），'
+    '验证覆盖 cover 2 3 6 i+2*j（2×3 个零起始输入覆盖 0..5）。'
+    '不支持符号赋值、函数和文字，不能代入则留空。'
+)
+
+
 def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     run.check_integrity('stage:step1.propose')
     target = f"{_dir(round_)}/proposals.json"
@@ -823,6 +845,8 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
     verified_cards = [c for c in cards if c.get("verified")]
     count = int(run.contract["budget"]["proposers"])
     weak = run.llm.profile("strong")["tier"] == "weak"
+    explore = policy(run)['step1_exploration']
+    verify = explore and policy(run)['program_gate']
     ordered = _directions(analysis)
     if not ordered:
         raise ValueError('分析只有约束或验证步骤，请退回分析，补充可检验的机制方向')
@@ -835,6 +859,13 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
         reserves = ordered[count + (index - 1) % count :: count]
         query = f'只设计 {direction.id}「{direction.name}」{direction.hypothesis_seed}。写出核心操作、可行依据和能证伪它的读数。'
         brief = direction.model_dump()
+        if explore:
+            exploration = _explore(index)
+            query += (
+                exploration
+                + '将方向种子作为对照，再构造一个有新能力的变体。淘汰等价或越界的做法，只展开胜者。用户固定实现时只探索允许的自由度。'
+            )
+            brief['探索任务'] = exploration
         if count > 1:
             other = directions[0 if index else 1]
             contrast = other.hypothesis_seed if other.id != direction.id else '同一机制下检验不同失效原因'
@@ -861,13 +892,21 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
             cards=[paper['id']] if paper else [],
             proposal_id=f"P{round_}{index}",
         )
+        if explore:
+            prompt += (
+                '\n先在指定方向内比较两种实现，淘汰更接近既有方案或违反约束的一个，只交胜者。'
+                '用户固定实现时不改结构。用一句话写明最接近的先例在哪种输入上失败，本案新增什么操作、付出什么代价。'
+                '实现只留一条自洽路径，尽量在500字内写清操作、形状和初始化。实验用项目现有读数、同预算单变量对照和明确否定条件。'
+            )
+        if verify:
+            prompt += '\n' + _CHECK_GUIDE
         messages = [{"role": "user", "content": prompt}]
         for correction in range(2):
             proposal = structured(
                 run,
                 "strong",
                 messages,
-                Proposal,
+                ExploratoryProposal if verify else Proposal,
                 tag="step1.propose",
                 round_=round_,
                 subject=direction.name,
@@ -918,6 +957,10 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
             )
         valid = {c["id"] for c in verified_cards} | {c["id"] for c in excerpts} | {c["id"] for c in run.kb.chunks}
         precheck = _check_proposal(proposal, run, valid)
+        if verify:
+            test = verify_example(proposal.model_dump())
+            if 'error' in test:
+                precheck.append('验算反例 ' + test['error'])
         automatic(
             run,
             'proposal',
@@ -985,18 +1028,73 @@ def _proposal_materials(proposal, kb_context):
     return set(kb_context) | {entry["id"] for entry in proposal.get("evidence", [])}
 
 
+def _regression(before, after, old_test, new_test):
+    """The author cannot win by deleting a check, losing all support or hiding a counterexample."""
+    if any(check not in after.get('behavior_checks', []) for check in before.get('behavior_checks', [])):
+        return '修订删除或替换了原行为验收条件'
+    if before.get('evidence') and not after.get('evidence'):
+        return '修订丢失全部引用'
+    if before.get('falsification') and not after.get('falsification', '').strip():
+        return '修订删除了否定条件'
+    if 'error' in new_test:
+        return new_test['error']
+    if 'target' in old_test and old_test['target'] != new_test.get('target'):
+        return '修订移除或改变了原算例的验证目标'
+    return ''
+
+
+def _comparison(item):
+    """Compare the actual fields of two versions, without exposing which was written last."""
+    from mars.project import digest
+
+    after = item['proposal']
+    before = (item.get('debate_rounds') or [{}])[-1].get('proposal_before', item.get('original', after))
+    order = 'AB' if int(digest(before)[:2], 16) % 2 else 'BA'
+    versions = {'A': {}, 'B': {}}
+    limits = {
+        'mechanism_hypothesis': 280,
+        'implementation_spec': 1100,
+        'verification_example': 160,
+        'falsification': 320,
+        'evidence': 320,
+    }
+    remaining = 2500
+    for key in dict.fromkeys([*limits, *after, *before]):
+        if remaining <= 0:
+            break
+        limit = min(limits.get(key, 200), remaining)
+        a, b = (str(p.get(key, '')) for p in (before, after))
+        if a == b:
+            if key in ('mechanism_hypothesis', 'implementation_spec'):
+                versions.setdefault('共同', {})[key] = a[: min(400, limit)]
+            continue
+        first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        start = max(0, first - 100) if max(len(a), len(b)) > limit else 0
+        for label, text in zip(order, (a, b)):
+            versions[label][key] = text[start : start + limit]
+        remaining -= limit
+    return before, order, versions
+
+
 def _review_revisions(run, round_, revised, elapsed):
     """One bounded peer pass over the actual revisions, before either judge sees them."""
     candidates = {}
     for item in revised:
         p = item['proposal']
         issues = [i for c in item['critiques'] for i in c['issues'] if i['severity'] in ('major', 'fatal')]
-        if issues and not item['precheck'] and item['revision_status'] in ('revised', 'field_replacement'):
+        if (
+            issues
+            and not item['precheck']
+            and not item.get('selection')
+            and item['revision_status'] in ('revised', 'field_replacement')
+        ):
             candidates[p['id']] = (item, issues)
             if len(candidates) == 2:
                 break
     if not candidates:
         return
+    explore = policy(run)['step1_exploration']
+    pairs = {pid: _comparison(item) for pid, (item, _) in candidates.items()} if explore else {}
     path = f'{_dir(round_)}/parts/revision-review.json'
     if not run.has(path):
         status = run.budget.snapshot()
@@ -1010,28 +1108,43 @@ def _review_revisions(run, round_, revised, elapsed):
             brief.append(
                 {
                     'id': p['id'],
-                    'mechanism_hypothesis': p['mechanism_hypothesis'][:450],
-                    'implementation_spec': p['implementation_spec'][:1500],
-                    'falsification': p['falsification'][:500],
+                    **(
+                        pairs[p['id']][2]
+                        if explore
+                        else {
+                            'mechanism_hypothesis': p['mechanism_hypothesis'][:450],
+                            'implementation_spec': p['implementation_spec'][:1500],
+                            'falsification': p['falsification'][:500],
+                        }
+                    ),
                     '异议': [i['issue'][:160] for i in issues[:2]],
                 }
             )
-        prompt = (
-            '独立复核实际修订稿。用最小边界例代入方程、初始化和索引，核对实现与机理。质询本身可能有误。'
-            '逐案最多修一处会改变取舍的问题，优先处理可证明的矛盾，其次修正证据外推，最后才补判别实验。'
-            '实验需在原有基线与方案间固定输入和预算，指出唯一变化、已有读数、竞争解释和推翻本案的结果。'
-            '沿用原 id。gap 给可复核依据，old 逐字摘取字段中唯一的短句，new 给能直接替换的最小修正。'
-            '修正方程或计数时，check 必须用非退化边界例代入修正后的原式，左边逐项保留运算，右边写独立预期。'
-            '限数字、括号、+ - * / 和一个等号。禁止用答案等于自身代替检验。非算术修改留空。'
-            '不改原机制、验收与训练配置，不加分支，不编造结果、探针、引用或阈值。'
-            '已解决、证据不足或需要联动多处才能解决时跳过。fixes 可为空。\n' + json.dumps(brief, ensure_ascii=False)
-        )
+        if explore:
+            prompt = (
+                '逐案比较同一候选的 A/B 两个版本，顺序打乱。只给了变化片段和部分共同内容，勿根据长度或先后次序判断。'
+                '先独立代入非单位输入，核对初始化、形状、约束和证据边界。区分异议是否成立、哪个版本真正解决且无新增矛盾。'
+                '验算须对应真实方程，不能凭算例或篇幅加分。同等可行时优先能带来新能力、且有同条件判别实验和否定条件的版本。'
+                'choices 中每个 id 恰一条，winner 填 A 或 B，证据不足填 tie。reason 一句具体差异或反例。'
+                '只做选择，禁止另写方案，fixes 留空。\n' + json.dumps(brief, ensure_ascii=False)
+            )
+        else:
+            prompt = (
+                '独立复核实际修订稿。用最小边界例代入方程、初始化和索引，核对实现与机理。质询本身可能有误。'
+                '逐案最多修一处会改变取舍的问题，优先处理可证明的矛盾，其次修正证据外推，最后才补判别实验。'
+                '实验需在原有基线与方案间固定输入和预算，指出唯一变化、已有读数、竞争解释和推翻本案的结果。'
+                '沿用原 id。gap 给可复核依据，old 逐字摘取字段中唯一的短句，new 给能直接替换的最小修正。'
+                '修正方程或计数时，check 必须用非退化边界例代入修正后的原式，左边逐项保留运算，右边写独立预期。'
+                '限数字、括号、+ - * / 和一个等号。禁止用答案等于自身代替检验。非算术修改留空。'
+                '不改原机制、验收与训练配置，不加分支，不编造结果、探针、引用或阈值。'
+                '已解决、证据不足或需要联动多处才能解决时跳过。fixes 可为空。\n' + json.dumps(brief, ensure_ascii=False)
+            )
         try:
             result = structured(
                 run,
                 'fast',
                 [{'role': 'user', 'content': prompt}],
-                RevisionReview,
+                RevisionSelection if explore else RevisionReview,
                 tag='step1.revise.review',
                 round_=round_,
                 subject=','.join(candidates),
@@ -1044,11 +1157,30 @@ def _review_revisions(run, round_, revised, elapsed):
             degraded(run, 'step1.revise.review', error, '复核未完成，保留修订稿')
             result = RevisionReview()
         run.save(path, result.model_dump())
-    fixes = RevisionReview.model_validate(run.load(path)).fixes
+    review = RevisionSelection.model_validate(run.load(path))
+    votes = Counter(choice.proposal_id for choice in review.choices)
+    for choice in review.choices:
+        pid = choice.proposal_id
+        if pid not in pairs or votes[pid] != 1:
+            continue
+        item, _ = candidates[pid]
+        before, order, _ = pairs[pid]
+        if before == item['proposal']:
+            continue
+        keep = choice.winner in (order[0], 'tie')
+        item['selection'] = {
+            'selected': 'before' if keep else 'after',
+            'reason': choice.reason,
+            'before': order[0],
+            'source': 'review',
+        }
+        if keep:
+            item.update(proposal=before, revision_status='rolled_back', revision_reason=choice.reason, rebuttals=[])
+    # Legacy receipts may contain a narrow correction instead of a vote. Never patch a chosen version.
     seen = set()
-    for fix in fixes:
+    for fix in review.fixes:
         pid = fix.proposal_id
-        if pid in seen or pid not in candidates:
+        if pid in seen or pid not in candidates or pid in votes:
             continue
         seen.add(pid)
         item, _ = candidates[pid]
@@ -1079,6 +1211,8 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
     valid = {c["id"] for c in verified_cards} | {c["id"] for c in run.kb.chunks}
     rounds = max(1, int(run.contract["budget"].get("debate_rounds", 3)))
     current = {p["proposal"]["id"]: p["proposal"] for p in proposals}
+    explore = policy(run)['step1_exploration']
+    verify = explore and policy(run)['program_gate']
     retrieved = {item["proposal"]["id"]: item.get("kb_context", []) for item in proposals}
     ids = list(current)
     history: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
@@ -1128,6 +1262,11 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             entries.append(peer_entry)
         else:
             entries.extend(evidence_table(run, round_, proposal, quota=800))
+            if explore:
+                prompt += (
+                    '\n只报最影响成败的两项问题。独立按原式复算边界例，核对初值、分母、维度与索引。'
+                    '若创新仅是复述方向或换名，指出一个能区分机制的输入，要求在原预算内修正。不要奖励篇幅。'
+                )
         result = optional(
             run,
             f'step1.critique.{proposal["id"]}.{role}',
@@ -1190,6 +1329,11 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 raise StructuredOutputError(
                     'step1.revise', f'修订引入无效字段：training_overrides={sorted(added)}，证据问题={sorted(problems)}'
                 )
+            if verify and 'error' in (test := verify_example(value.model_dump())):
+                # Deterministic arithmetic errors must not trigger transport retries on the fallback.
+                raise ValueError(
+                    f"修正 implementation_spec 与 verification_example，{test['expression']}，{test['error']}",
+                )
             return normalize_overrides(value, run)
 
         proposal_ref, proposal_entry = transfer(run, 'proposal', proposal)
@@ -1203,6 +1347,11 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
             previous=[{"round": h["round"], "rebuttals": h["rebuttals"]} for h in history[proposal["id"]]]
             or "（第一轮，无）",
         )
+        if verify:
+            prompt += (
+                '\n修正实现时同步更新 verification_example。已有可执行算例须保留验算目标与范围，禁止删检查或改预期。'
+                '字段只写可代入的数字算式，不写实验步骤或变量赋值。无关字段不输出。'
+            )
         try:
             revision = structured(
                 run,
@@ -1249,7 +1398,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                         entries=[proposal_entry, critique_entry],
                         memory_options=memory_options(proposal),
                     )
-                    checked(Proposal.model_validate({**proposal, **result.fields}))
+                    checked(proposal_type(proposal).model_validate({**proposal, **result.fields}))
                     return result
 
                 replacement = optional(
@@ -1265,7 +1414,7 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                     'reason': '修订未采纳，保留原方案',
                     'details': str(error),
                 }
-            revised = Proposal.model_validate({**proposal, **replacement.fields})
+            revised = proposal_type(proposal).model_validate({**proposal, **replacement.fields})
             rebuttals = [r.model_dump() for r in replacement.rebuttals]
             status = 'field_replacement'
         normalize_overrides(revised, run)
@@ -1280,12 +1429,22 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
         revision_path = f"{_dir(round_)}/revisions{suffix}.json"
         parts = f"{_dir(round_)}/parts"
         mine = {pid: [] for pid in open_ids}
+        checks = {pid: verify_example(current[pid]) if verify else {} for pid in open_ids}
         # All readers see the same version until every revision has finished.
         jobs = {}
         with ThreadPoolExecutor(max_workers=3) as pool:
 
             def ready(pid):
                 mine[pid].sort(key=lambda c: c['role'] != 'reviewer')
+                test = checks[pid]
+                if 'error' in test and not any(c['role'] == 'program' for c in mine[pid]):
+                    issue = {
+                        'severity': 'major',
+                        'criterion': test.get('source', 'verification_example'),
+                        'issue': f"{test['expression']} 验算失败，{test['error']}",
+                        'required_fix': '修正实现与算式，保留验算目标和范围',
+                    }
+                    mine[pid].append({'role': 'program', **Critique(proposal_id=pid, issues=[issue]).model_dump()})
                 if not run.has(revision_path):
                     jobs[pid] = pool.submit(
                         _cached, run, f"{parts}/revision-{pid}-{k}.json", lambda: revise((current[pid], mine[pid]))
@@ -1338,11 +1497,27 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                             ready(pid)
                 critiques = [c for pid in open_ids for c in mine[pid]]
                 run.save(critique_path, critiques)
-                run.event(
-                    "step1", f"辩论第 {k} 轮：{len(critiques)} 份质询（审稿人 + 同行），{len(open_ids)} 个提案在辩论"
-                )
+                run.event("step1", f"辩论第 {k} 轮：{len(critiques)} 份质询，{len(open_ids)} 个提案在辩论")
             revisions = _cached(run, revision_path, lambda: {pid: jobs[pid].result() for pid in open_ids})
         for pid in open_ids:
+            before, after = current[pid], revisions[pid]["proposal"]
+            selection = {}
+            reason = ''
+            if explore and before != after:
+                updated = verify_example(after) if verify else {}
+                # Some authors wrap the unchanged equation in prose. Restore only a verbatim,
+                # delimited expression, never a changed target or a substring of another expression.
+                if 'unverified' in updated and 'cases' in checks[pid]:
+                    old = checks[pid]['expression']
+                    expr = re.escape(old.removeprefix('eq '))
+                    if re.search(rf'(?:^|[\s：，；]){expr}(?:$|[\s，；。])', after['verification_example']):
+                        after = {**after, 'verification_example': old}
+                        updated = checks[pid]
+                reason = _regression(before, after, checks[pid], updated)
+                if reason:
+                    selection = {'source': 'program', 'selected': 'before', 'reason': reason}
+                elif 'error' in checks[pid] or _check_proposal(Proposal.model_validate(before), run, valid):
+                    selection = {'source': 'program', 'selected': 'after', 'reason': '旧版存在验算或预检问题，禁止回退'}
             history[pid].append(
                 {
                     "round": k,
@@ -1350,11 +1525,12 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                     "critiques": mine[pid],
                     "rebuttals": revisions[pid]["rebuttals"],
                     "settled": _settled(mine[pid]),
-                    'revision_status': revisions[pid].get('revision_status', 'revised'),
-                    'reason': revisions[pid].get('reason', ''),
+                    'revision_status': 'rolled_back' if reason else revisions[pid].get('revision_status', 'revised'),
+                    'reason': reason or revisions[pid].get('reason', ''),
+                    **({'selection': selection} if selection else {}),
                 }
             )
-            current[pid] = revisions[pid]["proposal"]
+            current[pid] = before if reason else after
         settled = [pid for pid in open_ids if history[pid][-1]["settled"]]
         open_ids = [pid for pid in open_ids if pid not in settled]
         run.event("step1", f"答辩与修订第 {k} 轮完成" + (f"：{settled} 已无致命/重要问题，结束辩论" if settled else ""))
@@ -1373,13 +1549,14 @@ def debate(run: Run, round_: int, proposals: list[dict[str, Any]], cards: list[d
                 "original": p["proposal"],
                 "kb_context": retrieved[pid],
                 "critiques": last["critiques"],
-                "rebuttals": last["rebuttals"],
+                "rebuttals": [] if last['revision_status'] == 'rolled_back' else last["rebuttals"],
                 "proposal": current[pid],
                 "precheck": _check_proposal(Proposal.model_validate(current[pid]), run, valid),
                 "settled": last["settled"],
                 "debate_rounds": history[pid],
                 'revision_status': last['revision_status'],
                 'revision_reason': last['reason'],
+                **({'selection': last['selection']} if 'selection' in last else {}),
             }
         )
     if open_ids and k == rounds:
@@ -1468,7 +1645,7 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                                 + json.dumps({'proposal': reference, 'check': check}, ensure_ascii=False),
                             }
                         ],
-                        Proposal,
+                        proposal_type(original),
                         tag='step1.memory.revise',
                         project_material_ids=_proposal_materials(original, item.get('kb_context', [])),
                         required_ids=_proposal_materials(original, ()),
@@ -1481,14 +1658,18 @@ def judge(run: Run, round_: int, revised: list[dict[str, Any]]) -> list[dict[str
                 if replacement is not None:
                     replacement.id = pid
                     try:
-                        item['proposal'] = normalize_overrides(replacement, run).model_dump()
+                        candidate = normalize_overrides(replacement, run).model_dump()
+                        if 'verification_example' not in original or not _regression(
+                            original, candidate, verify_example(original), verify_example(candidate)
+                        ):
+                            item['proposal'] = candidate
                     except ValueError:
                         item['proposal'] = original
                 run.save(correction_path, item['proposal'])
             check = proposal_check(run, item['proposal'])
         item['memory_check'] = check
     for item in revised:  # re-derive prechecks with the current rules; debate.json stays as the debate wrote it
-        proposal = normalize_overrides(Proposal.model_validate(item["proposal"]), run)
+        proposal = normalize_overrides(proposal_type(item["proposal"]).model_validate(item["proposal"]), run)
         item["proposal"], item["precheck"] = proposal.model_dump(), _check_proposal(proposal, run, valid)
     for item in revised:
         if not item.get('memory_check', {}).get('allowed', True):

@@ -255,6 +255,18 @@ class Proposal(ContentModel):
     )
 
 
+class ExploratoryProposal(Proposal):
+    verification_example: str = Field(
+        default='',
+        description='只写一条本案可直接代入的算式，不写解释。eq 左式=预期值，或 perm N 索引式，或 cover A B N 索引式。'
+        '仅用数字、括号、+ - * / // % 以及指定变量。没有合适算例填空字符串。',
+    )
+
+
+def proposal_type(item):
+    return ExploratoryProposal if "verification_example" in item else Proposal
+
+
 class Issue(ContentModel):
     severity: Literal["fatal", "major", "minor"]
     criterion: str
@@ -298,35 +310,27 @@ class ReviewFix(BaseModel):
         """Check a bounded arithmetic example. Never execute model text."""
         if not self.check:
             return self
-        import ast
-        import math
-        import operator
-
-        ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
-
-        def number(node):
-            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-                return float(node.value)
-            if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-                return -number(node.operand)
-            if isinstance(node, ast.BinOp) and type(node.op) in ops:
-                return ops[type(node.op)](number(node.left), number(node.right))
-            raise ValueError('只允许数值、括号和 + - * /')
+        from mars.program_gate import verify_equation
 
         try:
-            lhs, rhs = (ast.parse(side.strip(), mode='eval').body for side in self.check.split('='))
-            if not isinstance(lhs, ast.BinOp) or ast.dump(lhs) == ast.dump(rhs):
-                raise ValueError('应给出代入过程')
-            left, right = number(lhs), number(rhs)
+            verify_equation(self.check)
         except (ArithmeticError, SyntaxError, ValueError) as exc:
-            raise ValueError('请给出能复算的数值等式，使用 + - * /，或省略这项修改') from exc
-        if not all(map(math.isfinite, [left, right])) or not math.isclose(left, right, rel_tol=1e-8, abs_tol=1e-12):
-            raise ValueError(f'代入后左边 {left} 与右边 {right} 不等，请同时修正方案与代入或舍弃此修改')
+            raise ValueError(f'算例不可复现，请修正或舍弃这项修改：{exc}') from exc
         return self
+
+
+class RevisionChoice(BaseModel):
+    proposal_id: str
+    winner: Literal['A', 'B', 'tie']
+    reason: str = Field(min_length=1, max_length=200)
 
 
 class RevisionReview(BaseModel):
     fixes: list[ReviewFix] = Field(default_factory=list, max_length=2)
+
+
+class RevisionSelection(RevisionReview):
+    choices: list[RevisionChoice] = Field(default_factory=list, max_length=2)
 
 
 class Rebuttal(ContentModel):
@@ -338,6 +342,7 @@ class ProposalEdit(ContentModel):
     model_config = ConfigDict(extra='ignore')
     field: Literal[
         'implementation_spec',
+        'verification_example',
         'mechanism_hypothesis',
         'changes',
         'removed_or_shrunk',
@@ -441,7 +446,7 @@ class Revision(ContentModel):
         from mars.llm import extract_json
 
         result = copy.deepcopy(proposal)
-        if set(self.fields) - (set(Proposal.model_fields) - {'id', 'direction_id'}):
+        if set(self.fields) - (set(proposal_type(proposal).model_fields) - {'id', 'direction_id'}):
             raise ValueError('修订包含未知字段或不可修改的标识')
         result.update(self.fields)
         for edit in self.edits:
@@ -463,7 +468,7 @@ class Revision(ContentModel):
                 if value != old:
                     raise ValueError(f'{edit.field}: old 与当前字段不匹配')
                 result[edit.field] = new
-        return Proposal.model_validate(result)
+        return proposal_type(proposal).model_validate(result)
 
     @classmethod
     def for_proposal(cls, proposal: dict):
@@ -516,7 +521,7 @@ class Revision(ContentModel):
                 for name, value in self.fields.items():
                     if isinstance(proposal.get(name), (list, dict)) and isinstance(value, str):
                         self.fields[name] = extract_json(value)
-                Proposal.model_validate({**proposal, **self.fields})
+                proposal_type(proposal).model_validate({**proposal, **self.fields})
                 return self
 
         return FieldReplacement
