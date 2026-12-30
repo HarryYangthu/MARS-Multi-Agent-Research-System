@@ -19,6 +19,7 @@ def catalog(spec):
         return {}
     return {
         'probe_steps': spec['probe_steps'],
+        **({'optimization': spec['optimization']} if spec.get('optimization') else {}),
         'instructions': (
             '在 changes.module 使用模块 ID。把方案中可以验证的行为逐条写入 behavior_checks。'
             '仅使用下面的信号。scoped 列出的信号必须填参数全名 scope，其余留空。'

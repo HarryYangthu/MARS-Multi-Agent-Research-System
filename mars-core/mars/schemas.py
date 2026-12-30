@@ -229,7 +229,16 @@ class Proposal(ContentModel):
         'Put structural requirements in implementation_spec. Leave empty when no check reports the value.',
     )
     behavior_checks: list[BehaviorCheck] = Field(
-        default_factory=list, max_length=24, description='Only use signals from config_scope.behavior. Otherwise [].'
+        default_factory=list,
+        min_length=0,
+        max_length=24,
+        description='Only use signals from config_scope.behavior. Otherwise [].',
+    )
+    optimization_variables: list[str] = Field(
+        default_factory=list,
+        min_length=0,
+        max_length=24,
+        description='Approved IDs from config_scope.behavior.optimization.variables only. Otherwise [].',
     )
     resource_spec: dict[str, Any] = Field(
         default_factory=dict, description='Machine readable input for the project resource command'
@@ -300,6 +309,7 @@ class ProposalEdit(ContentModel):
         'resource_spec',
         'implementation_claims',
         'behavior_checks',
+        'optimization_variables',
         'primary_block',
         'blocks',
         'change_type',

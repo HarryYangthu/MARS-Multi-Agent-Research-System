@@ -626,6 +626,11 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
     if proposal.behavior_checks:
         spec = (run.kernel.cfg.get('evaluate', {}).get('training_loop') or {}).get('direct_patch')
         problems.extend(behavior_problems(spec, proposal.behavior_checks))
+    if proposal.optimization_variables:
+        from mars.tuning import problems as tuning_problems
+
+        spec = (run.kernel.cfg.get('evaluate', {}).get('training_loop') or {}).get('direct_patch')
+        problems.extend(tuning_problems(spec, proposal.optimization_variables, {c.module for c in proposal.changes}))
     if all(e.id in valid_ids for e in proposal.evidence):
         return problems
     store = Store(run.kernel.scope.root)

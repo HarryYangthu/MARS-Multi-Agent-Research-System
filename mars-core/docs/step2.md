@@ -1,6 +1,6 @@
 # Step 2 技术说明
 
-Step 2 从已批准的 Step 1 交接包和冻结基线开始。每条路线在隔离副本中改码，先核对实现行为，再比较验证指标。未达目标时由同一个编码角色读取实测反馈，返回下一版补丁。只有达到目标的版本才导出为入选代码。候选提交、结果导出和更改项目基线是三件独立的事。
+Step 2 从已批准的 Step 1 交接包和冻结基线开始。每条路线在隔离副本中改码，先核对实现行为，再比较验证指标。实现错误由编码模型返修。启用受限调优后，完整实测未达标时只让模型选择一项已授权实验，程序按选择改码。只有达到目标的版本才导出为入选代码。
 
 本文描述 `evaluate.training_loop.direct_patch` 路径。文中的步数、阈值和模块仅用于说明协议，实际值由项目与研究约定决定。
 
@@ -10,7 +10,12 @@ Step 2 从已批准的 Step 1 交接包和冻结基线开始。每条路线在�
 flowchart TD
   H[已批准的 handoff] --> R[路线与父提交]
   R --> T[装入任务、代码与最近反馈]
-  T --> P[配置直写或 coder.patch]
+  T --> A{受限调优且已有完整实测}
+  A -->|否| P[配置直写或模型返回补丁]
+  A -->|是| M{仍有可用且未试的值}
+  M -->|有| S[模型选择一项，程序从参考版本生成补丁]
+  M -->|无| Y
+  S --> I
   P --> I{补丁、项目检查和声明通过}
   I -->|否| F[记录失败原因和实测]
   I -->|是| D{相同代码和条件已完整评测}
@@ -94,11 +99,12 @@ evaluate:
 {"step":1,"M1":{"prediction_rms":0.0},"M4":{"update_norm":0.003,"gain":{"layer.weight":0.5}}}
 ```
 
-### 2.2 每个方案只声明要验证的行为
+### 2.2 Step 1 声明行为与调优授权
 
 ```json
 {
   "changes":[{"module":"M4","change":"第一步将指定层的有效更新倍率减半"}],
+  "optimization_variables":["late_rate"],
   "implementation_spec":"只在 Optimizer.step 内调整指定层的局部更新倍率，保持矩估计和其他层不变。",
   "behavior_checks":[
     {"module":"M4","signal":"gain","scope":"layer.weight","step":1,"op":"eq","expected":0.5,"atol":0.0001},
@@ -113,14 +119,55 @@ evaluate:
 - `observed` 表示只观测了主信号，`checked` 表示声明条件通过，`failed` 表示缺测或越界。只观测的模块不能据此宣称实现正确。短程行为通过也不能证明后续训练一直遵守同一行为。
 - `implementation_claims` 只比较项目检查实际给出的字段。`require_edit_for` 对指定信号校验直接模块所绑定的函数 AST 相对基线确有变化。AST 差异和数值观测分别回答“入口改了没有”和“行为是否符合”。
 
+### 2.3 约束、可调变量与训练状态
+
+下例接在 2.1 的 `direct_patch` 下。假设 `Optimizer.step` 每次真实更新先执行一次 `self.n += 1`，随后两个分支各读取一次 `self.rate`。计数器必须由项目在恢复训练时还原。可在 M4 的 `sources` 旁补充 `read_only_sources: {src/update.py: [Optimizer.__init__]}`，让模型看到初始化定义，同时只授予 `step` 的编辑范围。
+
+```yaml
+optimization:
+  immutable:
+    - 保持数据、评测、预热、全局学习率与矩估计不变。
+  training_state:
+    updates:
+      module: M4
+      file: src/update.py
+      symbol: Optimizer.step
+      counter: self.n
+      checkpoint: 恢复优化器时同时恢复 n，自增后读取。
+  variables:
+    late_rate:
+      module: M4
+      state: updates
+      read: self.rate
+      occurrences: 2
+      factors: [0.875, 1.125]
+      description: 短程验收结束后同步缩放两个分支的局部学习率。
+```
+
+Step 1 从 `config_scope.behavior.optimization` 读取登记表。`optimization_variables` 仅填允许调整的变量 ID。变量和状态入口可以分属两个模块，二者都要列在 `changes`，并使用模块 ID。允许值由项目登记，方案只能缩小授权范围。验收目标、模型建议和观测信号都不能自行产生写权限。
+
+| 模型字段 | 装入内容 | 程序如何限制 |
+|---|---|---|
+| `immutable` | 研究约束、行为判据、实现声明、固定配置、项目规则，调优时附参考提交 | 禁止新增或改变训练覆盖。每轮复测原判据，调优阶段不接收自由代码。文字要求仍需项目检查或观测来验证 |
+| `optimizable` | 生效边界 `after_step`、实际可选的 `choices` 与已尝试的 `tried` | 取登记、授权、当前模块、实际源码入口和剩余值的交集。倍率为有限正数，1 表示参考值。无有效选项时停止该路线，不调用模型、不启动训练 |
+| `training_state` | 状态所属模块、文件、函数、计数器及检查点说明 | 只支持已登记实例方法内的 `self` 属性。核对唯一顶层自增、读取顺序和读取数，拒绝额外写入和嵌套函数。恢复语义由项目提供，需用真实续训验证 |
+
+1. `implement` 按交接实现。`repair` 用程序异常、短测偏差和父版本差异修复。在获得完整实测之前，这两种请求仍允许在项目授权的函数内提交代码。`choices` 此时仅说明后续授权，不能代替首轮方案。
+2. `optimize` 固定首个通过检查并完成本轮预算的候选。模型看当前局部源码、原有验收条件、最近实测和已试值，只能返回 `option / reason / expected`。例如 `{"option":"late_rate=0.875","reason":"依据实测缩小后段步长","expected":"降低验证损失"}`。返回额外的 `edits`、覆盖值或未登记选项会被输出模式拒绝。
+3. 程序从参考版本提取已核实的读取位置，生成 `(self.rate if self.n <= 3 else self.rate * 0.875)`，以当前父提交为起点替换对应函数。下一轮始终相对同一参考版本取值，避免累乘。改过的候选从头训练，短测通过后续训，基线沿用同条件测量。
+4. 试过一个倍率后，`optimizable.reference_result` 给出参考提交及分数据集指标，`tried` 列出每个已试值及其提交、停止原因和完整实测指标。未完成测量的版本只带停止原因和标识。模型可分辨相对参考方案和相对配对基线的变化，不必从上轮的差异猜测历史效果。
+
+当前支持在已有读数上做分段倍率实验。要开放其他变量，先确认生效位置、计时方式、状态恢复和测量方法。不得把日志条数、节点数或没有进入检查点的局部变量当作训练步数。没有登记 `optimization` 或仅涉及其范围外模块的路线沿用原补丁模式。触及登记变量或其状态模块但未获得授权的路线可以实现和修复，完成测量后不再自由改写。
+
 ## 3. 进入编码模型的上下文
 
 `mars.direct_patch.implement` 先核对候选干净、父提交与反馈对应，再构造紧凑 JSON。上下文装配以 `fixed_only` 方式保留必要规则和把关反馈，跳过正常的扩展检索。最终请求以实际调用清单的 `messages` 为准。
 
 | 请求字段 | 来源和范围 |
 |---|---|
-| `objective / constraints / targets` | 当前研究约定，保留期望门槛与可接受范围的差别 |
-| `rules / allowed_overrides / behavior` | 项目实现规则、可编辑参数键与观测目录 |
+| `mode / objective / targets` | 当前阶段与研究约定，保留期望门槛与可接受范围的差别 |
+| `immutable / optimizable / training_state` | 第 2.3 节的三类输入。原补丁模式下 `optimizable.override_keys` 给出可用覆盖键 |
+| `rules / allowed_overrides / behavior` | 实现与修复阶段的项目实现规则、可编辑参数键与观测目录 |
 | `proposal / task` | 方案机制、可证伪条件、实现说明、改动模块、关键参数、行为条件与当前有效覆盖 |
 | `parent / modules / sources` | 父提交哈希、模块状态、源码路径、符号、起止行及原文 |
 | `previous_diff` | 上轮父提交到当前提交的差异，仅取本轮可写文件，保留两行上下文 |
@@ -131,7 +178,7 @@ evaluate:
 
 默认 64,000 字符的限制作用于用户 JSON，模型实际输入还包含系统消息、输出模式和必要上下文。超过预算会报错要求缩小绑定。不会静默丢掉检查条件或把缺失的代码交给模型猜测。
 
-模型返回 `reason / edits / training_overrides / expected / missing`。每条 `edit` 包含 `file / old / new`，最多 24 条。所有原文基于同一版文件，必须唯一匹配、处于允许区间、互不重叠。程序校验配置白名单、数值范围与原文件一致性，编译通过后写入候选。可观测模式还禁止模型覆盖方案已明确指定的训练参数。缺失入口、无有效改动、编译错误或项目检查不通过均阻止该轮进入长训练。
+实现与修复时模型返回 `reason / edits / training_overrides / expected / missing`。每条 `edit` 包含 `file / old / new`，最多 24 条。所有原文基于同一版文件，必须唯一匹配、处于允许区间、互不重叠。程序校验配置白名单、数值范围与原文件一致性，编译通过后写入候选。可观测模式还禁止模型覆盖方案已明确指定的训练参数。缺失入口、无有效改动、编译错误或项目检查不通过均阻止该轮进入长训练。
 
 文件及符号范围限制作用于被替换的原文。它不构成任意生成代码的安全沙箱。部署时仍应隔离候选执行环境与数据权限。
 
@@ -193,7 +240,7 @@ gates_limits: {conclusion: 0}
 | `llm_calls.jsonl`、`context/<id>.json` | 成功调用、输入摘要、模型耗时与原始消息。清单路径按项目根目录解析 |
 | `step2/<route>/iN/{task,implementation,prepared}.json` | 请求依据、改动理由、绑定符号、可写性、候选目录与提交 |
 | `step2/<route>/iN/{measurement,record}.json` | 观测、条件指纹、训练尝试、终止原因、父子提交和决策 |
-| `step2/<route>/iN/result/results.json` | 直改路线终止时的汇总。仅入选时额外产生 `result/code/` 中相对基线变化的文件 |
+| `step2/<route>/iN/result/results.json` | 直改路线终止时的汇总。`attempts[].implementation.context` 保留三类输入和源码行号，`selection` 记录已应用的变量与倍率。仅入选时额外产生 `result/code/` 中相对基线变化的文件 |
 | `step2/families.json`、`step2/routes_final.json`、`result.json`、`report.md` | 路线历史、最终状态、研究结论和人读报告 |
 
 日常交付取 `results.json` 和入选代码即可。检查点、候选工作区与原始评测仍服务于恢复和追溯。直接改码不生成 CLI 编码会话，也不再次复制评测图片。归档模型原文时按源码的保密等级管理。
@@ -229,7 +276,7 @@ git -C "$workdir" diff --no-ext-diff --no-textconv -U2 mars/base "$commit"
 在 `mars-core` 下运行回归测试。
 
 ```sh
-python -m pytest -q tests/test_behavior.py tests/test_direct_patch.py tests/test_training_loop.py tests/test_flow_gates.py
+python -m pytest -q tests/test_tuning.py tests/test_behavior.py tests/test_direct_patch.py tests/test_training_loop.py tests/test_flow_gates.py
 ```
 
-实现入口见 [调度图](../mars/graph.py)、[候选管理](../mars/step2.py)、[直接改码](../mars/direct_patch.py)、[诊断与比较](../mars/behavior.py)、[训练反馈](../mars/training_loop.py)、[检查点](../mars/training.py) 和 [把关](../mars/gates.py)。另见 [配置直写](config-only.md) 和 [上下文管理](context-management.md)。
+实现入口见 [调度图](../mars/graph.py)、[候选管理](../mars/step2.py)、[直接改码](../mars/direct_patch.py)、[调优授权与补丁生成](../mars/tuning.py)、[诊断与比较](../mars/behavior.py)、[训练反馈](../mars/training_loop.py)、[检查点](../mars/training.py) 和 [把关](../mars/gates.py)。另见 [配置直写](config-only.md) 和 [上下文管理](context-management.md)。

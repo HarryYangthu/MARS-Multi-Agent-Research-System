@@ -15,6 +15,7 @@
 # 可编辑范围与训练观测
 {{config_scope}}
 如有 behavior，使用项目模块 ID 和已登记的信号提取方案要求的 behavior_checks，不改变用户目标。缺少观测时在 risk 中注明。
+若有 behavior.optimization，optimization_variables 仅填写项目已登记、方案授权在检查窗口后调整的变量 ID。必须同时声明变量和状态入口所属模块。全程固定的量不可开放，未授权填 []。
 
 # 项目背景与历史结论（必须遵守）
 {{lessons}}

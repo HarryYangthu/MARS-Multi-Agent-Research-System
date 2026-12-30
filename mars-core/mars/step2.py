@@ -2403,7 +2403,7 @@ class Evolver:
                 limits = self.ledger.snapshot()['limits']
                 rounds = int(limits.get('max_rounds', limits.get('max_iterations_per_route', 2)))
                 cap = min(rounds, int(limits.get('max_iterations_per_route', rounds)))
-                if record['iteration'] >= cap:
+                if record['iteration'] >= cap or record.get('implementation', {}).get('exhausted'):
                     route['status'] = 'stopped'
             return
         if (
