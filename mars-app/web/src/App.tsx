@@ -1,3 +1,4 @@
+import { HistoryPage } from './pages/HistoryPage';
 import { HistoryAccess } from './components/HistoryAccess';
 import { ProjectReadiness } from './components/ProjectReadiness';
 import { memoryScope } from './projectSetup';
@@ -8,6 +9,8 @@ import { RemoveDialog } from './components/RemoveDialog';
 import { RenameDialog } from './components/RenameDialog';
 import { commands, type CommandRecord } from './commandClient';
 import { RunList, ResearchList } from './pages/RunList';
+import { ResearchOverview, topicHref, topicProjects, projectHref } from './pages/ResearchOverview';
+import { projectPageHref } from './projects';
 import { SystemView } from './components/SystemView';
 import { RunView } from './pages/RunView';
 import { NewRun } from './pages/NewRun';
@@ -34,6 +37,9 @@ import { ResultLevel, TaskBadge } from './components/TaskBadge';
 import { startTime } from './experimentTable';
 
 type Route =
+  | { page: 'topic'; topic: string; scope: string; start: boolean }
+  | { page: 'archive' }
+  | { page: 'unavailable' }
   | { page: 'list'; linkedGroup?: ProjectGroup; editGroup?: boolean }
   | { page: 'run'; id: string }
   | { page: 'new' }
@@ -64,6 +70,11 @@ function parse(hash: string): Route {
   const parts = hash.split('?')[0].replace(/^#\/?/, '').split('/').filter(Boolean).map((value) => {
     try { return decodeURIComponent(value); } catch { return value; }
   });
+  if (parts[0] === 'topics') {
+    const query = new URLSearchParams(hash.split('?')[1]);
+    return { page:'topic', topic:parts[1] ?? '', scope:query.get('scope') ?? '', start:query.get('start') === '1' };
+  }
+  if (parts[0] === 'archive') return { page:'archive' };
   if (parts[0] === 'projects' && parts[1] === 'new') return { page: 'project-new' };
   if (parts[0] === 'projects') return { page: 'projects' };
   if (parts[0] === 'project' && parts[1] === 'settings') return { page: 'project-settings' };
@@ -97,9 +108,18 @@ function parse(hash: string): Route {
   return { page: 'list' };
 }
 
+const historyId = () => /^#\/history\/([a-zA-Z0-9_-]+)(?:\?|$)/.exec(window.location.hash)?.[1];
+
 export function App() {
+  const [archived, setArchived] = useState(historyId);
+  useEffect(() => {
+    const follow = () => setArchived(historyId());
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
   const { current, loading } = useProjects();
   const t = useT();
+  if (archived) return <ErrorBoundary resetKey={archived}><HistoryPage key={archived} ident={archived} /></ErrorBoundary>;
   if (loading) return <div className="page">{t('正在打开项目…')}</div>;
   return <CommandProvider key={current?.id ?? 'empty'}><Workspace /></CommandProvider>;
 }
@@ -129,6 +149,16 @@ function Workspace() {
       const hash = overviewHash(locationHash);
       if (hash !== locationHash) window.history.replaceState(window.history.state, '', hash);
       const next = parse(hash);
+      const requested = new URLSearchParams(hash.split('?')[1]).get('project');
+      // The provider remounts the workspace for a new project. Never issue a draft
+      // write on the old project's behalf while that transition is pending.
+      if (requested && (requested !== current?.id || current.missing)) {
+        setRoute({page:'unavailable'});
+        return;
+      }
+      if (!requested && current && (next.page === 'run' || (next.page === 'research-new' && next.id))) {
+        window.history.replaceState(window.history.state, '', projectPageHref(hash, current.id));
+      }
       if (next.page === 'research-new' && !next.id && current && !current.demo) {
         if (!pendingDraft.current) {
           const id = 'research-' + crypto.randomUUID();
@@ -143,7 +173,7 @@ function Workspace() {
           setRuns(items => [draft, ...(items ?? []).filter(item => item.id !== id)]);
           setRevision(value => value + 1);
           if (window.location.hash === hash) {
-            window.history.replaceState(null, '', '#/research/new/' + id);
+            window.history.replaceState(null, '', projectPageHref('#/research/new/' + id, current.id));
             setRoute({ page: 'research-new', id });
           }
         } catch (e) {
@@ -182,17 +212,24 @@ function Workspace() {
 
   useEffect(() => {
     if (route.page === 'research-new' && runs?.some(run => !run.draft && run.id === route.id)) {
-      window.location.replace('#/runs/' + encodeURIComponent(route.id));
+      if (current) window.location.replace(projectPageHref('#/runs/' + encodeURIComponent(route.id), current.id));
     }
-  }, [route, runs]);
+  }, [route, runs, current?.id]);
 
   const creatingDraft = route.page === 'research-new' && !route.id && !current?.demo;
   const startedRuns = runs?.filter(run => !run.draft) ?? null;
+  const overview = route.page === 'topic' ? <ResearchOverview key={route.topic} {...route} /> : null;
+  const archive = route.page === 'archive' && research?.history ? <HistoryAccess folder={research.history} /> : null;
+  const scoped = route.page !== 'topic' && route.page !== 'archive' && route.page !== 'unavailable';
+  const invalidStudy = (route.page === 'run' || route.page === 'research-new' && !!route.id) &&
+    runs !== null && !runs.some(run => run.id === route.id);
+  const unavailable = route.page === 'unavailable' || invalidStudy;
   if (!current) return <main className="page stack">
     <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a><a href="#/models">{t('模型连接')}</a></nav>
     {error && <ErrorNote error={error} />}
-    {research?.history && route.page !== 'projects' && route.page !== 'models' && <HistoryAccess folder={research.history} />}
-    <ErrorBoundary resetKey={route.page}>{route.page === 'models' ? <Models /> : route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}</ErrorBoundary>
+    {research?.configured && research.topics.map(item => <a key={item.name} href={topicHref(item.name)}>{t('研究')} · {item.name}</a>)}
+    {research?.history && !archive && !overview && route.page !== 'projects' && route.page !== 'models' && <HistoryAccess folder={research.history} />}
+    <ErrorBoundary resetKey={route.page}>{overview || archive || (route.page === 'models' ? <Models /> : route.page === 'projects' ? <ProjectSwitch /> : <NewProject />)}</ErrorBoundary>
   </main>;
 
   return (
@@ -200,11 +237,14 @@ function Workspace() {
       <ErrorBoundary resetKey={current.id}><Sidebar collapsed={collapsed} toggle={toggleSidebar} route={route} runs={runs} refresh={refreshRuns} /></ErrorBoundary>
       {collapsed ? <span /> : <Splitter dragging={sidebar.dragging} handle={sidebar.handle} label="侧边栏宽度" />}
       <main className="content" style={{ '--sidebar-width': `${collapsed ? 42 : sidebar.width}px` } as CSSProperties}>
-        <div className="workspace-body">{createError && <ErrorNote error={createError} />}<ErrorBoundary resetKey={JSON.stringify(route)}>{creatingDraft ? <p>{t('正在读取…')}</p> : (route.page === 'run' || route.page === 'research-new' && !current.demo) ? (
+        <div className="workspace-body">{createError && <ErrorNote error={createError} />}<ErrorBoundary resetKey={JSON.stringify(route)}>{unavailable ?
+          <section className="page stack"><ErrorNote error={t({zh:'项目或研究任务不可用，请重新选择。',en:'Project or study unavailable. Select another project.'})} /><a href="#/projects">{t('项目管理')}</a></section>
+          : creatingDraft ? <p>{t('正在读取…')}</p> : (route.page === 'run' || route.page === 'research-new' && !current.demo) ? (
           <Study key={route.id} id={route.id} draft={route.page === 'research-new'} run={runs?.find(item => item.id === route.id)} width={collapsed ? 42 : sidebar.width} />
         ) : (
           <div className="page">
             <BackLink route={route} />
+            {overview}{archive}
             {route.page === 'list' && <RunList runs={startedRuns} error={runsError}
               linkedGroup={route.linkedGroup} editGroup={route.editGroup} refreshRuns={refreshRuns} />}
             {route.page === 'new' && <NewRun />}
@@ -216,7 +256,7 @@ function Workspace() {
             {route.page === 'reports' && <Reports key={route.id ?? 'new'} id={route.id} />}
             {route.page === 'figures' && <Figures key={route.id ?? 'new'} id={route.id} runs={startedRuns} />}
             {route.page === 'refine' && <NewRun scenario="refine" />}
-            {route.page === 'files' && <Files readOnly={current?.demo} memoryPath={memoryScope(current?.config.memory_library)} />}
+            {route.page === 'files' && <Files project={current} readOnly={current?.demo} memoryPath={memoryScope(current?.config.memory_library)} />}
             {route.page === 'datasets' && <section className="stack"><h1>{t('数据集管理')}</h1><DatasetManager /></section>}
             {route.page === 'projects' && <ProjectSwitch />}
             {route.page === 'project-new' && <NewProject key="new" />}
@@ -232,18 +272,26 @@ function Workspace() {
             {route.page === 'hpo-view' && <TaskFrame id={route.id}><HpoView id={route.id} /></TaskFrame>}
           </div>
         )}
-      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}>{!creatingDraft && <CommandBar key={route.page === 'research-new' ? route.id : 'workbench'} page={route.page} objectId={'id' in route ? route.id : undefined} runs={startedRuns} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} />}</ErrorBoundary>
+      </ErrorBoundary></div><ErrorBoundary resetKey={current.id}>{scoped && !unavailable && !creatingDraft &&
+        (!(route.page === 'run' || route.page === 'research-new') || runs !== null) &&
+        <CommandBar key={route.page === 'research-new' || route.page === 'run' ? route.page + route.id : 'workbench'} page={route.page} objectId={'id' in route ? route.id : undefined} runs={startedRuns} run={route.page === 'run' ? runs?.find((run) => run.id === route.id) : undefined} />}</ErrorBoundary>
       </main>
     </div>
   );
 }
 
 function Study({ id, run, width, draft }: { id: string; run?: RunSummary; width: number; draft: boolean }) {
+  const { current } = useProjects();
   const [system, setSystem] = useState(() => draft || new URLSearchParams(window.location.search).get('system') === '1');
   const t = useT();
   return <><div className="tabs study-tabs">
     <button aria-pressed={system} onClick={() => setSystem(true)}>{t('系统视图')}</button>
     <button aria-pressed={!system} onClick={() => setSystem(false)}>{t('详情')}</button>
+    {current?.placement && <span className="scope-trail study-scope small">
+      <a href={topicHref(current.placement.topic)}>{current.placement.topic}</a><span>/</span>
+      <a href={projectPageHref('#/', current.id)}>{current.name}</a><span>/</span>
+      <span>{run?.title || (draft ? t('新建研究') : id)}</span>
+    </span>}
   </div>{system ? <SystemView id={id} draft={draft} run={run} /> : draft ?
     <DraftDetails id={id} /> : <RunView id={id} sidebarWidth={width} />}</>;
 }
@@ -277,6 +325,12 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   const { theme, setTheme, lang, setLang } = usePrefs();
   useAlertNotifications();
   const { current, projects, select, reload, research } = useProjects();
+  const top = route.page === 'topic';
+  const globalPage = top || route.page === 'archive' || route.page === 'unavailable';
+  const topic = top ? route.topic : current?.placement?.topic;
+  const topics = research?.configured && research.exists ? research.topics : [];
+  const choices = topic && research ? topicProjects(projects, research, topic) : projects.filter(p => !p.placement);
+  const scopedHref = (url: string) => current?.placement ? projectPageHref(url, current.id) : url;
   const [action, setAction] = useState<{ kind: 'rename' | 'remove'; project: Project; run?: RunSummary } | null>(null);
   const inbox = useInbox(runs);
   const creating = route.page === 'project-new';
@@ -293,7 +347,7 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   }, [currentRun, newest?.id]);
   const nav: [string, string, boolean][] = [
     ['#/', '概览', route.page === 'list'],
-    ['#/research', '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
+    ['#/research', topics.length ? '研究任务' : '研究', ['research', 'research-new', 'run', 'new', 'refine', 'verify-new', 'hpo-new'].includes(route.page)],
     ['#/files', 'Memory', route.page === 'files'],
     ['#/settings', '设置', ['settings', 'models', 'project-settings', 'compute', 'datasets'].includes(route.page)],
   ];
@@ -318,7 +372,7 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
     const note = run.draft ? t('未启动') : flagged.has(run.id) ? attentionNote(run)
       : run.state === 'running' ? eventText(run.last_event?.message ?? '') : '';
     return (
-      <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={studyHref(run)}
+      <div key={run.id} className="side-item"><a className={run.id === currentRun ? 'side-run active' : 'side-run'} href={studyHref(run, current?.id)}
         aria-current={run.id === currentRun ? 'page' : undefined}>
         <strong>{run.title || t(run.draft ? '新研究' : '研究')}</strong><span className="small muted">{startTime(run.started)}</span>
         {run.state === 'finished' && !run.task_error ? <ResultLevel stopReason={run.stop_reason} level={run.result_level} /> : run.task_state && <TaskBadge state={run.task_state} error={run.task_error} />}
@@ -333,31 +387,48 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   return (
     <aside className="sidebar" aria-label={t('导航')}>
       <div className="section-head"><a className="brand" href="#/">MARS <span className="small muted">RESEARCH</span></a><button onClick={toggle} aria-label={t('收起侧边栏')}>«</button></div>
+      {!!topics.length && !creating && <div className="research-selector">
+        <a className={top ? 'active' : ''} href={topicHref(topic || topics[0].name)}>
+          <span className="small muted">{t('研究')}</span>
+          <strong>{topic || t(current?.demo ? '演示' : '独立项目')}</strong><span aria-hidden="true">›</span>
+        </a>
+        <PopupMenu><summary aria-label={t('切换研究')}>⌄</summary><div className="project-popover topic-options">
+          {topics.map(row => <a key={row.name} href={topicHref(row.name)}>{row.name}</a>)}
+          {projects.filter(p => !p.placement && !p.missing).map(p =>
+            <a key={p.id} href={projectPageHref('#/',p.id)}>{t(p.demo ? '演示' : '独立项目')} · {p.name}</a>)}
+          <a href="#/projects/new?newTopic=1">+ {t('新建研究领域')}</a><a href="#/projects">{t('项目管理')}</a>
+        </div></PopupMenu>
+      </div>}
       {creating ? <div className="project-creating"><span className="small muted">{t('项目')}</span><strong>{t('新项目 · 设置中')}</strong></div> : <PopupMenu className="project-menu" key={current?.id}>
-        <summary title={current?.path} aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{current?.name}</strong>{current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
+        <summary title={top ? topic : current?.path} aria-label={t('切换项目')}><span><span className="small muted">{t('项目')}</span><strong>{top ? t('全部项目') : current?.name}</strong>{!top && current?.demo && <span className="tag">{t('演示')}</span>}</span><span aria-hidden="true">⌄</span></summary>
         <div className="project-popover">
-          <span className="small muted">{t('最近打开')}</span>
-          {projects.map((project) => <div key={project.id} className="side-item"><button type="button" title={project.path} className={current?.id === project.id ? 'selected' : ''} onClick={(e) => {
+          <span className="small muted">{topic || t('最近打开')}</span>
+          {choices.map((project) => <div key={project.id} className="side-item"><button type="button" title={project.path} className={!top && current?.id === project.id ? 'selected' : ''} onClick={(e) => {
             select(project.id); const details = e.currentTarget.closest('details'); if (details) details.open = false;
-          }}><strong>{project.name}</strong><span className="small muted ellipsis">{projectIdentity(project)}</span></button>{rowActions(project)}</div>)}
-          <a href="#/projects/new" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>+ {t('新建项目')}</a>
+          }}><strong>{project.name}</strong><span className="small muted ellipsis">{project.placement?.scope ? 'Common + ' + project.placement.scope : projectIdentity(project)}</span></button>{rowActions(project)}</div>)}
+          <a href={topic ? projectHref(topic) : '#/projects/new'} onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>+ {t('新建项目')}</a>
           <a href="#/projects" onClick={(e) => { const details = e.currentTarget.closest('details'); if (details) details.open = false; }}>{t('项目管理')}</a>
         </div>
       </PopupMenu>}
-      <nav className="side-nav" aria-label={t('功能')}>
+      {top ? <nav className="side-nav" aria-label={t('功能')}>
+        <a href={topicHref(topic!)} className="active" aria-current="page">{t('研究概览')}</a>
+        <a href={topicHref(topic!, 'Common')}>{t('共享知识')}</a>
+        <a href="#/projects">{t('项目管理')}</a>
+      </nav> : <nav className="side-nav" aria-label={t('功能')}>
         {nav.map(([href, label, active]) => (
-          <a key={href} href={href} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined}
+          <a key={href} href={scopedHref(href)} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined}
             aria-disabled={creating || undefined} tabIndex={creating ? -1 : undefined} onClick={(event) => { if (creating) event.preventDefault(); }}>
             <span className="nav-label"><span className="nav-glyph" aria-hidden="true">{href === '#/' ? '⌂' : href === '#/experiments' ? '▤' : href === '#/research' ? '◇' : href === '#/files' ? '▧' : href === '#/figures' ? '▥' : '⚙'}</span>{t(label)}</span>
             {href === '#/' && inbox.items.length > 0 && <span className="count">{inbox.items.length}</span>}
           </a>
         ))}
-      </nav>
-      {current && !current.demo && !creating && <a className="button" href="#/research/new">+ {t('新建研究')}</a>}
+      </nav>}
+      {top ? <a className="button primary" href={topicHref(topic!, route.scope, true)}>+ {t('新建研究')}</a>
+        : current && !current.demo && !creating && !globalPage && <a className="button" href={scopedHref('#/research/new')}>+ {t('新建研究')}</a>}
       {!creating && research?.history && (research.history.available > 0 || research.history.connected > 0) &&
-        <a className="button small" href="#/projects">{t({zh: '历史研究', en: 'Research history'})} · {research.history.connected || research.history.available}</a>}
+        <a className="button small" href="#/archive?history=1">{t({zh: '历史研究', en: 'Research history'})} · {t({zh:'已接入',en:'Connected'})} {research.history.connected}</a>}
       <div className="side-runs" ref={listRef}>
-        {creating ? <span className="side-group">{t('暂无运行')}</span> : <>
+        {globalPage ? null : creating ? <span className="side-group">{t('暂无运行')}</span> : <>
         {runs === null && <span className="side-group">{t('正在读取…')}</span>}
         {newest && runLink(newest)}
         {pinned.length > 0 && <span className="side-group">{t('已置顶')}</span>}

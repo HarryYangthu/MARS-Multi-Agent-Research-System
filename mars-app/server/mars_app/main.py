@@ -8,6 +8,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +28,7 @@ from mars_app import (
     export,
     gpu,
     hpo,
+    history_archive,
     models_config,
     verify,
     projects,
@@ -115,11 +118,37 @@ async def reject_cross_origin_writes(request: Request, call_next):
 
 @app.middleware("http")
 async def project_scope(request: Request, call_next):
+    if "history" in request.query_params and request.url.path.startswith("/api/"):
+        if not local_host(request.headers.get("host")):
+            return JSONResponse({"detail": "仅限本机访问"}, status_code=403)
+        try:
+            archive = await asyncio.to_thread(
+                history_archive.scope, project_store, request.query_params["history"], request.url.path,
+                request.method, request.query_params
+            )
+        except PermissionError as error:
+            return JSONResponse({"detail": str(error)}, status_code=403)
+        except (OSError, ValueError, RecursionError) as error:
+            return JSONResponse({"detail": str(error)}, status_code=400)
+        token = projects.selected.set(archive)
+        try:
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            if "/plots/" in request.url.path:
+                response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+            return response
+        finally:
+            projects.selected.reset(token)
     if request.method in ('GET', 'HEAD') and (
         not request.url.path.startswith('/api/') or request.url.path in {'/api/health', '/api/projects'}
     ):
         return await call_next(request)
     pid = request.headers.get("x-mars-project") or request.query_params.get("project") or "current"
+    if request.url.path.startswith("/api/projects/history") or request.url.path == "/api/projects/import-runs":
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     try:
         project = await asyncio.to_thread(project_store.get, pid, include_activity=False)
     except (OSError, ValueError, yaml.YAMLError) as error:
@@ -206,6 +235,8 @@ def _api_for(project_root: str | None) -> core.Scoped:
 
 
 def _api() -> core.Scoped:
+    if archive := (projects.selected.get() or {}).get("history"):
+        return archive
     if not _connected():
         raise HTTPException(409, "此项目尚未连接可执行的内核工作区，当前只能浏览已保存的产物。")
     return _api_for(_project_root())
@@ -464,6 +495,11 @@ def run_detail(run_id: str, include_efficiency: bool = True) -> dict[str, Any]:
     project = projects.selected.get()
     reports = Path(project["reports_dir"]) if project else settings.data_dir / "exports"
     found["followups"] = artifacts.followups(reports, run_id)
+    if archive := (project or {}).get("history"):
+        artifacts.add_lineage(found["routes"], archive.route_summaries(run_id))
+        found["history"] = True
+        found["history_partial"] = archive.partial()
+        return history_archive._clean(found)
     try:
         if api:
             # status already returns the public route summaries, including lineage. Avoid doing every Git
@@ -584,6 +620,8 @@ def notes_add(run_id: str, route_id: str, body: NoteRequest) -> list[dict[str, A
 @app.get("/api/runs/{run_id}/training-loss")
 def training_loss(run_id: str):
     run_dir = _run_dir(run_id)
+    if (projects.selected.get() or {}).get("history"):
+        return history_archive._clean(artifacts.training_curves(run_dir, []))
     jobs = _api().active_jobs(run_id, include_curves=True, remote_progress=True)
     return artifacts.training_curves(run_dir, jobs, _api().experiment_data)
 
@@ -675,22 +713,37 @@ class EpochRequest(BaseModel):
     overrides: dict[str, Any] | None = None
 
 
-_epoch_cache: dict[str, Any] = {}
+_epoch_pending: dict[str, Future] = {}
+_epoch_lock = threading.Lock()
 
 
 @app.post("/api/steps-per-epoch")
 def steps_per_epoch(body: EpochRequest) -> dict[str, Any]:
-    """Optimizer steps per epoch for each bound dataset (api.steps_per_epoch builds the model and reads the data,
-    ~15 s), cached per project, candidate and overrides. steps = epochs x steps_per_epoch; steps 0 = all epochs."""
+    """Share an in-flight diagnostic only. Dataset, candidate and diagnostic files can change between requests."""
     api = _api()
     if not hasattr(api, "steps_per_epoch"):
         raise HTTPException(501, "当前内核不提供每 epoch 步数，请升级内核")
     key = json.dumps([_project_root(), body.candidate_dir, body.overrides or {}], sort_keys=True, ensure_ascii=False)
-    if key not in _epoch_cache:
-        _epoch_cache[key] = _core_call(
+    with _epoch_lock:
+        pending = _epoch_pending.get(key)
+        owner = pending is None
+        if owner:
+            pending = _epoch_pending[key] = Future()
+    if not owner:
+        return pending.result()
+    try:
+        result = _core_call(
             lambda: api.steps_per_epoch(body.candidate_dir, body.overrides or None), "无法计算每 epoch 步数"
         )
-    return _epoch_cache[key]
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    else:
+        pending.set_result(result)
+        return result
+    finally:
+        with _epoch_lock:
+            del _epoch_pending[key]
 
 
 @app.get("/api/jobs")

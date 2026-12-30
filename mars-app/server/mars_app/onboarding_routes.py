@@ -128,7 +128,7 @@ def routes(api):
         if (
             not round.startswith('r')
             or not round[1:].isdigit()
-            or stage not in {'analysis', 'sources', 'cards', 'proposals', 'critiques', 'debate', 'ranking', 'handoff'}
+            or stage not in {'analysis', 'sources', 'cards', 'proposals', 'critiques', 'debate', 'ranking', 'pretest', 'handoff'}
         ):
             raise ValueError('未知研究步骤')
         return api().read_information('artifact', path=f'runs/{run_id}/step1/{round}/{stage}.json', compact_output=False)

@@ -1,5 +1,11 @@
 /** English interface strings, keyed by the Chinese source text used at each t() call (see prefs.tsx). */
 export const EN: Record<string, string> = {
+  '切换研究': 'Switch research topic',
+  '独立项目': 'Standalone project',
+  '研究概览': 'Research overview',
+  '新建研究领域': 'New research topic',
+  '共享知识': 'Shared knowledge',
+  '研究任务': 'Studies',
   '项目汇总': 'Project overview',
   '汇总名称': 'Overview name',
   '选择至少两个项目': 'Select at least two projects',

@@ -1,10 +1,12 @@
+import { useHistoryReader } from './historyReader';
 import { useProjects } from './projects';
 import { useT } from './prefs';
 import { datasetDisplayName } from './datasetNames';
 
 export function useDatasetName() {
   const { datasets } = useProjects(), t = useT();
-  return (name: string) => datasetDisplayName(name, datasets, t);
+  const history = useHistoryReader();
+  return (name: string) => datasetDisplayName(name, history ? undefined : datasets, t);
 }
 export function useDatasetNames() {
   const name = useDatasetName();

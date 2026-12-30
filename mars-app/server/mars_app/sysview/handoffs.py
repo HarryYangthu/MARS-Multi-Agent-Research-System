@@ -23,7 +23,7 @@ def checked(path):
     return path
 
 
-def support_files(root, study, discussion):
+def support_files(root, study, discussion, archived=False):
     """Stamp files used by the receipt index. Check parents before descending into nested artifacts."""
     base = checked(root / study)
     for name in (
@@ -43,10 +43,12 @@ def support_files(root, study, discussion):
         yield from sorted(folder.glob('*.json'))
     for folder in checked(base / 'step1').glob('r*'):
         yield from sorted(checked(folder).glob('*.json'))
-    for route in checked(base / 'step2').glob('P*'):
+    for route in checked(base / 'step2').glob('[A-Z]*'):
         for iteration in checked(route).glob('i*'):
             for name in ('task.json', 'record.json', 'measurement.json'):
                 yield checked(checked(iteration) / name)
+    if archived:
+        return
     yield checked(checked(root.parent / '.mars') / 'project.yaml')
     yield checked(checked(root / 'director') / 'llm_calls.jsonl')
     if discussion:
@@ -123,23 +125,25 @@ def project_library(project):
     return {}
 
 
-def build(root, study, draft, discussion, live=()):
+def build(root, study, draft, discussion, live=(), *, archived=False):
     directory = root / study
     data = {'items': []} if draft else trace.trace(root.parent, directory)
-    doc = Run(study, data, root=root, receipt=context_flow.receipt, discussion=discussion, live=live)
-    doc.catalogue['projectLibrary'] = project_library(root.parent)
+    doc = Run(study, data, root=root, receipt=context_flow.receipt, discussion=discussion, live=live, archived=archived)
+    doc.catalogue['projectLibrary'] = {} if archived else project_library(root.parent)
     execution = directory / 'execution.json'
     if not draft and execution.is_file() and not execution.is_symlink():
         meta = get(execution)
         if isinstance(meta, dict):
             # Same legacy fallback as mars.run for an existing execution file.
             doc.catalogue['policy'] = meta.get('context_policy', 'legacy')
+            if meta.get('context_draft'):
+                doc.catalogue['draftVersion'] = meta['context_draft']
     return doc
 
 
 @lru_cache(maxsize=2)
-def completed(root, study, discussion, version):
-    return build(root, study, False, discussion)
+def completed(root, study, discussion, version, archived=False):
+    return build(root, study, False, discussion, archived=archived)
 
 
 def response(request, root, hidden, kernel):
@@ -171,12 +175,13 @@ def response(request, root, hidden, kernel):
             raise HTTPException(404)
     elif not any(checked(directory / name).is_file() for name in ('contract.yaml', 'llm_calls.jsonl')):
         raise HTTPException(404)
-    discussion = discussion_for(root, study, draft)
-    version = tuple((str(p), stamp(checked(p))) for p in support_files(root, study, discussion))
+    archived = bool(project.get('history'))
+    discussion = None if archived else discussion_for(root, study, draft)
+    version = tuple((str(p), stamp(checked(p))) for p in support_files(root, study, discussion, archived))
     try:
-        if not draft and (directory / 'result.json').is_file():
+        if archived or (not draft and (directory / 'result.json').is_file()):
             with BUILD:
-                doc = completed(root, study, discussion, version)
+                doc = completed(root, study, discussion, version, archived)
         else:
             doc = build(root, study, draft, discussion, () if draft else pending(study, kernel))
     except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as error:

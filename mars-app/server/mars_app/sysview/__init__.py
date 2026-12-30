@@ -13,7 +13,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from mars_app import core
+from mars_app import core, projects
 from mars_app.sysview import context_flow, handoffs, trace
 
 PAGE = Path(__file__).with_name('flow.html')
@@ -36,7 +36,9 @@ GATE_STEP = {'analysis': 'analyze', 'evidence': 'rtools', 'proposal': 'propose',
              'evaluation': 'evaluate', 'reverify': 'decide', 'conclusion': 'finish'}
 
 # Kernel graph node (mars/graph.py build) -> the chart step it runs. step1 and rework span several cards: no single one.
-PHASE_STEP = {'contract': 'start', 'refine': 'refine', 'approve': 'approval', 'evolve': 'coder', 'recode': 'coder',
+# An imported design enters at the existing approval → handoff package connection.
+PHASE_STEP = {'contract': 'start', 'refine': 'refine', 'approve': 'approval', 'handoff': 'approval',
+              'evolve': 'coder', 'recode': 'coder',
               'verify': 'evaluate', 'evaluation': 'evaluate', 'summary': 'distill', 'restart': 'analyze', 'finish': 'finish'}
 
 
@@ -63,7 +65,7 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
 
     def kernel(name: str, *args: Any, **options: Any) -> Any:
         """A read through mars.api; None when this project has no kernel or the kernel predates the call."""
-        if api is None:
+        if api is None or (projects.selected.get() or {}).get('history'):
             return None
         try:
             method = getattr(api(), name)
@@ -141,7 +143,8 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
         project, root = setup()
         path = run_dir(run) if run else root / '_'
         try:
-            data = context_flow.flow(project, path, set())
+            archived = bool((projects.selected.get() or {}).get('history'))
+            data = context_flow.flow(project, path, set(), archived=archived)
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise HTTPException(409, f'这个项目的设置读不出来：{error}') from error
         try:
@@ -187,6 +190,8 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
     def run_trace(run: str, since: int = 0) -> dict:
         path = run_dir(run)
         data = trace.trace(path.parent.parent, path, since)
+        if archive := (projects.selected.get() or {}).get('history'):
+            return {**data, 'state': None, 'gates': archive.recorded_gates()}
         for k, row in enumerate(in_flight(run)):
             found = record(run, row.get('activity_id') or row.get('id') or '')
             if found and found[0]['prompt']:

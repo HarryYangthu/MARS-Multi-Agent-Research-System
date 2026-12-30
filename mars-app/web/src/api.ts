@@ -87,8 +87,9 @@ export interface RunSummary {
   routes: { id: string; status: string; iterations: number }[];
 }
 
-export function studyHref(run: RunSummary) {
-  return (run.draft ? '#/research/new/' : '#/runs/') + encodeURIComponent(run.id);
+export function studyHref(run: RunSummary, project?: string) {
+  const url = (run.draft ? '#/research/new/' : '#/runs/') + encodeURIComponent(run.id);
+  return project ? projectUrl(url, project) : url;
 }
 
 /** Values per dataset name (any dataset the project declares). */
@@ -198,7 +199,17 @@ export interface Route {
   iterations: IterationRow[];
 }
 
-export interface RankingItem {
+export interface ReviewTrace {
+  revision_status?: string;
+  revision_reason?: string;
+  review_gap?: string;
+  review_concern?: string;
+  ranking_status?: string;
+  selection_order?: string;
+  fatal_verdicts?: string[];
+  evidence_ids?: string[];
+}
+export interface RankingItem extends ReviewTrace {
   review_disagreement?: boolean;
   judge_scores?: number[];
   id: string;
@@ -245,7 +256,11 @@ export interface ProposalEvidence {
   text: string; no_history?: string[];
   rows?: { kind: string; sources: { object: string; revision: string; path: string }[] }[];
 }
+export interface HistoryPartial {
+  route: string; iteration: number; files: number; stages: string[]; summary: string; coding: boolean; diff: boolean;
+}
 export interface RunDetail extends Omit<RunSummary, 'routes'> {
+  history_partial?: HistoryPartial[];
   efficiency?: RunEfficiency;
   pipeline?: { state: string; iteration: number; route: { id: string }; reason?: string }[];
   block_ledger?: { name: string; cost_account: unknown; remaining: number; attempts: number; wins: number; success_rate: number; priority: number }[];
@@ -291,7 +306,7 @@ export interface Followup {
           metrics: Record<string, number | null>; baseline_metrics?: Record<string, number | null> }[];
 }
 
-export interface ApprovalCandidate {
+export interface ApprovalCandidate extends ReviewTrace {
   generation?: number; operation?: string; parent_proposals?: string[];
   evidence_table?: ProposalEvidence;
   forecast?: { status: string; reason?: string; prediction?: { start_probability: number; screen_probability: number; target_probability: number; delta_quantiles: number[]; dangerous_datasets: string[]; failure_mode: string } };
@@ -348,6 +363,7 @@ export interface Template {
 export interface HistoryFolder { root: string; available: number; connected: number; invalid: number }
 export interface HistoryImport extends HistoryFolder { imported: number; skipped: number; conflicts: number }
 export interface HistoryEntry {
+  full?: boolean; detached?: boolean; files?: number; bytes?: number;
   id: string; project: string; run_id: string; title: string; status: '已结题' | '未结题'; updated: string;
 }
 export interface HistoryDetail extends HistoryEntry {
@@ -374,7 +390,7 @@ export interface ProjectConfig {
   default_datasets?: string[];
   datasets?: import('./projectSetup').Dataset[];
   context_sources?: string[];
-  memory_library?: { path: string; library_root?: string; format?: 'context' | 'export'; project?: string } | null;
+  memory_library?: { path: string; library_root?: string; format?: 'context' | 'export'; project?: string; writeback?: boolean } | null;
   storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
   copy_repo?: boolean;  // new project only: clone the repository into code/ (default) instead of referencing it
@@ -389,6 +405,7 @@ export type EpochInfo = Record<string, { steps_per_epoch: number; epochs: number
 export interface RouteNote { ts: string; text: string; answer?: { adopted: boolean; reason?: string; iteration?: number } }
 
 export interface Project {
+  placement?: ProjectPlacement;
   hidden_runs?: string[];
   run_names?: Record<string, string>;
   missing?: boolean;
@@ -842,10 +859,13 @@ export const api = {
   hpoControl: (id: string, action: 'stop' | 'resume') => post<{ id: string }>(`/api/hpo/${encodeURIComponent(id)}/${action}`),
   projects: () => request<{ projects: Project[]; default_parent: string; research?: ResearchRoot }>('/api/projects'),
   researchRoot: (path: string, preview = false) => projectPost<ResearchRoot>('/api/projects/research-root', { path, preview }),
+  researchKnowledge: (placement: ProjectPlacement) =>
+    request<{ rules: string; background: string; truncated?: boolean }>('/api/projects/knowledge?' + new URLSearchParams({ ...placement })),
   importContext: (root: string, path: string, topic: string, preview: boolean, fingerprint = '') =>
     projectPost<ContextImport>('/api/projects/import-context', { root, path, topic, preview, fingerprint }),
   importRuns: () => projectPost<HistoryImport>('/api/projects/import-runs', {}),
   history: () => request<HistoryEntry[]>('/api/projects/history'),
+  historyData: () => request<{id: string; project: string; files: number}[]>('/api/projects/history-data'),
   historyDetail: (id: string) => request<HistoryDetail>(`/api/projects/history/${encodeURIComponent(id)}`),
   createProject: (path: string, config: ProjectConfig, placement?: ProjectPlacement) =>
     projectPost<Project>('/api/projects', { path, config, placement }),

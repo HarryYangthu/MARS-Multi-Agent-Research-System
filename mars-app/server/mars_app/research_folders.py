@@ -101,7 +101,7 @@ class ResearchFolders:
             raise ValueError("请选择 MARS 源码、已有研究目录和执行项目之外的位置")
         return root
 
-    def describe(self, value: str | None = None, *, use: bool = False) -> dict:
+    def describe(self, value: str | None = None, *, use: bool = False, registered: list[dict] | None = None) -> dict:
         """Listing/preview never creates anything. Connecting only changes app-owned settings and registration."""
         with self.store.lock:
             error = ""
@@ -136,6 +136,27 @@ class ResearchFolders:
                 saved = root
                 for project in projects:
                     self.store.register(project)
+            if registered is not None and root == saved and not error:
+                # Only associate manifests actually found under this root. Display names and
+                # knowledge scopes are neither stable project IDs nor unique among projects.
+                members = {p: p.parent.parent for p in projects}
+                scopes = {t["name"]: t["scopes"] for t in topics}
+                for row in registered:
+                    project = Path(row["path"])
+                    topic = members.get(project)
+                    if topic is None or row.get("missing") or row.get("demo"):
+                        continue
+                    context = topic / "context"
+                    library = row["config"].get("memory_library")
+                    scope = ""
+                    if isinstance(library, dict) and library.get("format") == "context":
+                        try:
+                            linked = (project / str(library.get("path", ""))).resolve()
+                        except (OSError, ValueError, RuntimeError):
+                            linked = None
+                        if linked == context and _layer(context / "Common") and library.get("project") in scopes[topic.name]:
+                            scope = library["project"]
+                    row["placement"] = {"root": str(root), "topic": topic.name, "scope": scope}
             return {
                 "root": str(root),
                 "configured": root == saved,
@@ -144,6 +165,29 @@ class ResearchFolders:
                 "project_count": len(projects),
                 "error": error if value is None else "",
             }
+
+    def knowledge(self, root: str, topic: str, scope: str) -> dict:
+        """Only expose the two public documents in a discovered layer of the active workspace."""
+        with self.store.lock:
+            base = self.saved()
+            if not base or base != Path(root) or base != self._location(root):
+                raise ValueError("研究目录已变更，请重新选择")
+            topics, _ = _discover(base)
+            item = next((row for row in topics if row["name"] == topic), None)
+            if not item or scope not in ["Common", *item["scopes"]]:
+                raise ValueError("未知的研究或知识专题")
+            context = base / topic / "context"
+            layer = context / scope
+            if not _directory(context) or not _layer(layer):
+                raise ValueError("共享知识不完整，请核对研究目录")
+            result = {}
+            for key, filename in (("rules", "Rules.md"), ("background", "Background.md")):
+                with (layer / filename).open(encoding="utf-8-sig") as stream:
+                    text = stream.read(131073)
+                result[key] = text[:131072]
+                if len(text) > 131072:
+                    result["truncated"] = True
+            return result
 
     def plan(self, path: str, config: dict, *, root: str, topic: str, scope: str = "") -> dict:
         """Validate the same placement again under the creation lock, including after a tab changes roots."""

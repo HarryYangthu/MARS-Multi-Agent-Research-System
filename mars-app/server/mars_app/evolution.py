@@ -227,7 +227,7 @@ def human_events(run_dir: Path) -> list[dict[str, Any]]:
     """Researcher interventions: operator entries and human approvals from events.jsonl."""
     out = []
     try:
-        lines = (Path(run_dir) / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (Path(run_dir) / "events.jsonl").read_bytes().splitlines()
     except OSError:
         return out
     for line in lines:

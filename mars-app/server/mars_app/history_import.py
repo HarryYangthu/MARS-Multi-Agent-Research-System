@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from mars_app import history_archive, history_data
 
 SUFFIX = ".mars-history.json"
 MAX_BYTES = 4 * 1024 * 1024
@@ -122,10 +123,10 @@ def _library(store) -> Path:
 
 def _files(folder: Path, suffix: str, *, grouped: bool = False):
     """One loose snapshot or one project subfolder. Never recurse into execution trees."""
-    if folder.is_symlink() or not folder.is_dir():
+    if not history_archive.directory(folder):
         return
     for entry in sorted(folder.iterdir()):
-        if entry.name.startswith(".") or entry.is_symlink():
+        if entry.name.startswith(".") or history_archive.link(entry):
             continue
         if grouped and entry.is_dir():
             yield from _files(entry, suffix)
@@ -138,8 +139,14 @@ def discover(store) -> dict:
     root = _root(store)
     try:
         available = sum(1 for _ in _files(root, SUFFIX, grouped=True))
+        originals = history_archive.native_runs(root)
+        if originals:
+            available += sum(
+                not (run.parents[1] / (rid + SUFFIX)).is_file() and not (root / project / (rid + SUFFIX)).is_file()
+                for (project, rid), run in originals.items()
+            )
         connected = sum(1 for _ in _files(_library(store), ".json"))
-    except OSError:
+    except (OSError, ValueError):
         return dict(root=str(root), available=0, connected=0, invalid=1)
     return dict(root=str(root), available=available, connected=connected, invalid=int(root.is_symlink()))
 
@@ -151,22 +158,48 @@ def _stored(path: Path) -> Study:
     return study
 
 
+def _incoming(store, originals):
+    seen = set()
+    for path in _files(_root(store), SUFFIX, grouped=True):
+        try:
+            study = _read(path)
+            seen.add((study.project, study.run_id))
+            yield study
+        except (ValueError, OSError, RecursionError):
+            yield None
+    for key, run in originals.items():
+        if key not in seen:
+            try:
+                yield history_archive.from_folder(key[0], run)
+            except (ValueError, OSError, RecursionError):
+                yield None
+
+
 def connect(store) -> dict:
     """Import new IDs, report divergent duplicates, never replace a previous snapshot."""
     imported = skipped = conflicts = invalid = 0
     with store.lock:
         library = _library(store)
-        if library.is_symlink() or (library.exists() and not library.is_dir()):
+        if history_archive.link(library) or (library.exists() and not library.is_dir()):
             raise ValueError("历史索引目录不可用")
-        for path in _files(_root(store), SUFFIX, grouped=True):
-            try:
-                study = _read(path)
-                payload = encode(study)
-            except (ValueError, OSError, RecursionError):
+        originals = history_archive.native_runs(_root(store))
+        for study in _incoming(store, originals):
+            if study is None:
                 invalid += 1
                 continue
             library.mkdir(parents=True, exist_ok=True)
             target = library / (study.ident + ".json")
+            payload = encode(study)
+            run = originals.get((study.project, study.run_id))
+            if run is not None:
+                try:
+                    if target.exists() and _stored(target) != study:
+                        conflicts += 1
+                        continue
+                    history_archive.mount(library, study.ident, run)
+                except (ValueError, OSError, RecursionError):
+                    invalid += 1
+                    continue
             try:
                 with target.open("xb") as stream:
                     try:
@@ -185,6 +218,11 @@ def connect(store) -> dict:
                 conflicts += 1
             else:
                 imported += 1
+        if imported or skipped:
+            try:
+                history_data.attach(_root(store), library)
+            except (OSError, ValueError):
+                invalid += 1
         info = discover(store)
         info["invalid"] += invalid
         return dict(info, imported=imported, skipped=skipped, conflicts=conflicts)
@@ -195,7 +233,8 @@ def list_history(store) -> list[dict]:
         rows = []
         for path in _files(_library(store), ".json"):
             try:
-                rows.append(_stored(path).summary())
+                study = _stored(path)
+                rows.append({**study.summary(), **history_archive.lookup(store, study)[1]})
             except (ValueError, OSError, RecursionError):
                 continue
     return sorted(rows, key=lambda row: row["updated"], reverse=True)
@@ -210,4 +249,4 @@ def detail(store, ident: str) -> dict:
             study = _stored(directory / (ident + ".json"))
         except (OSError, ValueError, RecursionError) as exc:
             raise ValueError("历史快照不可用") from exc
-    return {"id": ident, **study.model_dump()}
+    return {"id": ident, **study.model_dump(), **history_archive.lookup(store, study)[1]}

@@ -8,6 +8,7 @@ import os
 import subprocess
 import shutil
 import threading
+from contextlib import nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable
@@ -24,7 +25,8 @@ SOURCE_EXTENSIONS = {".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", "
 def saved_events(run: Path, since: int = 0) -> list[dict[str, Any]]:
     found = []
     try:
-        lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        # JSONL records end at a byte newline. Unicode separators inside a message are data.
+        lines = (run / "events.jsonl").read_bytes().splitlines()
     except OSError:
         return found
     for index, line in enumerate(lines[since:], since):
@@ -169,6 +171,21 @@ class ProjectStore:
                 continue
         return max(stamps, default=None)
 
+    @staticmethod
+    def _set_location(row: dict, root: Path) -> None:
+        if row["path"] != str(root):
+            row.setdefault("previous_paths", []).append(row["path"])
+            row["path"] = str(root)
+
+    @staticmethod
+    def _registration_id(root: Path, rows: list[dict]) -> str:
+        # A reconnected project can still own the ID that was derived from its old location.
+        taken = {row["id"] for row in rows}
+        key = str(root)
+        while (ident := hashlib.sha256(key.encode()).hexdigest()[:16]) in taken:
+            key += "#"
+        return ident
+
     def register(self, path: str | Path) -> None:
         """Add an existing project folder (e.g. the installer's demo project) to the list once; never writes into it."""
         root = Path(path).expanduser().resolve()
@@ -176,10 +193,12 @@ class ProjectStore:
             return
         with self.lock:
             rows = self._records()
-            if not any(Path(r.get("path", "")).resolve() == root for r in rows):
-                self._write_records(
-                    [*rows, {"id": hashlib.sha256(str(root).encode()).hexdigest()[:16], "path": str(root)}]
-                )
+            prior = next((r for r in rows if Path(r["path"]).resolve() == root), None)
+            if prior is None:
+                self._write_records([*rows, {"id": self._registration_id(root, rows), "path": str(root)}])
+            elif prior["path"] != str(root):
+                self._set_location(prior, root)
+                self._write_records(rows)
 
     def list(self, *, include_hidden: bool = False) -> list[dict[str, Any]]:
         found = []
@@ -202,9 +221,10 @@ class ProjectStore:
         with self.lock:
             records = self._records()
             row = next((r for r in records if r["id"] == pid and not r.get("hidden")), None)
-            if row is None or row["path"] != path:
+            if row is None or Path(row["path"]).resolve() != Path(path).expanduser().resolve():
                 raise ValueError("项目位置已变更，请刷新后重试")
-            root = Path(row["path"])
+            root = Path(row["path"]).resolve()
+            self._set_location(row, root)
             if run_id is not None:
                 if not artifacts.RUN_ID.fullmatch(run_id):
                     raise ValueError("无效的研究 ID")
@@ -261,8 +281,9 @@ class ProjectStore:
         with self.lock:
             records = self._records()
             row = next((r for r in records if r["id"] == pid and not r.get("hidden")), None)
-            if row is None or row["path"] != path:
+            if row is None or Path(row["path"]).resolve() != Path(path).expanduser().resolve():
                 raise ValueError("项目位置已变更，请刷新后重试")
+            self._set_location(row, Path(row["path"]).resolve())
             if run_id is None:
                 row["display_name"] = name
             else:
@@ -283,8 +304,7 @@ class ProjectStore:
                 raise ValueError('原项目仍存在，请使用移动项目')
             if any(r['id'] != pid and Path(r['path']).resolve() == root for r in rows):
                 raise ValueError('该位置已登记为其他项目')
-            row.setdefault('previous_paths', []).append(row['path'])
-            row['path'] = str(root)
+            self._set_location(row, root)
             self._write_records(rows)
         return self.get(pid)
 
@@ -516,7 +536,9 @@ class ProjectStore:
             elif ROOT_NAME in root.parts and not manifest.is_file():
                 raise ValueError("请在研究目录中选择已有项目，或通过新建项目选择课题")
             records = self._records()
-            prior = next((r for r in records if Path(r["path"]) == root), None)
+            prior = next((r for r in records if Path(r["path"]).resolve() == root), None)
+            if prior:
+                self._set_location(prior, root)
             if opening and prior and prior.get("hidden") and manifest.is_file():
                 prior.pop("hidden")
                 self._write_records(records)
@@ -550,41 +572,53 @@ class ProjectStore:
                     raise
             if self.supports_projects() and (self.core_root / 'mars/api.py').is_file():
                 core.load(self.core_root).prepare_project(root)
-            pid = prior["id"] if prior else hashlib.sha256(str(root).encode()).hexdigest()[:16]
+            pid = prior["id"] if prior else self._registration_id(root, records)
             rows = [r for r in self._records() if r.get("id") != pid]
             record = dict(prior) if opening and prior else {"id": pid, "path": str(root)}
             self._write_records([record, *rows])
         return self.get(pid)
 
     def update(self, pid: str, config: dict[str, Any]) -> dict[str, Any]:
-        project = self.get(pid)
-        cleaned = self.clean_config(config)
-        if not str(cleaned.get("name", "")).strip():
+        if not isinstance(config.get("name"), str) or not config["name"].strip():
             raise ValueError("请填写项目名称")
         with self.lock:
+            project = self.get(pid, include_activity=False)
             if project["builtin"]:
                 raise ValueError("请先新建或打开一个项目文件夹")
-            else:
-                path = Path(project["path"]) / ".mars/project.yaml"
-                if not path.resolve().is_relative_to(Path(project["path"])):
-                    raise ValueError("项目声明不能链接到项目以外的位置")
-                # Fields the settings form does not edit (evaluate, metrics, checks, prompts, ...) are kept.
-                kept = {k: v for k, v in (project["config"] or {}).items() if k not in cleaned and k not in config}
-                for field in ('tools', 'mcp_servers'):
-                    if field in project['config']:
-                        kept[field] = project['config'][field]
-                old_repo = (project["config"] or {}).get("repo") or {}
-                cleaned["repo"] = {**{k: v for k, v in old_repo.items() if k not in cleaned["repo"]}, **cleaned["repo"]}
-                cleaned = {**kept, **cleaned}
-                cleaned = self.connect_memory(Path(project["path"]), cleaned)
-                cleaned["context_sources"] = self.materialize(Path(project["path"]), cleaned.get("context_sources", []))
-                tmp = path.with_suffix(".tmp")
-                tmp.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
-                tmp.replace(path)
-                records = self._records()
-                row = next(r for r in records if r["id"] == project["id"])
-                if row.pop("display_name", None) is not None:
-                    self._write_records(records)
+            if project.get("missing"):
+                raise ValueError("项目文件夹不存在，请先重新定位")
+            root = Path(project["path"])
+            path = root / ".mars/project.yaml"
+            if not path.resolve().is_relative_to(root):
+                raise ValueError("项目声明不能链接到项目以外的位置")
+
+            # The client may echo the entire manifest. Only explicitly edited form fields
+            # can replace saved values. Creation defaults must not clear omitted fields.
+            saved = project["config"]
+            edits = {key: value for key, value in config.items() if key not in saved or value != saved[key]}
+            allowed = self.clean_config(edits)
+            patch = {key: value for key, value in allowed.items() if key in edits}
+            for field in ("repo", "remote", "storage"):
+                if field not in patch or patch[field] is None:
+                    continue
+                supplied = edits[field]
+                if not isinstance(supplied, dict):
+                    raise ValueError(f"{field} 必须是映射")
+                changes = {key: value for key, value in patch[field].items() if key in supplied}
+                patch[field] = {**(saved.get(field) or {}), **changes}
+            cleaned = {**saved, **patch, "schema_version": 2}
+            if "context_sources" in patch:
+                cleaned = self.connect_memory(root, cleaned)
+                cleaned["context_sources"] = self.materialize(root, cleaned["context_sources"])
+            elif cleaned.get("memory_library") is None:
+                cleaned.pop("memory_library", None)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            tmp.replace(path)
+            records = self._records()
+            row = next(r for r in records if r["id"] == project["id"])
+            if row.pop("display_name", None) is not None:
+                self._write_records(records)
         return self.get(pid)
 
     FOLDERS = scaffold.FOLDERS
@@ -612,32 +646,50 @@ class ProjectStore:
         return self.get(pid)
 
     def move(self, pid: str, target: str) -> dict[str, Any]:
-        """Change a project's location: the whole folder moves (.mars/project_id included), so its runs, caches and
-        bindings follow; the core repairs worktree links on next use. The caller makes sure nothing is running."""
-        project = self.get(pid)
-        if project["builtin"]:
-            raise ValueError("请先新建或打开一个项目文件夹")
-        source = Path(project["path"]).resolve()
-        destination = self._safe_root(target)
-        if destination == source:
-            return project
-        if source in destination.parents:
-            raise ValueError("不能移到项目自己的子文件夹里")
-        if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
-            raise ValueError(f"目标位置已存在且不是空文件夹：{destination}")
+        """Check the selected folder and its independent jobs under the same guard used by submit."""
         with self.lock:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.exists():
-                destination.rmdir()  # an empty folder the user picked; shutil.move would otherwise nest inside it
-            shutil.move(str(source), str(destination))
-            for folder in self.FOLDERS:
-                (destination / folder).mkdir(exist_ok=True)
-            new_pid = hashlib.sha256(str(destination).encode()).hexdigest()[:16]
+            project = self.get(pid)
+            if project["builtin"] or project.get("missing") or project.get("demo"):
+                raise ValueError("请先新建或打开一个可移动的项目文件夹")
+            source = self._safe_root(project["path"])
+            destination = self._safe_root(target)
+            if destination == source:
+                return project
+            if source in destination.parents:
+                raise ValueError("不能移到项目自己的子文件夹里")
+            if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+                raise ValueError(f"目标位置已存在且不是空文件夹：{destination}")
             records = self._records()
-            prior = next(r for r in records if r["id"] == pid)
-            rows = [r for r in records if r.get("id") not in (pid, new_pid)]
-            self._write_records([{**prior, "id": new_pid, "path": str(destination)}, *rows])
-        return self.get(new_pid)
+            prior = next(r for r in records if r["id"] == project["id"])
+            rows = [r for r in records if r["id"] != project["id"]]
+            if any(Path(r["path"]).resolve() == destination for r in rows):
+                raise ValueError("该位置已登记为其他项目")
+            scoped = core.Scoped(core.load(self.core_root), str(source)) if project["connected"] else None
+            guard = getattr(scoped, "project_mutation_guard", nullcontext)
+            try:
+                with guard():
+                    if scoped is not None:
+                        if any(job.get("running") for job in scoped.list()):
+                            raise ValueError("此项目仍有任务运行，请先停止任务再移动项目")
+                        if any(scoped.status(row["run_id"]).get("running") for row in scoped.list_runs()):
+                            raise ValueError("此项目仍有研究运行，请先停止研究再移动项目")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    if destination.exists():
+                        destination.rmdir()
+                    shutil.move(str(source), str(destination))
+                    try:
+                        for folder in self.FOLDERS:
+                            (destination / folder).mkdir(exist_ok=True)
+                        new_pid = self._registration_id(destination, rows)
+                        self._set_location(prior, destination)
+                        self._write_records([{**prior, "id": new_pid}, *rows])
+                    except Exception:
+                        if not source.exists():
+                            shutil.move(str(destination), str(source))
+                        raise
+            except BlockingIOError as error:
+                raise ValueError("项目正在处理其他操作，请稍后重试") from error
+            return self.get(new_pid)
 
     def preflight(
         self, path: str, config: dict[str, Any], *, placement: dict[str, str] | None = None

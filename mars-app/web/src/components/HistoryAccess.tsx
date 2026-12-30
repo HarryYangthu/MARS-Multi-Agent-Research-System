@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type HistoryDetail, type HistoryEntry, type HistoryFolder, type HistoryImport } from '../api';
 import { useT } from '../prefs';
 import { useProjects } from '../projects';
+import { projectMaterialsReader } from '../historyReader';
+import { HistoryFiles, ReadHistory } from './HistoryEvidence';
 import { ErrorNote } from './ui';
 
 const pageSize = 50;
@@ -46,6 +48,27 @@ export function HistoricalStudy({ study }: { study: HistoryDetail }) {
   </article>;
 }
 
+export function ProjectMaterials() {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [id, setId] = useState('');
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{t({zh: '项目原始资料', en: 'Project source files'})} · <span className="small muted">
+      {t({zh: '含独立研究及旧版实验', en: 'Includes standalone studies and earlier experiments'})}
+    </span></summary>
+    {open && <ReadHistory query="history-data" load={api.historyData}>{projects => {
+      const current = projects.find(p => p.id === id) ?? projects[0];
+      if (!current) return <p className="muted">{t({zh: '暂无项目原始资料', en: 'No project source files available'})}</p>;
+      return <div className="history-doc">
+        <label>{t('项目')} <select value={current.id} onChange={event => setId(event.target.value)}>
+          {projects.map(item => <option key={item.id} value={item.id}>{item.project} · {item.files}</option>)}
+        </select></label>
+        <HistoryFiles key={current.id} reader={projectMaterialsReader(current.id)} />
+      </div>;
+    }}</ReadHistory>}
+  </details>;
+}
+
 /** History snapshots have no project selection, execution links or Markdown/HTML rendering. */
 export function HistoryAccess({ folder }: { folder: HistoryFolder }) {
   const t = useT();
@@ -71,6 +94,9 @@ export function HistoryAccess({ folder }: { folder: HistoryFolder }) {
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
+  useEffect(() => {
+    if (new URLSearchParams(window.location.hash.split('?')[1]).get('history') === '1') void open('list');
+  }, []);
   return <section className="card history-access">
     <div className="section-head">
       <h2>{t({zh: '历史研究', en: 'Research history'})}</h2>
@@ -85,8 +111,8 @@ export function HistoryAccess({ folder }: { folder: HistoryFolder }) {
       }}>{entries ? t({zh: '收起历史', en: 'Hide history'}) : t({zh: '查看历史', en: 'View history'})}</button>}
     </div>
     {!folder.available && <span className="small muted">{t({
-      zh: '将 *.mars-history.json 放入 runs 或其一级项目目录，再点击接入。',
-      en: 'Place *.mars-history.json in runs or its immediate project folders, then import.',
+      zh: '将完整研究包或 *.mars-history.json 放入 runs，再点击接入。',
+      en: 'Place a complete study or *.mars-history.json in runs, then import.',
     })}</span>}
     {!!folder.invalid && <span className="small tone-warn-text">{t({zh: '历史目录不可用，请检查路径和权限。', en: 'Check the history folder and permissions.'})}</span>}
     {result && <div role="status" className="small">
@@ -96,12 +122,17 @@ export function HistoryAccess({ folder }: { folder: HistoryFolder }) {
     {error && <ErrorNote error={error} />}
     {entries && entries.length > 0 && <div className="history-entries">
       {entries.map(row => <button type="button" key={row.id} disabled={busy} aria-pressed={row.id === study?.id}
-        onClick={() => open('read', row.id)}>
-        <strong>{row.title}</strong>
+        onClick={() => {
+          if (row.full) { window.location.hash = '#/history/' + encodeURIComponent(row.id); return; }
+          return open('read', row.id);
+        }}>
+        <strong>{row.title} · {row.full ? t({zh: '查看完整研究', en: 'Explore full study'}) :
+          row.detached ? t({zh: '原始材料不可用，仅显示摘要', en: 'Source unavailable, summary only'}) : t({zh: '摘要', en: 'Summary'})}</strong>
         <span className="small muted">{row.project} · {row.run_id} · {t(row.status === '已结题' ?
           {zh: '已结题', en: 'Completed'} : {zh: '未结题', en: 'Unfinished'})} · {row.updated}</span>
       </button>)}
     </div>}
     {study && <HistoricalStudy key={study.id} study={study} />}
+    {entries && entries.length > 0 && <ProjectMaterials />}
   </section>;
 }

@@ -9,6 +9,7 @@ import { ProjectMaterials } from '../components/ProjectMaterials';
 import { Skills } from '../components/Skills';
 import { Insights } from '../components/Insights';
 import { MemoryView } from '../components/MemoryView';
+import { KnowledgeLink } from './ResearchOverview';
 import { MemoryLibrary } from '../components/MemoryLibrary';
 import { MermaidView, StructureView } from '../components/StructureView';
 import './memory.css';
@@ -16,7 +17,7 @@ import './memory.css';
 const KINDS = [['all', '全部'], ['fig', '图'], ['code', '代码差异'], ['report', '报告'], ['record', '记录']] as const;
 const GLYPH: Record<string, string> = { code: '{ }', report: '¶', record: '[ ]', fig: '▱' };
 
-export function Files({ readOnly = false, memoryPath }: { readOnly?: boolean; memoryPath?: string }) {
+export function Files({ project, readOnly = false, memoryPath }: { project?: import('../api').Project; readOnly?: boolean; memoryPath?: string }) {
   const t = useT();
   const [items, setItems] = useState<Artifact[] | null>(null);
   const [kind, setKind] = useState('all');
@@ -52,6 +53,7 @@ export function Files({ readOnly = false, memoryPath }: { readOnly?: boolean; me
   }, [filtered]);
   return <section className="library-page">
     <header className="memory-page-header">
+      {project?.placement && <KnowledgeLink current={project} />}
       <div className="section-head"><h1>Memory</h1><button type="button" onClick={() => tab === 'materials' ? refresh() : setContentRevision(v => v + 1)}>{t('刷新')}</button></div>
       <div className="seg" role="group" aria-label={t({ zh: 'Memory 页面', en: 'Memory pages' })}>
         {([['memory', { zh: '记忆', en: 'Memory' }], ['library', '知识库'], ['insights', '经验'], ['materials', '项目资料']] as const).map(([value, label]) =>

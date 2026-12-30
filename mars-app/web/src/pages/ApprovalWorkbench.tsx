@@ -12,6 +12,7 @@ import { RunFlow } from '../components/RsiFlow';
 import { ResearchPanel } from '../components/ResearchPanel';
 import { Step1StoryView, type Step1Story } from '../components/EvolutionStory';
 import { PretestResult } from '../components/PretestResult';
+import { ReviewDetails } from '../components/ReviewTrace';
 import { ProposalExceptions } from '../components/ProposalExceptions';
 
 export function ApprovalWorkbench({ run, onDone, round, sidebarWidth = 248 }: { run: RunDetail; onDone: () => void; round?: string; sidebarWidth?: number }) {
@@ -110,6 +111,7 @@ function CandidateDetail({ candidate: c }: { candidate: ApprovalCandidate }) {
   return <div className="stack"><div><span className="mono muted">{c.id}</span><h2>{c.title}</h2><p className="prose">{c.one_sentence}</p></div>
     {c.generation && <div className="tag">{t('代')} {c.generation} · {t(({ combine: '组合', rewrite: '改写', new: '新提' } as Record<string, string>)[c.operation ?? ''] ?? c.operation ?? '')} · {(c.parent_proposals ?? []).join(' + ')}</div>}
     <EvidenceTable value={c.evidence_table} />
+    <ReviewDetails item={c} />
     {c.review_disagreement && <strong className="note-warn">{t('评审分歧')}</strong>}
     {c.forecast && <details><summary>{t(c.forecast.status === 'predicted' ? '预测' : '无预测')}</summary>
       {c.forecast.prediction && <dl className="kv">{(['start_probability', 'screen_probability', 'target_probability'] as const).map((key, i) =>

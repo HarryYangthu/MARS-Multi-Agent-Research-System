@@ -49,7 +49,7 @@ def catalog(client, *, run='research-one', project='demo', headers=None, **kw):
 
 
 def write_call(run, **extras):
-    item = dict(tag='step1.analyze', ok=True, ts=1.0, model='test', output='{}', **extras)
+    item = dict(tag='step1.analyze', ok=True, ts=1.0, model='test', output='{}') | extras
     (run / 'llm_calls.jsonl').write_text(json.dumps(item) + '\n', encoding='utf-8')
 
 
@@ -62,6 +62,30 @@ def test_diagram_includes_local_assets_and_policy(study):
     assert "addEventListener('wheel'" not in page
     content = re.search(r'<script id="loading-policy" type="application/json">(.*?)</script>', page).group(1)
     assert 'step1.analyze' in json.loads(content)['routes']
+
+
+def test_an_import_is_not_an_approval_and_only_delivered_task_text_is_shown(study):
+    client, run = study
+    step1 = run / 'step1/r0'
+    step1.mkdir(parents=True)
+    phase = run / 'step2/A1/i1'
+    phase.mkdir(parents=True)
+    task = {'implementation_spec': 'only this implementation', 'summary': 'test'}
+    entry = {'id': 'A1', 'imported': True, 'proposal': {'implementation_spec': task['implementation_spec']}}
+    (step1 / 'handoff.json').write_text(json.dumps([entry]))
+    (phase / 'task.json').write_text(json.dumps(task))
+    fragment = json.dumps(task, separators=(',', ':'))
+    request = '{"mode":"implement","task":' + fragment + ',"other":"not part of task"}'
+    write_call(run, tag='coder.patch', role='coder', family='A1', iteration=1,
+               prompt=[{'role': 'user', 'content': request}])
+    assert not catalog(client).json()['menus']['o:handoff']
+    event = {'stage': 'step2', 'message': '已导入 Step 1 交接', 'ts': 0.5, 'proposals': ['A1']}
+    (run / 'events.jsonl').write_text(json.dumps(event))
+    response = catalog(client, box='o:handoff', id='import').json()
+    assert json.loads(response['input'][0]['text']) == [entry]
+    assert response['out'][0]['blocks'][0]['text'] == fragment
+    (phase / 'task.json').write_text(json.dumps({'implementation_spec': 'different'}))
+    assert catalog(client, box='o:handoff', id='import').json()['out'] == []
 
 
 def test_only_the_selected_study_and_box_are_visible(study):
@@ -95,6 +119,19 @@ def test_digest_checked_records_and_cache_refresh(study):
     (run / 'result.json').write_text('{}', encoding='utf-8')
     write_call(run, context_manifest='runs/research-one/context/one.json', input_sha256=digest)
     assert catalog(c).json()['loading']['m0']['version'] == 'old'
+    assert 'draft' not in catalog(c).json()['loading']['m0']
+    packing = {
+        'version': 'draft-v1',
+        'tokens': 124,
+        'budget': 1024,
+        'cache': {'hits': 2, 'misses': 1},
+        'changes': [{'chars_before': 130, 'chars_after': 90}, {'action': 'preserved_unrecognized_format'}],
+    }
+    path.write_text(json.dumps({'messages': msgs, 'draft': packing}), encoding='utf-8')
+    row = catalog(c).json()['loading']['m0']['draft']
+    assert row['version'] == 'draft-v1' and row['hits'] == 2 and row['compressed'] == 1
+    measured = catalog(c).json()['loading']['m0']
+    assert (measured['used'], measured['budget']) == (124, 1024)
     assert catalog(c, box='n:analyze', id='m0').json()['input'][0]['text'] == 'a checked input'
     path.write_text('{"messages": []}', encoding='utf-8')
     assert catalog(c, box='n:analyze', id='m0').status_code == 404

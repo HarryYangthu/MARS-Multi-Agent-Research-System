@@ -80,6 +80,20 @@ def section(s, title):
     return re.split(r"\n#{1,3} ", s[m.end() :], 1)[0].strip()
 
 
+def received_task(text):
+    """Keep the exact fragment of a coding client's markdown or direct-patch JSON request."""
+    section_text = section(text, "This iteration's task")
+    if section_text:
+        return val(section_text)
+    payload = decode(text)
+    if isinstance(payload, dict) and payload.get("mode") in ("implement", "repair", "optimize"):
+        for marker in re.finditer(r'"task"\s*:\s*', text):
+            value, fragment = val(text[marker.end():])
+            if isinstance(value, dict) and value == payload.get("task"):
+                return value, fragment
+    return None, ""
+
+
 def ftime(ts):
     try:
         return time.strftime("%H:%M:%S", time.localtime(float(ts)))
@@ -242,7 +256,7 @@ def class_title(tag):
 
 
 class Run:
-    def __init__(self, run, trace, *, root, receipt, discussion=None, live=()):
+    def __init__(self, run, trace, *, root, receipt, discussion=None, live=(), archived=False):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,159}", run) or ".." in run:
             raise ValueError
         self.root = Path(root).resolve()
@@ -252,6 +266,7 @@ class Run:
             raise ValueError("Invalid run path")
         self.receipt = receipt
         self.discussion = discussion
+        self.archived = archived
         self.live = {}
         self.loaded = set()
         self.loading = {}
@@ -285,7 +300,9 @@ class Run:
         self.judgements = get(self.s1 / "judgements.json", {})
         self.load(trace)
         self.extra()
-        self.director()
+        self.imported_handoff(trace.get("markers", []))
+        if not archived:
+            self.director()
         self.live_calls(live)
         self.branch()
         self.handoffs()
@@ -409,7 +426,8 @@ class Run:
                 )
                 self.register(key, node, label, t["ts"], idx=i)
                 self.where[key] = (self.file, offset)
-                self.meta[key] = {k: c.get(k) for k in ("ts", "family", "iteration", "tag", "call_id", "seconds")}
+                self.meta[key] = {k: c.get(k) for k in ("family", "iteration", "tag", "call_id", "seconds")}
+                self.meta[key]["ts"] = t["ts"]
                 self.calls.append(key)
                 if node != "coder":
                     self.raw[key] = c
@@ -419,6 +437,8 @@ class Run:
     def restore(self, folder, c):
         # Recent logs store messages once, in a digest-checked context receipt.
         man = self.receipt(self.root.parent, c, folder)
+        if isinstance(c.get("prompt"), str) and not c.get("input_sha256"):
+            c["prompt"] = [{"content": c["prompt"]}] if c["prompt"] else []
         if c.get("input_sha256"):
             if not man.get("messages") or ("prompt" in c and c["prompt"] != man["messages"]):
                 c.pop("prompt", None)
@@ -439,7 +459,7 @@ class Run:
         with open(path, "rb") as f:
             f.seek(offset)
             c = json.loads(f.readline())
-            if c.get("input_sha256"):
+            if c.get("input_sha256") or isinstance(c.get("prompt"), str):
                 self.restore(self.dir, c)
             return c
 
@@ -487,13 +507,28 @@ class Run:
             if not fmt and library.get("configured") and library.get("pack"):
                 fmt = "export"
             # Keep accounting separate from both the messages and today's default policy.
+            draft = m.get("draft") if isinstance(m.get("draft"), dict) else {}
+            cache = draft.get("cache") if isinstance(draft.get("cache"), dict) else {}
+            changes = draft.get("changes") if isinstance(draft.get("changes"), list) else []
             self.loading[k] = {
+                **({"draft": {
+                    "version": draft["version"],
+                    "tokens": draft.get("tokens"),
+                    "budget": draft.get("budget"),
+                    "hits": cache.get("hits"),
+                    "misses": cache.get("misses"),
+                    "compressed": sum(
+                        1 for row in changes if isinstance(row, dict)
+                        and isinstance(row.get("chars_after"), int) and isinstance(row.get("chars_before"), int)
+                        and row["chars_after"] < row["chars_before"]
+                    ),
+                }} if draft.get("version") else {}),
                 "version": policy.get("version"),
                 "format": fmt,
                 "limit": policy.get("limit"),
                 "supplement": policy.get("supplement_tokens", m.get("supplement_tokens")),
-                "budget": m.get("budget"),
-                "used": m.get("tokens"),
+                "budget": draft.get("budget", m.get("budget")),
+                "used": draft.get("tokens", m.get("tokens")),
                 "reserved": m.get("reserved_tokens"),
                 "excluded": len(m["dropped"]) if "dropped" in m else None,
                 "precision": Counter(e.get("precision") or "unknown" for e in kept),
@@ -621,7 +656,7 @@ class Run:
             if node == "start" and not self.discussion:
                 self.discussion = (p.get("contract") or {}).get("discussion_id")
         disc = self.discussion
-        if not disc or not re.fullmatch("discussion-[0-9a-f-]+", disc):
+        if self.archived or not disc or not re.fullmatch("discussion-[0-9a-f-]+", disc):
             return
         folder = self.root / "discussions" / disc
         ff = folder / "llm_calls.jsonl"
@@ -646,6 +681,20 @@ class Run:
             self.meta[x] = d
             self.live[x] = d
             self.sources(x, d["prompt"], man)
+
+    def imported_handoff(self, markers):
+        # A file alone can be an unconsumed proposal. Require an import event for exactly this set.
+        if not self.handoff or not all(isinstance(v, dict) and v.get("imported") is True for v in self.handoff):
+            return
+        ids = [v.get("id") for v in self.handoff]
+        for event in markers:
+            if event.get("imported") != ids:
+                continue
+            self.register("import", "approval", "已导入交接包", event["ts"])
+            self.real["import"] = {"payload": event}
+            self.detail["import"] = [block("导入的交接包", self.handoff)]
+            self.meta["import"] = {"ts": event["ts"]}
+            break
 
     def director(self):
         # A project-wide director log can serve many studies. Accept only a request
@@ -1029,11 +1078,8 @@ class Run:
             for msg in msgs:
                 if not isinstance(msg.get("content"), str):
                     continue
-                s = section(msg["content"], "This iteration's task")
-                if not s:
-                    continue
-                task, frag = val(s)
-                if not task or not re.fullmatch(r"P[0-9]+", family) or not str(iteration).isdigit():
+                task, frag = received_task(msg["content"])
+                if not task or not re.fullmatch(r"[A-Z][A-Za-z0-9_-]{0,63}", family) or not str(iteration).isdigit():
                     continue
                 saved = get(
                     self.dir / "step2" / family / ("i" + str(iteration)) / "task.json",
@@ -1051,7 +1097,7 @@ class Run:
                 tasks[grp] = (task, frag, k)
                 if iteration == 1:
                     for a in self.by["approval"]:
-                        if family not in (self.real[a].get("answer") or {}).get("selected", []):
+                        if a != "import" and family not in (self.real[a].get("answer") or {}).get("selected", []):
                             continue
                         if any(
                             v.get("id") == family

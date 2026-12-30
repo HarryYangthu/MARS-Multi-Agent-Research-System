@@ -1,3 +1,4 @@
+import { useHistoryReader } from '../historyReader';
 import { useDatasetName } from '../useDatasetName';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { normalizeRun, normalizeRound } from '../payload';
@@ -17,6 +18,8 @@ import { useT } from '../prefs';
 import { ResearchPanel, TrainingTarget } from '../components/ResearchPanel';
 import { ProposalExceptions } from '../components/ProposalExceptions';
 import { PretestResult } from '../components/PretestResult';
+import { ReviewDetails } from '../components/ReviewTrace';
+import { TuningDetails } from '../components/TuningDetails';
 import { ContextManifest } from '../components/ContextManifest';
 import { useConfirm } from '../components/Confirm';
 import { RunFlow } from '../components/RsiFlow';
@@ -274,8 +277,10 @@ function SurveySources({ sources, cards }: { sources: Source[]; cards: ReadingCa
   </>;
 }
 
-function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
+export function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
   const t = useT();
+  const history = useHistoryReader();
+  const reader = history ?? api;
   const [chosenRound, setRound] = useState('');
   const round = run.step1.some(r => r.round === chosenRound) ? chosenRound : run.step1.at(-1)?.round ?? 'r0';
   const stage = ({ '调研': 'sources', '分析': 'analysis', '提案与评审': 'debate', '结构化方案': 'proposals', '方案选定': 'ranking', '预检': 'proposals' } as Record<string,string>)[step];
@@ -283,9 +288,9 @@ function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
   const available = selected?.stages ?? [];
   const artifact = stage === 'debate' && !available.some(s => s.key === 'debate' && s.done) ? 'proposals' : stage;
   const hasArtifact = available.some(s => s.key === artifact && s.done);
-  const evidence = useFetch(async () => artifact && hasArtifact ? api.stageOutput(run.id, round, artifact) : null, [run.id, round, artifact, hasArtifact, run.events]);
+  const evidence = useFetch(async () => artifact && hasArtifact ? reader.stageOutput(run.id, round, artifact) : null, [run.id, round, artifact, hasArtifact, run.events]);
   const hasCards = stage === 'sources' && available.some(s => s.key === 'cards' && s.done);
-  const readings = useFetch(async () => hasCards ? api.stageOutput(run.id, round, 'cards') : null, [run.id, round, hasCards]);
+  const readings = useFetch(async () => hasCards ? reader.stageOutput(run.id, round, 'cards') : null, [run.id, round, hasCards]);
   if (step === '最终结论确认') return <Report id={run.id} available={run.has_report} />;
   if (step === '研究约定确认') return <pre className="code-block">{JSON.stringify(run.contract, null, 2)}</pre>;
   const data = evidence.data as { content?: unknown } | null;
@@ -309,9 +314,11 @@ function StepEvidence({ run, step }: { run: RunDetail; step: string }) {
 
 function StageOutput({ runId, round, stage, label }: { runId: string; round: string; stage: string; label: import('../prefs').Label }) {
   const t = useT();
+  const history = useHistoryReader();
+  const reader = history ?? api;
   const [value, setValue] = useState<unknown>(null);
   const [error, setError] = useState('');
-  return <details onToggle={(e) => { if (e.currentTarget.open && value === null) api.stageOutput(runId, round, stage).then(setValue, (e: Error) => setError(e.message)); }}><summary>{t(label)} ✓</summary>{error && <ErrorNote error={error} />}<pre className="code-block">{value === null ? t('正在读取…') : JSON.stringify(value, null, 2)}</pre></details>;
+  return <details onToggle={(e) => { if (e.currentTarget.open && value === null) reader.stageOutput(runId, round, stage).then(setValue, (e: Error) => setError(e.message)); }}><summary>{t(label)} ✓</summary>{error && <ErrorNote error={error} />}<pre className="code-block">{value === null ? t('正在读取…') : JSON.stringify(value, null, 2)}</pre></details>;
 }
 
 export function Step1Card({ runId, round, open }: { runId: string; round: Step1Round; open: boolean }) {
@@ -338,6 +345,8 @@ export function Step1Card({ runId, round, open }: { runId: string; round: Step1R
                     <span className="mono">{r.id}</span> {r.title}
                     {r.one_sentence && <div className="muted small">{r.one_sentence}</div>}
                     {r.duplicate_of && <div className="muted small">{t('与 {id} 重复', { id: r.duplicate_of })}</div>}
+                    <ReviewDetails item={r} />
+                    {r.review_disagreement && <span className="small tone-warn-text">{t('评审分歧')}</span>}
                   </td>
                   <td><PretestResult test={r.pretest} /></td>
                   <td className="num">{scoreText(r.score)}</td>
@@ -354,11 +363,13 @@ export function Step1Card({ runId, round, open }: { runId: string; round: Step1R
 }
 
 // ----- viewer -----
-function EvalView({ runId, route, it, stage, setStage, metrics }: {
+export function EvalView({ runId, route, it, stage, setStage, metrics }: {
   runId: string; route: string; it: IterationRow; stage: 'verify' | 'screen' | null; setStage: (s: 'verify' | 'screen') => void;
   metrics: RunDetail['metrics'];
 }) {
   const t = useT();
+  const history = useHistoryReader();
+  const reader = history ?? api;
   const datasetName = useDatasetName();
   const plots = it.plots ?? {};
   // Datasets come from the recorded stages; images are the files the evaluation wrote ({stage}_{dataset}_{file}).
@@ -370,6 +381,8 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
   const available = datasetsFor(current);
   const dataset = chosen && available.includes(chosen) ? chosen : available[0];
   const entry = (current === 'verify' ? it.verify : it.screen)?.[dataset];
+  // Some imported runs predate metric declarations. Keep the measurements, without assuming a preferred direction.
+  const unlisted = history ? Object.keys(entry?.metrics ?? {}).filter(name => !Object.hasOwn(metrics?.fields ?? {}, name)) : [];
   const images = Object.keys(plots).filter((k) => k.startsWith(`${current}/${dataset}/`) || k.startsWith(`${current}_${dataset}_`)).sort();
   return (
     <>
@@ -387,19 +400,28 @@ function EvalView({ runId, route, it, stage, setStage, metrics }: {
           ))}
         </div>
       </div>
-      <MetricTable entry={entry} metrics={metrics} />
+      {(!history || !unlisted.length || unlisted.length < Object.keys(entry?.metrics ?? {}).length || entry?.ok === false) &&
+        <MetricTable entry={entry} metrics={metrics} />}
+      {unlisted.length > 0 && <div className="table-wrap"><table>
+        <thead><tr><th>{t('指标')}</th><th>{t('候选')}</th><th>{t('基线')}</th></tr></thead>
+        <tbody>{unlisted.map(name => <tr key={name}>
+          <th>{name}</th><td>{entry?.metrics?.[name] ?? '—'}</td><td>{entry?.baseline_metrics?.[name] ?? '—'}</td>
+        </tr>)}</tbody>
+      </table></div>}
+      {history && entry && <details><summary>{t({zh: '完整评测记录', en: 'Full evaluation record'})}</summary>
+        <pre>{JSON.stringify(entry, null, 2)}</pre></details>}
       {images.map((name) => {
         const baseline = it.baseline_plots?.[name];
         return (
           <div key={name} className="plots side-by-side">
             <figure className="eval-figure">
-              <a href={api.runPlotUrl(runId, route, name, it.iteration)} target="_blank" rel="noreferrer">
-                <img src={api.runPlotUrl(runId, route, name, it.iteration)} alt={t('{route} 第 {k} 轮 {d} 候选', { route, k: it.iteration, d: dataset })} />
+              <a href={reader.runPlotUrl(runId, route, name, it.iteration)} target="_blank" rel="noreferrer">
+                <img src={reader.runPlotUrl(runId, route, name, it.iteration)} alt={t('{route} 第 {k} 轮 {d} 候选', { route, k: it.iteration, d: dataset })} />
               </a>
               <figcaption>{t('候选')} · {name.endsWith('model-structure.svg') ? t('验证批次模型结构') : name.slice(current.length + dataset.length + 2)}</figcaption>
             </figure>
             {baseline && <figure className="eval-figure">
-              <img src={api.runPlotUrl(runId, baseline.route, baseline.name, it.iteration)} alt={t('{d} 基线', { d: dataset })} />
+              <img src={reader.runPlotUrl(runId, baseline.route, baseline.name, it.iteration)} alt={t('{d} 基线', { d: dataset })} />
               <figcaption>{t('基线')}</figcaption>
             </figure>}
           </div>
@@ -436,12 +458,14 @@ function DiffBody({ patch }: { patch: string }) {
 
 const FILE_STATUS: Record<string, string> = { added: '新增', modified: '修改', deleted: '删除' };
 
-function CodeView({ runId, route, it }: { runId: string; route: string; it: IterationRow }) {
+export function CodeView({ runId, route, it }: { runId: string; route: string; it: { iteration: number; parent_iteration?: number | null } }) {
   const t = useT();
-  const { data, error } = useFetch<IterationDiff>(() => api.diff(runId, route, it.iteration), [runId, route, it.iteration]);
+  const history = useHistoryReader();
+  const reader = history ?? api;
+  const { data, error } = useFetch<IterationDiff>(() => reader.diff(runId, route, it.iteration), [runId, route, it.iteration]);
   if (error) return <ErrorNote error={error} />;
   if (!data) return <p className="viewer-empty">{t('正在读取…')}</p>;
-  const base = it.parent_iteration === null ? t('上一版本') : it.parent_iteration === 0 ? t('基线') : t('第 {k} 轮', { k: it.parent_iteration });
+  const base = it.parent_iteration == null ? t('上一版本') : it.parent_iteration === 0 ? t('基线') : t('第 {k} 轮', { k: it.parent_iteration });
   return (
     <>
       <div className="muted small">
@@ -466,9 +490,11 @@ const OUTCOME: Record<string, [string, string]> = {
   ok: ['通过', 'good'], check_failed: ['检查未通过', 'bad'], smoke_failed: ['冒烟测试失败', 'bad'], error: ['出错', 'bad'],
 };
 
-function CodingView({ runId, route, it }: { runId: string; route: string; it: IterationRow }) {
+export function CodingView({ runId, route, it }: { runId: string; route: string; it: Pick<IterationRow, 'iteration'> }) {
   const t = useT();
-  const { data, error } = useFetch<CodingSummary>(() => api.coding(runId, route, it.iteration), [runId, route, it.iteration]);
+  const history = useHistoryReader();
+  const reader = history ?? api;
+  const { data, error } = useFetch<CodingSummary>(() => reader.coding(runId, route, it.iteration), [runId, route, it.iteration]);
   if (error) return <ErrorNote error={error} />;
   if (!data) return <p className="viewer-empty">{t('正在读取…')}</p>;
   const duration = data.started && data.ended ? formatDuration(data.ended - data.started, t) : '—';
@@ -502,15 +528,18 @@ function CodingView({ runId, route, it }: { runId: string; route: string; it: It
   );
 }
 
-function RecordView({ runId, route, it, metrics }: { runId: string; route: string; it: IterationRow; metrics: RunDetail['metrics'] }) {
+export function RecordView({ runId, route, it, metrics }: { runId: string; route: string; it: IterationRow; metrics: RunDetail['metrics'] }) {
   const t = useT();
-  const { data, error } = useFetch<Record<string, unknown>>(() => api.record(runId, route, it.iteration), [runId, route, it.iteration]);
+  const history = useHistoryReader();
+  const reader = history ?? api;
+  const { data, error } = useFetch<Record<string, unknown>>(() => reader.record(runId, route, it.iteration), [runId, route, it.iteration]);
   const decision = (data?.decision ?? {}) as Record<string, unknown>;
   const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
   return (
     <>
       <h3>{t('机制判断')}</h3>
       <p className="prose">{it.assessment || '—'}</p>
+      {data && <TuningDetails record={data} />}
       {list(decision.evidence_for).length > 0 && (<><h3>{t('支持的证据')}</h3><ul className="prose">{list(decision.evidence_for).map((x) => <li key={x}>{x}</li>)}</ul></>)}
       {list(decision.evidence_against).length > 0 && (<><h3>{t('反对的证据')}</h3><ul className="prose">{list(decision.evidence_against).map((x) => <li key={x}>{x}</li>)}</ul></>)}
       <h3>{t('下一步')}</h3>
@@ -523,11 +552,11 @@ function RecordView({ runId, route, it, metrics }: { runId: string; route: strin
       {checkLines(it.check_gates, metrics).length > 0 && (<><h3>{t('检查门槛')}</h3>
         <ul className="prose">{checkLines(it.check_gates, metrics).map((c) => <li key={c.text} className={c.ok ? '' : 'tone-bad-text'}>{c.text}</li>)}</ul></>)}
       {error && <ErrorNote error={error} />}
-      <ContextManifest runId={runId} family={route} iteration={it.iteration} />
+      {!history && <ContextManifest runId={runId} family={route} iteration={it.iteration} />}
       {data && (
         <details>
           <summary>{t('完整记录（实测证据与决策）')}</summary>
-          <pre className="code-block">{JSON.stringify({ task: data.task, evidence: data.evidence, decision: data.decision }, null, 2)}</pre>
+          <pre className="code-block">{JSON.stringify(history ? data : { task: data.task, evidence: data.evidence, decision: data.decision }, null, 2)}</pre>
         </details>
       )}
     </>
@@ -535,12 +564,14 @@ function RecordView({ runId, route, it, metrics }: { runId: string; route: strin
 }
 
 /** Notes for a route's next decision (R6); each shows whether that decision adopted it. Not a chat. */
-function ReplayTab({ runId, focus, onFocus, onStep1 }: { runId: string; focus: Focus | null; onFocus: (f: Focus) => void; onStep1: (on: boolean) => void }) {
+export function ReplayTab({ runId, focus, onFocus, onStep1 }: { runId: string; focus: Focus | null; onFocus: (f: Focus) => void; onStep1: (on: boolean) => void }) {
   const t = useT();
+  const history = useHistoryReader();
+  const reader = history ?? api;
   // anchored on the round chosen in the workbench; picking another route here moves the right-hand viewer too
   const [anchor, setAnchor] = useState<Focus | null>(focus);
   const route = anchor?.route ?? null, iteration = anchor?.iteration ?? null;
-  const { data, error } = useFetch(() => api.evolution(runId, route, iteration), [runId, route, iteration]);
+  const { data, error } = useFetch(() => reader.evolution(runId, route, iteration), [runId, route, iteration]);
   useEffect(() => {
     if (focus && data && (data.route !== focus.route || !data.rounds.some((r) => r.iteration === focus.iteration))) setAnchor(focus);
   }, [focus?.route, focus?.iteration, data]);

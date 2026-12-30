@@ -43,6 +43,11 @@ def trash_research(run_id: str, *, project_root: str | Path) -> None:
     recycle(Path(project_root), run_id)
 
 
+def project_mutation_guard(*, project_root: str | Path):
+    """Hold the same cross-process lock as job submission while checking and moving a project."""
+    return jobs.folder_guard(_scope(project_root).root, blocking=False)
+
+
 def trash_project(*, project_root: str | Path) -> None:
     """Recycle an idle project folder, including its local contents."""
     from mars.recycle import recycle
@@ -851,10 +856,11 @@ def events(run_id: str, since: int = 0, *, project_root: str | Path | None = Non
     if not path.exists():
         return []
     items = []
-    for line in path.read_text(encoding="utf-8").splitlines()[since:]:
+    # Split physical JSONL lines before decoding. A Unicode paragraph separator may be part of a message.
+    for line in path.read_bytes().splitlines()[since:]:
         try:
             items.append(json.loads(line))
-        except json.JSONDecodeError:  # a line still being written; it is returned on the next call
+        except (json.JSONDecodeError, UnicodeDecodeError):  # a partial write is returned on the next call
             break
     return items
 

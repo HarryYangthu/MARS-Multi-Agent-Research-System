@@ -1,3 +1,4 @@
+import { useHistoryReader } from '../historyReader';
 import { useEffect, useState } from 'react';
 import { request } from '../api';
 import { useT } from '../prefs';
@@ -11,6 +12,7 @@ interface Trace {
 
 export function TrainingLoss({ runId, running }: { runId: string; running: boolean }) {
   const t = useT();
+  const history = useHistoryReader();
   const [rows, setRows] = useState<Trace[] | null>(null);
   const [error, setError] = useState('');
   const [selection, select] = useState('');
@@ -19,17 +21,18 @@ export function TrainingLoss({ runId, running }: { runId: string; running: boole
     let timer: number;
     async function refresh() {
       try {
-        const next = await request<Trace[]>(`/api/runs/${encodeURIComponent(runId)}/training-loss`);
+        const path = `/api/runs/${encodeURIComponent(runId)}/training-loss`;
+        const next = await request<Trace[]>(history ? history.scoped(path) : path, undefined, history ? 'none' : undefined);
         if (active) { setRows(next); setError(''); }
       } catch (e) {
         if (active) setError((e as Error).message);
       } finally {
-        if (active && running) timer = window.setTimeout(refresh, 5000);
+        if (active && running && !history) timer = window.setTimeout(refresh, 5000);
       }
     }
     void refresh();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [runId, running]);
+  }, [runId, running, history]);
 
   const group = (row: Trace) => `${row.dataset} · ${t('种子')} ${row.seed} · ${row.metric}`;
   const groups = [...new Set((rows ?? []).map(group))];

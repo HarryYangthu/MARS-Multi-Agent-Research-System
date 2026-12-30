@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from mars_app.sysview import context_flow as _cf
@@ -28,7 +29,6 @@ NODE = [
     # 外部调研里程序做的检索、抓取，以及只用本地已有证据的那一步
     ('step1.sources', 'rtools', None), ('step1.fetch', 'rtools', None), ('step1.research', 'research', None),
 ]
-_cache = {}
 
 
 def node_of(tag, role=''):
@@ -187,18 +187,29 @@ def runs(project):
 
 def _calls(run):
     f = run / 'llm_calls.jsonl'
-    key = (str(f), f.stat().st_size, f.stat().st_mtime) if f.exists() else None
-    if not key:
+    try:
+        info = f.stat()
+    except FileNotFoundError:
         return []
-    if _cache.get(str(f), (None,))[0] != key:
-        rows = []
-        for n, line in enumerate(open(f, encoding='utf-8')):
+    return _read_calls(f, info.st_size, info.st_mtime_ns, info.st_ino)
+
+
+@lru_cache(maxsize=2)
+def _read_calls(path, size, modified, inode):
+    """Share one log between diagram reads without retaining every visited study's prompts."""
+    rows = []
+    with path.open('rb') as stream:
+        for n, line in enumerate(stream):
             try:
-                rows.append((n, json.loads(line)))
+                row = json.loads(line)
             except ValueError:
-                pass
-        _cache[str(f)] = (key, rows)
-    return _cache[str(f)][1]
+                continue
+            if not isinstance(row, dict):
+                continue
+            if isinstance(row.get('prompt'), str) and not row.get('input_sha256'):
+                row['prompt'] = [{'content': row['prompt']}] if row['prompt'] else []
+            rows.append((n, row))
+    return rows
 
 
 def is_coder(tag):
@@ -319,6 +330,8 @@ def trace(project, run, since=0):
                 step2_started = True
             if st in ('graph', 'step1', 'step2'):
                 markers.append(dict(ts=_ts(e.get('ts')), text=e.get('message', ''), stage=st))
+                if st == 'step2' and e.get('message') == '已导入 Step 1 交接' and isinstance(e.get('proposals'), list):
+                    markers[-1]['imported'] = e['proposals']
             elif st == 'activity' and e.get('tag') == 'step1.research.local' and e.get('status') == 'completed':
                 acts.append(dict(kind='skip', ts=_ts(e.get('finished') or e.get('ts')), node='research', tag='step1.research.local',
                                  label=e.get('message', '外部调研已关闭，仅使用项目资料'), secs=0, ok=True, family=''))

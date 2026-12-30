@@ -281,8 +281,8 @@ TOPIC = re.compile(r'代码|配置|键|文件|结构|架构|组件|部件|compon
 
 def flags(text):
     """限制改动范围的语句：既有限制词，又说的是文件、键、结构这类改动范围（与编辑器同一标准）。"""
-    return [dict(line=i, text=l.strip()[:200]) for i, l in enumerate(text.split('\n'), 1)
-            if RESTRICT.search(l) and TOPIC.search(l)]
+    return [dict(line=i, text=line.strip()[:200]) for i, line in enumerate(text.split('\n'), 1)
+            if RESTRICT.search(line) and TOPIC.search(line)]
 
 
 def _read(p):
@@ -442,7 +442,7 @@ def files_of(node_id, project, run, writable):
     return out
 
 
-def flow(project, run, writable):
+def flow(project, run, writable, *, archived=False):
     stats = {}
     for c in _calls(run):
         if not c.get('tag') or not ('prompt' in c or 'ok' in c):
@@ -459,7 +459,7 @@ def flow(project, run, writable):
         for it in items:
             present = sorted(t for t in stats if any(t.startswith(p) for p in it.get('tags', [])))
             nodes.append(dict(it, group=group, cat=cat.get(it['id'], ''), how=resolved(HOW.get(it['id'], [])),
-                              files=files_of(it['id'], project, run, writable), tags=present,
+                              files=[] if archived else files_of(it['id'], project, run, writable), tags=present,
                               calls=sum(stats[t]['n'] for t in present)))
     return dict(run=run.name, core=str(CORE) + '/', nodes=nodes, stats=stats, extra={k: resolved(v) for k, v in EXTRA.items()})
 

@@ -301,9 +301,16 @@ const API=location.pathname.startsWith('/api/sysview')?'/api/sysview':'/api',EMB
 if(EMBED)document.body.classList.add('embed');
 let PID='',RUN='',T=null,ITEMS=[],VIEW=[],CUR=-1,PLAY=null,FOLLOW=null,STAT={},FLOW=null,SEQ=0;
 const DRAFT=EMBED?new URLSearchParams(location.search).get('draft'):'';
+const ARCHIVE=EMBED?new URLSearchParams(location.search).get('history'):'';
 const NODE_NAME=Object.fromEntries(ALLSTEPS.concat(CHIPS.map(c=>[c[0],c[1]])));NODE_NAME.director='主控 Director Agent';NODE_NAME.tools='工具与任务说明';NODE_NAME.ctxsum='写摘要';
 const KIND_NAME={contract:'研究目标与约束',frontier:'前沿',parent_card:'父版本卡',family_history:'家族历史',failed_attempt:'失败尝试',insight:'经验',pending_insight:'待复核经验',user_note:'路线留言',skill:'技能',project_material:'背景资料',project:'项目设置与说明',tools:'工具与任务说明',memory_library_core:'记忆库核心卡',memory_library_stage:'记忆库阶段包',memory_library_card:'记忆库条目卡片',literature:'文献',current_evidence:'本步证据',gate_feedback:'把关意见'};
-async function j(u){if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?')+'project='+encodeURIComponent(PID);const r=await fetch(u);return r.ok?r.json():null}
+async function j(u){
+ // An archive only exposes its own saved trace. Live project lookups can point to another machine.
+ if(ARCHIVE&&!['/flow','/trace','/receipts','/callx'].some(path=>u.split('?')[0]===API+path))return null;
+ if(EMBED&&!/[?&]project=/.test(u))u+=(u.includes('?')?'&':'?')+'project='+encodeURIComponent(PID);
+ if(ARCHIVE)u+='&history='+encodeURIComponent(ARCHIVE);
+ const r=await fetch(u);return r.ok?r.json():null
+}
 async function loadProject(requestedRun){
  const project=PID;
  const query='?project='+encodeURIComponent(project);
@@ -395,7 +402,7 @@ function phaseAt(ts){let p='';for(const m of T.markers)if(m.ts<=ts+1)p=m.text;re
 // ---------- 时间线 ----------
 function timeline(){const host=$('#tl');host.innerHTML='';
  for(const id of ['play','restart','prev','next','speed'])$('#'+id).disabled=!VIEW.length;
- $('#filt').disabled=!ITEMS.length;$('#follow').disabled=!RUN;
+ $('#filt').disabled=!ITEMS.length;$('#follow').disabled=!RUN||!!ARCHIVE;
  if(!T||!ITEMS.length)return;
  const n=VIEW.length;const s=sv('svg',{viewBox:'0 0 1600 66',preserveAspectRatio:'none'},host);
  const X=i=>n<2?800:24+i*(1552/(n-1));sv('line',{x1:20,y1:58,x2:1580,y2:58,stroke:css('--line')},s);
@@ -545,7 +552,7 @@ function short(path){
 }
 function nvStop(){asmClear();NV=null;if(NVT){clearInterval(NVT);NVT=null}}
 function watchNode(){
- if(!NVT)NVT=setInterval(async()=>{
+ if(!ARCHIVE&&!NVT)NVT=setInterval(async()=>{
    const selected=NV;if(!selected)return;
    await loadRun(true);
    if(selected!==NV)return;
@@ -698,7 +705,7 @@ async function progView(id,pick){const acts=progActs(id);if(!acts.length)return 
  const live=el('span','mut');live.innerHTML=(pick==null?'<span class="dot live" style="display:inline-block;margin-right:6px"></span>显示最新一个，运行有新动作时自动更新':'固定在所选的一个');head.append(live);L.append(head);
  L.append(el('h4',null,'本次运行的动作（新的在上）'),actList(acts,x,y=>progView(id,y===acts[acts.length-1]?null:y.act)));
  await actView(x);
- if(!NVT)NVT=setInterval(async()=>{if(!NV)return;await loadRun(true);const c=NV.prog?progActs(NV.id):nodeCalls(NV.id);if(c.length!==NV.n){NV.prog?progView(NV.id,NV.pick):nodeView(NV.id,NV.pick)}},3000);
+ if(!ARCHIVE&&!NVT)NVT=setInterval(async()=>{if(!NV)return;await loadRun(true);const c=NV.prog?progActs(NV.id):nodeCalls(NV.id);if(c.length!==NV.n){NV.prog?progView(NV.id,NV.pick):nodeView(NV.id,NV.pick)}},3000);
  return true}
 function compBar(comp){const box=el('div');if(!comp){box.append(el('p','mut','—'));return box}const tot=Object.values(comp).reduce((a,b)=>a+b,0);
  const bar=el('div');Object.assign(bar.style,{display:'flex',height:'14px',borderRadius:'4px',overflow:'hidden',margin:'4px 0 6px'});const lg=el('div','chips');
@@ -1002,9 +1009,9 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>
  draw();$('#st').textContent=LANG==='en'?'Loading…':'正在读取…';
  async function openProject(){
   try{await loadProject()}catch(error){
-   loadError(error);if(EMBED&&q.get('run'))window.setTimeout(openProject,3000);return
+   loadError(error);if(EMBED&&!ARCHIVE&&q.get('run'))window.setTimeout(openProject,3000);return
   }
-  if(EMBED&&(RUN||DRAFT))void watchState();
+  if(EMBED&&!ARCHIVE&&(RUN||DRAFT))void watchState();
   stage.inert=false;controls.inert=false;$('#st').textContent='';if(LANG==='en')setLang('en')
  }
  await openProject()

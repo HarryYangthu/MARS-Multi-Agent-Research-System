@@ -205,6 +205,7 @@ def test_app_lifespan_provisions_workspace_without_any_execution_projects(store,
     # The app routers capture this instance at registration. Isolate both the registry and the research location.
     monkeypatch.setattr(main.project_store, "core_root", store.core_root)
     monkeypatch.setattr(main.project_store, "data_dir", store.data_dir)
+    monkeypatch.setattr(main.project_store, "registry", store.registry)
     monkeypatch.setattr(main.project_store, "research", store.research)
     monkeypatch.setattr(main.job_routes, "scan", lambda *args: None)
     root = store.core_root.parent.parent / "MARS-Research"

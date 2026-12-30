@@ -439,7 +439,9 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
         title={t('启动研究')} disabled={busy || confirmed || !execution.ready}>{starting ? t('正在启动研究') : 'Start · ' + t('启动研究')}</button>}
       {draft && !current?.demo && <ExternalPapers value={draftPapers} disabled={busy || confirmed || !allowExternal}
         onChange={value => { setPapers(value ?? 'auto'); writeLocal(papersKey, value ?? 'auto'); }} />}
-      <span />
+      <span className="command-scope small muted">{current?.placement && <span title={current.name}>
+        {current.placement.topic} / {current.name}
+      </span>}</span>
       <label>{t('透明度')} <input aria-label={t('透明度')} type="range" min="0.35" max="1" step="0.05" value={opacity}
         onChange={e => { const value = Number(e.target.value); setOpacity(value); writeLocal('mars.dialogue.opacity', value); }} /></label>
       <button type="button" className="link-button" title={expanded ? 'Esc' : undefined} aria-expanded={expanded} onClick={() => setPanel(expanded ? 'collapsed' : 'open')}>{expanded ? t('收起') + ' ↓' : t('展开') + ' ↑'}</button>
@@ -505,7 +507,7 @@ export function CommandBar({ page, objectId, run, runs }: { page: string; object
     <form className="command-input" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy && !loadingTarget && !current?.demo) void (talking ? talk() : act(() => issue())); }}>
       <select className="dialogue-target" aria-label={t('对话对象')} title={t('这句话是对谁说的')}
         disabled={draft || busy || Boolean(saying)} value={targetId || ''} onChange={e => setChosenRun(e.target.value)}>
-        {draft && <option value={objectId}>{t('新建研究')}</option>}
+        {draft && <option value={objectId}>{t('新建研究')}{objectId ? ' · ' + objectId.slice(-6) : ''}</option>}
         {loadingTarget && <option value="" disabled>{t('正在读取…')}</option>}
         {onRun && objectId && !options.some(item => item.id === objectId) && <option value={objectId}>{t('研究')} · {run?.title || objectId}</option>}
         {!draft && options.map(item => <option key={item.id} value={item.id}>{t('研究')} · {item.title || item.id} · {item.id}</option>)}

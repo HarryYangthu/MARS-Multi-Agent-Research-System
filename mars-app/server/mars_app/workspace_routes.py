@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from mars_app import context_import, core, history_import, library, projects
+from mars_app import context_import, core, history_archive, history_data, history_import, library, projects
 from mars_app.presentation import artifact
 from mars_app.artifacts import RUN_ID
 from mars_app.launcher import validate_contract
@@ -110,11 +110,19 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
 
     @router.get("/projects")
     def project_list():
+        rows = store.list()
         return {
-            "projects": store.list(),
+            "projects": rows,
             "default_parent": str(store.data_dir / "projects"),
-            "research": {**store.research.describe(), "history": history_import.discover(store)},
+            "research": {**store.research.describe(registered=rows), "history": history_import.discover(store)},
         }
+
+    @router.get("/projects/knowledge")
+    def research_knowledge(root: str, topic: str, scope: str):
+        try:
+            return store.research.knowledge(root, topic, scope)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @router.post("/projects/research-root")
     def research_root(body: ResearchRootBody):
@@ -132,9 +140,42 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
     def history():
         return history_import.list_history(store)
 
+    @router.get("/projects/history-data")
+    def history_projects():
+        return history_data.projects(store)
+
+    @router.get("/projects/history-data/{ident}/files")
+    def project_files(ident: str, prefix: str = ""):
+        return history_data.files(store, ident, prefix)
+
+    @router.get("/projects/history-data/{ident}/file")
+    def project_artifact(ident: str, path: str, offset: int = 0, download: bool = False):
+        return history_data.artifact(store, ident, path, offset, download)
+
     @router.get("/projects/history/{ident}")
     def historical_run(ident: str):
         return history_import.detail(store, ident)
+
+    @router.get("/projects/history/{ident}/files")
+    def history_files(ident: str, prefix: str = ""):
+        _, run = history_archive.opened(store, ident)
+        rows = [
+            {"path": path, "size": size} for path, size in history_archive.inventory(run) if path.startswith(prefix)
+        ]
+        return {"entries": sorted(rows, key=lambda item: item["path"]), "total": len(rows)}
+
+    @router.get("/projects/history/{ident}/file")
+    def history_file(ident: str, path: str, offset: int = 0, download: bool = False):
+        _, run = history_archive.opened(store, ident)
+        return history_archive.view_file(run, path, offset, download)
+
+    @router.get("/projects/history/{ident}/calls")
+    def history_calls(ident: str):
+        return history_archive.calls(history_archive.opened(store, ident)[1])
+
+    @router.get("/projects/history/{ident}/calls/{offset}")
+    def history_call(ident: str, offset: int):
+        return history_archive.calls(history_archive.opened(store, ident)[1], offset)
 
     @router.post("/projects/preflight")
     def preflight(body: CreateBody):
@@ -200,7 +241,7 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
         """Refused while a run is live: its next step would bind to the copied repository mid-run."""
         project = store.get(pid)
         if not project["builtin"] and project["connected"]:
-            scoped = api()
+            scoped = core.Scoped(core.load(store.core_root), project["path"])
             running = [r["run_id"] for r in scoped.list_runs() if scoped.status(r["run_id"]).get("running")]
             if running:
                 raise ValueError(f"这些运行还在进行，先停止再复制代码仓：{'、'.join(running)}")
@@ -208,18 +249,18 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
 
     @router.put("/projects/{pid}/location")
     def move(pid: str, body: ProjectBody):
-        """Moving is refused while any of the project's runs has a live process (its paths would vanish under it)."""
-        project = store.get(pid)
-        if not project["builtin"] and project["connected"]:
-            scoped = api()
-            running = [r["run_id"] for r in scoped.list_runs() if scoped.status(r["run_id"]).get("running")]
-            if running:
-                raise ValueError(f"这些运行还在进行，先停止再移动项目：{'、'.join(running)}")
-        return store.move(pid, body.path)
+        moved = store.move(pid, body.path)
+        with cache_lock:
+            cache.pop(pid, None)
+            cache.pop(moved["id"], None)
+        return moved
 
     @router.put('/projects/{pid}/relocate')
     def relocate(pid: str, body: ProjectBody):
-        return store.relocate(pid, body.path)
+        moved = store.relocate(pid, body.path)
+        with cache_lock:
+            cache.pop(pid, None)
+        return moved
 
     @router.post("/projects/{pid}/contracts")
     def save_contract(pid: str, body: DraftBody):

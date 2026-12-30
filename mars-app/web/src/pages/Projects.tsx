@@ -66,12 +66,20 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const t = useT();
   const confirm = useConfirm();
   const { current, defaultParent, reload, research } = useProjects();
-  const draftKey = editing ? `mars.project.settings.${current?.id}` : 'mars.project.draft';
+  const query = new URLSearchParams(window.location.hash.split('?')[1]);
+  const createTopic = !editing && query.get('newTopic') === '1';
+  const source = !editing && research?.topics.find(item => item.name === query.get('topic'));
+  const topic = source ? source.name : '';
+  const layer = query.get('scope') ?? '';
+  const scope = source && source.scopes.includes(layer) ? layer : '';
+  const draftKey = editing ? `mars.project.settings.${current?.id}` : createTopic ? 'mars.project.draft.new-topic' : topic
+    ? 'mars.project.draft.' + JSON.stringify([research?.root, topic, scope]) : 'mars.project.draft';
   const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number; step_order?: number; folders?: FolderDraft } | null>(draftKey, null));
   const [config, setConfig] = useState<ProjectConfig>(() => editing && current ? { ...EMPTY, ...current.config, name: current.name ?? '' } : draft?.config ?? EMPTY);
   const [manualPath, setPath] = useState(() => editing ? current?.path ?? '' : draft?.path ?? `${defaultParent}/`);
   const changedRoot = !!draft?.folders?.root && draft.folders.root !== research?.root;
-  const [folders, setFolders] = useState<FolderDraft>(() => changedRoot ? {} : draft?.folders ?? { manual: !!draft?.config?.name && !editing });
+  const [folders, setFolders] = useState<FolderDraft>(() => changedRoot ? {} : draft?.folders ??
+    (topic || createTopic ? {root:research?.root,topic,scope} : { manual: !!draft?.config?.name && !editing }));
   const automatic = !editing && research && !folders.manual;
   const setup = automatic && (!research.configured || !research.exists || !!research.error);
   const destination = automatic && !setup ? projectFolder(research, folders, config.name) : undefined;

@@ -196,6 +196,20 @@ def activity_stages(events, *, round_name=None, latest_round=None, family=None, 
     return {key: next(status for status in priority if status in statuses) for key, statuses in grouped.items()}
 
 
+def _review_fields(item: dict, ranking: dict) -> dict:
+    """Show the final review separately from the issues raised before revision."""
+    values = {
+        key: ranking.get(key, item.get(key))
+        for key in ("ranking_status", "selection_order", "revision_status", "revision_reason",
+                    "review_gap", "review_concern", "fatal_verdicts")
+    }
+    evidence = item.get("proposal", {}).get("evidence") or []
+    refs = [str(e["id"]) for e in evidence if isinstance(e, dict) and e.get("id")]
+    if refs:
+        values["evidence_ids"] = list(dict.fromkeys(refs))
+    return {key: value for key, value in values.items() if value is not None}
+
+
 def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]:
     rounds = []
     strategy = contract(run_dir).get('strategy')
@@ -221,9 +235,8 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
             if stage['done'] and stage['status'] in {'failed', 'interrupted'}:
                 stage['status'] = 'completed'
         ranking = _json(directory / "ranking.json", []) or []
-        proposals = {
-            item.get("proposal", {}).get("id"): item.get("proposal", {}) for item in _proposal_items(directory)
-        }
+        judged = {item.get("proposal", {}).get("id"): item for item in _proposal_items(directory)}
+        proposals = {pid: item.get("proposal", {}) for pid, item in judged.items()}
         handoff = [p.get("id") for p in _json(directory / "handoff.json", []) or []]
         cards = _json(directory / "cards.json", []) or []
         analysis = _json(directory / "analysis.json", {}) or {}
@@ -250,6 +263,7 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
                 "ranking": [
                     {
                         "id": r.get("id"),
+                        **_review_fields(judged.get(r.get('id'), {}), r),
                         "title": proposals.get(r.get('id'), {}).get('title') or r.get("title"),
                         "score": '未评分' if r.get('ranking_status') == 'default_order' else r.get("score"),
                         "precheck": r.get("precheck", []),
@@ -257,7 +271,7 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
                         "one_sentence": proposals.get(r.get("id"), {}).get("one_sentence", ""),
                         "handed_off": r.get("id") in handoff,
                         'pretest': r.get('pretest'),
-                        'judge_scores': r.get('judge_scores', []),
+                        'judge_scores': [] if r.get('ranking_status') == 'default_order' else r.get('judge_scores', []),
                         'reviewer_scores': r.get('reviewer_scores', []),
                         'review_disagreement': r.get('review_disagreement', False),
                     }
@@ -289,6 +303,7 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
             {
                 "id": pid,
                 "title": proposal.get('title') or entry.get("title", ""),
+                **_review_fields(item, entry),
                 "score": '未评分' if entry.get('ranking_status') == 'default_order' else entry.get("score"),
                 "judge_scores": [] if entry.get('ranking_status') == 'default_order' else entry.get("judge_scores", []),
                 'reviewer_scores': entry.get('reviewer_scores', []),
@@ -377,10 +392,6 @@ def datasets_of(*groups: dict[str, Any]) -> list[str]:
     return sorted(names, key=dataset_order)
 
 
-def _per_dataset(entries: dict[str, Any], key: str, datasets: list[str]) -> dict[str, Any]:
-    return {d: (entries.get(d) or {}).get(key) for d in datasets}
-
-
 def _primary_gap(row: dict[str, Any]) -> Any:
     return (row.get("worse_by") or {}).get(row.get("primary")) if isinstance(row, dict) else None
 
@@ -396,7 +407,9 @@ def iteration_score(
     targets = targets or {}
     verify, screen = item.get("verify") or {}, item.get("screen") or {}
     wanted = set(datasets or item.get("datasets") or datasets_of(verify, screen))
-    finite = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    def finite(x):
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
     gates = targets.get("gates") or []
     gaps = []
     complete = set()
@@ -510,7 +523,7 @@ def route_notes(run_dir: Path, route_id: str) -> list[dict[str, Any]]:
         return []
     path = run_dir / f"step2/{route_id}/notes.jsonl"
     notes = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+    for line in path.read_bytes().splitlines() if path.is_file() else []:
         try:
             notes.append(json.loads(line))
         except ValueError:

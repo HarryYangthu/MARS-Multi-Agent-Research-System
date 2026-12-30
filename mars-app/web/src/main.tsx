@@ -6,6 +6,7 @@ import { ProjectProvider } from './projects';
 import { ConfirmProvider } from './components/Confirm';
 import './styles.css';
 import './workbench.css';
+import './research.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

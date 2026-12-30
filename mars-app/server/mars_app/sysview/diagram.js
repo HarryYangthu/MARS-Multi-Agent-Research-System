@@ -428,13 +428,18 @@
     const order=messages.map((m,i)=>i===rec?.packet?lang('装载资料','Material'):m.role)
     let parts=order.length>6?order.slice(0,4).concat('…',order.slice(-1)):order
     if(!messages.length)parts=[unknown]
+    const draft=rec?.draft
+    const extra=draft?[
+      draft.compressed!=null?lang('压缩 ','Compacted ')+show(draft.compressed):'',
+      draft.hits!=null&&draft.misses!=null?lang('缓存命中 ','Cache hits ')+show(draft.hits)+' / '+show(draft.hits+draft.misses):''
+    ].filter(Boolean).join(' · '):''
     return [
       [lang('本次装载','Loaded'),rec?fmtCount(sum(precise),' 条已选',' entries'):unknown,selected.join(' · ')||lang('无可核验的独立条目','No verified entries')],
       [lang('输入预算','Budget'),rec?.budget!=null?show(rec.budget)+' tokens':unknown,rec?
         lang('估算已用 ','Est. used ')+show(rec.used)+lang('　·　其中预留 ','　·　including reserved ')+show(rec.reserved)+
         (rec.limit!=null?lang('　·　补充 ','　·　supplement ')+show(rec.supplement)+' / '+show(rec.limit):'')+
         (rec.used!=null&&rec.budget!=null?lang('　·　剩余 ','　·　remaining ')+fmt(rec.budget-rec.used):''):unknown],
-      [lang('送达精度','Fidelity'),rec?.excluded==null?unknown:fmtCount(rec.excluded,' 条未装载',' excluded'),counts||unknown],
+      [lang('送达精度','Fidelity'),rec?.excluded==null?unknown:fmtCount(rec.excluded,' 条未装载',' excluded'),[counts,extra].filter(Boolean).join(' · ')||unknown],
       [lang('最终请求','Request'),fmtCount(messages.length,' 条消息',' messages')+'  ·  '+fmtCount(messages.reduce((n,m)=>n+m.chars,0),' 字',' chars'),parts.join('  →  ')]
     ]
   }
@@ -513,7 +518,8 @@
     const all=logged&&[...new Set(logged.map(k=>receipts.loading[k].format).filter(Boolean))]
     const format=rec?.format||(all?.length===1?all[0]:null)
     const formatName=format==='export'?lang('记忆库导出快照','Memory export'):format==='context'?lang('Context 快照','Context snapshot'):null
-    const policyName=DRAFT?lang('研究前讨论','Draft'):stage.inert||(!receipts&&RUN)?lang('读取记录中','Loading…'):!RUN?lang('尚未运行','Not started'):mode
+    const recorded=x?rec?.draft?.version:receipts?.draftVersion
+    const policyName=DRAFT?lang('研究前讨论','Draft'):stage.inert||(!receipts&&RUN)?lang('读取记录中','Loading…'):!RUN?lang('尚未运行','Not started'):[mode,recorded].filter(Boolean).join(' · ')
     const count=ITEMS.filter(i=>['llm','fail'].includes(i.kind)).length
     box(g,left,152,width,264,16,'var(--panel)','var(--line)')
     glyph(g,'track',left+22,176,21,'var(--ins)')

@@ -12,8 +12,8 @@ function Topics({ items }: { items: ResearchRoot['topics'] }) {
   </div>)}</div>;
 }
 
-export function ContextAccess({ research, onImported }: {
-  research: ResearchRoot; onImported?: (topics: ResearchRoot['topics']) => void;
+export function ContextAccess({ research, onImported, compact }: {
+  research: ResearchRoot; onImported?: (topics: ResearchRoot['topics']) => void; compact?: boolean;
 }) {
   const t = useT();
   const { reload } = useProjects();
@@ -40,13 +40,13 @@ export function ContextAccess({ research, onImported }: {
   };
   return <div className="context-access">
     <div className="actions">
-      {!onImported && <strong>{t({zh: '课题知识', en: 'Topic knowledge'})} · {research.topics.length}</strong>}
+      {!onImported && !compact && <strong>{t({zh: '课题知识', en: 'Topic knowledge'})} · {research.topics.length}</strong>}
       <button type="button" disabled={busy} aria-expanded={open} onClick={() => { reset(); setOpen(!open); }}>
         {open ? t('取消') : t({zh: '导入 Context', en: 'Import Context'})}
       </button>
       {onImported && <button type="button" disabled={busy} onClick={() => reload()}>{t({zh: '刷新课题', en: 'Refresh topics'})}</button>}
     </div>
-    {!onImported && !open && <Topics items={research.topics} />}
+    {!onImported && !compact && !open && <Topics items={research.topics} />}
     {open && <>
       <p className="small muted">{t({zh: '每个课题应含 Common 和至少一个专题，各有 Rules.md 与 Background.md。只导入可信资料，同名课题不会被覆盖。',
         en: 'Include Common and at least one section, each with Rules.md and Background.md. Only import trusted material. Existing knowledge is preserved.'})}</p>

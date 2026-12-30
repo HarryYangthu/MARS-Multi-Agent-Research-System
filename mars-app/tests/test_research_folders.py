@@ -33,6 +33,33 @@ def body(root, name="方案一", topic="信号处理", scope=""):
     }
 
 
+def test_topic_membership_and_read_only_knowledge_are_bound_to_the_registered_directory(store, tmp_path):
+    app = FastAPI()
+    app.include_router(routes(store, lambda: None))
+    client = TestClient(app)
+    root = setup(store)
+    one = store.create(**body(root, name="共享"))
+    two = store.create(**body(root, name="独立评测", scope="共享"))
+    outside = tmp_path / "other" / "信号处理" / "projects" / "共享"
+    (outside / ".mars").mkdir(parents=True)
+    (outside / ".mars/project.yaml").write_text("name: 共享", encoding="utf-8")
+    store.register(outside)
+    rows = client.get("/api/projects").json()["projects"]
+    placement = {"root": str(root), "topic": "信号处理", "scope": "共享"}
+    assert {p["id"] for p in rows if p.get("placement") == placement} == {one["id"], two["id"]}
+    assert "placement" not in next(p for p in rows if p["path"] == str(outside))
+    for name in ("Common", "共享"):
+        result = client.get("/api/projects/knowledge", params={**placement, "scope": name})
+        assert result.status_code == 200 and result.json()["rules"]
+    for invalid in ({"root": str(tmp_path)}, {"scope": ".."}, {"topic": "../other/信号处理"}):
+        assert client.get("/api/projects/knowledge", params={**placement, **invalid}).status_code == 400
+    rules = root / "信号处理/context/共享/Rules.md"
+    rules.unlink()
+    rules.symlink_to(outside / ".mars/project.yaml")
+    assert client.get("/api/projects/knowledge", params=placement).status_code == 400
+    assert all(not p.get("placement", {}).get("scope") for p in client.get("/api/projects").json()["projects"])
+
+
 def test_first_use_and_restart_are_independent_of_project_files(store, tmp_path):
     app = FastAPI()
     app.include_router(routes(store, lambda: None))

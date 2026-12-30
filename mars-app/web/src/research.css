@@ -1,0 +1,81 @@
+/* The workspace keeps its original grid, colors and resizable rail. */
+.research-selector {display:flex;align-items:center;gap:4px;margin:0 2px 5px;flex:none}
+.research-selector > a {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;flex:1;min-width:0;padding:5px 10px;border-radius:7px;color:var(--text);font-size:13px}
+.research-selector > a.active,.research-selector > a:hover {color:var(--accent);background:var(--accent-soft)}
+.research-selector > a strong,.command-scope,.study-scope > * {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.research-selector summary {list-style:none;margin:0;padding:4px 8px;color:var(--muted)}
+.research-selector summary::-webkit-details-marker {display:none}
+.research-selector .topic-options {top:94px;display:grid;gap:3px}
+.research-selector .topic-options a {padding:7px 9px;border-radius:6px;overflow-wrap:anywhere}
+.research-selector .topic-options a:hover {background:var(--surface-2)}
+.research-selector + .project-menu .project-popover {top:155px;max-height:calc(100dvh - 175px)}
+.scope-trail {display:flex;align-items:center;gap:7px;min-width:0;color:var(--muted);font-size:12px;flex-wrap:wrap}
+.scope-trail strong {font-size:14px;color:var(--text);font-weight:600}
+.study-scope {margin-left:12px;flex-wrap:nowrap;flex:1;max-width:calc(100% - 445px)}
+.study-scope > span:nth-child(even) {flex:none}
+.command-scope {min-width:0;font-size:12px}
+.tuning-details,.review-trace {overflow-wrap:anywhere;white-space:normal;line-height:1.6}
+.review-trace {margin-top:5px}
+.history-page {gap:10px;padding:14px 22px}
+.history-page > header h1 {font-size:18px;line-height:1.5}
+.history-page .run-flow {padding:8px 12px}
+.history-page .run-flow > summary {font-size:12px;margin:0}
+.history-page .rsi-flow {flex-direction:row;align-items:center;gap:18px;overflow-x:auto;scrollbar-width:thin}
+.history-page .rsi-flow li {align-items:center;gap:4px;flex:none;padding:4px}
+.history-page .rsi-flow li:not(:last-child)::before {left:100%;top:50%;bottom:auto;width:18px;height:1px}
+.history-page .rsi-flow .link-button {white-space:nowrap;font-size:12px}
+.history-tabs {display:flex;align-items:center;gap:14px;min-width:0;border-bottom:1px solid var(--border)}
+.history-page .history-tabs .tabs {flex:1;flex-wrap:nowrap;overflow-x:auto;margin:0;border:0;scrollbar-width:thin}
+.history-tabs .tab {font-size:13px;padding:7px 12px}
+.history-tabs > a {flex:none;font-size:12px}
+.history-page:has(.history-system) {height:100dvh;min-height:540px;grid-template-rows:auto auto minmax(0,1fr)}
+.history-doc:has(> .history-system) {grid-template-rows:auto auto minmax(0,1fr);min-height:0;gap:6px}
+.history-system {min-width:0;min-height:0}
+.history-system iframe {display:block;width:100%;height:100%;border:1px solid var(--border-soft);border-radius:8px;background:var(--surface)}
+@media(min-width:900px) {
+  .history-page:has(.history-system) {grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);column-gap:24px}
+  .history-page > .history-doc:has(> .history-system) {grid-column:1/-1}
+}
+.tuning-details {font-size:13px;padding:10px 0;border-block:1px solid var(--border-soft)}
+.tuning-details summary,.review-trace summary {font-size:12px;font-weight:500;color:var(--accent);padding:4px 0}
+.tuning-details details>div {padding:4px 0}
+.tuning-details dd>div+div {margin-top:5px}
+.topic-overview {max-width:1160px;gap:15px;font-size:13px}
+.topic-overview > .section-head {flex-wrap:wrap;gap:10px}
+.topic-overview h2 {font-size:15px;margin:0}
+.topic-table {border-block:1px solid var(--border-soft);margin-bottom:10px;min-width:0}
+.topic-table > p {padding:20px 8px}
+.topic-row {display:grid;grid-template-columns:minmax(0,1.9fr) minmax(144px,1fr) 58px 16px;gap:14px;align-items:center;padding:9px 12px;overflow-wrap:anywhere}
+.topic-row:first-child {background:var(--surface-2)}
+.topic-row > span:nth-child(3),.topic-row > span:nth-child(4) {text-align:right;font-variant-numeric:tabular-nums}
+.with-history .topic-row {grid-template-columns:minmax(0,1.9fr) minmax(144px,1fr) 58px 70px 16px}
+.project-history h2 {margin:0}
+.project-history > div:last-child > a {display:grid;grid-template-columns:minmax(0,1fr) auto auto 12px;align-items:center;gap:16px;padding:10px 6px;border-top:1px solid var(--border-soft);color:var(--text);font-size:13px;overflow-wrap:anywhere}
+.project-history > div:last-child > a:hover {color:var(--accent);background:var(--accent-soft);text-decoration:none}
+a.topic-row {min-height:49px;border-top:1px solid var(--border-soft);color:var(--text-2)}
+.topic-row strong {display:flex;align-items:center;gap:9px;font-weight:500;color:var(--text)}
+.topic-row svg {flex:none;color:var(--accent)}
+.topic-row > :last-child {text-align:right;color:var(--muted)}
+.topic-row:hover strong {color:var(--accent)}
+.topic-layers {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:9px}
+.topic-layers a {display:grid;gap:4px;padding:12px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--text);overflow-wrap:anywhere}
+.topic-layers a:hover,.topic-layers a[aria-current],a.topic-row:hover {background:var(--accent-soft);text-decoration:none}
+.topic-layers a[aria-current] {border-color:var(--accent);color:var(--accent)}
+.topic-docs summary {font-size:13px;padding:7px 0}
+.topic-docs pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:46vh;overflow:auto;line-height:1.7;font-family:inherit}
+.topic-overview .context-access {min-width:0;margin:0;padding:0;border:0}
+.topic-overview .section-head:has(.context-access [aria-expanded=true]) {display:grid}
+.topic-overview .section-head:has(.context-access [aria-expanded=true]) > * {min-width:0}
+.sidebar:has(.research-selector) {overflow-y:auto}
+.sidebar:has(.research-selector) .side-runs:not(:empty) {min-height:58px}
+@media(max-width:900px) {
+  .study-scope {display:none}
+  .topic-row {gap:6px;grid-template-columns:minmax(0,1fr) 53px 14px;padding:10px 6px}
+  .topic-row > :first-child {grid-column:1/3}
+  .topic-row > :nth-child(2) {grid-column:1;font-size:12px;color:var(--muted)}
+  .topic-row > :last-child {grid-column:3;grid-row:1/3}
+  .with-history .topic-row {grid-template-columns:minmax(0,1fr) 48px 60px 14px}
+  .with-history .topic-row > :first-child {grid-column:1/4}
+  .with-history .topic-row > :last-child {grid-column:4}
+  .project-history > div:last-child > a {gap:6px}
+}

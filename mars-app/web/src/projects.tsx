@@ -89,9 +89,12 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('hashchange', follow);
   }, [projects]);
   const select = (id: string) => {
-    if (!projects.some((p) => p.id === id)) return;
+    if (!projects.some((p) => p.id === id && !p.missing)) {
+      window.location.hash = '#/projects';
+      return;
+    }
     setApiProject(id); setCurrentId(id); writeLocal('mars.project', id);
-    window.location.hash = '#/';
+    window.location.hash = projectPageHref('#/', id);
   };
   const found = projects.find((p) => p.id === currentId) ?? null;
   // The demo project is read-only: everything that starts or changes work treats it as not connected.
