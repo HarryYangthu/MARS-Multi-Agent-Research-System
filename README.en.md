@@ -12,7 +12,13 @@ Python 3.11+ and Git. From the source root (macOS / Linux):
 ./start.sh
 ```
 
-The first run creates `.venv`, installs the dependencies and copies the example model config to `local/models.yaml`, then starts the workbench; later runs start it directly. Use `MARS_APP_PORT=9000 ./start.sh` for another port and Ctrl+C to stop.
+On macOS you can also double-click `启动MARS.command`. The first run creates `.venv`, installs dependencies and initializes the local model configuration. Use `MARS_APP_PORT=9000 ./start.sh` for another port and Ctrl+C to stop.
+
+1. MARS creates a sibling `MARS-Research` folder on first startup and discovers existing projects in place. If the parent is read-only, select a writable location in the workbench.
+2. Create a project by choosing or naming a topic, entering the project name and choosing a knowledge section. Use **Skip to preflight** to check the setup, then create the project.
+3. The project lives at `MARS-Research/<topic>/projects/<name>/`. It reads Common and its selected section from the topic's `context/`. Connect models, code, data and evaluation before starting research.
+
+Project management lets you rescan the folder, import Context from a directory or ZIP, and import read-only history from a sibling `runs` folder. The Windows offline launcher stores per-user settings under `%LOCALAPPDATA%\MARS`. See the [Windows offline guide](docs/Windows内网部署.md).
 
 <details><summary>Manual install</summary>
 
@@ -26,7 +32,7 @@ export MARS_MODELS_CONFIG="$PWD/local/models.yaml"
 
 </details>
 
-Open <http://127.0.0.1:8775>, configure and test models under Model connections, then create a project. Offline Windows / Linux packages: [install](mars-deploy/docs/install.md).
+The default address is <http://127.0.0.1:8775>. See the [offline installation guide](mars-deploy/docs/install.md) for Windows and Linux packages.
 
 ## Documentation
 

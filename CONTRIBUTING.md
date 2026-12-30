@@ -20,6 +20,8 @@ npm ci
 | bench | 可重复的流程与效果对照协议 |
 | docs | 使用与发布手册 |
 
+各模块按[持续研究设计要求](docs/持续研究设计.md)评审。以连续 7 天自主研究为设计目标，说明改动对研究进展、故障恢复、资源占用和结果追溯的影响。当前设计评审无需七天实机运行记录。
+
 内核 API 当前为 16。变更公开接口时同步更新应用支持版本、测试和迁移说明。项目声明保持 schema_version 2，新增字段提供缺省值，已有项目与 runs 保持读取兼容。实验记录不可改写。
 
 仓库保持领域中立。项目代码、指标协议、数据和背景资料放在项目文件夹。服务地址、账号、Key、个人路径和内部材料不进入源码、测试、截图或构建产物。测试使用临时项目和回环协议替身。
@@ -45,10 +47,12 @@ npm run build
 ruff format --config ruff.toml path/to/changed.py
 ruff format --check --config ruff.toml path/to/changed.py
 .venv/bin/python mars-deploy/build/release_audit.py --include-untracked
-.venv/bin/python mars-deploy/build/release_audit.py --forbidden-words /path/to/local-words.txt
+.venv/bin/python mars-deploy/build/release_audit.py --include-untracked --forbidden-words /path/to/local-words.txt
 ```
 
-禁用词文件为 UTF-8，每行一个字面词，空行和 # 开头的行跳过；由发布者保存在本机。审计默认扫描 git ls-files 对应的当前内容，包括 dist，命中返回 1、执行错误返回 2，不输出匹配值。二进制图片另做目视核验，PDF 同时提取文本；新增发布文件在提交前使用 --include-untracked 检查。
+将禁用词文件放在仓库外，使用 UTF-8 编码，每行一个字面词。空行和以 `#` 开头的行会跳过。审计默认扫描 Git 索引对应的工作区文件，包括已构建的前端。索引为空时自动检查未忽略的新文件。首次提交和每次发布前请用 `--include-untracked` 覆盖所有待发布文件。
+
+审计检查文件名、配置、路径、凭据、HTML 内嵌图像数据，以及 PDF 的文字、链接和元数据。命中返回 1，执行错误返回 2，报告不输出匹配值。截图中的文字仍需人工核对。此命令只检查当前文件，历史提交、其他分支、发布包和 Git 作者信息需要另行检查。公开构建时请勿传入本机项目、站点配置或凭据。
 
 ## 提交与评审
 

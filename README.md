@@ -6,13 +6,21 @@ MARS 是项目级自主研究工作台。给出目标、硬约束和预算，它
 
 ## 安装
 
+**Windows 内网**可按[离线安装与资料导入](docs/Windows内网部署.md)操作。将本仓克隆为 `MARS-Code`，同级放入 `bundle`，双击 `bundle\INSTALL.cmd` 和 `bundle\START.cmd`。历史与知识资料可稍后独立加入。
+
 需要 Python 3.11+ 和 Git。在源码根目录（macOS / Linux）：
 
 ```sh
 ./start.sh
 ```
 
-第一次运行会建好 `.venv`、装上依赖、把模型配置样例复制到 `local/models.yaml`，然后启动并打开 <http://127.0.0.1:8775>；之后每次运行直接启动。换端口用 `MARS_APP_PORT=9000 ./start.sh`，按 Ctrl+C 停止。在「模型连接」填好模型并测试连接，再「新建项目」。
+macOS 也可以双击「启动MARS.command」。首次运行会建立 `.venv`、安装依赖并打开工作台，默认地址为 <http://127.0.0.1:8775>。换端口用 `MARS_APP_PORT=9000 ./start.sh`，按 Ctrl+C 停止。
+
+1. 首次启动会在代码仓旁自动创建 `MARS-Research` 或识别已有项目。若父目录不可写，请在「选择研究目录」页面选择可写位置。
+2. 点「新建项目」，选择或新建课题，填写项目名。可选已有知识专题，或由工作台建立同名专题。点「直接预检」再点「创建项目」，也可以用「下一步」先配置代码和数据。
+3. MARS 建立 `MARS-Research/<课题>/projects/<项目名>/`，以只读方式关联同一课题 `context/` 中的 Common 和所选专题。启动实际研究前还需配置模型、研究代码、数据和评测。
+
+项目管理页可导入 Context，重新扫描项目或更换以后新建项目的位置。历史研究可由同级 `runs` 目录一键接入，只读查看。macOS 和 Linux 的启动脚本默认把本机登记保存在忽略提交的 `local/app-data/`，Windows 便携包使用 `%LOCALAPPDATA%\MARS`。
 
 <details><summary>手动安装</summary>
 
