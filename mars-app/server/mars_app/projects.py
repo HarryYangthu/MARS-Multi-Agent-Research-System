@@ -15,6 +15,7 @@ from typing import Any, Callable
 import yaml
 
 from mars_app import artifacts, core, scaffold
+from mars_app.research_folders import ROOT_NAME, ResearchFolders
 
 selected: ContextVar[dict[str, Any] | None] = ContextVar("mars_project", default=None)
 SOURCE_EXTENSIONS = {".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".png", ".jpg", ".jpeg", ".svg"}
@@ -75,6 +76,7 @@ class ProjectStore:
         self.data_dir, self.core_root = data_dir, core_root.resolve()
         self.registry = data_dir / "projects.json"
         self.lock = threading.RLock()
+        self.research = ResearchFolders(self)
 
     def _records(self) -> list[dict[str, Any]]:
         return artifacts._json(self.registry, []) or []
@@ -376,6 +378,48 @@ class ProjectStore:
         return None
 
     @classmethod
+    def _library_source(cls, source: Path) -> dict[str, str] | None:
+        """Recognize a selected project before ordinary background files are copied."""
+
+        def layer(folder):
+            return (folder / "Rules.md").is_file() and (folder / "Background.md").is_file()
+
+        common = source.parent / "Common"
+        if (
+            (source / "Common").is_dir()
+            and layer(source / "Common")
+            or source.name.casefold() == "common"
+            and layer(source)
+        ):
+            raise ValueError("请选择 Context 中与 Common 同级的一个子项目目录")
+        if source.is_dir() and layer(source):
+            public = common if common.exists() else source.parent
+            if layer(public):
+                for folder in (public, source):
+                    rules = folder / "Rules.md"
+                    if (
+                        folder.is_symlink()
+                        or rules.is_symlink()
+                        or (folder / "Background.md").is_symlink()
+                        or not rules.read_text(encoding="utf-8-sig").strip()
+                    ):
+                        raise ValueError(f"Context 规则为空或含文件链接：{folder}")
+                return {"format": "context", "path": str(source.parent), "project": source.name}
+            if (source / "Knowledge").is_dir() or any(layer(child) for child in source.iterdir() if child.is_dir()):
+                raise ValueError("请选择课题下的一个 Context 子项目目录，不能同时导入多个项目")
+        if (source.is_dir() and (layer(source.parent) or layer(common))) or any(
+            layer(p) and (layer(p.parent) or layer(p.parent / "Common")) for p in source.parents
+        ):
+            raise ValueError("请直接选择所属的 Context 子项目目录，保留规则与证据关系")
+        export = cls.memory_export(source) if source.is_dir() else None
+        if export:
+            result = {"path": str(export)}
+            if export.name != "export":
+                result["library_root"] = str(export)
+            return result
+        return None
+
+    @classmethod
     def connect_memory(cls, root: Path, config: dict[str, Any]) -> dict[str, Any]:
         """A memory library picked as background material is connected as the project's memory library: the kernel
         reads its export by stage instead of chunking its files. It stays where it is, shared between projects."""
@@ -383,17 +427,24 @@ class ProjectStore:
         for value in config.get("context_sources") or []:
             source = Path(value).expanduser()
             source = (source if source.is_absolute() else root / source).resolve()
-            export = cls.memory_export(source) if source.is_dir() else None
-            (found if export else sources).append(export or value)
+            library = cls._library_source(source)
+            (found if library else sources).append(library or value)
         if len(found) > 1:
             raise ValueError("一个项目只能接入一个记忆库")
         result = {**config, "context_sources": sources}
         if found:
             previous = config.get("memory_library") if isinstance(config.get("memory_library"), dict) else {}
-            keep = {k: v for k, v in previous.items() if k not in ("path", "library_root", "inbox")}
-            result["memory_library"] = {**keep, "path": str(found[0])}
-            if found[0].name != "export":
-                result["memory_library"]["library_root"] = str(found[0])
+            chosen = found[0]
+            keep = {
+                k: v for k, v in previous.items() if k not in ("path", "library_root", "inbox", "format", "project")
+            }
+            if chosen.get("format") == "context" or previous.get("format") == "context":
+                # A new scope must not inherit another project's destination or write permissions.
+                keep = {
+                    k: v for k, v in previous.items() if k in ("retrieval_limit", "core_max_chars", "dedup_threshold")
+                }
+                keep["writeback"] = False
+            result["memory_library"] = {**keep, **chosen}
         if result.get("memory_library") is None:
             result.pop("memory_library", None)
         return result
@@ -419,6 +470,9 @@ class ProjectStore:
                 jobs.append((source, target))
             else:
                 for directory, folders, names in os.walk(source, followlinks=False):
+                    if "Rules.md" in names and "Background.md" in names and directory != str(source):
+                        if ProjectStore._library_source(Path(directory)):
+                            raise ValueError("背景目录包含 Context，请单独选择一个子项目目录")
                     folders[:] = [
                         n for n in folders if not n.startswith(".") and n not in {"node_modules", "__pycache__"}
                     ]
@@ -445,7 +499,9 @@ class ProjectStore:
             result.append(target.relative_to(root).as_posix())
         return list(dict.fromkeys(result))
 
-    def create(self, path: str, config: dict[str, Any], opening: bool = False) -> dict[str, Any]:
+    def create(
+        self, path: str, config: dict[str, Any], opening: bool = False, *, placement: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         root = self._safe_root(path)
         manifest = root / ".mars/project.yaml"
         if not manifest.resolve().is_relative_to(root):
@@ -455,6 +511,10 @@ class ProjectStore:
         if not str(config.get("name", root.name)).strip():
             raise ValueError("请填写项目名称")
         with self.lock:
+            if placement is not None:
+                config = self.research.plan(path, config, **placement)
+            elif ROOT_NAME in root.parts and not manifest.is_file():
+                raise ValueError("请在研究目录中选择已有项目，或通过新建项目选择课题")
             records = self._records()
             prior = next((r for r in records if Path(r["path"]) == root), None)
             if opening and prior and prior.get("hidden") and manifest.is_file():
@@ -471,16 +531,18 @@ class ProjectStore:
                 ):
                     raise ValueError("磁盘空间不足以复制代码和数据，请改成引用原位置")
                 fresh = not root.exists()
+                root.mkdir(parents=True, exist_ok=placement is None)
                 try:
-                    root.mkdir(parents=True, exist_ok=True)
                     (root / ".mars").mkdir(exist_ok=True)
-                    for folder in self.FOLDERS:
+                    for folder in self.FOLDERS if placement is None else ("tasks",):
                         (root / folder).mkdir(exist_ok=True)
                     if not opening:
                         cleaned = scaffold.bring_in(root, cleaned, copy_repo, copy_data)
                     cleaned = scaffold.skeleton(root, cleaned)
                     cleaned = self.connect_memory(root, cleaned)
                     cleaned["context_sources"] = self.materialize(root, cleaned.get("context_sources", []))
+                    if placement is not None:
+                        self.research.initialize(root, cleaned, placement.get("scope", ""))
                     manifest.write_text(yaml.safe_dump(cleaned, allow_unicode=True, sort_keys=False), encoding="utf-8")
                 except Exception:
                     if fresh:  # a half-made folder of our own is removed; an existing folder keeps its files
@@ -577,7 +639,9 @@ class ProjectStore:
             self._write_records([{**prior, "id": new_pid, "path": str(destination)}, *rows])
         return self.get(new_pid)
 
-    def preflight(self, path: str, config: dict[str, Any]) -> list[dict[str, str]]:
+    def preflight(
+        self, path: str, config: dict[str, Any], *, placement: dict[str, str] | None = None
+    ) -> list[dict[str, str]]:
         copy_repo, copy_data = bool(config.get("copy_repo", True)), bool(config.get("copy_data", False))
         config = self.clean_config(config)
         checks = []
@@ -587,13 +651,18 @@ class ProjectStore:
 
         try:
             root = self._safe_root(path)
+            if placement is not None:
+                config = self.research.plan(path, config, **placement)
+            elif ROOT_NAME in root.parts and not (root / ".mars/project.yaml").is_file():
+                raise ValueError("请在新建项目时选择课题")
             parent = root
             while not parent.exists():
                 parent = parent.parent
             ok = parent.is_dir() and os.access(parent, os.W_OK)
             check("folder", "项目文件夹", "pass" if ok else "error", str(root) if ok else "该位置不可写")
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             check("folder", "项目文件夹", "error", str(error))
+            return checks
         repo = config.get("repo") or {}
         project_root = Path(path).expanduser().resolve()
         repo_root = Path(repo.get("path") or ".").expanduser()
@@ -657,12 +726,22 @@ class ProjectStore:
                     "pass" if target.exists() else "error",
                     str(target),
                 )
+        picked_library = False
         for i, source in enumerate(config.get("context_sources") or []):
             target = Path(source).expanduser()
             if not target.is_absolute():
                 target = Path(path).expanduser() / target
-            library = self.memory_export(target) if target.is_dir() else None
-            check(f"source-{i}", "记忆库" if library else "背景资料", "pass" if target.exists() else "error", str(library or target))
+            try:
+                library = self._library_source(target.resolve())
+                if library:
+                    if picked_library:
+                        raise ValueError("一个项目只能接入一个记忆库")
+                    picked_library = True
+            except (OSError, ValueError) as error:
+                check(f"source-{i}", "记忆库", "error", str(error))
+                continue
+            location = library["path"] if library and not library.get("project") else str(target)
+            check(f"source-{i}", "记忆库" if library else "背景资料", "pass" if target.exists() else "error", location)
         check(
             "engine",
             "研究执行连接",

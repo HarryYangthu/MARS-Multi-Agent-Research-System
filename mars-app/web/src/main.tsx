@@ -5,6 +5,7 @@ import { PrefsProvider } from './prefs';
 import { ProjectProvider } from './projects';
 import { ConfirmProvider } from './components/Confirm';
 import './styles.css';
+import './workbench.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

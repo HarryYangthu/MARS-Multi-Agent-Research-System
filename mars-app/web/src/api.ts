@@ -345,6 +345,26 @@ export interface Template {
   contract: Record<string, unknown>;
 }
 
+export interface HistoryFolder { root: string; available: number; connected: number; invalid: number }
+export interface HistoryImport extends HistoryFolder { imported: number; skipped: number; conflicts: number }
+export interface HistoryEntry {
+  id: string; project: string; run_id: string; title: string; status: '已结题' | '未结题'; updated: string;
+}
+export interface HistoryDetail extends HistoryEntry {
+  report: string;
+  events: {ts: string; stage: string; message: string}[];
+  results: {route: string; iteration: number; stage: string; dataset: string; metric: string;
+    value: number; baseline: number | null; steps: number | null; seed: number | null}[];
+}
+export interface ContextImport { topics: ResearchRoot['topics']; files: number; imported: number; fingerprint: string }
+
+export interface ResearchRoot {
+  history?: HistoryFolder;
+  root: string; configured: boolean; exists: boolean; error?: string;
+  topics: { name: string; scopes: string[] }[]; project_count: number;
+}
+export interface ProjectPlacement { root: string; topic: string; scope: string }
+
 export interface ProjectConfig {
   name: string;
   objective?: string;
@@ -354,7 +374,7 @@ export interface ProjectConfig {
   default_datasets?: string[];
   datasets?: import('./projectSetup').Dataset[];
   context_sources?: string[];
-  memory_library?: { path: string; library_root?: string } | null;  // set by the server when a picked folder is a memory library
+  memory_library?: { path: string; library_root?: string; format?: 'context' | 'export'; project?: string } | null;
   storage?: { raw_data_limit_gb?: number } | null;
   remote?: { enabled?: boolean; name?: string; device?: string; parallel?: number; data_path?: string };
   copy_repo?: boolean;  // new project only: clone the repository into code/ (default) instead of referencing it
@@ -695,6 +715,10 @@ export async function request<T>(path: string, init?: RequestInit, projectId = a
 const post = <T,>(path: string, body?: unknown) =>
   request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
 
+const projectPost = <T,>(path: string, body: unknown) => request<T>(path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mars-Project': 'none' }, body: JSON.stringify(body),
+});
+
 export type ExecutionEnvironment = 'local' | 'remote';
 export interface ExecutionOption {
   id: ExecutionEnvironment;
@@ -816,8 +840,15 @@ export const api = {
   hpo: (id: string) => request<HpoDetail>(`/api/hpo/${encodeURIComponent(id)}`),
   hpoCreate: (spec: HpoSpec) => post<{ id: string }>('/api/hpo', { spec }),
   hpoControl: (id: string, action: 'stop' | 'resume') => post<{ id: string }>(`/api/hpo/${encodeURIComponent(id)}/${action}`),
-  projects: () => request<{ projects: Project[]; default_parent: string }>('/api/projects'),
-  createProject: (path: string, config: ProjectConfig) => post<Project>('/api/projects', { path, config }),
+  projects: () => request<{ projects: Project[]; default_parent: string; research?: ResearchRoot }>('/api/projects'),
+  researchRoot: (path: string, preview = false) => projectPost<ResearchRoot>('/api/projects/research-root', { path, preview }),
+  importContext: (root: string, path: string, topic: string, preview: boolean, fingerprint = '') =>
+    projectPost<ContextImport>('/api/projects/import-context', { root, path, topic, preview, fingerprint }),
+  importRuns: () => projectPost<HistoryImport>('/api/projects/import-runs', {}),
+  history: () => request<HistoryEntry[]>('/api/projects/history'),
+  historyDetail: (id: string) => request<HistoryDetail>(`/api/projects/history/${encodeURIComponent(id)}`),
+  createProject: (path: string, config: ProjectConfig, placement?: ProjectPlacement) =>
+    projectPost<Project>('/api/projects', { path, config, placement }),
   codeIn: (id: string) => post<Project>(`/api/projects/${encodeURIComponent(id)}/code-in`),
   openProject: (path: string) => request<Project>('/api/projects/open', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mars-Project': 'none' }, body: JSON.stringify({ path }),
@@ -842,7 +873,8 @@ export const api = {
     post<EpochInfo>('/api/steps-per-epoch', { candidate_dir, overrides }),
   moveProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/location`, { path, config: {} }),
   relocateProject: (id: string, path: string) => put<Project>(`/api/projects/${encodeURIComponent(id)}/relocate`, { path }),
-  projectPreflight: (path: string, config: ProjectConfig) => post<{ checks: PreflightCheck[] }>('/api/projects/preflight', { path, config }),
+  projectPreflight: (path: string, config: ProjectConfig, placement?: ProjectPlacement) =>
+    projectPost<{ checks: PreflightCheck[] }>('/api/projects/preflight', { path, config, placement }),
   remoteServers: () => request<{ servers: { name: string; device: string; max_parallel: number }[] }>('/api/projects/remote-servers'),
   remoteCheck: (name: string) => post<RemoteProbe>('/api/projects/remote-check', { name }),
   remoteDirectory: (name: string, path: string) => post<{ path: string; entries: { name: string; size: number; is_dir: boolean }[]; truncated: boolean }>('/api/projects/remote-directory', { name, path }),

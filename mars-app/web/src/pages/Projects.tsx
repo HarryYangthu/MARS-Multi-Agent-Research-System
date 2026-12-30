@@ -2,12 +2,16 @@ import { DatasetEditor, RemoteDatasetPicker, addRemoteDatasets } from '../compon
 import { useEffect, useState } from 'react';
 import { api, setApiProject, type ModelsView, type PreflightCheck, type ProjectConfig, type RemoteProbe } from '../api';
 import { PathPicker } from '../components/PathPicker';
+import { ContextAccess } from '../components/ContextAccess';
+import { HistoryAccess } from '../components/HistoryAccess';
+import { ResearchFolders, projectFolder, type FolderDraft } from '../components/ResearchFolders';
 import { ErrorNote, OperationProgress } from '../components/ui';
 import { readLocal, useProjects, writeLocal, projectIdentity } from '../projects';
 import { useT } from '../prefs';
 import { useConfirm } from '../components/Confirm';
 import { RemoveDialog } from '../components/RemoveDialog';
 import type { Project } from '../api';
+import { memoryScope } from '../projectSetup';
 
 const STEPS = ['项目文件夹', '模型连接', '代码与资料', '执行环境', '研究数据', '预检并创建'];
 export function restoreProjectStep(draft: { step: number; step_order?: number } | null): number {
@@ -20,7 +24,7 @@ const EMPTY: ProjectConfig = { name: '', objective: '', repo: { path: '', ref: '
 
 export function ProjectSwitch() {
   const t = useT();
-  const { current, projects, select, reload, error: loadError } = useProjects();
+  const { current, projects, research, select, reload, error: loadError } = useProjects();
   const [picker, setPicker] = useState(false);
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
@@ -33,9 +37,11 @@ export function ProjectSwitch() {
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return <section className="stack project-switch-page">
-    <div className="page-head"><div><h1>{t('项目切换')}</h1><p className="muted">{t('最近打开')}</p></div>
+    <div className="page-head"><div><h1>{t('项目切换')}</h1></div>
       <a className="button" href="#/?editGroup=1">{t('编辑项目汇总')}</a></div>
     {(error || loadError) && <ErrorNote error={error || loadError} />}
+    {research && <ResearchFolders key={research.root} research={research} />}
+    {research?.history && <HistoryAccess folder={research.history} />}
     {busy && <OperationProgress title={path || t('打开项目')} stage="正在打开…" />}
     <div className="project-tiles">{projects.map((project) => <div className="managed-item" key={project.id}><button type="button"
       title={project.path} className={`project-tile card${project.id === current?.id ? ' selected' : ''}`} onClick={() => {
@@ -59,21 +65,32 @@ export function ProjectSwitch() {
 export function NewProject({ editing = false }: { editing?: boolean }) {
   const t = useT();
   const confirm = useConfirm();
-  const { current, defaultParent, reload } = useProjects();
+  const { current, defaultParent, reload, research } = useProjects();
   const draftKey = editing ? `mars.project.settings.${current?.id}` : 'mars.project.draft';
-  const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number; step_order?: number } | null>(draftKey, null));
-  const [config, setConfig] = useState<ProjectConfig>(() => editing && current ? { ...EMPTY, ...current.config, name: current.name } : draft?.config ?? EMPTY);
-  const [path, setPath] = useState(() => editing ? current?.path ?? '' : draft?.path ?? `${defaultParent}/`);
-  const [step, setStep] = useState(() => restoreProjectStep(draft));
+  const [draft] = useState(() => readLocal<{ config: ProjectConfig; path: string; step: number; step_order?: number; folders?: FolderDraft } | null>(draftKey, null));
+  const [config, setConfig] = useState<ProjectConfig>(() => editing && current ? { ...EMPTY, ...current.config, name: current.name ?? '' } : draft?.config ?? EMPTY);
+  const [manualPath, setPath] = useState(() => editing ? current?.path ?? '' : draft?.path ?? `${defaultParent}/`);
+  const changedRoot = !!draft?.folders?.root && draft.folders.root !== research?.root;
+  const [folders, setFolders] = useState<FolderDraft>(() => changedRoot ? {} : draft?.folders ?? { manual: !!draft?.config?.name && !editing });
+  const automatic = !editing && research && !folders.manual;
+  const setup = automatic && (!research.configured || !research.exists || !!research.error);
+  const destination = automatic && !setup ? projectFolder(research, folders, config.name) : undefined;
+  const placement = destination?.placement;
+  const path = destination?.path ?? manualPath;
+  const incomplete = !config.name.trim() || !path.trim() || (placement && !placement.topic);
+  const fingerprint = JSON.stringify([path, config, placement]);
+  const [step, setStep] = useState(() => changedRoot ? 0 : restoreProjectStep(draft));
   const [checks, setChecks] = useState<PreflightCheck[] | null>(null);
   const [checkedFor, setCheckedFor] = useState('');
   const [models, setModels] = useState<ModelsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [picker, setPicker] = useState<{ files: boolean; initial?: string; choose: (p: string) => void; many?: (paths: string[]) => void } | null>(null);
-  useEffect(() => { api.models().then(setModels, () => undefined); }, []);
-  useEffect(() => { writeLocal(draftKey, { config, path, step, step_order: 2 }); setChecks(null); }, [config, path]);
-  useEffect(() => { writeLocal(draftKey, { config, path, step, step_order: 2 }); }, [step]);
+  useEffect(() => { if (!setup) api.models().then(setModels, () => undefined); }, [setup]);
+  useEffect(() => {
+    if (!setup) writeLocal(draftKey, { config, path: manualPath, step, step_order: 2, folders: { ...folders, root: placement?.root } });
+  }, [config, manualPath, step, folders, setup]);
+  useEffect(() => { setChecks(null); }, [fingerprint]);
   const patch = (values: Partial<ProjectConfig>) => setConfig((c) => ({ ...c, ...values }));
   const repo = config.repo ?? EMPTY.repo!;
   const remote = config.remote ?? EMPTY.remote!;
@@ -89,7 +106,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   const [servers, setServers] = useState<{ name: string }[]>([]);
   const [probe, setProbe] = useState<RemoteProbe | { error: string } | null>(null);
   const [probing, setProbing] = useState(false);
-  useEffect(() => { api.remoteServers?.().then((value) => setServers(value?.servers ?? []), () => undefined); }, []);
+  useEffect(() => { if (!setup) api.remoteServers?.().then((value) => setServers(value?.servers ?? []), () => undefined); }, [setup]);
   const checkServer = async () => {
     setProbing(true); setProbe(null);
     try { setProbe(await api.remoteCheck(remote.name ?? '')); } catch (e) { setProbe({ error: (e as Error).message }); }
@@ -108,8 +125,7 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
   };
   const preflight = async () => {
     setBusy(true); setError('');
-    const fingerprint = JSON.stringify([path, config]);
-    try { setChecks((await api.projectPreflight(path, config)).checks); setCheckedFor(fingerprint); } catch (e) { setError((e as Error).message); }
+    try { setChecks((await api.projectPreflight(path, config, placement)).checks); setCheckedFor(fingerprint); } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
   const save = async () => {
@@ -122,10 +138,11 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         id = (await api.moveProject(current.id, path.trim())).id;
         setApiProject(id);
       }
-      const found = editing && current ? await api.saveProject(id, config) : await api.createProject(path, config);
+      const found = editing && current ? await api.saveProject(id, config) : await api.createProject(path, config, placement);
       writeLocal(draftKey, null); await reload(found.id); window.location.hash = '#/';
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
+  if (setup && research) return <ResearchFolders research={research} onManual={() => setFolders({ manual: true })} />;
   return <section>
     <div className="page-head"><h1>{t(editing ? '项目设置' : '新建项目')}</h1><a className="button" href="#/">{t('稍后继续')}</a></div>
     {error && <ErrorNote error={error} />}
@@ -136,16 +153,45 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         <span className={`step-number${i < step ? ' done' : ''}`}>{i < step ? '✓' : i + 1}</span>{t(editing && i === 5 ? '预检并保存' : name)}
       </button>)}</nav>
       <div className="card form wizard-content">
-        <h2>{t(editing && step === 5 ? '预检并保存' : STEPS[step])}</h2>
+        <div className="section-head"><h2>{t(editing && step === 5 ? '预检并保存' : STEPS[step])}</h2>
+          {step === 0 && !editing && research && <button type="button" className="small" onClick={() => setFolders({ ...folders, manual: !folders.manual })}>
+            {t(placement ? { zh: '单独指定项目位置', en: 'Choose a standalone location' } : { zh: '使用研究目录', en: 'Use research folder' })}</button>}
+        </div>
         {step === 0 && <>
+          <div className="form-row">
+          {destination && research && <>
+            {research.topics.length > 0 && <label>{t({ zh: '课题', en: 'Topic' })}
+              <select value={destination.selected} onChange={e => setFolders({ topic: e.target.value })}>
+                {research.topics.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+                <option value="">{t({ zh: '新建课题', en: 'New topic' })}</option>
+              </select></label>}
+            {!destination.selected && <label>{t({ zh: '新课题名称', en: 'New topic name' })}
+              <input value={folders.newTopic ?? ''} onChange={e => setFolders({ topic: '', newTopic: e.target.value })} /></label>}
+          </>}
           <label>{t('项目名称')}<input value={config.name} onChange={(e) => {
             const name = e.target.value; patch({ name });
-            if (!editing && (path === `${defaultParent}/` || path === `${defaultParent}/${config.name}`)) setPath(`${defaultParent}/${name}`);
+            if (!editing && (manualPath === `${defaultParent}/` || manualPath === `${defaultParent}/${config.name}`)) setPath(`${defaultParent}/${name}`);
           }} /></label>
-          <label>{t('保存位置')}<div className="path-bar"><input value={path} disabled={editing && current?.builtin} onChange={(e) => setPath(e.target.value)} />
-            {!(editing && current?.builtin) && <button type="button" onClick={() => choosePath((parent) => setPath(`${parent}/${config.name || 'my-research'}`))}>{t('浏览…')}</button>}</div></label>
+          </div>
+          {destination && placement ? <>
+            {research && <ContextAccess key={research.root} research={research} onImported={topics => {
+              const first = topics.length === 1 ? topics[0] : undefined;
+              setFolders({ topic: first?.name, scope: first?.scopes.length === 1 ? first.scopes[0] : '' });
+            }} />}
+            {destination.scopes.length > 0 && <label>{t({ zh: '共享知识', en: 'Shared knowledge' })}
+              <select value={placement.scope} onChange={e => setFolders({ ...folders, scope: e.target.value })}>
+                <option value="">{t({ zh: '新建与项目同名的专题', en: 'Create a topic section named after the project' })}</option>
+                {destination.scopes.map(name => <option key={name} value={name}>Common + {name}</option>)}
+              </select></label>}
+            <div className="project-destination small" aria-live="polite">
+              <strong>{t({ zh: '自动创建', en: 'Created automatically' })}</strong>
+              <span className="mono">{incomplete ? placement.root : path}</span>
+              {!incomplete && <span>{t({ zh: '只读知识', en: 'Read-only knowledge' })} · {placement.topic}/context/　Common + {placement.scope || config.name.trim()}</span>}
+            </div>
+          </> : <label>{t('保存位置')}<div className="path-bar"><input value={path} disabled={editing && current?.builtin} onChange={(e) => setPath(e.target.value)} />
+            {!(editing && current?.builtin) && <button type="button" onClick={() => choosePath((parent) => setPath(`${parent}/${config.name || 'my-research'}`))}>{t('浏览…')}</button>}</div></label>}
           {editing && !current?.builtin && path.trim() !== current?.path && <span className="small tone-warn-text">{t('项目将移动')}</span>}
-          <label>{t('项目描述')}<textarea rows={4} value={config.objective ?? ''} onChange={(e) => patch({ objective: e.target.value })} /></label>
+          <label>{t('项目描述')}<textarea rows={placement ? 2 : 4} value={config.objective ?? ''} onChange={(e) => patch({ objective: e.target.value })} /></label>
           {editing && current?.builtin && <span className="tag">{t('默认工作区')}</span>}
         </>}
         {step === 1 && <>
@@ -174,14 +220,15 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
             onChange={(e) => patch({ repo: { ...repo, editable_files: e.target.value.split('\n') } })} placeholder="src/model.py" /></label>
           <div className="actions"><button type="button" disabled={!repo.path.trim()} onClick={() => setPicker({ files: true, initial: repo.path, choose: (p) => addEditable([p]), many: addEditable })}>{t('选择文件…')}</button>
             <span className="small muted">{t('留空表示仓内文件都可以改。要限定范围时每行填一个仓内相对路径，可用通配符，如 src/*.py')}</span></div>
-          <h3>{t('背景资料')}</h3>
+          <h3>{placement ? t({ zh: '项目补充资料', en: 'Additional project files' }) : t('背景资料')}</h3>
           {(config.context_sources ?? []).map((source, i) => <div className="path-bar" key={`${i}:${source}`}><span className="mono grow">{source}</span>
             <button type="button" aria-label={t('移除资料')} onClick={() => patch({ context_sources: config.context_sources?.filter((_, n) => n !== i) })}>×</button></div>)}
-          {config.memory_library?.path && <div className="path-bar"><span className="badge tone-good">{t({ zh: '记忆库', en: 'Memory' })}</span><span className="mono grow">{config.memory_library.path}</span>
+          {config.memory_library?.path && <div className="path-bar"><span className="badge tone-good">{t({ zh: '记忆库', en: 'Memory' })}</span><span className="mono grow">{memoryScope(config.memory_library)}</span>
             <button type="button" aria-label={t('移除资料')} onClick={() => patch({ memory_library: null })}>×</button></div>}
           <div className="actions"><button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }), true)}>{t('添加文件')}</button>
             <button type="button" onClick={() => choosePath((p) => patch({ context_sources: [...(config.context_sources ?? []), p] }))}>{t('添加文件夹')}</button></div>
-          <span className="small muted">{t('选到记忆库文件夹时，会自动按记忆库接入：按研究阶段取用，不整份塞给模型。')}</span>
+          <span className="small muted">{placement ? t({ zh: '课题知识已自动关联。这里只添加项目专用附件。', en: 'Topic knowledge is linked automatically. Add project-specific files here.' }) :
+            t({ zh: '可选择记忆库或课题下的一个 Context 子项目。资料保留在原位置，按研究阶段读取。', en: 'Select a memory library or one Context project within a topic. Sources stay in place and load by research stage.' })}</span>
         </>}
         {step === 4 && <>
           {!editing && <Placement value={config.copy_data === true} onChange={(copy_data) => patch({ copy_data })} t={t}
@@ -210,11 +257,12 @@ export function NewProject({ editing = false }: { editing?: boolean }) {
         {step === 5 && <>
           <span><button type="button" disabled={busy} onClick={preflight}>{busy ? t('正在检查…') : t('运行预检')}</button></span>
           {checks && <ul className="check-list">{checks.map((c) => <li key={c.key} className={`check-${c.status}`}><span>{c.status === 'pass' ? '✓' : c.status === 'warn' ? '△' : '✕'}</span><div><strong>{t(c.title)}</strong>{c.status !== 'pass' && c.detail && <p>{c.detail}</p>}</div></li>)}</ul>}
-          <button type="button" className="primary" disabled={busy || !config.name.trim() || !path.trim() || (!editing && (!checks || checkedFor !== JSON.stringify([path, config]) || checks.some((c) => c.status === 'error')))} onClick={save}>
+          <button type="button" className="primary" disabled={busy || incomplete || (!editing && (!checks || checkedFor !== fingerprint || checks.some((c) => c.status === 'error')))} onClick={save}>
             {busy ? t('正在保存…') : t(editing ? '保存项目设置' : '创建项目')}
           </button>
         </>}
         <div className="wizard-footer"><button type="button" disabled={step === 0} onClick={() => setStep((s) => s - 1)}>{t('上一步')}</button>
+          {placement && step === 0 && <button type="button" disabled={incomplete || busy} onClick={() => { setStep(5); void preflight(); }}>{t({ zh: '直接预检', en: 'Skip to preflight' })}</button>}
           {step < STEPS.length - 1 && <button type="button" className="primary" onClick={() => setStep((s) => s + 1)}>{t(step === 4 ? '去预检' : '下一步')}</button>}</div>
       </div>
     </div>

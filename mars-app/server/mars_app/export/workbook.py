@@ -1,4 +1,4 @@
-"""Per-iteration data as an editable Excel workbook (styling from MARS-Product reporting/generators.py)."""
+"""Export iteration data as an editable Excel workbook."""
 
 from __future__ import annotations
 

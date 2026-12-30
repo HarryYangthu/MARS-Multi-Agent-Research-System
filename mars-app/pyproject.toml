@@ -16,6 +16,9 @@ build-backend = "setuptools.build_meta"
 where = ["server"]
 include = ["mars_app*"]
 
+[tool.setuptools.package-data]
+"mars_app.sysview" = ["*.html", "*.css", "*.js"]
+
 [tool.pytest.ini_options]
 pythonpath = ["server"]
 testpaths = ["tests"]

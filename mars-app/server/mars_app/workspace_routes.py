@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from mars_app import core, library, projects
+from mars_app import context_import, core, history_import, library, projects
 from mars_app.presentation import artifact
 from mars_app.artifacts import RUN_ID
 from mars_app.launcher import validate_contract
@@ -24,6 +24,27 @@ from mars_app.launcher import validate_contract
 class ProjectBody(BaseModel):
     path: str = Field(min_length=1)
     config: dict[str, Any] = {}
+
+
+class ResearchRootBody(BaseModel):
+    path: str = Field(min_length=1)
+    preview: bool = False
+
+
+class ContextImportBody(ResearchRootBody):
+    root: str = ""
+    topic: str = ""
+    fingerprint: str = ""
+
+
+class Placement(BaseModel):
+    root: str
+    topic: str
+    scope: str = ""
+
+
+class CreateBody(ProjectBody):
+    placement: Placement | None = None
 
 
 class RemoveBody(BaseModel):
@@ -89,11 +110,36 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
 
     @router.get("/projects")
     def project_list():
-        return {"projects": store.list(), "default_parent": str(store.data_dir / "projects")}
+        return {
+            "projects": store.list(),
+            "default_parent": str(store.data_dir / "projects"),
+            "research": {**store.research.describe(), "history": history_import.discover(store)},
+        }
+
+    @router.post("/projects/research-root")
+    def research_root(body: ResearchRootBody):
+        return store.research.describe(body.path, use=not body.preview)
+
+    @router.post("/projects/import-context")
+    def import_context(body: ContextImportBody):
+        return context_import.load(store, **body.model_dump())
+
+    @router.post("/projects/import-runs")
+    def import_runs():
+        return history_import.connect(store)
+
+    @router.get("/projects/history")
+    def history():
+        return history_import.list_history(store)
+
+    @router.get("/projects/history/{ident}")
+    def historical_run(ident: str):
+        return history_import.detail(store, ident)
 
     @router.post("/projects/preflight")
-    def preflight(body: ProjectBody):
-        return {"checks": store.preflight(body.path, body.config)}
+    def preflight(body: CreateBody):
+        placement = body.placement.model_dump() if body.placement else None
+        return {"checks": store.preflight(body.path, body.config, placement=placement)}
 
     @router.post('/projects/remote-directory')
     def remote_directory(body: RemoteDirectoryBody):
@@ -108,8 +154,9 @@ def routes(store: projects.ProjectStore, api: Callable[[], Any]) -> APIRouter:
         return core.load(store.core_root).remote_data(body.name, '', action='probe')
 
     @router.post("/projects")
-    def create(body: ProjectBody):
-        return store.create(body.path, body.config)
+    def create(body: CreateBody):
+        placement = body.placement.model_dump() if body.placement else None
+        return store.create(body.path, body.config, placement=placement)
 
     @router.post("/projects/open")
     def open_project(body: ProjectBody):

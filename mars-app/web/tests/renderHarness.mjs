@@ -8,7 +8,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { renderToStaticMarkup } from 'react-dom/server';
 const require = createRequire(import.meta.url);
-export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], group = null, datasets = [], localValues = {}, clipboard = { writeText: async () => {} }, confirm = async () => true } = {}) {
+export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, current = {}, notifications = {}, markdown = ReactMarkdown, remark = remarkGfm, transport, projects = [], group = null, datasets = [], research, localValues = {}, clipboard = { writeText: async () => {} }, confirm = async () => true } = {}) {
   const cache = new Map(), states = [], deps = [], effects = [], cleanups = [], listeners = new Map();
   let cursor = 0, rendering = false;
   const initial = (v) => typeof v === 'function' ? v() : v;
@@ -41,7 +41,7 @@ export function harness({ lang = 'zh', api = {}, workbench = {}, reports = {}, c
       if (/\/projects$/.test(name)) {
         const actual = () => load(resolve('src/projects.tsx'));
         return {
-          useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, group, datasets, defaultParent: '', reload: async () => {}, select() {}, saveGroup() {} }),
+          useProjects: () => ({ current: { id: 'copy', connected: true, ...current }, projects, group, datasets, research, defaultParent: '', reload: async () => {}, select() {}, saveGroup() {} }),
           readLocal: (key, fallback) => localValues[key] ?? fallback,
           writeLocal(key, value) { localValues[key] = value; },
           markSeen() {}, visitKey: () => '',

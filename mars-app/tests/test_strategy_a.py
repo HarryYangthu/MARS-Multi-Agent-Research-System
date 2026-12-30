@@ -41,6 +41,17 @@ def test_approval_exposes_pretests_and_default_selection_excludes_failed_candida
     assert artifacts.validate_selection(['B'], pending) == []
 
 
+def test_missing_reviews_do_not_show_zero_or_preselect_for_human_approval(tmp_path):
+    run = tmp_path / 'runs/unscored'
+    (run / 'step1/r0').mkdir(parents=True)
+    ranking = [
+        {'id': 'A', 'score': 0, 'judge_scores': [0], 'ranking_status': 'default_order', 'selected_by_default': False}
+    ]
+    pending = artifacts.approval(run, 'r0', ranking, {})
+    assert pending['default_selection'] == []
+    assert pending['candidates'][0]['score'] == '未评分' and not pending['candidates'][0]['judge_scores']
+
+
 def test_legacy_approval_without_pretest_uses_existing_selection(tmp_path):
     run = tmp_path / 'runs/legacy'
     (run / 'step1/r0').mkdir(parents=True)

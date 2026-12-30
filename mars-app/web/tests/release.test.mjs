@@ -32,3 +32,17 @@ test('a fresh installation can open model settings before creating its first pro
   assert.match(html, /href="#\/models"/);
   assert.match(html, /href="#\/projects\/new"/);
 });
+
+test('system view labels keep the useful part of paths without depending on a checkout name', () => {
+  const html = readFileSync(new URL('../../server/mars_app/sysview/flow.html', import.meta.url), 'utf8');
+  const script = html.match(/<script>([\s\S]+?)<\/script>/)[1];
+  new vm.Script(script);
+  const label = vm.runInNewContext('(' + script.match(/function short\(path\)\{[\s\S]+?\n\}/)[0] + ')');
+  assert.equal(label('/tmp/my project/runs/r1/step1/input.json'), '…/runs/r1/step1/input.json');
+  assert.equal(label('D:\\work\\lab\\context\\notes.md'), '…/context/notes.md');
+  assert.equal(label('\\\\host\\share\\topic\\evidence.csv'), '…/evidence.csv');
+  assert.equal(label('/tmp/new checkout/mars-core/prompts/card.md'), '…/mars-core/prompts/card.md');
+  assert.equal(label('context/notes.md'), 'context/notes.md');
+  assert.equal(label('https://example.org/paper'), 'https://example.org/paper');
+  assert.equal(label(''), '');
+});

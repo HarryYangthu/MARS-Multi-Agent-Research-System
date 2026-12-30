@@ -48,7 +48,8 @@ body:not(.show-details) #stage .two-line-title{transform:translateY(6px)}
 @media (prefers-reduced-motion:reduce){.edge.on,.pulse,.dot.live{animation:none}}
 @media (max-width:980px){.grid{grid-template-columns:1fr}}
 body.embed header h1,body.embed header label,body.embed header a{display:none}
-</style></head><body>
+</style><!-- diagram-styles -->
+</head><body>
 <header><h1>MARS 系统视图</h1>
 <label class="mut">项目 <select id="proj"></select></label><label class="mut">运行 <select id="run"></select></label>
 <span class="sp"></span>
@@ -61,7 +62,7 @@ body.embed header h1,body.embed header label,body.embed header a{display:none}
  <div id="stage"></div>
  <div class="status"><span class="dot" id="dot"></span><span id="st"></span></div>
  <div id="tl"></div>
- <div class="legend" id="diagram-legend"><span><i style="background:var(--pipe)"></i>Context Management</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span>
+ <div class="legend" id="diagram-legend"><span><i style="background:var(--pipe)"></i>Context Assembly</span><span><i style="background:var(--s1)"></i>Step 1</span><span><i style="background:var(--s2)"></i>Step 2</span><span><i style="background:var(--tool)"></i>程序</span>
  <span class="diagram-note">来源连线：实线 作为条目进草稿 · 虚线 填进角色模板</span><span class="diagram-note">流程连线：虚线 视情况才走</span><span class="diagram-note"><i style="background:var(--bad);height:2px;width:26px;vertical-align:3px"></i>红色虚线 = 把关不通过时带意见退回返工</span><span class="diagram-note">产物下方小方块 = 谁把关：程 程序 · 模 模型 · 人 你 · 控 主控；实心 已启用，虚线 可选</span><span class="diagram-note"><i style="background:var(--s1);width:26px"></i>实色标题栏 = Agent</span><span id="mlegend" style="display:contents"></span></div>
 </div>
 <div class="grid"><div class="card pane" id="left"></div><div class="card pane" id="right"></div></div>
@@ -160,7 +161,7 @@ function draw(){const host=$('#stage');host.innerHTML='';SVG=sv('svg',{viewBox:`
  sv('title',{},SVG).textContent='MARS 上下文加载与智能体循环';const LATE=[],cm0=css('--pipe');
  const m=sv('marker',{id:'ar',viewBox:'0 0 10 10',refX:'8',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto-start-reverse'},sv('defs',{},SVG));
  sv('path',{d:'M2 1L8 5L2 9',fill:'none',stroke:'context-stroke','stroke-width':'1.5','stroke-linecap':'round'},m);
- {LATE.push([W/2,AT+20,'Context Management',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'点选一次模型调用可查看实际输入与上下文清单','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl primary');txt(24,578+D1,'Step 2 演进 · Evolve','lbl primary');
+ {LATE.push([W/2,AT+20,'Context Assembly',cm0,24,cm0]);LATE.push([W/2,11,'Context Source',cm0,24,cm0]);LATE.push([W/2,OT+20,'Agent Orchestration',css('--ins'),24,css('--ins')]);txt(40,AT+15,'点选一次模型调用可查看实际输入与上下文清单','lbl')}txt(34,300+DY,'Step 1 提案 · Propose','lbl primary');txt(24,578+D1,'Step 2 演进 · Evolve','lbl primary');
  const gf=sv('g',{},SVG);FRAMES={};
  {// 两个维度用底色分开：上面是 Memory（给 Agent 什么上下文），下面是 Orchestration（Agent 谁先谁后）
   const cm=css('--pipe'),co=css('--ins'),ttl=(x,y,t,c,sz)=>{const a=txt(x,y,t,'glbl','start',gf);a.setAttribute('fill',c);a.setAttribute('font-size',sz||'13');return a};
@@ -521,7 +522,7 @@ async function detailCall(x,B){const L=$('#left'),Rr=$('#right');L.innerHTML='';
  const names=(x.coder||x.node==='coder')?['记忆（每次请求前插入）','编码工具自带的系统提示词','日期提醒','编码任务（implement 模板 + 项目写代码说明）']:['① 资料包','② 角色说明','③ 产物格式'];
  const more=k=>(x.coder||x.node==='coder')?(d.messages[k].role==='tool'?'工具结果':d.messages[k].role==='assistant'?'编码模型的回复与工具调用':'后续消息'):'修复与重试';
  d.messages.forEach((m,k)=>{const det=el('details');if(k===((x.coder||x.node==='coder')?3:1))det.open=true;det.append(el('summary',null,`${names[k]||('第 '+(k+1)+' 条（'+more(k)+'）')} · ${m.role} · ${fmt(m.text.length)} 字`));
-  if(k===0&&d.entries.length&&!(x.coder||x.node==='coder')){const t=el('table');t.innerHTML='<tr><th>来源</th><th>类型</th><th>精度</th><th>tokens</th><th>文件</th></tr>'+d.entries.filter(e=>e.id!=='current_call').map(e=>`<tr><td>${esc(NODE_NAME[e.src]||e.src||'')}</td><td>${esc(KIND_NAME[e.kind]||e.kind)}</td><td>${esc(precName(e)||e.precision||'')}</td><td>${e.tokens||''}</td><td class="path">${esc((e.source||e.id||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,''))}</td></tr>`).join('');det.append(t)}
+  if(k===0&&d.entries.length&&!(x.coder||x.node==='coder')){const t=el('table');t.innerHTML='<tr><th>来源</th><th>类型</th><th>精度</th><th>tokens</th><th>文件</th></tr>'+d.entries.filter(e=>e.id!=='current_call').map(e=>`<tr><td>${esc(NODE_NAME[e.src]||e.src||'')}</td><td>${esc(KIND_NAME[e.kind]||e.kind)}</td><td>${esc(precName(e)||e.precision||'')}</td><td>${e.tokens||''}</td><td class="path">${esc(short(e.source||e.id))}</td></tr>`).join('');det.append(t)}
   const pre=el('pre');pre.innerHTML=hl(m.text);det.append(pre);Rr.append(det)});
  const o=el('details');o.append(el('summary',null,`产物 · ${fmt(d.output.length)} 字`));const po=el('pre');po.textContent=d.output;o.append(po);Rr.append(o)}
 // ---------- 点卡片：这个节点在本次运行里的每次调用，角色、上下文、加工过程（实时） ----------
@@ -534,7 +535,14 @@ const precName=e=>{const p={full:'全文',summary:'摘要',card:'卡片',index:'
 const sumTxt=m=>m&&(m.model||m.program)?`；模型摘要 ${m.model} 条${m.cached?`（${m.cached} 条用的是存下的）`:''}${m.program?`、程序取开头 ${m.program} 条`:''}`:'';
 const callUrl=x=>`${API}/callx?project=${PID}&run=${encodeURIComponent(RUN)}&`+(x.live?'act='+encodeURIComponent(x.act):'i='+x.i);
 const SRC_NAME=id=>(CHIPS.find(c=>c[0]===AL(id))||[])[1]||NODE_NAME[id]||id||'';
-const short=p=>String(p||'').replace(/^.*\/(上海出差材料汇总|MARS 项目)\//,'');
+function short(path){
+ const value=String(path||'');
+ if(!/^(?:[a-z]:)?[\\/]/i.test(value))return value;
+ // Keep the project-relative suffix for display. File requests still use the original path.
+ const parts=value.split(/[\\/]+/).filter(Boolean);
+ const start=parts.findIndex(part=>['runs','workspace','context','.mars','mars-core','mars-app','mars-deploy'].includes(part));
+ return '…/'+parts.slice(start).join('/');
+}
 function nvStop(){asmClear();NV=null;if(NVT){clearInterval(NVT);NVT=null}}
 function watchNode(){
  if(!NVT)NVT=setInterval(async()=>{
@@ -989,7 +997,7 @@ detailsButton.onclick=()=>{
 $('#proj').onchange=e=>{stopPlay();PID=e.target.value;T=null;loadProject().catch(loadError)};$('#run').onchange=e=>{stopPlay();loadProject(e.target.value).catch(loadError)};
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{draw();resetFx();timeline()});
 (async()=>{
- const q=new URLSearchParams(location.search);PID=q.get('project')||(EMBED?'':'fxp');
+ const q=new URLSearchParams(location.search);PID=q.get('project')||'current';
  const stage=$('#stage'),controls=document.querySelector('header');stage.inert=true;controls.inert=true;
  draw();$('#st').textContent=LANG==='en'?'Loading…':'正在读取…';
  async function openProject(){
@@ -1001,4 +1009,6 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>
  }
  await openProject()
 })().catch(loadError);
-</script></body></html>
+</script>
+<!-- diagram-scripts -->
+</body></html>

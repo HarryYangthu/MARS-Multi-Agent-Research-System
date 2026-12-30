@@ -783,3 +783,12 @@ button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .director-tools:has(.external-papers) { flex-wrap: wrap; }
 .dialogue-actions { justify-content: flex-end; padding: 2px 12px; }
 .system-view { min-height: 65vh; }
+
+.research-folders { display: grid; gap: 12px; min-width: 0; }
+.research-folders h2, .research-folders p { margin: 0; }
+.research-first { max-width: 680px; width: 100%; margin: clamp(24px, 9vh, 100px) auto 24px; padding: clamp(20px, 4vw, 36px); gap: 20px; }
+.research-first h2 { font-size: 24px; }
+.research-location { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.research-location > span, .project-destination { overflow-wrap: anywhere; padding: 10px 12px; border-radius: 8px; background: var(--info-bg); color: var(--info); }
+.research-location > span { flex: 1 1 270px; }
+.project-destination { display: grid; gap: 6px; }

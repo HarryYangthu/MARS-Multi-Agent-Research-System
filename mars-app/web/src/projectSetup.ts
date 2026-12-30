@@ -1,5 +1,10 @@
-import { request, type Task } from './api';
+import { request, type ProjectConfig, type Task } from './api';
 import type { Label } from './prefs';
+
+export function memoryScope(library: ProjectConfig['memory_library']): string | undefined {
+  if (library?.format !== 'context' || !library.project) return library?.path;
+  return [library.path, library.project].join(' / ');
+}
 
 export interface Dataset { location?: 'local' | 'remote'; remote_size?: number; path?: string; origin?: string; import_mode?: string; name: string; data: string; config?: string; label?: string; tags?: string[]; size?: number | null; modified?: number | null; missing?: boolean; baseline?: boolean; evaluable?: boolean }
 export interface DatasetPage { items: Dataset[]; total: number; filtered: number; offset: number; limit: number; tags: string[]; default_datasets: string[] }

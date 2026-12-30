@@ -5,16 +5,30 @@ current node and the interruption record come from `mars.api` (run_calls, run_ca
 """
 
 import inspect
+import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from mars_app import core
-from mars_app.sysview import context_flow, trace
+from mars_app.sysview import context_flow, handoffs, trace
 
 PAGE = Path(__file__).with_name('flow.html')
+
+
+@lru_cache(maxsize=1)
+def diagram_template() -> str:
+    """Keep all embedded assets in one response, with no separate client or extra origin."""
+    def asset(name: str) -> str:
+        return PAGE.with_name(name).read_text(encoding='utf-8')
+
+    styles = f'<style id="node-style">{asset("inspector.css")}</style><style>{asset("diagram.css")}</style>'
+    scripts = '<script id="loading-policy" type="application/json"><!-- policy --></script>'
+    scripts += ''.join(f'<script>{asset(name)}\n</script>' for name in ('inspector.js', 'diagram.js', 'viewport.js'))
+    return asset('flow.html').replace('<!-- diagram-styles -->', styles).replace('<!-- diagram-scripts -->', scripts)
 
 
 # Kernel gate id -> the chart step that hands over the reviewed product (same table as PRODS/GATE_ID in flow.html).
@@ -101,8 +115,17 @@ def routes(runs_root: Callable[[], Path], project_root: Callable[[], Path], core
         return [row for row in trace.runs(root.parent) if row['name'] not in hidden] if root.name == 'runs' else []
 
     @router.get('/page', include_in_schema=False)
-    def page() -> FileResponse:
-        return FileResponse(PAGE, media_type='text/html; charset=utf-8', headers={'Cache-Control': 'no-cache'})
+    def page() -> HTMLResponse:
+        try:
+            policy = core.load(core_root).context_loading_policy()
+        except (core.CoreUnavailable, ImportError, AttributeError):
+            policy = {}
+        encoded = json.dumps(policy, ensure_ascii=False).replace('<', r'\u003c')
+        return HTMLResponse(diagram_template().replace('<!-- policy -->', encoded), headers={'Cache-Control': 'no-cache'})
+
+    @router.get('/receipts')
+    def receipts(request: Request) -> JSONResponse:
+        return handoffs.response(request, setup()[1], hidden_runs(), kernel)
 
     @router.get('/runs')
     def runs() -> list[dict]:

@@ -1,4 +1,6 @@
+import { HistoryAccess } from './components/HistoryAccess';
 import { ProjectReadiness } from './components/ProjectReadiness';
+import { memoryScope } from './projectSetup';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api, studyHref, type Project, type RunSummary } from './api';
@@ -115,7 +117,7 @@ function Workspace() {
     if (renamed) setRuns(items => items?.map(run => run.id === renamed.id ? { ...run, title: renamed.name } : run) ?? null);
     setRevision(value => value + 1);
   };
-  const { current, error } = useProjects();
+  const { current, error, research } = useProjects();
   const [collapsed, setCollapsed] = useState(() => readLocal('mars.sidebar.collapsed', false));
   const toggleSidebar = () => { writeLocal('mars.sidebar.collapsed', !collapsed); setCollapsed(!collapsed); };
   const sidebar = useSplit('mars.sidebar', 248, 190, () => Math.min(420, window.innerWidth - 640), 'before');
@@ -189,6 +191,7 @@ function Workspace() {
   if (!current) return <main className="page stack">
     <nav className="actions"><a href="#/projects/new">{t('新建项目')}</a><a href="#/projects">{t('打开已有文件夹')}</a><a href="#/models">{t('模型连接')}</a></nav>
     {error && <ErrorNote error={error} />}
+    {research?.history && route.page !== 'projects' && route.page !== 'models' && <HistoryAccess folder={research.history} />}
     <ErrorBoundary resetKey={route.page}>{route.page === 'models' ? <Models /> : route.page === 'projects' ? <ProjectSwitch /> : <NewProject />}</ErrorBoundary>
   </main>;
 
@@ -213,7 +216,7 @@ function Workspace() {
             {route.page === 'reports' && <Reports key={route.id ?? 'new'} id={route.id} />}
             {route.page === 'figures' && <Figures key={route.id ?? 'new'} id={route.id} runs={startedRuns} />}
             {route.page === 'refine' && <NewRun scenario="refine" />}
-            {route.page === 'files' && <Files readOnly={current?.demo} memoryPath={current?.config.memory_library?.path} />}
+            {route.page === 'files' && <Files readOnly={current?.demo} memoryPath={memoryScope(current?.config.memory_library)} />}
             {route.page === 'datasets' && <section className="stack"><h1>{t('数据集管理')}</h1><DatasetManager /></section>}
             {route.page === 'projects' && <ProjectSwitch />}
             {route.page === 'project-new' && <NewProject key="new" />}
@@ -236,7 +239,7 @@ function Workspace() {
 }
 
 function Study({ id, run, width, draft }: { id: string; run?: RunSummary; width: number; draft: boolean }) {
-  const [system, setSystem] = useState(draft);
+  const [system, setSystem] = useState(() => draft || new URLSearchParams(window.location.search).get('system') === '1');
   const t = useT();
   return <><div className="tabs study-tabs">
     <button aria-pressed={system} onClick={() => setSystem(true)}>{t('系统视图')}</button>
@@ -273,7 +276,7 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
   const t = useT();
   const { theme, setTheme, lang, setLang } = usePrefs();
   useAlertNotifications();
-  const { current, projects, select, reload } = useProjects();
+  const { current, projects, select, reload, research } = useProjects();
   const [action, setAction] = useState<{ kind: 'rename' | 'remove'; project: Project; run?: RunSummary } | null>(null);
   const inbox = useInbox(runs);
   const creating = route.page === 'project-new';
@@ -351,6 +354,8 @@ export function Sidebar({ route, runs, refresh, collapsed, toggle }: {
         ))}
       </nav>
       {current && !current.demo && !creating && <a className="button" href="#/research/new">+ {t('新建研究')}</a>}
+      {!creating && research?.history && (research.history.available > 0 || research.history.connected > 0) &&
+        <a className="button small" href="#/projects">{t({zh: '历史研究', en: 'Research history'})} · {research.history.connected || research.history.available}</a>}
       <div className="side-runs" ref={listRef}>
         {creating ? <span className="side-group">{t('暂无运行')}</span> : <>
         {runs === null && <span className="side-group">{t('正在读取…')}</span>}

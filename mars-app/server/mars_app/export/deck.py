@@ -1,7 +1,6 @@
 """Weekly-summary deck as a portable OOXML presentation: editable text and tables, the evaluation images.
 
-The writer is MARS-Product's reporting/presentation.py; image sizes are read from the PNG header so no imaging
-library is needed.
+Read image dimensions from PNG headers without a separate imaging library.
 """
 
 from __future__ import annotations

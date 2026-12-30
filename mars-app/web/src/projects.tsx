@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, setApiProject, type Project, type Declaration } from './api';
+import { api, setApiProject, type Project, type Declaration, type ResearchRoot } from './api';
 
 export function readLocal<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T ?? fallback; } catch { return fallback; }
@@ -8,6 +8,7 @@ export function writeLocal(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be disabled */ }
 }
 interface ProjectsContext {
+  research?: ResearchRoot;
   current: Project | null; projects: Project[]; defaultParent: string; error: string; loading: boolean;
   datasets?: Declaration['dataset_specs'];
   select: (id: string) => void; reload: (selectId?: string) => Promise<void>;
@@ -47,6 +48,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [currentId, setCurrentId] = useState('');
   const [defaultParent, setParent] = useState('');
+  const [research, setResearch] = useState<ResearchRoot>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [datasets, setDatasets] = useState<Declaration['dataset_specs']>([]);
@@ -70,6 +72,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         ? link : readLocal<string>('mars.project', fallback));
       const id = projectSelection(found.projects, preferred);
       setApiProject(id);
+      setResearch(found.research);
       setProjects(found.projects); setParent(found.default_parent); setCurrentId(id); setError('');
       writeLocal('mars.project', id);
     } catch (e) { setError((e as Error).message); }
@@ -93,7 +96,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const found = projects.find((p) => p.id === currentId) ?? null;
   // The demo project is read-only: everything that starts or changes work treats it as not connected.
   const current = found?.demo ? { ...found, connected: false } : found;
-  return <Context.Provider value={{ current, projects, datasets, defaultParent, error, loading, select, reload, group, saveGroup }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ current, projects, research, datasets, defaultParent, error, loading, select, reload, group, saveGroup }}>{children}</Context.Provider>;
 }
 export function useProjects() {
   const context = useContext(Context);

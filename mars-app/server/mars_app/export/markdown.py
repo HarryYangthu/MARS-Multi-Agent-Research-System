@@ -1,4 +1,4 @@
-"""Markdown → blocks for the Office writers (taken from MARS-Product reporting/generators.py)."""
+"""Parse Markdown into blocks for document export."""
 
 from __future__ import annotations
 

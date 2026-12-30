@@ -1,4 +1,4 @@
-"""Full run report as an editable Word document (styles and tables from MARS-Product reporting/generators.py)."""
+"""Export the full run report as an editable Word document."""
 
 from __future__ import annotations
 

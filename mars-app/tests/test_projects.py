@@ -122,6 +122,57 @@ def test_a_memory_library_picked_as_material_is_connected_not_copied(tmp_path: P
         store.update(project["id"], {**saved, "context_sources": [str(library_root), str(other)]})
 
 
+@pytest.mark.parametrize("common", [True, False])
+def test_selected_context_is_linked_in_place_and_scope_switches_safely(tmp_path, common):
+    store = ProjectStore(tmp_path / "app", tmp_path / "engine")
+    topic = tmp_path / "catalog/topic"
+    root = tmp_path / "study"
+    for folder in (topic / "Common" if common else topic, topic / "current", topic / "sibling"):
+        folder.mkdir(parents=True)
+        (folder / "Rules.md").write_text("example rules")
+        (folder / "Background.md").write_text("example background")
+    config = {
+        "name": "research",
+        "context_sources": [str(topic / "current")],
+        "memory_library": {"path": "old/export", "writeback": True, "inbox": "old/inbox", "retrieval_limit": 4},
+    }
+    checks = store.preflight(str(root), config)
+    assert any(c["key"] == "source-0" and c["title"] == "记忆库" and c["status"] == "pass" for c in checks)
+    project = store.create(str(root), config)
+    selected = project["config"]["memory_library"]
+    assert selected == {
+        "format": "context",
+        "path": str(topic.resolve()),
+        "project": "current",
+        "writeback": False,
+        "retrieval_limit": 4,
+    }
+    assert not project["config"]["context_sources"] and not list((root / "context").iterdir())
+    saved = store.update(project["id"], project["config"])["config"]
+    assert saved["memory_library"] == selected
+    changed = store.update(project["id"], {**saved, "context_sources": [str(topic / "sibling")]})["config"]
+    assert changed["memory_library"]["project"] == "sibling"
+    if common:
+        with pytest.raises(ValueError, match="Common"):
+            store.update(project["id"], {**changed, "context_sources": [str(topic / "Common")]})
+    for wrong in [topic, topic.parent, topic / "current/Rules.md"]:
+        with pytest.raises(ValueError, match="Context"):
+            store.update(project["id"], {**changed, "context_sources": [str(wrong)]})
+    assert not list((root / "context").iterdir())
+    invalid = store.preflight(str(root), {**changed, "context_sources": [str(topic)]})
+    assert any(c["key"] == "source-0" and c["status"] == "error" for c in invalid)
+    multiple = {**saved, "context_sources": [str(topic / "current"), str(topic / "sibling")]}
+    assert any(c["key"] == "source-1" and c["status"] == "error" for c in store.preflight(str(root), multiple))
+    with pytest.raises(ValueError, match="只能接入一个记忆库"):
+        store.update(project["id"], multiple)
+    legacy = tmp_path / "old/export"
+    legacy.mkdir(parents=True)
+    (legacy / "cards.jsonl").write_text("")
+    (legacy / "core.md").write_text("old rules")
+    restored = store.update(project["id"], {**changed, "context_sources": [str(legacy)]})["config"]
+    assert restored["memory_library"] == {"path": str(legacy.resolve()), "retrieval_limit": 4, "writeback": False}
+
+
 def test_reference_archive_refuses_external_directory_links(tmp_path: Path):
     core = tmp_path / "engine"
     core.mkdir()
@@ -159,7 +210,9 @@ def test_library_only_indexes_real_public_artifacts(tmp_path: Path, runtime: str
 
 def test_preflight_and_event_reads_never_launch_research(tmp_path: Path):
     store = ProjectStore(tmp_path / "app", tmp_path / "engine")
-    checks = store.preflight(str(tmp_path / "new"), {"name": "课题", "datasets": [{"name": "80", "data": str(tmp_path / "missing.mat")}]})
+    checks = store.preflight(
+        str(tmp_path / "new"), {"name": "课题", "datasets": [{"name": "sample", "data": str(tmp_path / "missing.csv")}]}
+    )
     assert any(c["status"] == "error" for c in checks)
     assert not (tmp_path / "new").exists()
     run = tmp_path / "saved-run"
@@ -248,7 +301,8 @@ def test_new_project_brings_code_and_data_in_and_writes_a_skeleton(tmp_path: Pat
 
 
 def test_skeleton_evaluate_reports_what_to_do(tmp_path: Path) -> None:
-    import subprocess, sys
+    import subprocess
+    import sys
     from mars_app import scaffold
     scaffold.skeleton(tmp_path, {})
     out = subprocess.run([sys.executable, str(tmp_path / ".mars/pack/evaluate.py"), "--data", "x", "--output", str(tmp_path / "o"),

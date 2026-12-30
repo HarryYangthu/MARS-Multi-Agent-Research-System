@@ -18,10 +18,10 @@ providers:
     api_base: http://gateway.example/v1
     api_key_env: MARS_INTRANET_API_KEY
 roles:
-  strong: {provider: intranet, model: GLM-5.x, max_tokens: 48000, timeout: 1800, stream: false,
+  strong: {provider: intranet, model: test-strong, max_tokens: 48000, timeout: 1800, stream: false,
            extra_body: {chat_template_kwargs: {enable_thinking: true}}, custom_field: keep-me}
-  fast: {provider: intranet, model: Qwen-27B, max_tokens: 8000, timeout: 900, stream: false}
-  coder: {provider: intranet, model: GLM-5.x, max_tokens: 16000, timeout: 900}
+  fast: {provider: intranet, model: test-fast, max_tokens: 8000, timeout: 900, stream: false}
+  coder: {provider: intranet, model: test-strong, max_tokens: 16000, timeout: 900}
 fallbacks: {strong: fast}
 retries: 2
 """
@@ -30,24 +30,24 @@ retries: 2
 def test_selected_provider_models_survive_settings_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "models.yaml"
     original = yaml.safe_load(TEMPLATE)
-    original['providers']['intranet']['models'] = ['model1', 'model2']
+    original['providers']['intranet']['models'] = ['test-a', 'test-b']
     path.write_text(yaml.safe_dump(original))
     monkeypatch.setenv('MARS_MODELS_CONFIG', str(path))
     edited = json.loads(json.dumps(original))
     del edited['providers']['intranet']['models']
-    edited['roles']['fast']['model'] = 'model2'
+    edited['roles']['fast']['model'] = 'test-b'
     cfg = mc.merge(original, edited)
     mc.save(path, cfg)
     view = mc.view(tmp_path)
-    assert view['providers']['intranet']['models'] == ['model1', 'model2']
-    assert view['roles']['fast']['model'] == 'model2'
+    assert view['providers']['intranet']['models'] == ['test-a', 'test-b']
+    assert view['roles']['fast']['model'] == 'test-b'
 
 
 def test_role_connections_keep_options_and_credentials_independent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "models.yaml"
     monkeypatch.setenv("MARS_MODELS_CONFIG", str(path))
     original = yaml.safe_load(TEMPLATE)
-    original["providers"]["intranet"]["models"] = ["GLM-V5.2", "GLM-V5"]
+    original["providers"]["intranet"]["models"] = ["test-strong-v2", "test-strong-v1"]
     edited = {"providers": {}, "roles": {}, "fallbacks": {}, "retries": 1}
     for name, role in original["roles"].items():
         key = f"MARS_{name.upper()}_API_KEY"
@@ -57,7 +57,7 @@ def test_role_connections_keep_options_and_credentials_independent(tmp_path: Pat
     cfg = mc.merge(original, edited)
     mc.save(path, cfg)
     for name in edited["roles"]:
-        assert cfg["providers"][name]["models"] == ["GLM-V5.2", "GLM-V5"]
+        assert cfg["providers"][name]["models"] == ["test-strong-v2", "test-strong-v1"]
         mc.set_key(path, cfg, f"MARS_{name.upper()}_API_KEY", f"{name}-initial")
     mc.set_key(path, cfg, "MARS_CODER_API_KEY", "coder-changed")
     values = mc.read_env(path.parent / "models.env")
@@ -81,7 +81,7 @@ def test_view_reads_the_configured_file_and_hides_keys(config: Path, tmp_path: P
     (config.parent / "models.env").write_text("MARS_INTRANET_API_KEY='sk-secret-value'\n", encoding="utf-8")
     view = mc.view(tmp_path / "core")
     assert view["editable"] is True and view["path"] == str(config.resolve())
-    assert view["roles"]["strong"]["model"] == "GLM-5.x"
+    assert view["roles"]["strong"]["model"] == "test-strong"
     assert view["keys"] == {"MARS_INTRANET_API_KEY": {"set": True, "in_file": str((config.parent / "models.env").resolve()),
                                                       "in_environment": False}}
     assert "sk-secret-value" not in json.dumps(view)
@@ -99,14 +99,14 @@ def test_merge_keeps_unknown_fields_and_unsets_cleared_ones(config: Path) -> Non
     original = mc.load(config)
     edited = {"providers": original["providers"], "fallbacks": {"strong": "fast"}, "retries": 3,
               "roles": {name: dict(role) for name, role in original["roles"].items()}}
-    edited["roles"]["strong"].update(model="GLM-V5.2", stream=None, json_mode=False)
+    edited["roles"]["strong"].update(model="test-strong-v2", stream=None, json_mode=False)
     merged = mc.merge(original, edited)
     strong = merged["roles"]["strong"]
-    assert strong["model"] == "GLM-V5.2" and strong["json_mode"] is False and "stream" not in strong
+    assert strong["model"] == "test-strong-v2" and strong["json_mode"] is False and "stream" not in strong
     assert strong["custom_field"] == "keep-me" and merged["env_files"] == ["models.env"] and merged["retries"] == 3
     mc.save(config, merged)
     saved = config.read_text(encoding="utf-8")
-    assert saved.startswith("# 由 mars-app") and yaml.safe_load(saved)["roles"]["strong"]["model"] == "GLM-V5.2"
+    assert saved.startswith("# 由 mars-app") and yaml.safe_load(saved)["roles"]["strong"]["model"] == "test-strong-v2"
     assert len(list(config.parent.glob("models.yaml.bak-*"))) == 1  # the previous version is kept
 
 

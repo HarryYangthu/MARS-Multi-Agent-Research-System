@@ -251,7 +251,7 @@ def step1_rounds(run_dir: Path, events: list[dict] = ()) -> list[dict[str, Any]]
                     {
                         "id": r.get("id"),
                         "title": proposals.get(r.get('id'), {}).get('title') or r.get("title"),
-                        "score": r.get("score"),
+                        "score": '未评分' if r.get('ranking_status') == 'default_order' else r.get("score"),
                         "precheck": r.get("precheck", []),
                         "duplicate_of": r.get("duplicate_of"),
                         "one_sentence": proposals.get(r.get("id"), {}).get("one_sentence", ""),
@@ -289,8 +289,8 @@ def approval(run_dir: Path, round_name: str, ranking: list[dict[str, Any]], spec
             {
                 "id": pid,
                 "title": proposal.get('title') or entry.get("title", ""),
-                "score": entry.get("score"),
-                "judge_scores": entry.get("judge_scores", []),
+                "score": '未评分' if entry.get('ranking_status') == 'default_order' else entry.get("score"),
+                "judge_scores": [] if entry.get('ranking_status') == 'default_order' else entry.get("judge_scores", []),
                 'reviewer_scores': entry.get('reviewer_scores', []),
                 'review_disagreement': entry.get('review_disagreement', False),
                 'original': item.get('original'),

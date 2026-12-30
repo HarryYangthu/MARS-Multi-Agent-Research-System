@@ -48,6 +48,7 @@ launcher = Launcher(settings)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(project_store.research.ensure_workspace)
     await asyncio.to_thread(
         job_routes.scan,
         project_store,

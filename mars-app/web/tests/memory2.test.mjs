@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness, nodes } from "./renderHarness.mjs";
 
+test("memory scope includes the selected context project", () => {
+  const { memoryScope } = harness().load("projectSetup.ts");
+  assert.equal(memoryScope({ format: "context", path: "topic", project: "study" }), "topic / study");
+  assert.equal(memoryScope({ path: "bank/export" }), "bank/export");
+  assert.equal(memoryScope(null), undefined);
+});
+
 const item = {
   id: "R1",
   object_id: "E1",
