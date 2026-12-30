@@ -108,9 +108,11 @@ def _common_context(run: Run) -> dict[str, Any]:
 
     run.check_integrity('stage:step1.context')
     cfg = run.kernel.cfg
+    from mars.behavior import catalog
     from mars.blocks import save as save_blocks
 
     block_rows = save_blocks(run)
+    behavior = catalog((cfg.get('evaluate', {}).get('training_loop') or {}).get('direct_patch'))
     return {
         "contract": "见上下文条目 contract。",
         "baseline_code": "见上下文中的项目关键文件条目。",
@@ -120,7 +122,8 @@ def _common_context(run: Run) -> dict[str, Any]:
         "baseline_facts": baseline_readings(run, baseline_facts(run)),
         "goal": goal(run),
         "config_scope": {
-            key: cfg.get(key, {}) for key in ('editable_files', 'editable_config_keys', 'editable_configs')
+            **{key: cfg.get(key, {}) for key in ('editable_files', 'editable_config_keys', 'editable_configs')},
+            **({'behavior': behavior} if behavior else {}),
         },
     }
 
@@ -615,9 +618,16 @@ def research(run: Run, round_: int, analysis: ProblemAnalysis, *, supplement: bo
 
 
 def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[str]:
+    from mars.behavior import problems as behavior_problems
     from mars.store import Store
     from mars_memory.service import snapshot
 
+    problems = []
+    if proposal.behavior_checks:
+        spec = (run.kernel.cfg.get('evaluate', {}).get('training_loop') or {}).get('direct_patch')
+        problems.extend(behavior_problems(spec, proposal.behavior_checks))
+    if all(e.id in valid_ids for e in proposal.evidence):
+        return problems
     store = Store(run.kernel.scope.root)
     materials = {key for key in valid_ids if key.startswith('K')}
     for insight in store.rows('insights', limit=10000):
@@ -634,7 +644,6 @@ def _check_proposal(proposal: Proposal, run: Run, valid_ids: set[str]) -> list[s
     except (OSError, ValueError, sqlite3.DatabaseError) as error:
         logging.getLogger(__name__).warning('记忆证据索引不可用，保留原证据校验：%s', error)
     valid_ids = valid_ids | materials
-    problems = []
     unknown = [e.id for e in proposal.evidence if e.id not in valid_ids]
     if unknown:
         problems.append(f"引用了不存在的证据：{unknown}")
@@ -719,6 +728,9 @@ def propose(run: Run, round_: int, analysis: ProblemAnalysis, cards: list[dict[s
                         {'role': 'user', 'content': str(error) + '。仅修正本提案的部件声明，重新给出完整提案。'},
                     ]
                 )
+        from mars.behavior import complete
+
+        complete(run, proposal, round_)
         register_proposal(run, proposal)
         if not proposal.evidence:
             run.event('step1', f'{proposal.id} 未列出引用，作为待实测假设继续，不视为已有证据支持', status='degraded')
@@ -1606,9 +1618,12 @@ def structure_user_proposal(run: Run, text: str, proposal_id: str = "U00") -> li
     )
     proposal.id, proposal.direction_id = proposal_id, "user"
     normalize_overrides(proposal, run)
+    from mars.behavior import complete
+
+    complete(run, proposal, 0)
     valid = {c["id"] for c in run.kb.chunks}
     proposal.evidence = [e for e in proposal.evidence if e.id in valid]  # drop invented ids
-    precheck: list[str] = []
+    precheck = _check_proposal(proposal, run, valid)
     item = {
         "proposal": {**proposal.model_dump(), "refine_scope": REFINE_SCOPE},
         "kb_context": [c["id"] for c in excerpts],

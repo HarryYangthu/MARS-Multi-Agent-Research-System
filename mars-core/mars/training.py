@@ -19,6 +19,10 @@ def validate_declaration(evaluate):
     spec = evaluate.get('resume')
     if loop is not None and not (isinstance(spec, dict) and spec.get('supported')):
         raise ValueError('短程训练与续训需要评测器支持检查点')
+    if loop is not None and 'direct_patch' in loop:
+        from mars.direct_patch import validate
+
+        validate(loop['direct_patch'])
     if spec is None:
         return
     if not isinstance(spec, dict) or type(spec.get('supported', False)) is not bool:

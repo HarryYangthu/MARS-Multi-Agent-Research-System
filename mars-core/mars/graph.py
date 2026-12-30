@@ -491,6 +491,12 @@ def node_summary(state, config, run):
             limits.get("max_rounds", limits.get("max_iterations_per_route", 1000000))
         ):
             result["stop_reason"] = "budget:rounds"
+        elif (
+            evolver.direct_training
+            and state["routes"]
+            and all(f["status"] in ("stopped", "refuted") for f in state["routes"])
+        ):
+            result["stop_reason"] = "routes_stopped"
         if (
             state["routes"]
             and all(f["status"] == "refuted" for f in state["routes"])

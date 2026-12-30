@@ -12,6 +12,10 @@
 # 基线代码
 {{baseline_code}}
 
+# 可编辑范围与训练观测
+{{config_scope}}
+如有 behavior，使用项目模块 ID 和已登记的信号提取方案要求的 behavior_checks，不改变用户目标。缺少观测时在 risk 中注明。
+
 # 项目背景与历史结论（必须遵守）
 {{lessons}}
 

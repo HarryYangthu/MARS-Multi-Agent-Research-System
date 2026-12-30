@@ -68,6 +68,17 @@ points = [[i, {loss}] for i in range(1, stop+1)]
     return run, evolver, route
 
 
+def test_report_for_handoff_without_precheck(configured, monkeypatch):
+    run, _, route = project(configured, monkeypatch, goal={'max_worse': 0}, loss='1 / i')
+    proposal = dict(id='example', title='Example')
+    run.save('step1/r0/debate.json', [dict(proposal=proposal, critiques=[], rebuttals=[])])
+    run.save('step1/r0/ranking.json', [dict(**proposal, score=0)])
+    route['history'] = [dict(iteration=1, task={}, evidence=dict(training={'steps': 3}))]
+    report = write_report(run, [route], 'expected').read_text()
+    assert '预检 未记录' in report and '| 未记录 |' in report
+    assert '分段训练' in report and '三个种子' not in report
+
+
 @pytest.mark.parametrize('more', [False, True])
 def test_target_waits_for_a_person_and_resumes_from_80(configured, monkeypatch, more):
     run, evolver, route = project(configured, monkeypatch, goal={'max_worse': 0}, loss='1 / i')

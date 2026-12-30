@@ -616,6 +616,25 @@ def test_default_checks_emit_existing_program_and_model_records(configured, monk
         }
 
 
+def test_final_conclusion_schema_matches_exhausted_budget(toy, monkeypatch):
+    run = new_run(toy, gates={'conclusion': ['director']}, gates_limits={'conclusion': 0})
+
+    def inspect(run, role, messages, schema, **kw):
+        assert schema is gates.DirectorVerdictFinal
+        assert '"return_targets": []' in messages[0]['content']
+        with pytest.raises(ValueError):
+            schema.model_validate({'decision': 'return', 'target': 'code', 'comment': '继续'})
+        return schema.model_validate({'decision': 'stop', 'comment': '未达标，额度耗尽'})
+
+    monkeypatch.setattr('mars.context.structured', inspect)
+    compiled, config, connection = gate_graph(run, 'conclusion', {'families': ['F1']})
+    try:
+        assert compiled.invoke({}, config)['answer']['decision'] == 'stop'
+        assert not run.has('pending.json')
+    finally:
+        connection.close()
+
+
 def test_director_return_at_limit_waits_for_pass_or_stop(toy, monkeypatch):
     run = new_run(toy, gates={'code': ['program', 'model', 'director']}, gates_limits={'code': 0})
     seen = []

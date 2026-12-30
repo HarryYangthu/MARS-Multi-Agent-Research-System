@@ -662,6 +662,9 @@ def prepare_call(
         return prepare_summary_call(llm, role, messages, params, directory, root)
     messages = list(messages)
     request = getattr(llm._local, "context_request", {})
+    if tag.partition(':')[0] in ('coder.patch', 'step1.propose.behavior'):
+        # Exact source and measurements are already in the user message. Retain required rules and gate feedback.
+        request = {**request, 'fixed_only': True}
     coding = (requested_role or role) == "coder"
     tool_dir = request.get("tool_output_dir") if coding else None
     if tool_dir:

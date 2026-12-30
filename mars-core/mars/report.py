@@ -104,16 +104,19 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
             lines += ["### 辩论与修订", ""]
             for item in debate:
                 severities = [i["severity"] for c in item["critiques"] for i in c["issues"]]
+                issues = item.get("precheck")
+                precheck = "未记录" if issues is None else "；".join(issues) or "通过"
                 lines.append(
                     f"- {item['proposal']['id']} {item['proposal']['title']}：收到 {len(item['critiques'])} 份质询"
                     f"（致命 {severities.count('fatal')}、重要 {severities.count('major')}），答辩 {len(item['rebuttals'])} 条；"
-                    f"预检 {'通过' if not item['precheck'] else '；'.join(item['precheck'])}"
+                    f"预检 {precheck}"
                 )
             lines.append("")
         if run.has(f"{base}/ranking.json"):
             lines += ["### 评审排序", "", "| 方案 | 评分 | 预检 |", "|---|---|---|"]
             lines += [
-                f"| {r['id']} {r['title'][:40]} | {r['score']} | {'通过' if not r['precheck'] else '未通过'} |"
+                f"| {r['id']} {r['title'][:40]} | {r['score']} | "
+                f"{'未记录' if r.get('precheck') is None else '未通过' if r['precheck'] else '通过'} |"
                 for r in run.load(f"{base}/ranking.json")
             ] + [""]
     lines += ["## 实施与评测", ""]
@@ -197,7 +200,9 @@ def write_report(run: Run, routes: list[dict[str, Any]], outcome: str) -> Path:
     lines += [
         "## 评测",
         "",
-        "- 筛选使用基线种子的中位数和噪声边界。复验使用单种子完整预算。达到期望后，三个种子的中位数确认决定停止。",
+        "- 分段训练按实际步数与同条件基线对比。行为检查通过只表示实现符合声明，性能以验证指标为准。"
+        if any(item.get("evidence", {}).get("training") for route in routes for item in route["history"])
+        else "- 筛选使用基线种子的中位数和噪声边界。复验使用单种子完整预算。达到期望后，三个种子的中位数确认决定停止。",
         "",
     ]
     path = run.path("report.md")

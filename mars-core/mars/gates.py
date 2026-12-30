@@ -397,6 +397,10 @@ class DirectorVerdict(RootModel[DirectorPass | DirectorReturn | DirectorSelect |
     pass
 
 
+class DirectorVerdictFinal(RootModel[DirectorPass | DirectorStop]):
+    """No return path remains for this conclusion."""
+
+
 def _human(run, gate, identity, payload, *, reason=''):
     from langgraph.types import interrupt
 
@@ -502,6 +506,7 @@ def review(run, gate, identity, payload, *, auto=False):
             try:
 
                 def inspect():
+                    final_only = gate == 'conclusion' and payload['limit_reached']
                     artifacts = []
                     for relative in payload['artifacts']:
                         path = run.run_dir / relative
@@ -524,11 +529,16 @@ def review(run, gate, identity, payload, *, auto=False):
                             {
                                 'role': 'user',
                                 'content': '检查当前产物并给出结构化把关结论。保留目标与约束；意见或理由写入 comment。\n'
+                                + (
+                                    '已无退回额度。只能 pass 或 stop，如证据不足请 stop 并说明原因。\n'
+                                    if final_only
+                                    else ''
+                                )
                                 + json.dumps(
                                     {
                                         'gate': gate,
                                         'authority': cfg['director_authority'],
-                                        'return_targets': TARGETS.get(gate, ()),
+                                        'return_targets': () if final_only else TARGETS.get(gate, ()),
                                         'return_limit': cfg['gates_limits'][gate],
                                         'returns_used': payload['return_counts'],
                                         'payload': payload,
@@ -537,7 +547,7 @@ def review(run, gate, identity, payload, *, auto=False):
                                 ),
                             }
                         ],
-                        DirectorVerdict,
+                        DirectorVerdictFinal if final_only else DirectorVerdict,
                         tag=tag,
                         family=payload.get('family', ''),
                         iteration=payload.get('iteration'),

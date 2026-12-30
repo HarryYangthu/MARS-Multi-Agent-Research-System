@@ -12,6 +12,17 @@ from mars.objectives import assess, check_gates, gates, numeric
 WARMUP = 80
 
 
+def _full_attempt(record):
+    evidence = record.get('evidence', {})
+    state = evidence.get('training', {})
+    attempts = state.get('attempts', [])
+    if evidence.get('stopped_at') not in ('target', 'training_budget', 'flat_loss', 'no_improvement'):
+        return None
+    if not attempts or attempts[-1]['steps'] != state.get('limit'):
+        return None
+    return attempts[-1]
+
+
 def coding_task(route):
     last = route['history'][-1] if route['history'] else {}
     # A review may have revised the implementation since the original proposal.
@@ -26,6 +37,7 @@ def coding_task(route):
                 'key_parameters',
                 'components',
                 'implementation_claims',
+                'behavior_checks',
                 'config_change',
                 'training_overrides',
             )
@@ -37,9 +49,10 @@ def coding_task(route):
     }
     if last:
         evidence = last['evidence']
-        # Keep the latest measurements for each parameter setting in the prompt; the full curve stays on disk.
+        # Keep the independent short probes even after a checkpoint has been continued.
         trials = {
-            json.dumps(a['overrides'], sort_keys=True): a for a in evidence.get('training', {}).get('attempts', [])
+            (json.dumps(a['overrides'], sort_keys=True), any(d.get('observations') for d in a['datasets'].values())): a
+            for a in evidence.get('training', {}).get('attempts', [])
         }
         implementation = last.get('implementation', {})
         receipt = (implementation.get('turns') or [implementation])[-1]
@@ -56,6 +69,21 @@ def coding_task(route):
                 'error': evidence.get('error') or receipt.get('error') or receipt.get('feedback'),
             },
         )
+        if implementation.get('method') == 'direct_patch' and not _full_attempt(last):
+            # A rejected patch has no final performance of its own. Attribute the prior result explicitly.
+            for past in reversed(route['history'][:-1]):
+                if trial := _full_attempt(past):
+                    task['training_feedback']['last_measured'] = {
+                        'commit': past['commit'],
+                        'reason': past['evidence']['stopped_at'],
+                        'steps': trial['steps'],
+                        'overrides': trial['overrides'],
+                        'datasets': {
+                            name: {k: v for k, v in row.items() if k != 'observations'}
+                            for name, row in trial['datasets'].items()
+                        },
+                    }
+                    break
     return task
 
 
@@ -77,8 +105,10 @@ def loss_window(result):
         if not isinstance(point, (list, tuple)) or len(point) != 2:
             continue
         step, value = point
-        if type(step) is int and end - WARMUP < step <= end and numeric(value):
+        if type(step) is int and max(0, end - WARMUP) < step <= end and numeric(value):
             by_step[step] = value
+    if end < WARMUP and len(by_step) == end and end:
+        return {'status': 'short', 'samples': end, 'first': by_step[1], 'last': by_step[end]}
     if end < WARMUP or len(by_step) != WARMUP:
         return {'status': 'unobserved', 'samples': len(by_step)}
     values = [by_step[step] for step in sorted(by_step)]
@@ -128,15 +158,56 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
         run.save(path, evidence)
         return evidence
     options = [prepared['task'].get('training_overrides') or {}]
-    for retry in settings['training_loop'].get('retry_overrides', []):
+    direct = settings['training_loop'].get('direct_patch')
+    goals = prepared['task'].get('behavior_checks', [])
+    probe_steps = min((direct or {}).get('probe_steps', 0), limit)
+    if direct:
+        from mars.behavior import diagnose, problems
+        from mars.pretrain import measured_mismatches
+
+        failures = measured_mismatches(prepared['task'].get('implementation_claims') or {}, checks)
+        failures.extend(problems(direct, goals, limit))
+        if failures:
+            evidence.update(stopped_at='validation', error=failures)
+            run.save(path, evidence)
+            return evidence
+        if not state['attempts']:
+            from mars.project import digest
+            from mars.workspace import git
+
+            # Only compare completed trials on this route of the same frozen run. Never copy their metrics.
+            state['trial_key'] = digest(
+                {
+                    'tree': git(workdir, 'rev-parse', prepared['commit'] + '^{tree}'),
+                    'datasets': datasets,
+                    'seed': seed,
+                    'limit': limit,
+                    'overrides': options[0],
+                    'goals': goals,
+                    'targets': targets,
+                }
+            )
+            for past in reversed(route['history']):
+                if past['evidence'].get('training', {}).get('trial_key') == state['trial_key'] and _full_attempt(past):
+                    evidence.update(
+                        stopped_at='duplicate',
+                        error=f"代码树和评测条件与已测提交 {past['commit']} 相同。未重训，请做有依据的新改动。",
+                    )
+                    run.save(path, evidence)
+                    return evidence
+    retries = [] if direct else settings['training_loop'].get('retry_overrides', [])
+    for retry in retries:
         candidate = {**options[0], **retry}
         if candidate not in options:
             options.append(candidate)
-    start = min(WARMUP, limit)
+    start = (probe_steps or limit) if direct else min(WARMUP, limit)
     step = state.get('next_step', start)
     stage = evolver._label(route['id'], tag, 'screen')
     relative = any('max_worse' in g or not ('min' in g or 'max' in g) for g in targets)
     while True:
+        probing = bool(probe_steps and step == probe_steps)
+        paired = relative or (probing and any(g.get('op') == 'ratio' for g in goals))
+        failures = []
         overrides = options[state['trial']]
         rows, baseline = {}, {}
         stalled_dataset = None
@@ -156,7 +227,7 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
                 'loss': loss_window(row),
             }
             reference = {}
-            if relative:
+            if paired:
                 # Persist the measured candidate even when the remaining budget cannot pay for the paired baseline.
                 run.save(path, evidence)
                 job = evolver._evaluation(
@@ -177,11 +248,35 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
             performance = assess({'gates': targets}, evolver.metrics, {dataset: row}, {}, {dataset: reference})
             rows[dataset].update(
                 baseline_metrics=reference.get('metrics', {}),
-                worse_by=evolver._metric_rows(row, reference) if relative else {},
+                worse_by=evolver._metric_rows(row, reference) if paired else {},
                 passed=performance['level'] == 'expected',
             )
+            if probing:
+                report = diagnose(direct, goals, row, reference, step)
+                rows[dataset]['behavior'] = report
+                failures.extend(dict(dataset=dataset, **item) for item in report['failures'])
+            if probe_steps:
+                # Full per-layer samples already live in the evaluator's result.
+                rows[dataset]['info'] = {
+                    k: v
+                    for k, v in row.get('info', {}).items()
+                    if k not in ('observations', 'prediction_trace', 'training_summary')
+                }
+                summaries = {
+                    role: result['info']['training_summary']
+                    for role, result in (('candidate', row), ('baseline', reference))
+                    if result.get('info', {}).get('training_summary')
+                }
+                if summaries:
+                    rows[dataset]['training_summary'] = summaries
             run.save(path, evidence)
-            if not rows[dataset]['passed'] and rows[dataset]['loss']['status'] in ('flat', 'no_improvement'):
+            if failures:
+                break
+            if (
+                not probing
+                and not rows[dataset]['passed']
+                and rows[dataset]['loss']['status'] in ('flat', 'no_improvement')
+            ):
                 stalled_dataset = dataset
                 break
         state['steps'] = step
@@ -190,7 +285,21 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
                 'steps': step,
                 'overrides': overrides,
                 'datasets': {
-                    d: {k: v for k, v in row.items() if k in ('metrics', 'baseline_metrics', 'loss', 'passed', 'error')}
+                    d: {
+                        **{
+                            k: v
+                            for k, v in row.items()
+                            if k in ('metrics', 'baseline_metrics', 'loss', 'passed', 'error', 'training_summary')
+                        },
+                        **(
+                            {
+                                'worse_by': row.get('worse_by', {}),
+                                'observations': row.get('behavior', row.get('info', {}).get('observations', {})),
+                            }
+                            if direct
+                            else {}
+                        ),
+                    }
                     for d, row in rows.items()
                 },
             }
@@ -198,7 +307,19 @@ def measure(evolver, route, tag, prepared, *, continue_training=False):
         passed = bool(rows) and len(rows) == len(datasets) and all(r.get('passed') for r in rows.values())
         evidence['screen_passed'] = passed
         if any(not r['ok'] for r in rows.values()):
-            evidence['stopped_at'] = 'training_error'
+            evidence.update(
+                stopped_at='training_error',
+                error=[{'dataset': d, 'error': row['error']} for d, row in rows.items() if not row['ok']],
+            )
+        elif failures:
+            evidence.update(performance_passed=passed, screen_passed=False, stopped_at='validation', error=failures)
+        elif probing and step < limit:
+            # A short behavior check may veto a patch, never promote it before the full budget.
+            evidence['screen_passed'] = False
+            state['next_step'] = limit
+            run.save(path, evidence)
+            step = limit
+            continue
         elif passed and not continue_training and step < limit:
             evidence['stopped_at'] = 'target'
         elif stalled_dataset is not None and state['trial'] + 1 < len(options):

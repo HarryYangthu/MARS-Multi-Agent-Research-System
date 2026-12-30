@@ -113,6 +113,19 @@ class ModuleChange(ContentModel):
     change: str
 
 
+class BehaviorCheck(BaseModel):
+    """Select a registered measurement. No expressions, paths or executable predicates."""
+
+    model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
+    module: str = Field(min_length=1, max_length=64)
+    signal: str = Field(min_length=1, max_length=64)
+    scope: str = Field(default='', max_length=96, description='Exact parameter name for a per-parameter signal')
+    step: int = Field(default=0, ge=0, description='Update number, or 0 for every observed update')
+    op: Literal['eq', 'le', 'ge', 'ratio'] = 'eq'
+    expected: float
+    atol: float = Field(default=0.0, ge=0)
+
+
 class EvidenceUse(ContentModel):
     id: str = Field(
         description="evidence card id (E..), knowledge chunk id (K....), or stored memory object/revision id"
@@ -215,6 +228,9 @@ class Proposal(ContentModel):
         description='Only registered project checks with real output fields and expected values. '
         'Put structural requirements in implementation_spec. Leave empty when no check reports the value.',
     )
+    behavior_checks: list[BehaviorCheck] = Field(
+        default_factory=list, max_length=24, description='Only use signals from config_scope.behavior. Otherwise [].'
+    )
     resource_spec: dict[str, Any] = Field(
         default_factory=dict, description='Machine readable input for the project resource command'
     )
@@ -283,6 +299,7 @@ class ProposalEdit(ContentModel):
         'condition_difference',
         'resource_spec',
         'implementation_claims',
+        'behavior_checks',
         'primary_block',
         'blocks',
         'change_type',

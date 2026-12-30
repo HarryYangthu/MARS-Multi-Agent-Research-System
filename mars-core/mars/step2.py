@@ -96,6 +96,9 @@ class Evolver:
         self.policy = policy(run)
         # A contract with reserved holdout data keeps its independent final-verification protocol.
         self.direct_training = 'training_loop' in self.kernel.cfg['evaluate'] and not private
+        self.patch_spec = (
+            self.kernel.cfg['evaluate']['training_loop'].get('direct_patch') if self.direct_training else None
+        )
         self.training_protocol = protocol(run)
         from mars.pipeline import preparation_slots
 
@@ -255,6 +258,10 @@ class Evolver:
         self, route: dict[str, Any], workdir: Path, task: dict[str, Any], tag: str, runtime: Path | None = None
     ) -> dict[str, Any]:
         self.run.check_integrity('stage:step2.implement')
+        if self.patch_spec and runtime is None:
+            from mars.direct_patch import implement
+
+            return implement(self, route, workdir, task, tag, self.patch_spec)
         runtime = runtime or self.run.path(f"step2/{route['id']}/{tag}/codingagent")
         from mars.skills import coding_entries
 
@@ -328,8 +335,7 @@ class Evolver:
             # An account outage can arrive after the agent wrote its files. On an explicit resume,
             # recheck those edits locally before spending another coding turn.
             saved_account_edit = (
-                last.get('changed_files') and not last.get('violations')
-                and account_failure(last.get('error'))
+                last.get('changed_files') and not last.get('violations') and account_failure(last.get('error'))
             )
             if checked_on_resume or saved_account_edit:
                 changed = self.kernel.changed_files(workdir, against='HEAD')
@@ -1139,7 +1145,6 @@ class Evolver:
     def _confirm(self, workdir: Path, route: dict, record: dict) -> dict:
         self.run.check_integrity('stage:step2.confirm')
         config = self.budget["verify"]
-        seed = int(config["seed"])
         seeds = confirmation_seeds(self.run)
         base_results = self.ledger.evaluate_many(
             [
@@ -1535,6 +1540,8 @@ class Evolver:
                     if implementation.get('method') == 'config_direct':
                         implementation['seconds_to_commit'] = round(time.monotonic() - started, 6)
                     self.run.save(done, {'commit': commit, 'implementation': implementation})
+                if implementation.get('method') == 'direct_patch':
+                    task = {**task, 'training_overrides': implementation['training_overrides']}
                 checks = {}
                 if implementation['ok']:
                     if self.direct_training:
@@ -1774,12 +1781,19 @@ class Evolver:
         self.archive_record(route, record)
         return route
 
-    def finish_candidate(self, route: dict, record: dict) -> None:
+    def finish_candidate(self, route: dict, record: dict, *, validation: dict | None = None) -> None:
         self.run.check_integrity('stage:step2.finish_candidate')
         was_disabled = route["status"] == "refuted"
         tag = f"i{record['iteration']}"
         evidence, workdir = record["evidence"], self.kernel.candidates / record["branch"].removeprefix("cand/")
         if self.direct_training:
+            if validation is not None:
+                if validation.get('commit') != record['commit'] or type(validation.get('ok')) is not bool:
+                    raise ValueError('行为检查必须绑定本轮提交和明确通过状态')
+                evidence['validation'] = validation
+                if not validation['ok']:
+                    evidence['performance_passed'] = evidence.get('screen_passed', False)
+                    evidence.update(screen_passed=False, stopped_at='validation', error=validation)
             reached = evidence.get('screen_passed', False)
             training = evidence.get('training', {})
             if reached or training.get('steps') and training['steps'] == training['limit']:
@@ -1794,10 +1808,17 @@ class Evolver:
                     else '将实测结果、loss 和已试参数交给编码代理',
                 },
             )
-            if reached:
-                route.update(status='success', success=record)
-            evidence['plots'] = self._keep_plots(route['id'], tag, evidence)
+            self._update_route(route, record)
+            # The evaluator already owns the images. The direct route exports only changed files and readings.
+            if not self.patch_spec:
+                evidence['plots'] = self._keep_plots(route['id'], tag, evidence)
             self.archive_record(route, record)
+            if self.patch_spec and route['status'] != 'active':
+                from mars.direct_patch import export_result
+
+                destination = self.run.path(f"step2/{route['id']}/{tag}/result")
+                if not destination.exists():
+                    export_result(self, route, destination)
             self.run.event('step2', f"{route['id']} 第 {record['iteration']} 轮完成", reason=evidence.get('stopped_at'))
             return
         if record.get('duplicate_of'):
@@ -1973,6 +1994,8 @@ class Evolver:
             assessment = {**assessment, 'feasible': False, 'level': 'not_reached'}
         if not e.get("screen") or not record["implementation"]["ok"]:
             assessment = {**assessment, "feasible": False, "vector": []}
+        if self.direct_training and e.get('stopped_at') == 'validation':
+            assessment = {**assessment, 'feasible': False, 'vector': [], 'level': 'not_reached'}
         if (
             assessment.get("level") == "expected"
             and not e.get("confirm", {}).get("passed")
@@ -2376,6 +2399,12 @@ class Evolver:
         if self.direct_training:
             if record['decision'].get('verdict') == 'stop':
                 route.update(status='success', success=record)
+            elif self.patch_spec:
+                limits = self.ledger.snapshot()['limits']
+                rounds = int(limits.get('max_rounds', limits.get('max_iterations_per_route', 2)))
+                cap = min(rounds, int(limits.get('max_iterations_per_route', rounds)))
+                if record['iteration'] >= cap:
+                    route['status'] = 'stopped'
             return
         if (
             private_datasets(self.run)

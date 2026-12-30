@@ -78,16 +78,22 @@ def description(run, route, task):
     return {'passed': True, 'method': 'word_overlap'}
 
 
-def consistency(run, workdir, task, implementation, checks):
+def measured_mismatches(claims, checks):
+    """Compare only the project's actual check outputs to the handoff's declared fields."""
     mismatches = []
-    if any(result.get('ok') is False for result in checks.values()):
-        return {'passed': False, 'method': 'project_checks', 'checks': checks}
-    claims = task.get('implementation_claims') or {}
     for check, expected in claims.items():
         for name, wanted in expected.items():
             values = field(checks.get(check, {}), name)
             if not values or any(value != wanted for value in values):
                 mismatches.append({'check': check, 'field': name, 'declared': wanted, 'measured': values})
+    return mismatches
+
+
+def consistency(run, workdir, task, implementation, checks):
+    if any(result.get('ok') is False for result in checks.values()):
+        return {'passed': False, 'method': 'project_checks', 'checks': checks}
+    claims = task.get('implementation_claims') or {}
+    mismatches = measured_mismatches(claims, checks)
     if mismatches:
         return {'passed': False, 'method': 'measured_claims', 'mismatches': mismatches}
     if implementation.get('method') == 'config_direct':
