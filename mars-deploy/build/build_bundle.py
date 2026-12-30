@@ -79,6 +79,14 @@ SKIP_DIRS = {
     "data",
     "dist",
     "local",
+    ".ssh",
+    ".idea",
+    ".vscode",
+    ".codex",
+    ".claude",
+    "site-defaults",
+    "MARS-Research",
+    "outputs",
 }
 SECRETS = [
     re.compile(p)
@@ -134,8 +142,15 @@ def packable(rel: str) -> bool:
     if rel in EXAMPLE_DATA:
         return True  # Synthetic fixtures used by the installed self-check.
     parts = rel.split("/")
+    name = parts[-1].casefold()
+    if rel != "templates/mars.env" and (
+        name.startswith(".env") or name.endswith((".env", ".key", ".pem", ".p12", ".pfx", ".local.json", ".local.yaml"))
+    ):
+        return False
     return not (
         rel in NEVER_PACK
+        or name in {".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "credentials.json"}
+        or parts[-2:] == [".mars", "local.json"]
         or any(p in SKIP_DIRS or p.endswith(".egg-info") for p in parts[:-1])
         or parts[-1] == ".DS_Store"
         or rel.endswith((".pyc", ".tsbuildinfo", ".part"))
@@ -173,7 +188,7 @@ def stage_tree(root: Path, target: Path) -> dict:
             ).stdout.strip()
         )
         return {"files": len(members), "commit": commit, "uncommitted_changes_not_packed": dirty}
-    files = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+    files = [p.relative_to(root).as_posix() for p in root.rglob("*") if not p.is_symlink() and p.is_file()]
     files = [rel for rel in files if packable(rel)]
     for rel in files:
         (target / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -200,8 +215,8 @@ def stage_sources(stage: Path) -> dict[str, dict]:
             )
     if (CODE / "bench").is_dir():
         counts["bench"] = stage_tree(CODE / "bench", stage / "code/bench")
-    for path in (src / "dist").rglob("*"):  # the built frontend is git-ignored but is exactly what the intranet needs
-        if path.is_file() and path.name != ".DS_Store":
+    for path in (src / "dist").rglob("*"):
+        if not path.is_symlink() and path.is_file() and packable(path.relative_to(src / "dist").as_posix()):
             target = stage / "code/mars-app" / path.relative_to(CODE / "mars-app")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)

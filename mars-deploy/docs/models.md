@@ -1,6 +1,6 @@
-# 内网模型：思考参数与流式输出的兼容性
+# 模型连接与协议兼容性
 
-内核按角色调用模型。网页为 `strong`、`fast`、`coding` 分别保存服务地址、模型和Key；三者独立，修改一个角色不影响其他角色。`coding` 在内核配置中名为 `coder`。本包 strong/coding 默认使用MAAS的GLM-V5.2，可选GLM-V5；fast默认使用SH的model1，可选model2。按用户要求，coding初始Key与strong相同，但分别保存在 `MARS_STRONG_API_KEY`、`MARS_FAST_API_KEY`、`MARS_CODER_API_KEY` 中。地址、模型ID和兼容参数写在 `local/models.yaml`，Key写在 `local/models.env`（模板：[`templates/models.intranet.yaml`](../templates/models.intranet.yaml)）。以内网连接检查的实测结果为准。
+在工作台为研究、快速响应和编码角色分别设置服务地址、模型 ID 和凭据。三个角色在配置中对应 `strong`、`fast`、`coder`。将[配置模板](../templates/models.intranet.yaml)中的占位符替换为实际服务参数。非敏感设置保存在 `local/models.yaml`，凭据从进程环境或本机的 `local/models.env` 读取。请勿将真实配置和凭据打入公开发布包。
 
 凭据文件按请求读取，进程环境变量优先。修改后先点“保存配置”，再分别测试角色。每个角色都会检查流式、非流式的文本、JSON 和工具调用。失败项显示上游原始错误，凭据会脱敏。
 
@@ -12,8 +12,8 @@
 | 网关支持 `stream: true` | `idle_timeout` 限制输出间隔，`timeout` 限制总时长 | `stream: true` |
 | 仅非流式可用的部署 | 每次只发一个非流式请求，总时长受 `timeout` 限制，没有静默检测。所以 `timeout` 要按"排队时间加完整生成时间"来设 | `stream: false` |
 | CodingAgent（coder） | CodingAgent 总是用流式请求和原生工具调用。`stream: false` 时，本机网关通过 `LLM.chat()` 调用上游，读取同一份能力档案并共用重试与等待逻辑。回答中的文本、工具调用和用量作为 SSE 回放给 CodingAgent。等待期间发送 SSE 注释心跳。上游凭据只保留在内核，代理使用临时本机令牌 | 同上，coder 也写 `stream: false` |
-| 网关只接受单条消息 | 有的网关不接受多条 user/system 消息（老 MARS-Product 的 `commander_message_format: single_user`） | 角色里写 `single_user: true`，内核会把多轮合并成一条 user 消息。内网 Qwen 若有此限制再打开 |
-| 网关对非流式请求返回 SSE（`data: ...`） | MARS-Product 在公司 GLM 网关上遇到过 | **内核已兼容**（mars-core b1b640f）：`stream: false` 时内核绕开 LiteLLM，直接请求 `<api_base>/chat/completions`，响应体是 JSON 就按 JSON 解析，是 SSE 文本就把各 `data` 块拼起来（正文、`reasoning_content`、按 index 合并的 tool_calls、usage）。`check_models` 的 `raw.sse_body_for_non_stream` 仍会标出这种格式；非流式检查现在复用内核兼容路径。若基础流式调用通过，后续能力检查默认优先采用流式 |
+| 网关仅接受单条消息 | 请求不能包含多条用户或系统消息 | 在对应角色设置 `single_user: true`，由内核合并消息 |
+| 关闭流式后仍返回 SSE | 响应体使用 `data:` 事件 | `stream: false` 时，内核会解析 JSON 或按顺序合并事件中的正文、思考内容和工具调用。可通过 `check_models` 的 `raw.sse_body_for_non_stream` 查看探测结果 |
 
 协议解析失败时，同一次调用只尝试一次另一种通道。成功后更新能力档案并记录 `transport_changed` 事件。超时、提前断流和 5xx 沿原通道退避重试。
 
@@ -21,10 +21,10 @@
 
 | 部署 | 打开/关闭思考的方式 | models.yaml 写法 |
 |---|---|---|
-| 智谱云（本机开发用） | 请求体 `thinking: {type: enabled/disabled}` | `thinking: true/false` |
-| vLLM / SGLang 自部署 GLM-4.5 及以后、GLM-5.x | 聊天模板参数 `chat_template_kwargs.enable_thinking` | `extra_body: {chat_template_kwargs: {enable_thinking: true}}` |
-| vLLM / SGLang 自部署 Qwen3 系列（含 27B 档） | 同上；官方模板默认开启长思考，高频的 fast 角色建议关掉 | `extra_body: {chat_template_kwargs: {enable_thinking: false}}` |
-| 公司统一网关（one-api、new-api 等） | 可能会过滤或拒绝不认识的字段 | 以 `check_models` 的 `thinking` 项为准 |
+| 支持 `thinking.type` 的模型 | 请求体 `thinking: {type: enabled/disabled}` | `thinking: true/false` |
+| 使用聊天模板控制思考的推理服务 | 聊天模板参数 `chat_template_kwargs.enable_thinking` | `extra_body: {chat_template_kwargs: {enable_thinking: true}}` |
+| 需要关闭思考的角色 | 模型和网关均支持聊天模板开关时使用 | `extra_body: {chat_template_kwargs: {enable_thinking: false}}` |
+| 统一网关 | 可能过滤或拒绝不支持的字段 | 查看 `check_models` 的 `thinking` 项 |
 | 始终思考、不能关闭的模型 | 发送 "disabled" 可能会被拒绝 | 不写 `thinking`，不写 `enable_thinking` |
 
 `thinking` 和 `extra_body` 可以同时写，内核会合并。`reasoning_effort` 只有少数部署认，不确定时不要写。

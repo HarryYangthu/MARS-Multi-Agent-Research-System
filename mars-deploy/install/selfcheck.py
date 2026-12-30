@@ -32,6 +32,7 @@ import urllib.request
 from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parents[1]
+LOCAL = Path(os.environ.get("MARS_DEPLOY_LOCAL", DEPLOY / "local"))
 CODE = DEPLOY.parent
 CORE, APP = Path(os.environ.get("MARS_CORE_ROOT", CODE / "mars-core")), CODE / "mars-app"
 PY = sys.executable
@@ -49,7 +50,7 @@ patch = {"windows_and_locks": os.path.exists(os.path.join(os.environ["MARS_CORE_
          "non_stream": os.path.exists(os.path.join(os.environ["MARS_CORE_ROOT"], "mars", "nostream.py")),
          "sandbox_hook": "MARS_SANDBOX_COMMAND" in open(codingagent.__file__, encoding="utf-8").read(),
          "source_registry": hasattr(research, "load_sources"),
-         "experiment_memory": mars_memory.SCHEMA_VERSION == 1 and hasattr(mars.api, "memory_query")}
+         "experiment_memory": mars_memory.SCHEMA_VERSION >= 1 and callable(getattr(mars.api, "memory_query", None))}
 print(json.dumps({"python": sys.version.split()[0], "modules": {k: str(v) for k, v in mods.items()}, "core_patch": patch}))
 """
 LOCKS = """
@@ -151,9 +152,15 @@ print(json.dumps({"node": version, "coverage": "runtime_only", "session_created"
 def step(name: str, argv: list[str], cwd: Path, timeout: int = 900) -> dict:
     print(f"\n=== {name}: {' '.join(Path(a).name if os.sep in a else a for a in argv[:4])}", flush=True)
     started = time.monotonic()
+    env = os.environ.copy()
+    if name in {"core-tests", "app-tests"}:
+        scratch = LOCAL / "checks" / "test-state"
+        env.update(MARS_APP_DATA=str(scratch / "app"), MARS_HOME=str(scratch / "home"))
+        for key in ("MARS_DEFAULT_PROJECT", "MARS_DEMO_PROJECT", "MARS_WORKBENCH_CONTROL"):
+            env.pop(key, None)
     try:
         done = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
+            argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
         )
         output, ok = (done.stdout + done.stderr).strip(), done.returncode == 0
     except subprocess.TimeoutExpired:
@@ -176,7 +183,9 @@ def serve_app() -> dict:
         port = probe.getsockname()[1]
     started = time.monotonic()
     server = subprocess.Popen(
-        [PY, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        # A diagnostic server must not register projects or resume research from the user's workspace.
+        [PY, "-m", "uvicorn", "mars_app.main:app", "--host", "127.0.0.1", "--port", str(port), "--lifespan", "off"],
+        env=dict(os.environ, MARS_APP_DATA=str(LOCAL / "checks" / "probe-data")),
         cwd=APP,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -221,12 +230,13 @@ def main() -> int:
     parser.add_argument("--evaluate", action="store_true")
     args = parser.parse_args()
     checks = DEPLOY / "checks"
+    output = ["--out", str(LOCAL / "checks")]
     report = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "platform": sys.platform, "steps": {}}
     steps = report["steps"]
     steps["imports"] = step("imports", [PY, "-c", IMPORTS], CORE, 300)
     steps["locks"] = step("locks", [PY, "-c", LOCKS], CORE, 120)
     steps["config"] = step("config", [PY, "-c", CONFIG], CORE, 120)
-    scratch = DEPLOY / "local/checks" / f"路径 测试 {time.strftime('%Y%m%d-%H%M%S')}"  # Chinese + spaces on purpose
+    scratch = LOCAL / "checks" / f"路径 测试 {time.strftime('%Y%m%d-%H%M%S')}"  # Chinese + spaces on purpose
     scratch.mkdir(parents=True, exist_ok=True)
     steps["paths"] = step("paths", [PY, "-c", PATHS, str(scratch / "paths")], CORE, 120)
     pytest = [PY, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]
@@ -238,28 +248,28 @@ def main() -> int:
     if sandbox_enabled and os.name == "nt" and os.environ.get("MARS_SANDBOX_WINDOWS_NETWORK") != "unrestricted":
         steps["codingagent"] = step("codingagent", [PY, "-c", CODINGAGENT_RUNTIME], DEPLOY, 60)
     else:
-        steps["codingagent"] = step("codingagent", [PY, str(checks / "check_codingagent.py")], DEPLOY, 300)
+        steps["codingagent"] = step("codingagent", [PY, str(checks / "check_codingagent.py"), *output], DEPLOY, 300)
     if sandbox_enabled:
-        steps["sandbox"] = step("sandbox", [PY, str(DEPLOY / "sandbox/test_sandbox.py")], DEPLOY, 600)
+        steps["sandbox"] = step("sandbox", [PY, str(DEPLOY / "sandbox/test_sandbox.py"), *output], DEPLOY, 600)
     else:
         report["sandbox"] = "disabled"
     print("\n=== app: mars-app 后端与前端", flush=True)
     steps["app"] = serve_app()
     if args.live:
         steps["models"] = step("models", [PY, str(checks / "check_models.py")], DEPLOY, 3600)
-        steps["gateway"] = step("gateway", [PY, str(checks / "check_gateway.py")], DEPLOY, 3600)
+        steps["gateway"] = step("gateway", [PY, str(checks / "check_gateway.py"), *output], DEPLOY, 3600)
         steps["codingagent-live"] = step(
-            "codingagent-live", [PY, str(checks / "check_codingagent.py"), "--live"], DEPLOY, 3600
+            "codingagent-live", [PY, str(checks / "check_codingagent.py"), "--live", *output], DEPLOY, 3600
         )
     if args.remote:
         steps["remote"] = step("remote", [PY, str(checks / "check_remote.py")], DEPLOY, 600)
     if args.sources:
-        steps["sources"] = step("sources", [PY, str(checks / "check_sources.py")], DEPLOY, 900)
+        steps["sources"] = step("sources", [PY, str(checks / "check_sources.py"), *output], DEPLOY, 900)
     if args.evaluate:
         steps["evaluate"] = step("evaluate", [PY, "-c", EVALUATE], CORE, 7200)
     patch = (steps["imports"].get("data") or {}).get("core_patch") or {}
     missing = [k for k, v in patch.items() if not v]
-    out = DEPLOY / "local/checks"
+    out = LOCAL / "checks"
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"selfcheck-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -267,7 +277,7 @@ def main() -> int:
     for name, result in steps.items():
         print(f"  {'通过' if result.get('ok') else '失败'}  {name}  ({result.get('seconds', '-')}s)")
     if missing:
-        print(f"  注意：内核还没有合入这些补丁：{missing}（见 code/mars-deploy/proposals/mars-core.md）")
+        print(f"  当前内核未检测到以下功能，请核对安装包版本和自检报告。{missing}")
     print(f"  报告：{path}")
     return 0 if all(r.get("ok") for r in steps.values()) else 1
 

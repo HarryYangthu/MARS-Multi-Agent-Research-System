@@ -1,7 +1,7 @@
 """Check the literature sources from this machine: every enabled engine of the source registry runs one real
 query, then the full-text rules are tried on DOIs found by those queries (or given with --doi).
 
-Needs the core's source registry (proposals/mars-core.patch, section 5); without it only the built-in public
+Uses the core's source registry when available. Without it only the built-in public
 engines are tried and that is reported. A PDF counts as fetched only if PyMuPDF can open it and finds text.
 
     python checks/check_sources.py [--query "..."] [--doi 10.1109/...]
@@ -23,14 +23,14 @@ from mars import research  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--query", default="passive intermodulation cancellation neural network")
+    parser.add_argument("--query", default="reproducible machine learning experiments")
     parser.add_argument("--doi", action="append", default=[])
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / "local/checks")
     args = parser.parse_args()
     registry = hasattr(research, "load_sources")
     report: dict = {
         "registry_supported": registry,
-        "proxy": {k: os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DDGS_PROXY")},
+        "proxy": {k: bool(os.environ.get(k)) for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DDGS_PROXY")},
         "engines": {},
         "fulltext": [],
     }
@@ -92,7 +92,7 @@ def main() -> int:
     path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=1))
     if not registry:
-        print("\n内核尚未合入来源注册表（proposals/mars-core.patch 第 5 节）：只检查了内置的公网引擎")
+        print("\n当前内核未提供检索源注册表，本次只检查内置检索引擎。")
     return 0 if report["ok"] else 1
 
 

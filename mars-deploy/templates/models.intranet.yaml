@@ -1,30 +1,21 @@
-# 内网模型连接模板：地址换成本单位的网关；打包时可用 --site-defaults 预置实际地址。Key保存在安装目录local/models.env，不进入源码。
-# strong、fast、coder 的服务地址、模型与 Key 分别填写和保存。
+# 各角色可使用相同或不同的服务。在本机填写服务地址、模型 ID 和对应的环境变量。
+# 不要在此模板、公共仓库或发布包中填写真实凭据。
 env_files:
-- models.env
+  - models.env
 providers:
   strong:
-    api_base: http://<内网模型网关>/v1
+    api_base: https://<strong-endpoint>/v1
     api_key_env: MARS_STRONG_API_KEY
-    models:
-    - GLM-V5.2
-    - GLM-V5
   fast:
-    api_base: http://<内网fast模型地址>:4000
+    api_base: https://<fast-endpoint>/v1
     api_key_env: MARS_FAST_API_KEY
-    models:
-    - model1
-    - model2
   coder:
-    api_base: http://<内网模型网关>/v1
+    api_base: https://<coder-endpoint>/v1
     api_key_env: MARS_CODER_API_KEY
-    models:
-    - GLM-V5.2
-    - GLM-V5
 roles:
   strong:
     provider: strong
-    model: GLM-V5.2
+    model: <strong-model-id>
     max_tokens: 48000
     timeout: 1800
     idle_timeout: 240
@@ -32,7 +23,7 @@ roles:
     concurrency: 2
   fast:
     provider: fast
-    model: model1
+    model: <fast-model-id>
     max_tokens: 8000
     timeout: 900
     idle_timeout: 240
@@ -40,7 +31,7 @@ roles:
     concurrency: 2
   coder:
     provider: coder
-    model: GLM-V5.2
+    model: <coder-model-id>
     max_tokens: 16000
     timeout: 900
     stream: auto

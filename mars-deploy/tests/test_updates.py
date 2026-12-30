@@ -67,3 +67,17 @@ def test_dataset_metadata_readers_are_in_offline_dependency_manifest(tmp_path, m
     wanted, _ = builder.requirements(tmp_path, Path(__file__).resolve().parents[2])
     lines = wanted.read_text().splitlines()
     assert 'scipy>=1.12' in lines and 'h5py>=3.10' in lines
+
+
+def test_uncommitted_source_staging_excludes_local_settings_and_links(tmp_path):
+    builder = load('bundle_builder', 'build/build_bundle.py')
+    tree = tmp_path / 'public'
+    for name in ('.env', '.env.dev', 'api.env', '.npmrc', 'key.pem', '.ssh/id_rsa', 'site-defaults/models.yaml',
+                 'configs/machine.yaml', 'project/.mars/local.json', 'MARS-Research/topic/notes.md', 'outputs/note.md'):
+        put(tree / name, 'not for distribution')
+    put(tree / 'templates/mars.env', 'NO_PROXY=localhost')
+    put(tree / 'configs/models.example.yaml', 'roles: {}')
+    (tree / 'linked.txt').symlink_to(tree / 'api.env')
+    builder.stage_tree(tree, tmp_path / 'stage')
+    found = {p.relative_to(tmp_path / 'stage').as_posix() for p in (tmp_path / 'stage').rglob('*') if p.is_file()}
+    assert found == {'templates/mars.env', 'configs/models.example.yaml'}

@@ -79,8 +79,8 @@ def main() -> int:
         "gateway_log": str(root / "gateway.log"),
     }
     with LocalGateway(llm, args.role, root) as gateway:
-        # Connectivity probes use a small budget (128 tokens), matching MARS-Product's connection_test_max_tokens;
-        # the tool-call capability check below gets its own larger budget. A mandatory-thinking model that returns
+        # Connectivity probes use a small budget (128 tokens).
+        # The tool-call capability check below gets its own larger budget. A mandatory-thinking model that returns
         # empty at 128 tokens is itself a signal to raise the budget or turn thinking off for the check.
         ask = {
             "model": gateway.model,

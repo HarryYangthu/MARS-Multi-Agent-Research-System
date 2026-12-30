@@ -116,3 +116,33 @@ def test_private_dictionary_also_checks_filenames(tmp_path):
     (tmp_path / 'restricted-sample.txt').write_text('neutral contents')
     report = audit.audit(tmp_path, ['restricted-sample.txt'], ['restricted-sample'])
     assert report['findings'] == [{'path': 'restricted-sample.txt', 'line': 0, 'rule': 'forbidden-word-1'}]
+
+
+def test_initial_release_scans_nonignored_files_before_first_add(tmp_path, capsys):
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    (tmp_path / '.gitignore').write_text('local/\n')
+    (tmp_path / 'local').mkdir()
+    (tmp_path / 'local/credentials.json').write_text('{}')
+    (tmp_path / 'settings.toml').write_text('path = "' + '/Users/' + 'example/private"')
+    assert audit.main(['--root', str(tmp_path), '--json']) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report['files_scanned'] == 2
+    assert report['findings'] == [{'path': 'settings.toml', 'line': 1, 'rule': 'personal-path'}]
+    assert not (tmp_path / '.git/index').exists()
+
+
+def test_embedded_image_is_scanned_as_content(tmp_path):
+    import base64
+
+    data = base64.b64encode(b'<svg><text>restricted-fixture</text></svg>').decode()
+    (tmp_path / 'guide.html').write_text(f'<img src="data:image/svg+xml;base64,{data}">')
+    report = audit.audit(tmp_path, ['guide.html'], ['restricted-fixture', data[4:16]])
+    assert [f['rule'] for f in report['findings']] == ['forbidden-word-1']
+
+
+@pytest.mark.parametrize('name', ['local/models.yaml', '.env.local', '.ssh/id_rsa', 'configs/machine.yaml', 'test.p12'])
+def test_private_files_are_rejected_even_if_tracked_and_empty(tmp_path, name):
+    (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / name).write_text('')
+    assert audit.audit(tmp_path, [name], [])['findings'][0]['rule'] == 'private-file'
+    assert not audit.private_file('mars-deploy/templates/mars.env')

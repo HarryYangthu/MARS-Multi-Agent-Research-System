@@ -1,11 +1,11 @@
-# VSCode 插件的离线分发方案（只出方案，插件还没开始开发）
+# VS Code 插件离线分发方案（规划中）
 
-前提：公司内网访问不了 VS Code Marketplace，用户没有管理员权限，插件只和本机的 mars-app（`http://127.0.0.1:8020`）通信，不直接 import 内核。
+本方案适用于无法访问扩展市场或没有管理员权限的环境。插件通过本机工作台的 HTTP 接口通信，端口以启动时的实际设置为准。
 
 ## 1. 在外网电脑上打包
 
-- 插件源码放在 mars-app 下（由 Mars-app 会话维护），用 esbuild 把所有 npm 依赖打进一个 `dist/extension.js`，`.vsix` 里不带 `node_modules`，内网运行时不需要 npm。
-- 用 `npx @vscode/vsce package --no-dependencies` 生成 `mars-<版本>.vsix`。`engines.vscode` 按公司内网 VSCode 的实际版本填写，用 `code --version` 查看，不要写得比公司版本新。
+- 将插件源码放在 `mars-app` 下，用 esbuild 把 npm 依赖打包到 `dist/extension.js`。离线安装时不需要额外的 Node.js 依赖目录。
+- 用 `npx @vscode/vsce package --no-dependencies` 生成 `mars-<版本>.vsix`。通过 `code --version` 核对目标环境版本并设置 `engines.vscode`。
 - `build/build_bundle.py` 增加一个可选参数 `--vsix <文件>`，把 vsix 放进离线包的 `bundle/vscode/` 目录，并写进 `MANIFEST.json` 做 SHA256 校验。这和其他依赖的处理方式一样，等插件出来再加，现在不加代码。
 
 ## 2. 在内网安装（不需要管理员）

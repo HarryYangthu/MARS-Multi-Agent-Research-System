@@ -29,7 +29,8 @@ from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parents[1]
 CODE = DEPLOY.parent
-LOCAL = DEPLOY / "local"
+PORTABLE = bool(os.environ.get("MARS_PORTABLE_HOME"))
+LOCAL = Path(os.environ["MARS_PORTABLE_HOME"]) / "local" if PORTABLE else DEPLOY / "local"
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -53,6 +54,11 @@ def environment() -> tuple[dict[str, str], dict]:
         env.setdefault(key, value)
     core = CODE / "mars-core"
     env.setdefault("MARS_HOME", str(LOCAL / "state"))
+    if PORTABLE:
+        env["MARS_HOME"] = str(LOCAL / "state")
+        env["MARS_MACHINE_CONFIG"] = str(LOCAL / "machine.yaml")
+        env["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        env["MARS_DEPLOY_LOCAL"] = str(LOCAL)
     env.update(
         PYTHONUTF8="1",
         PYTHONDONTWRITEBYTECODE="1",

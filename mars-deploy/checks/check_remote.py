@@ -30,7 +30,7 @@ HINTS = {
     "Permission denied": "密钥被拒绝：检查 user、key 路径，以及服务器 ~/.ssh/authorized_keys",
     "UNPROTECTED PRIVATE KEY": "私钥权限过宽：Windows 上执行 icacls <key> /inheritance:r /grant:r \"%USERNAME%:R\"，Linux 上 chmod 600",
     "Could not resolve hostname": "主机名解析失败：检查 host，或改用 IP",
-    "Connection timed out": "连不上端口：检查 host、port 和公司网络策略",
+    "Connection timed out": "连不上端口：检查 host、port 和网络访问策略",
 }
 
 

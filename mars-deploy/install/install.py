@@ -26,10 +26,13 @@ import time
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]  # <bundle>/code/mars-deploy/install/install.py
-CODE, BUNDLE, RUNTIME = ROOT / "code", ROOT / "bundle", ROOT / "runtime"
-DEPLOY = CODE / "mars-deploy"
-LOCAL = DEPLOY / "local"
+DEPLOY = Path(__file__).resolve().parents[1]
+CODE = DEPLOY.parent
+ROOT = CODE.parent
+PORTABLE = bool(os.environ.get("MARS_PORTABLE_HOME"))
+HOME = Path(os.environ["MARS_PORTABLE_HOME"]) if PORTABLE else ROOT
+BUNDLE, RUNTIME = ROOT / "bundle", HOME / "runtime"
+LOCAL = HOME / "local" if PORTABLE else DEPLOY / "local"
 WINDOWS = os.name == "nt"
 
 
@@ -43,15 +46,20 @@ def run(argv: list, **kwargs) -> None:
 
 
 def verify(everything: bool) -> dict:
-    manifest = json.loads((ROOT / "MANIFEST.json").read_text(encoding="utf-8"))
+    manifest_path = (BUNDLE if PORTABLE else ROOT) / "MANIFEST.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     expected = "windows-x64" if WINDOWS else "linux-x64"
     if manifest["platform"] != expected:
         raise SystemExit(f"这是 {manifest['platform']} 的离线包，当前系统需要 {expected}")
+    if PORTABLE and manifest.get("schema") != "mars.portable.windows.v1":
+        raise SystemExit("请用同级 bundle 下的 INSTALL.cmd 安装。")
     files = [f for f in manifest["files"] if everything or f["path"].startswith("bundle/")]
     say(f"校验 {len(files)} 个文件（MANIFEST.json）")
     bad = []
     for entry in files:
         path = ROOT / entry["path"]
+        if PORTABLE and not path.resolve().is_relative_to(BUNDLE.resolve()):
+            raise SystemExit("依赖清单越界")
         if not path.is_file():
             bad.append(entry["path"] + "（缺失）")
             continue
@@ -91,11 +99,13 @@ def verify(everything: bool) -> dict:
 
 def unpack(archive: Path, target: Path) -> Path:
     marker = target / ".unpacked"
-    if marker.is_file() and marker.read_text() == str(archive.stat().st_size):
+    with archive.open("rb") as stream:
+        fingerprint = hashlib.file_digest(stream, "sha256").hexdigest()
+    if marker.is_file() and marker.read_text() == fingerprint:
         return target
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
-    say(f"解压 {archive.name} → {target.relative_to(ROOT)}")
+    say(f"解压 {archive.name} → {target.name}")
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as zf:
             for info in zf.infolist():
@@ -109,17 +119,17 @@ def unpack(archive: Path, target: Path) -> Path:
     else:
         with tarfile.open(archive) as tf:
             tf.extractall(target, filter="data")
-    marker.write_text(str(archive.stat().st_size))
+    marker.write_text(fingerprint)
     return target
 
 
 def place(template: Path, target: Path) -> None:
     if target.exists():
-        say(f"保留已有配置 {target.relative_to(ROOT)}")
+        say(f"保留已有配置 {target}")
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(template, target)
-    say(f"已生成 {target.relative_to(ROOT)}（请按注释修改）")
+    say(f"已生成 {target}（请按注释修改）")
 
 
 def private(path: Path) -> None:
@@ -151,11 +161,11 @@ def main() -> int:
     if not WINDOWS and not shutil.which("git"):
         raise SystemExit("Linux 上需要系统自带的 git（内核用 git 管理候选分支）；请让管理员安装 git")
 
-    base = RUNTIME / "python" / ("python.exe" if WINDOWS else "bin/python3")
-    venv = CODE / "mars-core/.venv"
+    base = Path(sys.executable) if PORTABLE else RUNTIME / "python" / ("python.exe" if WINDOWS else "bin/python3")
+    venv = HOME / "venv" if PORTABLE else CODE / "mars-core/.venv"
     python = venv / ("Scripts/python.exe" if WINDOWS else "bin/python")
     if args.reinstall or not python.exists():
-        run([base, "-m", "venv", "--clear", venv])
+        run([base, "-I", "-m", "venv", "--clear", venv])
     crt = BUNDLE / "msvc"
     if WINDOWS and crt.is_dir():
         # Extension modules load app-local x64 runtimes from the interpreter directories.
@@ -187,6 +197,7 @@ def main() -> int:
         run(
             [
                 python,
+                "-I",
                 "-m",
                 "pip",
                 "install",
@@ -201,10 +212,11 @@ def main() -> int:
                 requirements,
             ]
         )
-    run([python, "-m", "pip", "check", "--disable-pip-version-check"])
+    run([python, "-I", "-m", "pip", "check", "--disable-pip-version-check"])
     run(
         [
             python,
+            '-I',
             '-c',
             "import sys; sys.path.insert(0, sys.argv[1]); import mars_memory; from mars import api; assert hasattr(api, 'memory_query')",
             CODE / 'mars-core',
@@ -218,14 +230,14 @@ def main() -> int:
 
     templates, defaults = DEPLOY / "templates", BUNDLE / "defaults"
     for name in ("models.yaml", "mars.env"):  # site defaults from the bundle win over the public templates
-        if (defaults / name).is_file():
+        if not PORTABLE and (defaults / name).is_file():
             place(defaults / name, LOCAL / name)
     place(templates / "models.intranet.yaml", LOCAL / "models.yaml")
     place(templates / "sources.intranet.yaml", LOCAL / "sources.yaml")
     place(templates / "mars.env", LOCAL / "mars.env")
-    place(templates / "machine.intranet.yaml", CODE / "mars-core/configs/machine.yaml")
+    machine = LOCAL / "machine.yaml" if PORTABLE else CODE / "mars-core/configs/machine.yaml"
+    place(templates / "machine.intranet.yaml", machine)
     # Older installers supplied this example path even when no project was bundled.
-    machine = CODE / "mars-core/configs/machine.yaml"
     content = machine.read_text(encoding="utf-8")
     if "python: D:/envs/project/python.exe" in content.splitlines():
         content = content.replace("python: D:/envs/project/python.exe", "python: null")
@@ -237,7 +249,7 @@ def main() -> int:
         if archive.is_file() and not source.exists():
             run([git, "-c", "core.autocrlf=false", "clone", "--quiet", str(archive), str(source)])
     keys = LOCAL / "models.env"
-    if (defaults / "models.env").is_file():
+    if not PORTABLE and (defaults / "models.env").is_file():
         place(defaults / "models.env", keys)
     if not keys.exists():
         keys.write_text(

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import ipaddress
 import json
 import re
@@ -12,7 +14,7 @@ from urllib.parse import urlsplit
 
 
 PATTERNS = {
-    'personal-path': r'(?:/Users/|/home/|[A-Z]:[\\/]Users[\\/])(?!<)[\w.-]+[/\\]',
+    'personal-path': r'(?i)(?:/Users/|/home/|[a-z]:[\\/]+Users[\\/]+)(?!<)[\w.-]+(?:[/\\]|$)',
     'private-key': r'-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----',
     'access-key': r'\b(?:sk-|ghp_|github_pat_|glpat-)[A-Za-z0-9_-]{20,}|\bAKIA[A-Z0-9]{16}\b',
     'literal-credential': (
@@ -86,8 +88,33 @@ def files(root: Path, include_untracked: bool = False) -> list[str]:
     if include_untracked:
         args += ['--others', '--exclude-standard']
     done = subprocess.run(args, cwd=root, capture_output=True, check=True)
+    # A new repository may have no index yet. Never report a successful zero-file scan of populated sources.
+    if not include_untracked and not done.stdout:
+        return files(root, include_untracked=True)
     names = sorted(set(done.stdout.decode('utf-8').strip('\0').split('\0')) - {''})
     return [name for name in names if (root / name).exists() or (root / name).is_symlink()]
+
+
+def private_file(name: str) -> bool:
+    path = Path(name.casefold())
+    if name == 'mars-deploy/templates/mars.env' or path.name == '.env.example':
+        return False
+    return (
+        path.name in {'.env', '.npmrc', '.netrc', '.pypirc', 'id_rsa', 'id_ed25519', 'credentials.json'}
+        or path.name.startswith('.env.')
+        or path.name.endswith(('.env', '.pem', '.p12', '.pfx', '.key', '.local.json', '.local.yaml'))
+        or path.parts[-2:] == ('.mars', 'local.json')
+        or path.parts[-2:] in {('configs', filename) for filename in ('models.yaml', 'machine.yaml', 'sources.yaml')}
+        or any(part in {'.ssh', 'site-defaults', 'mars-research', 'local'} for part in path.parts[:-1])
+    )
+
+
+def embedded_image(match: re.Match) -> str:
+    """Inspect actual embedded bytes, including SVG text and image metadata, instead of the base64 alphabet."""
+    try:
+        return base64.b64decode(match[1], validate=True).decode('utf-8', errors='replace')
+    except binascii.Error:
+        return match[0]
 
 
 def audit(root: Path, paths: list[str], words: list[str]) -> dict:
@@ -99,10 +126,14 @@ def audit(root: Path, paths: list[str], words: list[str]) -> dict:
             findings.append({'path': name, 'line': 0, 'rule': 'unreadable-or-symlink'})
             continue
         data = path.read_bytes()
+        if private_file(name):
+            findings.append({'path': name, 'line': 0, 'rule': 'private-file'})
         for index, word in enumerate(words, 1):
             if word.casefold() in name.casefold():
                 findings.append({'path': name, 'line': 0, 'rule': f'forbidden-word-{index}'})
         text = data.decode('utf-8', errors='replace')
+        if path.suffix.lower() in {'.htm', '.html'}:
+            text = re.sub(r'data:image/[\w.+-]+;base64,([A-Za-z0-9+/=]+)', embedded_image, text, flags=re.I)
         if b'\0' in data:
             binaries.append(name)
         if path.suffix.lower() == '.pdf':
@@ -110,7 +141,11 @@ def audit(root: Path, paths: list[str], words: list[str]) -> dict:
                 import pymupdf
 
                 with pymupdf.open(path) as document:
-                    text += '\n' + '\n'.join(page.get_text() for page in document)
+                    text += '\n' + json.dumps(document.metadata, ensure_ascii=False)
+                    for page in document:
+                        text += '\n' + page.get_text()
+                        for link in page.get_links():
+                            text += '\n' + str(link.get('file') or link.get('uri') or '')
             except (ImportError, RuntimeError) as error:
                 findings.append({'path': name, 'line': 0, 'rule': 'pdf-extraction-' + type(error).__name__})
         findings.extend(scan_text(text, name, words))
